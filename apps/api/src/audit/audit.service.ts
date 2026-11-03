@@ -1,7 +1,7 @@
-import { isIP } from 'node:net';
 import { Injectable } from '@nestjs/common';
 import { Clock } from '../common/clock.js';
 import { getRequestContext } from '../common/context/request-context.js';
+import { normalizeIp } from '../common/ip.js';
 import { redact, redactFreeText } from '../common/redaction.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -98,11 +98,4 @@ export class AuditService {
     }
     return JSON.parse(serialized) as Prisma.InputJsonObject;
   }
-}
-
-/** Store only valid IP literals (inet column); strip the IPv4-mapped IPv6 prefix. */
-function normalizeIp(ip: string | undefined): string | null {
-  if (!ip) return null;
-  const plain = ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4 ? ip.slice(7) : ip;
-  return isIP(plain) ? plain : null;
 }

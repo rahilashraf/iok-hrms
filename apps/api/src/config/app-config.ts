@@ -23,7 +23,32 @@ export interface AppConfig {
   readonly logLevels: readonly NestLogLevel[];
   readonly database: { readonly url: string; readonly healthTimeoutMs: number };
   readonly defaultTimeZone: string;
+  readonly auth: {
+    readonly session: {
+      readonly idleMs: number;
+      readonly absoluteMs: number;
+      readonly touchIntervalMs: number;
+      readonly cookieSecure: boolean;
+      /** `__Host-iok_session` when secure; `iok_session` for local HTTP only. */
+      readonly cookieName: string;
+    };
+    /** Origins allowed to send state-changing browser requests (CSRF/Origin check). */
+    readonly allowedOrigins: readonly string[];
+    readonly lockout: {
+      readonly threshold: number;
+      readonly baseSeconds: number;
+      readonly maxSeconds: number;
+    };
+    readonly loginRateLimit: {
+      readonly windowMs: number;
+      readonly perIp: number;
+      readonly perAccount: number;
+    };
+  };
 }
+
+/** Local web app origins accepted outside production when ALLOWED_ORIGINS is not set. */
+const DEVELOPMENT_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'] as const;
 
 /** Thrown when the environment is invalid. Its message lists variable names, never values. */
 export class ConfigValidationError extends Error {
@@ -57,6 +82,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const env = result.data;
+  const cookieSecure = env.SESSION_COOKIE_SECURE ?? env.NODE_ENV === 'production';
 
   return Object.freeze({
     nodeEnv: env.NODE_ENV,
@@ -79,5 +105,25 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       healthTimeoutMs: env.DATABASE_HEALTH_TIMEOUT_MS,
     }),
     defaultTimeZone: env.DEFAULT_TIMEZONE,
+    auth: Object.freeze({
+      session: Object.freeze({
+        idleMs: env.SESSION_IDLE_MINUTES * 60_000,
+        absoluteMs: env.SESSION_ABSOLUTE_HOURS * 3_600_000,
+        touchIntervalMs: env.SESSION_TOUCH_INTERVAL_SECONDS * 1000,
+        cookieSecure,
+        cookieName: cookieSecure ? '__Host-iok_session' : 'iok_session',
+      }),
+      allowedOrigins: Object.freeze([...(env.ALLOWED_ORIGINS ?? DEVELOPMENT_ORIGINS)]),
+      lockout: Object.freeze({
+        threshold: env.LOGIN_LOCKOUT_THRESHOLD,
+        baseSeconds: env.LOGIN_LOCKOUT_BASE_SECONDS,
+        maxSeconds: env.LOGIN_LOCKOUT_MAX_SECONDS,
+      }),
+      loginRateLimit: Object.freeze({
+        windowMs: env.LOGIN_RATE_LIMIT_WINDOW_MS,
+        perIp: env.LOGIN_RATE_LIMIT_PER_IP,
+        perAccount: env.LOGIN_RATE_LIMIT_PER_ACCOUNT,
+      }),
+    }),
   });
 }

@@ -3,10 +3,10 @@
 Custom Human Resource Management System for the Institute of Knowledge Foundation.
 
 Project status: **Phase 1 (Foundation, Authentication & Access Control) in progress.**
-Batches 1–2 provide the pnpm workspace, NestJS API skeleton, PostgreSQL/Prisma foundation,
+Batches 1–3 provide the pnpm workspace, NestJS API skeleton, PostgreSQL/Prisma foundation,
 health endpoints, shared contracts, CI, standardized errors and validation, structured logging,
-security middleware and the append-only audit trail. No authentication, user data or web app
-exists yet.
+security middleware, the append-only audit trail, and password authentication with secure
+server-side sessions. No account-creation flow, user data or web app exists yet.
 
 - Design baseline: [`docs/HRMS-SPEC.md`](docs/HRMS-SPEC.md),
   [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md),

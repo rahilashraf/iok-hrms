@@ -1,7 +1,8 @@
 # IOK-HRMS — Local Development Setup
 
-Status: Phase 1 / Batch 2 (workspace, API skeleton, database foundation, CI, API
-infrastructure and audit trail). There is no web app, authentication or domain data yet.
+Status: Phase 1 / Batch 3 (workspace, API skeleton, database foundation, CI, API
+infrastructure, audit trail, authentication and sessions). There is no web app, account
+creation flow or domain data yet.
 
 ## Prerequisites
 
@@ -41,22 +42,33 @@ cp apps/api/.env.example apps/api/.env
 `apps/api/.env` is git-ignored. The API validates every variable at startup and exits with a
 list of invalid variable **names** (values are never printed).
 
-| Variable                     | Default           | Purpose                                                    |
-| ---------------------------- | ----------------- | ---------------------------------------------------------- |
-| `NODE_ENV`                   | `development`     | `development`, `test` or `production`                      |
-| `HOST`                       | `0.0.0.0`         | Bind address; use `::` on Railway private networking       |
-| `PORT`                       | `3001`            | HTTP port                                                  |
-| `LOG_LEVEL`                  | `log`             | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`        |
-| `DATABASE_URL`               | — (required)      | `postgresql://` connection URL                             |
-| `DATABASE_HEALTH_TIMEOUT_MS` | `2000`            | Readiness-probe and connection timeout                     |
-| `DEFAULT_TIMEZONE`           | `America/Toronto` | Display time zone until the Organization record (Phase 2)  |
-| `TRUST_PROXY_HOPS`           | `0`               | Trusted reverse proxies for client IP (never trust all)    |
-| `RATE_LIMIT_ENABLED`         | `true`            | Global per-client rate limit (`true`/`false`)              |
-| `RATE_LIMIT_WINDOW_MS`       | `60000`           | Rate-limit window                                          |
-| `RATE_LIMIT_MAX`             | `300`             | Requests per client per window                             |
-| `HTTP_HSTS_ENABLED`          | prod: `true`      | Strict-Transport-Security header                           |
-| `REQUEST_BODY_LIMIT_KB`      | `100`             | Maximum JSON body size                                     |
-| `SHADOW_DATABASE_URL`        | — (optional)      | Only for `prisma migrate dev` when creating new migrations |
+| Variable                         | Default             | Purpose                                                                 |
+| -------------------------------- | ------------------- | ----------------------------------------------------------------------- |
+| `NODE_ENV`                       | `development`       | `development`, `test` or `production`                                   |
+| `HOST`                           | `0.0.0.0`           | Bind address; use `::` on Railway private networking                    |
+| `PORT`                           | `3001`              | HTTP port                                                               |
+| `LOG_LEVEL`                      | `log`               | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`                     |
+| `DATABASE_URL`                   | — (required)        | `postgresql://` connection URL                                          |
+| `DATABASE_HEALTH_TIMEOUT_MS`     | `2000`              | Readiness-probe and connection timeout                                  |
+| `DEFAULT_TIMEZONE`               | `America/Toronto`   | Display time zone until the Organization record (Phase 2)               |
+| `TRUST_PROXY_HOPS`               | `0`                 | Trusted reverse proxies for client IP (never trust all)                 |
+| `RATE_LIMIT_ENABLED`             | `true`              | Global per-client rate limit (`true`/`false`)                           |
+| `RATE_LIMIT_WINDOW_MS`           | `60000`             | Rate-limit window                                                       |
+| `RATE_LIMIT_MAX`                 | `300`               | Requests per client per window                                          |
+| `HTTP_HSTS_ENABLED`              | prod: `true`        | Strict-Transport-Security header                                        |
+| `REQUEST_BODY_LIMIT_KB`          | `100`               | Maximum JSON body size                                                  |
+| `SESSION_IDLE_MINUTES`           | `30`                | Session idle timeout (5–1440)                                           |
+| `SESSION_ABSOLUTE_HOURS`         | `12`                | Session absolute lifetime (1–168)                                       |
+| `SESSION_TOUCH_INTERVAL_SECONDS` | `60`                | Minimum gap between session activity writes                             |
+| `SESSION_COOKIE_SECURE`          | prod: `true`        | `__Host-iok_session` + Secure; `false` rejected in production           |
+| `ALLOWED_ORIGINS`                | dev: localhost:3000 | Origins allowed to send state-changing requests (prod: required, https) |
+| `LOGIN_LOCKOUT_THRESHOLD`        | `5`                 | Consecutive failures before a temporary lockout                         |
+| `LOGIN_LOCKOUT_BASE_SECONDS`     | `60`                | First lockout; doubles per further failure                              |
+| `LOGIN_LOCKOUT_MAX_SECONDS`      | `1800`              | Lockout cap (lockouts are never permanent)                              |
+| `LOGIN_RATE_LIMIT_WINDOW_MS`     | `900000`            | Sign-in rate-limit window                                               |
+| `LOGIN_RATE_LIMIT_PER_IP`        | `50`                | Sign-in attempts per client IP per window                               |
+| `LOGIN_RATE_LIMIT_PER_ACCOUNT`   | `10`                | Sign-in attempts per email per window                                   |
+| `SHADOW_DATABASE_URL`            | — (optional)        | Only for `prisma migrate dev` when creating new migrations              |
 
 ## 4. Migrate and run
 
@@ -134,6 +146,13 @@ test database if it grows large:
 ```bash
 dropdb iok_hrms_test && createdb iok_hrms_test
 ```
+
+### Authentication without a frontend
+
+There is no account-creation flow yet: invitations and the Owner bootstrap command arrive in
+Batch 5. Authentication is exercised through direct HTTP requests in the integration tests
+(`apps/api/test/auth-*.int-spec.ts`), which insert synthetic users into the guarded test
+database. Do not insert users into a development or shared database by hand.
 
 ## Workspace layout
 

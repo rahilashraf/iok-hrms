@@ -1,5 +1,6 @@
 import { Controller, Get, Header, HttpStatus, Res } from '@nestjs/common';
 import type { LivenessResponse, ReadinessResponse } from '@iok/contracts';
+import { Public } from '../auth/auth-context.js';
 import { HealthService } from './health.service.js';
 
 /** Minimal response surface used here, so the controller does not depend on express types. */
@@ -10,9 +11,9 @@ interface StatusSettable {
 /**
  * Public, unauthenticated health endpoints for the platform (Railway health checks).
  * They expose no versions, hostnames or error details.
- *
- * Batch 3 introduces deny-by-default authorization; these routes will then be marked public.
+ * Explicitly public: the platform probes them without a session.
  */
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(private readonly health: HealthService) {}
