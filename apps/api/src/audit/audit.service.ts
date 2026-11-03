@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { Injectable } from '@nestjs/common';
 import { Clock } from '../common/clock.js';
 import { getRequestContext } from '../common/context/request-context.js';
-import { redact } from '../common/redaction.js';
+import { redact, redactFreeText } from '../common/redaction.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
@@ -74,7 +74,8 @@ export class AuditService {
         reason: event.reason ?? null,
         ...(details === undefined ? {} : { details }),
         ipAddress: normalizeIp(context?.ipAddress),
-        userAgent: context?.userAgent ?? null,
+        // A client-controlled header: redact, then re-bound to the column size.
+        userAgent: context?.userAgent ? redactFreeText(context.userAgent).slice(0, 512) : null,
       },
       select: { id: true, occurredAt: true },
     });
@@ -83,7 +84,12 @@ export class AuditService {
 
   /** Redact secrets and bound size; oversized details are a caller bug, not silently cut. */
   private safeDetails(details: Record<string, unknown>): Prisma.InputJsonObject {
-    const redacted = redact(details, { maxDepth: 4, maxArrayLength: 25, maxStringLength: 500 });
+    const redacted = redact(details, {
+      maxDepth: 4,
+      maxArrayLength: 25,
+      maxStringLength: 500,
+      redactText: redactFreeText,
+    });
     const serialized = JSON.stringify(redacted);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_AUDIT_DETAILS_BYTES) {
       throw new InvalidAuditEventError([

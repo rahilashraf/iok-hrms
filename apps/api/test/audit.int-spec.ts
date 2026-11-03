@@ -7,6 +7,9 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp } from './helpers.js';
 import { ProbeModule } from './support/probe.module.js';
 
+// Synthetic token, assembled at runtime so secret scanners do not flag the test fixture.
+const FAKE_TOKEN = ['AbC123', 'xYz789'].join('');
+
 /**
  * Real-PostgreSQL tests for the append-only audit trail. Audit rows cannot be deleted
  * (that is the point), so every test uses unique subject IDs / correlation IDs instead of
@@ -151,6 +154,78 @@ describe('audit logging (PostgreSQL)', () => {
         }),
       ).resolves.toBeDefined(); // bounded by redaction limits, still under 16 KiB
       expect(await auditRowsFor(subjectId)).toHaveLength(1);
+    });
+  });
+
+  describe('free-text protection', () => {
+    it('stores reasons and actor labels with secrets and identifiers redacted', async () => {
+      const id = randomUUID();
+      const secrets = [
+        'Welcome2026!',
+        FAKE_TOKEN,
+        'DbPw-991',
+        '046 454 286',
+        '00123456789',
+        'Op3rator!',
+      ];
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          `INSERT INTO ${PROBE_TABLE} (id, label) VALUES ($1::uuid, 'reset')`,
+          id,
+        );
+        await audit.record(
+          {
+            action: 'identity.password.reset',
+            actor: { type: 'CLI', label: 'reset-tool operator=J. Example password=Op3rator!' },
+            subject: { type: 'probe', id },
+            reason:
+              `Locked out; temporary password is Welcome2026! sent with token=${FAKE_TOKEN}. ` +
+              'Restored from postgresql://iok:DbPw-991@db.internal/iok, SIN 046 454 286 and ' +
+              'account number 00123456789 verified by HR.',
+          },
+          tx,
+        );
+      });
+
+      const rows = await prisma.$queryRawUnsafe<{ reason: string; actor_label: string }[]>(
+        'SELECT reason, actor_label FROM audit_events WHERE subject_id = $1',
+        id,
+      );
+      expect(rows).toHaveLength(1);
+      const stored = JSON.stringify(rows[0]);
+      for (const secret of secrets) expect(stored).not.toContain(secret);
+
+      // Still useful: the narrative and non-secret facts survive.
+      expect(rows[0]?.reason).toBe(
+        'Locked out; temporary password is [REDACTED] sent with token=[REDACTED]. ' +
+          'Restored from postgresql://iok:[REDACTED]@db.internal/iok, SIN [REDACTED] and ' +
+          'account number [REDACTED] verified by HR.',
+      );
+      expect(rows[0]?.actor_label).toBe('reset-tool operator=J. Example password=[REDACTED]');
+      expect(await businessRow(id)).toBeDefined();
+    });
+
+    it('writes nothing, and rolls back the business change, when a reason is invalid', async () => {
+      const id = randomUUID();
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(
+            `INSERT INTO ${PROBE_TABLE} (id, label) VALUES ($1::uuid, 'x')`,
+            id,
+          );
+          await audit.record(
+            {
+              action: 'probe.reason.invalid',
+              actor: systemActor,
+              subject: { type: 'probe', id },
+              reason: `${'r'.repeat(989)} pin: 1`,
+            },
+            tx,
+          );
+        }),
+      ).rejects.toBeInstanceOf(InvalidAuditEventError);
+      expect(await businessRow(id)).toBeUndefined();
+      expect(await auditRowsFor(id)).toHaveLength(0);
     });
   });
 

@@ -117,6 +117,20 @@ await prisma.$transaction(async (tx) => {
   agent are filled in from the request context.
 - `details` is redacted and limited to 16 KiB. It corresponds to the specification's
   `safeDiff`. Record changed field names and identifiers, never full records or secret values.
+- Free text people write (`reason`, SYSTEM/CLI actor labels) and the stored user agent pass
+  through `redactFreeText()`. It masks:
+  - credentials: `password=…`, `password is …`, tokens, bearer credentials, JWTs, connection
+    strings, long opaque keys;
+  - sensitive identifiers: SIN, card numbers, bank account and transit numbers.
+
+  The surrounding words are kept, so "temporary password is [REDACTED]" still explains what
+  happened. A value is checked before redaction (length, non-empty) and again after it: a
+  reason that redaction pushes past 1,000 characters is rejected, not truncated. Redaction is a
+  safety net, so still avoid writing secrets into reasons.
+
+- `subject.type` must be a lowercase identifier and `subject.id` a record identifier (UUID,
+  slug, numeric ID or email). Free text, URLs, JWTs and long opaque tokens are rejected. An
+  explicit `correlationId` must have the same safe format as the request header.
 - The database enforces the rules too:
   - triggers reject `UPDATE`, `DELETE` and `TRUNCATE` for every role, including the table owner;
   - CHECK constraints enforce actor consistency, action format, subject pairing and the size

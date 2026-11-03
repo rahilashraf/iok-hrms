@@ -67,8 +67,9 @@ export function isSecretKey(key: string): boolean {
 const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/)([^:/?#@\s]+):([^@/?#\s]+)@/gi;
 const BEARER_TOKEN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g;
+// Values stop before trailing sentence punctuation, so "token=abc123." keeps its full stop.
 const KEY_VALUE_SECRET =
-  /\b(password|passwd|pwd|secret|token|api[_-]?key|pin)\s*[=:]\s*("[^"]*"|'[^']*'|[^\s&,;]+)/gi;
+  /\b(password|passwd|passphrase|passcode|pwd|secret|token|api[_-]?key|pin|otp)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s&,;]*[^\s&,;.)])/gi;
 
 /** Remove credentials embedded in free text (messages, URLs, error strings). */
 export function redactString(value: string, maxLength = 2000): string {
@@ -76,8 +77,58 @@ export function redactString(value: string, maxLength = 2000): string {
     .replace(URL_CREDENTIALS, `$1$2:${REDACTED}@`)
     .replace(BEARER_TOKEN, `$1 ${REDACTED}`)
     .replace(JWT, REDACTED)
-    .replace(KEY_VALUE_SECRET, `$1=${REDACTED}`);
+    .replace(KEY_VALUE_SECRET, `$1$2${REDACTED}`);
   return redacted.length > maxLength ? `${redacted.slice(0, maxLength)}…[truncated]` : redacted;
+}
+
+// ---------------------------------------------------------------------------
+// Human-written free text (audit reasons, operator labels)
+//
+// People type secrets and identifiers into prose ("temporary password is Welcome2026!",
+// "SIN 046 454 286 corrected"). These rules extend redactString for text that is stored
+// permanently. Each rule keeps the surrounding words so the text stays readable, and only
+// fires on values that look secret, so "password is required" or "token expired" survive.
+// ---------------------------------------------------------------------------
+
+/** "<secret word> is|was|set to|changed to|reset to <value>" */
+const STATED_SECRET =
+  /\b(password|passcode|passphrase|pin|otp|token|secret|api key|(?:recovery|reset|verification|mfa|one[- ]time|security) code)(\s+(?:is|was|is now|set to|changed to|reset to)\s+)(["'“]?)([^\s"'”]*[^\s"'”.,;)])\3/gi;
+
+/** Payment-card-like numbers: 13–19 digits, optionally grouped by spaces or dashes. */
+const CARD_NUMBER = /\b\d(?:[ -]?\d){12,18}\b/g;
+
+/** Canadian Social Insurance Number: 9 digits, ungrouped or grouped 3-3-3 consistently. */
+const SIN_NUMBER = /\b\d{3}([ -]?)\d{3}\1\d{3}\b/g;
+
+/** Bank details introduced by a keyword: "account number 1234567", "transit #12345". */
+const BANK_NUMBER =
+  /\b(account|acct|transit|institution)((?:\s*(?:number|no\.?|#))?\s*[:=#]?\s*)\d[\d -]{2,}\d\b/gi;
+
+/** Long opaque tokens (32+ chars mixing letters and digits). UUIDs are kept: they are IDs. */
+const OPAQUE_TOKEN = /\b[A-Za-z0-9_-]{32,}\b/g;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True for values a person would not type as an ordinary word: digits or symbols present. */
+function looksSecret(value: string): boolean {
+  const core = value.replace(/[.,;:!?)]+$/, '');
+  return /\d/.test(core) || /[^A-Za-z]/.test(core);
+}
+
+/**
+ * Redact secrets and sensitive identifiers from human-written text that is stored
+ * permanently. Never truncates: callers validate length before and after.
+ */
+export function redactFreeText(value: string): string {
+  return redactString(value, Number.POSITIVE_INFINITY)
+    .replace(STATED_SECRET, (match, word: string, verb: string, _quote: string, secret: string) =>
+      looksSecret(secret) ? `${word}${verb}${REDACTED}` : match,
+    )
+    .replace(BANK_NUMBER, `$1$2${REDACTED}`)
+    .replace(CARD_NUMBER, REDACTED)
+    .replace(SIN_NUMBER, REDACTED)
+    .replace(OPAQUE_TOKEN, (token) =>
+      UUID.test(token) || !/\d/.test(token) || !/[A-Za-z]/.test(token) ? token : REDACTED,
+    );
 }
 
 export interface RedactOptions {
@@ -89,6 +140,8 @@ export interface RedactOptions {
   readonly maxKeys?: number;
   /** Maximum string length kept. */
   readonly maxStringLength?: number;
+  /** Redactor applied to string values before truncation (default: credentials only). */
+  readonly redactText?: (value: string) => string;
 }
 
 const DEFAULTS: Required<RedactOptions> = {
@@ -96,7 +149,12 @@ const DEFAULTS: Required<RedactOptions> = {
   maxArrayLength: 50,
   maxKeys: 100,
   maxStringLength: 2000,
+  redactText: (value) => redactString(value, Number.POSITIVE_INFINITY),
 };
+
+function truncate(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, maxLength)}…[truncated]` : value;
+}
 
 /**
  * Return a JSON-safe, redacted copy of `value`. Never mutates the input and never throws.
@@ -110,7 +168,7 @@ export function redact(value: unknown, options: RedactOptions = {}): unknown {
     if (input === null || input === undefined) return input;
     switch (typeof input) {
       case 'string':
-        return redactString(input, opts.maxStringLength);
+        return truncate(opts.redactText(input), opts.maxStringLength);
       case 'number':
         return Number.isFinite(input) ? input : String(input);
       case 'boolean':
@@ -133,7 +191,10 @@ export function redact(value: unknown, options: RedactOptions = {}): unknown {
     if (input instanceof Error) {
       // Only the type and a redacted message. Stack traces and attached properties
       // (driver errors can carry connection details) are left out.
-      return { name: input.name, message: redactString(input.message, opts.maxStringLength) };
+      return {
+        name: input.name,
+        message: truncate(opts.redactText(input.message), opts.maxStringLength),
+      };
     }
     if (Buffer.isBuffer(input) || ArrayBuffer.isView(input)) {
       return '[Binary]';
