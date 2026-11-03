@@ -1,0 +1,196 @@
+# IOK-HRMS — Access Control
+
+Status: established in Phase 1 / Batch 4. The source of truth is
+[`packages/contracts/src/permissions.ts`](../packages/contracts/src/permissions.ts). The
+database copy is seeded by migrations, and an integration test fails if the two differ. The
+tables below were generated from that file.
+
+## Model
+
+| Table              | Purpose                                                                                                                                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `permissions`      | The catalogue: stable `resource.action` keys, the scopes each is meaningful at, sensitivity, whether it is delegable, and status (`active` = enforced by an endpoint today; `reserved` = used by a later module).                                                                                |
+| `roles`            | Built-in roles (`kind = SYSTEM`, stable `key`) and Owner-defined custom roles (`kind = CUSTOM`, `key` null). `grantable_scopes` lists the scopes a role may be granted at. Custom roles can be deactivated (they keep their grants but confer nothing) and reactivated. Roles are never deleted. |
+| `role_permissions` | Which permissions a role contains.                                                                                                                                                                                                                                                               |
+| `user_role_grants` | A user holds a role at a scope (`ORGANIZATION`, `SELF`; later `DEPARTMENT`, `PROGRAM`, `ASSIGNED_PEOPLE` with `scope_id`), from `valid_from`, optionally until `valid_until`. Grants are revoked, never deleted. A user may hold several roles.                                                  |
+
+Database protections (migration `20261103200000_access_control`):
+
+- **Built-in roles** change only through a reviewed migration that sets
+  `iok.allow_system_role_change`.
+- **Non-delegable permissions** can belong only to the OWNER role.
+- **Deletion:** neither roles nor grants can be deleted.
+- **Grant shape:** at most one active grant of a role per user and scope, and scope ids must
+  match the scope type.
+- **Last active Owner:** a trigger refuses any statement that would leave no active Owner.
+
+## Permission catalogue
+
+| Permission             | Scopes                             | Sensitivity | Delegable           | Status   | Used by                                    |
+| ---------------------- | ---------------------------------- | ----------- | ------------------- | -------- | ------------------------------------------ |
+| `roles.read`           | Org                                | standard    | yes                 | active   | Access control (Phase 1, Batch 4)          |
+| `roles.manage`         | Org                                | restricted  | **no (Owner only)** | active   | Access control (Phase 1, Batch 4)          |
+| `roles.assign`         | Org                                | restricted  | yes                 | active   | Access control (Phase 1, Batch 4)          |
+| `grants.read`          | Org, Self                          | standard    | yes                 | active   | Access control (Phase 1, Batch 4)          |
+| `audit.read`           | Org                                | sensitive   | yes                 | reserved | Audit (Phase 1, Batch 6)                   |
+| `users.read`           | Org, Self                          | standard    | yes                 | reserved | User administration (Phase 1, Batches 5–6) |
+| `users.manage`         | Org                                | restricted  | yes                 | reserved | User administration (Phase 1, Batches 5–6) |
+| `settings.read`        | Org                                | standard    | yes                 | reserved | System settings (later phase)              |
+| `settings.manage`      | Org                                | restricted  | **no (Owner only)** | reserved | System settings (later phase)              |
+| `workforce.read`       | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Workforce (Phase 2)                        |
+| `workforce.manage`     | Org, Dept, Program                 | sensitive   | yes                 | reserved | Workforce (Phase 2)                        |
+| `assignments.manage`   | Org, Dept, Program                 | standard    | yes                 | reserved | Workforce (Phase 2)                        |
+| `schedules.read`       | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Scheduling (Phase 3)                       |
+| `schedules.manage`     | Org, Dept, Program                 | standard    | yes                 | reserved | Scheduling (Phase 3)                       |
+| `attendance.read`      | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Attendance (Phase 4)                       |
+| `attendance.manage`    | Org, Dept, Program, Assigned       | standard    | yes                 | reserved | Attendance (Phase 4)                       |
+| `attendance.approve`   | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Attendance (Phase 4)                       |
+| `kiosks.manage`        | Org                                | restricted  | yes                 | reserved | Attendance (Phase 4)                       |
+| `volunteers.read`      | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Volunteers (Phase 5)                       |
+| `volunteers.manage`    | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                       |
+| `volunteers.approve`   | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                       |
+| `compensation.read`    | Org, Self                          | restricted  | yes                 | reserved | Compensation (Phase 6)                     |
+| `compensation.propose` | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                     |
+| `compensation.approve` | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                     |
+| `payroll.prepare`      | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                          |
+| `payroll.approve`      | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                          |
+| `leave.request`        | Self                               | standard    | yes                 | reserved | Leave (Phase 8)                            |
+| `leave.read`           | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Leave (Phase 8)                            |
+| `leave.approve`        | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Leave (Phase 8)                            |
+| `reports.read`         | Org, Dept, Program                 | sensitive   | yes                 | reserved | Reports (Phase 9)                          |
+
+## Built-in roles
+
+Built-in roles are immutable through the API. Owners tailor access with custom roles.
+
+| Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (29)                                                                                                                                                                                                                                                                                                                                                 |
+| **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
+| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                     |
+| **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                         |
+
+Deliberate exclusions:
+
+- **Administrator** cannot define roles (`roles.manage` is Owner-only and non-delegable), view
+  the audit log (decision Q3), change system settings, or see or approve pay.
+- **Payroll Staff** has no approval permission (decision Q5, least privilege).
+- **Self-approval:** approvals are additionally protected at run time, so no one approves their
+  own work, whatever their roles (see below).
+
+## How a request is authorised
+
+1. The global guard authenticates the session (Batch 3), then checks CSRF.
+2. It enforces the route's **declared requirement**. Every authenticated route must declare one:
+   - `@RequirePermissions('a', 'b')`: **all** listed permissions, held at a scope covering the
+     whole organisation (logical AND);
+   - `@RequirePermissionsForResource('a')`: the permission held at _some_ evaluable scope.
+     The handler **must** then call `authz.assert(auth, 'a', target)` with the concrete
+     resource;
+   - `@SelfService()`: any signed-in user, acting on their own account only (sign-out, own
+     sessions, own effective access).
+
+   A route with no declaration is refused (`403`): a session alone grants nothing. A test
+   pins the declared requirement of every route.
+
+3. A user's **effective grants** are read in one SQL statement per request (cached for that
+   request only). Only these count:
+   - grants that are unrevoked and currently valid;
+   - grants of an _active_ role, at a scope that role may be granted at;
+   - permissions _allowed at that scope_.
+
+   Role and grant changes therefore apply **from the next request**, without signing out.
+
+4. A grant authorises a target only if its scope's **resolver** covers it:
+
+   | Scope                                      | Phase 1 behaviour                                                                                                                                                     |
+   | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `ORGANIZATION`                             | Covers every resource (IOK is one organisation).                                                                                                                      |
+   | `SELF`                                     | Covers only the actor's own user account (Phase 2: also their own Person record).                                                                                     |
+   | `DEPARTMENT`, `PROGRAM`, `ASSIGNED_PEOPLE` | **No resolver yet: cover nothing.** Never treated as organisation-wide. They cannot be granted through the API until Phase 2 registers their resolvers (decision Q7). |
+
+5. Failures return the standard `403 FORBIDDEN` problem. Denials are audited as
+   `access.denied`, throttled to once per actor and route per 5 minutes.
+
+## Declaring permissions in future modules
+
+```ts
+@Get('people')
+@RequirePermissions('workforce.read')            // organisation-wide list
+list() { … }
+
+@Get('people/:personId')
+@RequirePermissionsForResource('workforce.read') // org, department, program, self…
+async get(@CurrentAuth() auth: AuthContext, @ValidatedParams(schema) p: Params) {
+  await this.authz.assert(auth, 'workforce.read', { type: 'person', personId: p.personId });
+  …
+}
+```
+
+- **New permissions** are added to `permissions.ts` _and_ in a migration (the catalogue test
+  enforces both).
+- **Lists:** filter queries by the caller's grants (organisation: everything; department: that
+  department; self: own rows). Never fetch everything and filter in memory.
+- **Approvals:** also call `assertNotSelfApproval({ approverUserId, involvedUserIds })`.
+  Holding `*.approve` is necessary but never sufficient.
+
+## Administration rules (enforced by the API, `/api/v1/access/*`)
+
+- **Custom roles:**
+  - Only users holding `roles.manage` (built-in OWNER only) create, change, deactivate or
+    reactivate them.
+  - They may contain only delegable permissions the actor holds organisation-wide, and every
+    permission must be usable at one of the role's scopes.
+  - Changes use optimistic concurrency (`version`, `409` when stale).
+- **Grants and revocations** (`roles.assign`) follow symmetric delegation rules:
+  - never one's own grants;
+  - the OWNER role only by an Owner;
+  - otherwise only roles whose every permission (at the grant scope) the actor holds
+    organisation-wide. Combining roles can therefore never yield more than the actor has.
+  - **SELF-only permissions** (e.g. `leave.request`) are the exception: they reach only the
+    grantee's own data, so any `roles.assign` holder may delegate them.
+- **Grant constraints:** Owner grants cannot be temporary, and roles cannot be granted to
+  deactivated accounts.
+- **Fresh authority:** every mutation takes one transaction-scoped advisory lock and re-reads
+  the actor's authority inside the transaction, so an actor whose access was just revoked
+  cannot complete a change.
+
+### Last active Owner
+
+1. **Rules:** only an Owner can remove an Owner, and nobody can remove themselves, so the API
+   can never remove the last Owner sequentially.
+2. **Concurrency:** two Owners revoking each other at once are serialised by the advisory
+   lock. The second finds it is no longer an Owner and is refused.
+3. **Database trigger:** refuses any revocation or account deactivation that would leave no
+   active Owner, whatever the code path (including Batch 6 deactivation and future emergency
+   recovery).
+
+### Lock order
+
+access-control advisory lock → `users` → `password_credentials` → `sessions` → `roles` /
+`user_role_grants`. Batch 6 operations that both deactivate a user and touch grants must take
+the access-control lock first.
+
+## Audit events
+
+| Action                                              | When                                                                                                                                     |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `access.role.created` / `access.role.updated`       | With the added and removed permissions and changed fields                                                                                |
+| `access.role.deactivated` / `access.role.activated` | With a required reason                                                                                                                   |
+| `access.grant.created` / `access.grant.revoked`     | With role, scope and reason                                                                                                              |
+| `access.denied`                                     | A request lacking a permission (throttled), or authority revoked mid-operation                                                           |
+| `access.escalation_blocked`                         | Self-grant, non-Owner granting Owner, exceeding own permissions, non-delegable permission in a custom role, or modifying a built-in role |
+| `access.last_owner_blocked`                         | An attempt that would remove the last active Owner                                                                                       |
+
+State changes and their audit rows commit atomically. Refusals are audited after the rollback,
+so they are never lost.
+
+## Deferred
+
+| Item                                                                                                     | When             |
+| -------------------------------------------------------------------------------------------------------- | ---------------- |
+| Department, program and assigned-people scope resolvers, `scope_id` foreign keys, the SELF → Person link | Phase 2          |
+| User administration and the audit-log read API (`users.*`, `audit.read`)                                 | Batches 5–6      |
+| Owner bootstrap and recovery                                                                             | Batch 5          |
+| Settings                                                                                                 | Later phase      |
+| Business approvals using `assertNotSelfApproval`                                                         | Phases 4–6 and 8 |

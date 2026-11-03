@@ -1,7 +1,7 @@
 # IOK-HRMS — Local Development Setup
 
 Status: Phase 1 / Batch 3 (workspace, API skeleton, database foundation, CI, API
-infrastructure, audit trail, authentication and sessions). There is no web app, account
+infrastructure, audit trail, authentication and sessions, roles and permissions). There is no web app, account
 creation flow or domain data yet.
 
 ## Prerequisites

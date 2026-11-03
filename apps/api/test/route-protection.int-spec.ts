@@ -5,6 +5,7 @@ import { ModulesContainer } from '@nestjs/core';
 import { problemDetailsSchema } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_REQUIREMENT, type AccessRequirement } from '../src/access/access-decorators.js';
 import { IS_PUBLIC_ROUTE } from '../src/auth/auth-context.js';
 import { httpServer, startApp } from './helpers.js';
 
@@ -12,6 +13,16 @@ interface DiscoveredRoute {
   readonly method: string;
   readonly path: string;
   readonly isPublic: boolean;
+  /** `public`, `self-service`, `perm:a+b` (organisation-wide) or `resource:a+b`, or `NONE`. */
+  readonly access: string;
+}
+
+function describeAccess(isPublic: boolean, requirement: AccessRequirement | undefined): string {
+  if (isPublic) return 'public';
+  if (!requirement) return 'NONE';
+  if (requirement.kind === 'self-service') return 'self-service';
+  const keys = requirement.permissions.join('+');
+  return requirement.mode === 'organization' ? `perm:${keys}` : `resource:${keys}`;
 }
 
 /** Every controller route registered in the real application, read from Nest metadata. */
@@ -23,6 +34,8 @@ function discoverRoutes(app: INestApplication): DiscoveredRoute[] {
       if (!controller) continue;
       const base = String(Reflect.getMetadata(PATH_METADATA, controller) ?? '');
       const classPublic = Reflect.getMetadata(IS_PUBLIC_ROUTE, controller) === true;
+      const classAccess = Reflect.getMetadata(ACCESS_REQUIREMENT, controller) as
+        AccessRequirement | undefined;
       const proto = controller.prototype as Record<string, unknown>;
       for (const name of Object.getOwnPropertyNames(proto)) {
         const handler = proto[name];
@@ -34,12 +47,38 @@ function discoverRoutes(app: INestApplication): DiscoveredRoute[] {
           method: RequestMethod[method as RequestMethod],
           path: `/api/v1/${[base, path].filter((p) => p && p !== '/').join('/')}`,
           isPublic: classPublic || Reflect.getMetadata(IS_PUBLIC_ROUTE, handler) === true,
+          access: describeAccess(
+            classPublic || Reflect.getMetadata(IS_PUBLIC_ROUTE, handler) === true,
+            (Reflect.getMetadata(ACCESS_REQUIREMENT, handler) as AccessRequirement | undefined) ??
+              classAccess,
+          ),
         });
       }
     }
   }
   return routes;
 }
+
+/** Every protected route and the access it requires. */
+const EXPECTED_PROTECTED: Record<string, string> = {
+  'DELETE /api/v1/auth/sessions/:id': 'self-service',
+  'GET /api/v1/auth/me': 'self-service',
+  'GET /api/v1/auth/sessions': 'self-service',
+  'POST /api/v1/auth/logout': 'self-service',
+  'POST /api/v1/auth/password/change': 'self-service',
+  'POST /api/v1/auth/sessions/revoke-others': 'self-service',
+  'GET /api/v1/access/me': 'self-service',
+  'GET /api/v1/access/permissions': 'perm:roles.read',
+  'GET /api/v1/access/roles': 'perm:roles.read',
+  'GET /api/v1/access/roles/:id': 'perm:roles.read',
+  'POST /api/v1/access/roles': 'perm:roles.manage',
+  'PATCH /api/v1/access/roles/:id': 'perm:roles.manage',
+  'POST /api/v1/access/roles/:id/deactivate': 'perm:roles.manage',
+  'POST /api/v1/access/roles/:id/activate': 'perm:roles.manage',
+  'GET /api/v1/access/users/:userId/grants': 'resource:grants.read',
+  'POST /api/v1/access/grants': 'perm:roles.assign',
+  'POST /api/v1/access/grants/:id/revoke': 'perm:roles.assign',
+};
 
 describe('route protection', () => {
   let app: INestApplication;
@@ -55,7 +94,7 @@ describe('route protection', () => {
   });
 
   it('discovers the application routes', () => {
-    expect(routes.length).toBeGreaterThanOrEqual(9);
+    expect(routes.length).toBeGreaterThanOrEqual(20);
   });
 
   it('has exactly the intended public routes (adding one must update this list)', () => {
@@ -69,18 +108,13 @@ describe('route protection', () => {
 
   it('rejects every other route without a session', async () => {
     const protectedRoutes = routes.filter((r) => !r.isPublic);
-    expect(protectedRoutes.map((r) => `${r.method} ${r.path}`).sort()).toEqual([
-      'DELETE /api/v1/auth/sessions/:id',
-      'GET /api/v1/auth/me',
-      'GET /api/v1/auth/sessions',
-      'POST /api/v1/auth/logout',
-      'POST /api/v1/auth/password/change',
-      'POST /api/v1/auth/sessions/revoke-others',
-    ]);
+    expect(protectedRoutes.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
+      Object.keys(EXPECTED_PROTECTED).sort(),
+    );
 
     for (const route of protectedRoutes) {
       const url = route.path.replace(/:[A-Za-z]+/g, '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d');
-      const verb = route.method.toLowerCase() as 'get' | 'post' | 'delete';
+      const verb = route.method.toLowerCase() as 'get' | 'post' | 'patch' | 'delete';
       const res = await request(httpServer(app))[verb](url);
       expect({ route: `${route.method} ${route.path}`, status: res.status }).toEqual({
         route: `${route.method} ${route.path}`,
@@ -88,6 +122,15 @@ describe('route protection', () => {
       });
       expect(problemDetailsSchema.parse(JSON.parse(res.text)).code).toBe('UNAUTHENTICATED');
     }
+  });
+
+  it('declares an explicit access requirement on every protected route (default deny)', () => {
+    const actual = Object.fromEntries(
+      routes.filter((r) => !r.isPublic).map((r) => [`${r.method} ${r.path}`, r.access]),
+    );
+    // Changing a route's requirement must be a deliberate edit of this table.
+    expect(actual).toEqual(EXPECTED_PROTECTED);
+    expect(Object.values(actual)).not.toContain('NONE');
   });
 
   it('keeps health endpoints reachable without a session', async () => {
