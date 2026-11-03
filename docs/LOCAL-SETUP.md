@@ -1,0 +1,109 @@
+# IOK-HRMS — Local Development Setup
+
+Status: Phase 1 / Batch 1 (workspace, API skeleton, database foundation, CI).
+There is no web app, authentication or domain data yet.
+
+## Prerequisites
+
+| Tool       | Version                              | Notes                                            |
+| ---------- | ------------------------------------ | ------------------------------------------------ |
+| Node.js    | 24 LTS (`.nvmrc` pins 24.22.2)       | `engine-strict` rejects other majors.            |
+| pnpm       | 10.34.9 (pinned in `packageManager`) | Enable with `corepack enable`.                   |
+| PostgreSQL | 17 (via Docker) or a local 16+       | `docker compose` provides a local-only database. |
+
+## 1. Install
+
+```bash
+nvm use            # or install Node 24.22.2 another way
+corepack enable
+pnpm install --frozen-lockfile
+```
+
+Only `@prisma/engines`, `prisma` and `@swc/core` may run install scripts (see
+`pnpm-workspace.yaml`).
+
+## 2. Start the local database
+
+```bash
+cp .env.example .env               # local-only docker compose credentials
+docker compose up -d db
+```
+
+This creates two databases: `iok_hrms_dev` (development) and `iok_hrms_test` (integration
+tests). Without Docker, create both databases and an `iok` role in your own PostgreSQL.
+
+## 3. Configure the API
+
+```bash
+cp apps/api/.env.example apps/api/.env
+```
+
+`apps/api/.env` is git-ignored. The API validates every variable at startup and exits with a
+list of invalid variable **names** (values are never printed).
+
+| Variable                     | Default           | Purpose                                                    |
+| ---------------------------- | ----------------- | ---------------------------------------------------------- |
+| `NODE_ENV`                   | `development`     | `development`, `test` or `production`                      |
+| `HOST`                       | `0.0.0.0`         | Bind address; use `::` on Railway private networking       |
+| `PORT`                       | `3001`            | HTTP port                                                  |
+| `LOG_LEVEL`                  | `log`             | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`        |
+| `DATABASE_URL`               | — (required)      | `postgresql://` connection URL                             |
+| `DATABASE_HEALTH_TIMEOUT_MS` | `2000`            | Readiness-probe and connection timeout                     |
+| `DEFAULT_TIMEZONE`           | `America/Toronto` | Display time zone until the Organization record (Phase 2)  |
+| `SHADOW_DATABASE_URL`        | — (optional)      | Only for `prisma migrate dev` when creating new migrations |
+
+## 4. Migrate and run
+
+```bash
+pnpm db:deploy     # apply committed migrations to DATABASE_URL
+pnpm dev:api       # build once and start the API (restarts when dist/ changes)
+```
+
+For automatic rebuilds, run `pnpm --filter @iok/api dev:watch` in a second terminal.
+
+Check it:
+
+```bash
+curl -i http://localhost:3001/api/v1/health/live    # 200 {"status":"ok"}
+curl -i http://localhost:3001/api/v1/health/ready   # 200 when DB is up, 503 when it is down
+```
+
+## 5. Quality checks (same as CI)
+
+```bash
+pnpm verify        # format:check + lint + typecheck + unit tests + build
+```
+
+Integration tests need a migrated **test** database. They refuse to run unless the database
+name ends in `_test`:
+
+```bash
+DATABASE_URL=postgresql://iok:iok_local_dev@localhost:5432/iok_hrms_test pnpm test:integration
+DATABASE_URL=postgresql://iok:iok_local_dev@localhost:5432/iok_hrms_test pnpm db:drift
+```
+
+`pnpm db:drift` exits non-zero when the live database differs from `schema.prisma`.
+
+## Workspace layout
+
+```
+apps/api            NestJS 12 REST API (/api/v1), Prisma 7 + PostgreSQL
+packages/contracts  Shared zod schemas and types for API requests/responses
+docker/             Local database init scripts
+.github/workflows   CI (lint, typecheck, tests, migrations, drift, build, secret scan)
+```
+
+## Changing the database schema (later batches)
+
+1. Edit `apps/api/prisma/schema.prisma`.
+2. `pnpm db:migrate --name <change>` against the **development** database (needs
+   `SHADOW_DATABASE_URL` or permission to create one).
+3. Commit the generated folder under `apps/api/prisma/migrations/`. Never edit an applied
+   migration; add a new one. Never run destructive migrations against shared or production
+   databases without explicit approval.
+
+## Security notes
+
+- Never commit `.env` files, real people's data, credentials, tokens or PINs.
+- The credentials in `.env.example` and `docker-compose.yml` are local-only placeholders.
+- CI runs gitleaks on the full git history.

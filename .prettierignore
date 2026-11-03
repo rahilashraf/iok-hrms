@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+pnpm-lock.yaml
+apps/api/src/generated
+apps/api/prisma/migrations/**/*.sql
+
+# Approved design-baseline documents: keep their original formatting.
+CLAUDE.md
+docs/HRMS-SPEC.md
+docs/IMPLEMENTATION-PLAN.md
+docs/DECISIONS.md

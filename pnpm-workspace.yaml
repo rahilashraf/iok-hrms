@@ -1,0 +1,12 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Only these packages may run install/build scripts. Everything else is blocked.
+onlyBuiltDependencies:
+  - '@prisma/engines'
+  - '@swc/core'
+  - prisma
+
+strictPeerDependencies: true
+autoInstallPeers: false
