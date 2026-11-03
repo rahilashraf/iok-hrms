@@ -10,3 +10,9 @@ CLAUDE.md
 docs/HRMS-SPEC.md
 docs/IMPLEMENTATION-PLAN.md
 docs/DECISIONS.md
+
+# Web build and test output
+apps/web/.next
+apps/web/next-env.d.ts
+apps/web/test-results
+apps/web/playwright-report

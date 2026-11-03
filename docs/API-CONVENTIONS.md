@@ -83,7 +83,10 @@ Order: correlation → request log → security headers → `Cache-Control: no-s
 
 - Helmet with a deny-all CSP (JSON API only), `X-Frame-Options: DENY`, `no-referrer`,
   same-origin CORP/COOP. HSTS is on in production (`HTTP_HSTS_ENABLED`).
-- CORS is not enabled. The web app reaches the API through its same-origin proxy (decision Q9).
+- CORS is not enabled. The web app reaches the API through its same-origin proxy (decision Q9):
+  `apps/web` forwards `/api/v1/*` to `API_INTERNAL_URL` with header allowlists, relays
+  `Set-Cookie` and problem+json unchanged, and marks responses `no-store`
+  ([`FRONTEND.md`](FRONTEND.md#same-origin-api-forwarding)).
 - `TRUST_PROXY_HOPS` must equal the number of proxies actually in front of the API. Never trust
   all hops: clients could then spoof their IP and evade limits.
 - The rate limit is a global, in-memory, per-client fixed window. Health endpoints are exempt.

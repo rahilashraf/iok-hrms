@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from 'vitest';
+import { forward, MAX_BODY_BYTES, targetPath } from './forward';
+
+// Unit tests replace the network with a stub `fetch` passed to `forward()`. The real
+// forwarding to a running API is covered end to end by e2e/proxy.e2e.ts.
+const API = new URL('http://api.internal:3001');
+
+function stubFetch(response: Response) {
+  return vi.fn<typeof fetch>(() => Promise.resolve(response));
+}
+
+describe('targetPath', () => {
+  it('maps plain segments under /api/v1', () => {
+    expect(targetPath(['auth', 'login'])).toBe('/api/v1/auth/login');
+  });
+
+  it.each([
+    [[]],
+    [['..', 'admin']],
+    [['.']],
+    [['auth', 'a%2Fb']],
+    [['auth', 'a/b']],
+    [['http:', '', 'evil.example']],
+    [['auth', 'x y']],
+    [Array.from({ length: 17 }, () => 'a')],
+  ])('rejects %j', (segments) => {
+    expect(targetPath(segments)).toBeNull();
+  });
+});
+
+describe('forward', () => {
+  it('sends only allowlisted request headers to the fixed API origin, keeping the query', async () => {
+    const fetchImpl = stubFetch(new Response('{}', { status: 200 }));
+    const request = new Request('http://localhost:3000/api/v1/auth/me?x=1', {
+      headers: {
+        cookie: 'iok_session=s',
+        'x-csrf-token': 't',
+        origin: 'http://localhost:3000',
+        authorization: 'Bearer leaked',
+        host: 'attacker.example',
+        'x-internal-secret': 'nope',
+      },
+    });
+    await forward(request, ['auth', 'me'], API, fetchImpl);
+    const [target, init] = fetchImpl.mock.calls[0]!;
+    expect((target as URL).href).toBe('http://api.internal:3001/api/v1/auth/me?x=1');
+    const sent = new Headers(init?.headers);
+    expect(sent.get('cookie')).toBe('iok_session=s');
+    expect(sent.get('x-csrf-token')).toBe('t');
+    expect(sent.get('origin')).toBe('http://localhost:3000');
+    expect(sent.has('authorization')).toBe(false);
+    expect(sent.has('x-internal-secret')).toBe(false);
+    expect(init?.redirect).toBe('manual');
+  });
+
+  it('passes method, body and status through and relays every Set-Cookie', async () => {
+    const upstreamHeaders = new Headers({
+      'content-type': 'application/json',
+      'x-correlation-id': 'abc',
+      server: 'internal-thing',
+    });
+    upstreamHeaders.append('set-cookie', 'iok_session=new; HttpOnly; Path=/');
+    upstreamHeaders.append('set-cookie', 'other=1; Path=/');
+    const fetchImpl = stubFetch(
+      new Response('{"ok":true}', { status: 201, headers: upstreamHeaders }),
+    );
+    const request = new Request('http://localhost:3000/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{"email":"a@example.test"}',
+    });
+    const res = await forward(request, ['auth', 'login'], API, fetchImpl);
+    const init = fetchImpl.mock.calls[0]![1]!;
+    expect(init.method).toBe('POST');
+    expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('{"email":"a@example.test"}');
+    expect(res.status).toBe(201);
+    expect(await res.text()).toBe('{"ok":true}');
+    expect(res.headers.getSetCookie()).toEqual([
+      'iok_session=new; HttpOnly; Path=/',
+      'other=1; Path=/',
+    ]);
+    expect(res.headers.get('x-correlation-id')).toBe('abc');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.has('server')).toBe(false);
+  });
+
+  it('relays problem+json errors unchanged', async () => {
+    const body = JSON.stringify({
+      type: 'urn:x',
+      title: 'Forbidden',
+      status: 403,
+      code: 'CSRF_INVALID',
+    });
+    const fetchImpl = stubFetch(
+      new Response(body, { status: 403, headers: { 'content-type': 'application/problem+json' } }),
+    );
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/auth/logout', { method: 'POST' }),
+      ['auth', 'logout'],
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get('content-type')).toBe('application/problem+json');
+    expect(await res.text()).toBe(body);
+  });
+
+  it('refuses unknown methods and invalid paths without calling the API', async () => {
+    const fetchImpl = stubFetch(new Response(null));
+    const options = await forward(
+      new Request('http://localhost:3000/api/v1/auth/me', { method: 'OPTIONS' }),
+      ['auth', 'me'],
+      API,
+      fetchImpl,
+    );
+    expect(options.status).toBe(405);
+    const bad = await forward(
+      new Request('http://localhost:3000/api/v1/x'),
+      ['..'],
+      API,
+      fetchImpl,
+    );
+    expect(bad.status).toBe(404);
+    expect(bad.headers.get('content-type')).toBe('application/problem+json');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized bodies with 413', async () => {
+    const fetchImpl = stubFetch(new Response(null));
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/auth/login', {
+        method: 'POST',
+        body: 'x'.repeat(MAX_BODY_BYTES + 1),
+      }),
+      ['auth', 'login'],
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(413);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 problem+json without revealing the internal address when the API is down', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.reject(new TypeError('connect ECONNREFUSED api.internal:3001')),
+    );
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/auth/me'),
+      ['auth', 'me'],
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(503);
+    const text = await res.text();
+    expect(text).not.toContain('api.internal');
+    expect(JSON.parse(text)).toMatchObject({
+      status: 503,
+      code: 'SERVICE_UNAVAILABLE',
+      correlationId: expect.any(String) as unknown,
+    });
+  });
+});
