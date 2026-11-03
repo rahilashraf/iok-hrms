@@ -138,6 +138,7 @@ model User {
 
   passwordCredential PasswordCredential?
   sessions           Session[]
+  roleGrants         UserRoleGrant[]
 
   @@map("users")
 }
@@ -173,4 +174,119 @@ model Session {
   @@index([userId, revokedAt], map: "sessions_user_active_idx")
   @@index([absoluteExpiresAt], map: "sessions_absolute_expires_idx")
   @@map("sessions")
+}
+
+// ---------------------------------------------------------------------------
+// Access control: permissions, roles, scoped role grants (Phase 1 / Batch 4)
+//
+// The catalogue is defined in code (@iok/contracts permissions.ts) and seeded by
+// migrations; a test fails if code and database differ. Built-in roles are immutable
+// through the API. Grants are revoked, never deleted (history is kept). Hand-written
+// CHECK constraints, partial indexes and the last-active-Owner trigger live in the
+// migration SQL.
+// ---------------------------------------------------------------------------
+
+enum ScopeType {
+  ORGANIZATION
+  SELF
+  DEPARTMENT
+  PROGRAM
+  ASSIGNED_PEOPLE
+
+  @@map("scope_type")
+}
+
+enum PermissionSensitivity {
+  STANDARD
+  SENSITIVE
+  RESTRICTED
+
+  @@map("permission_sensitivity")
+}
+
+enum PermissionStatus {
+  ACTIVE
+  RESERVED
+
+  @@map("permission_status")
+}
+
+enum RoleKind {
+  SYSTEM
+  CUSTOM
+
+  @@map("role_kind")
+}
+
+model Permission {
+  /// Stable identifier, e.g. `roles.manage`. Never renamed or reused.
+  key           String                @id @db.VarChar(100)
+  resource      String                @db.VarChar(50)
+  action        String                @db.VarChar(50)
+  description   String                @db.VarChar(300)
+  allowedScopes ScopeType[]           @map("allowed_scopes")
+  sensitivity   PermissionSensitivity
+  /// False: only the built-in OWNER role may hold it.
+  delegable     Boolean
+  status        PermissionStatus
+
+  rolePermissions RolePermission[]
+
+  @@map("permissions")
+}
+
+model Role {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  /// Built-in roles only (OWNER, ADMIN, EMPLOYEE, PAYROLL_STAFF); null for custom roles.
+  key             String?     @unique(map: "roles_key_key") @db.VarChar(50)
+  name            String      @unique(map: "roles_name_key") @db.Citext
+  description     String?     @db.VarChar(500)
+  kind            RoleKind
+  isActive        Boolean     @default(true) @map("is_active")
+  grantableScopes ScopeType[] @map("grantable_scopes")
+  createdById     String?     @map("created_by_id") @db.Uuid
+  updatedById     String?     @map("updated_by_id") @db.Uuid
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version         Int         @default(1)
+
+  permissions RolePermission[]
+  grants      UserRoleGrant[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  roleId        String @map("role_id") @db.Uuid
+  permissionKey String @map("permission_key") @db.VarChar(100)
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Restrict, map: "role_permissions_role_id_fkey")
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Restrict, map: "role_permissions_permission_key_fkey")
+
+  @@id([roleId, permissionKey])
+  @@index([permissionKey], map: "role_permissions_permission_key_idx")
+  @@map("role_permissions")
+}
+
+model UserRoleGrant {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  roleId      String    @map("role_id") @db.Uuid
+  scopeType   ScopeType @map("scope_type")
+  /// Department/program/person id for unit scopes (Phase 2); null for ORGANIZATION/SELF.
+  /// No foreign key yet: those tables do not exist in Phase 1.
+  scopeId     String?   @map("scope_id") @db.Uuid
+  validFrom   DateTime  @map("valid_from") @db.Timestamptz(3)
+  validUntil  DateTime? @map("valid_until") @db.Timestamptz(3)
+  grantedAt   DateTime  @map("granted_at") @db.Timestamptz(3)
+  grantedById String?   @map("granted_by_id") @db.Uuid
+  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
+  revokedById String?   @map("revoked_by_id") @db.Uuid
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "user_role_grants_user_id_fkey")
+  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict, map: "user_role_grants_role_id_fkey")
+
+  @@index([userId, revokedAt], map: "user_role_grants_user_active_idx")
+  @@index([roleId, revokedAt], map: "user_role_grants_role_active_idx")
+  @@map("user_role_grants")
 }

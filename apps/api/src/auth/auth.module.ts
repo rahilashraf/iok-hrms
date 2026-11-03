@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AccessModule } from '../access/access.module.js';
 import { APP_GUARD } from '@nestjs/core';
 import { AuthController } from './auth.controller.js';
 import { AuthGuard } from './auth.guard.js';
@@ -13,6 +14,7 @@ import { SessionService } from './session/session.service.js';
  * module requires a session unless marked `@Public()`.
  */
 @Module({
+  imports: [AccessModule],
   controllers: [AuthController],
   providers: [
     AuthService,

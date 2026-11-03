@@ -1,0 +1,437 @@
+/**
+ * IOK-HRMS permission catalogue and default (system) roles.
+ *
+ * This file is the single source of truth. The database copy (`permissions`, `roles`,
+ * `role_permissions`) is seeded by migrations, and an integration test fails if they
+ * differ. Keys are stable identifiers (`<resource>.<action>`): never rename or reuse one;
+ * deprecate it and add a new key instead.
+ */
+
+/** Where a role grant applies. */
+export const SCOPE_TYPES = [
+  'ORGANIZATION',
+  'SELF',
+  'DEPARTMENT',
+  'PROGRAM',
+  'ASSIGNED_PEOPLE',
+] as const;
+export type ScopeType = (typeof SCOPE_TYPES)[number];
+
+/**
+ * Scopes that can be granted and evaluated now (decision Q7). DEPARTMENT, PROGRAM and
+ * ASSIGNED_PEOPLE arrive with the Phase 2 workforce model; until then they cannot be
+ * granted, and any such grant found in the database grants nothing (fails closed).
+ */
+export const ACTIVE_SCOPE_TYPES = ['ORGANIZATION', 'SELF'] as const satisfies readonly ScopeType[];
+
+export type PermissionSensitivity = 'STANDARD' | 'SENSITIVE' | 'RESTRICTED';
+
+/** ACTIVE: enforced by an endpoint today. RESERVED: defined now, enforced by a later module. */
+export type PermissionStatus = 'ACTIVE' | 'RESERVED';
+
+export interface PermissionDefinition {
+  readonly key: string;
+  readonly description: string;
+  /** Scopes at which this permission is meaningful; other grant scopes confer nothing. */
+  readonly allowedScopes: readonly ScopeType[];
+  readonly sensitivity: PermissionSensitivity;
+  /** False: only the built-in OWNER role may hold it (never a custom role). */
+  readonly delegable: boolean;
+  readonly status: PermissionStatus;
+  /** Module and phase that uses it, for documentation. */
+  readonly module: string;
+}
+
+const ORG: readonly ScopeType[] = ['ORGANIZATION'];
+const ORG_SELF: readonly ScopeType[] = ['ORGANIZATION', 'SELF'];
+const ORG_UNITS: readonly ScopeType[] = ['ORGANIZATION', 'DEPARTMENT', 'PROGRAM'];
+const ORG_UNITS_PEOPLE: readonly ScopeType[] = [...ORG_UNITS, 'ASSIGNED_PEOPLE'];
+const ANY: readonly ScopeType[] = [...ORG_UNITS_PEOPLE, 'SELF'];
+
+export const PERMISSIONS = [
+  // Access control: Phase 1.
+  {
+    key: 'roles.read',
+    description: 'View roles and the permission catalogue',
+    allowedScopes: ORG,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Access control (Phase 1, Batch 4)',
+  },
+  {
+    key: 'roles.manage',
+    description: 'Create, change, deactivate and reactivate custom roles',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: false,
+    status: 'ACTIVE',
+    module: 'Access control (Phase 1, Batch 4)',
+  },
+  {
+    key: 'roles.assign',
+    description: 'Grant and revoke roles, within the granter’s own permissions',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Access control (Phase 1, Batch 4)',
+  },
+  {
+    key: 'grants.read',
+    description: 'View role grants of users (SELF: one’s own)',
+    allowedScopes: ORG_SELF,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Access control (Phase 1, Batch 4)',
+  },
+  {
+    key: 'audit.read',
+    description: 'View the audit log',
+    allowedScopes: ORG,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Audit (Phase 1, Batch 6)',
+  },
+
+  // Users and settings: Phase 1 later batches / Phase 9.
+  {
+    key: 'users.read',
+    description: 'View user accounts (SELF: one’s own)',
+    allowedScopes: ORG_SELF,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'User administration (Phase 1, Batches 5–6)',
+  },
+  {
+    key: 'users.manage',
+    description: 'Invite, update, deactivate users and manage their sessions and resets',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'User administration (Phase 1, Batches 5–6)',
+  },
+  {
+    key: 'settings.read',
+    description: 'View system settings',
+    allowedScopes: ORG,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'System settings (later phase)',
+  },
+  {
+    key: 'settings.manage',
+    description: 'Change system settings',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: false,
+    status: 'RESERVED',
+    module: 'System settings (later phase)',
+  },
+
+  // Workforce: Phase 2.
+  {
+    key: 'workforce.read',
+    description: 'View people, engagements and assignments (SELF: one’s own record)',
+    allowedScopes: ANY,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Workforce (Phase 2)',
+  },
+  {
+    key: 'workforce.manage',
+    description: 'Create and change people and engagements',
+    allowedScopes: ORG_UNITS,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Workforce (Phase 2)',
+  },
+  {
+    key: 'assignments.manage',
+    description: 'Create and change assignments and supervisors',
+    allowedScopes: ORG_UNITS,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Workforce (Phase 2)',
+  },
+
+  // Scheduling: Phase 3.
+  {
+    key: 'schedules.read',
+    description: 'View schedules and coverage (SELF: one’s own shifts)',
+    allowedScopes: ANY,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Scheduling (Phase 3)',
+  },
+  {
+    key: 'schedules.manage',
+    description: 'Create and publish schedules, coverage and overlap authorisations',
+    allowedScopes: ORG_UNITS,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Scheduling (Phase 3)',
+  },
+
+  // Attendance: Phase 4.
+  {
+    key: 'attendance.read',
+    description: 'View attendance (SELF: one’s own)',
+    allowedScopes: ANY,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    key: 'attendance.manage',
+    description: 'Record manual attendance and propose corrections',
+    allowedScopes: ORG_UNITS_PEOPLE,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    key: 'attendance.approve',
+    description: 'Approve attendance and corrections (never one’s own)',
+    allowedScopes: ORG_UNITS_PEOPLE,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    key: 'kiosks.manage',
+    description: 'Register, revoke and configure kiosk devices',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Attendance (Phase 4)',
+  },
+
+  // Volunteers: Phase 5.
+  {
+    key: 'volunteers.read',
+    description: 'View volunteer records, including minors (SELF: one’s own)',
+    allowedScopes: ANY,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Volunteers (Phase 5)',
+  },
+  {
+    key: 'volunteers.manage',
+    description: 'Record and correct volunteer service',
+    allowedScopes: ORG_UNITS_PEOPLE,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Volunteers (Phase 5)',
+  },
+  {
+    key: 'volunteers.approve',
+    description: 'Approve volunteer service (never one’s own)',
+    allowedScopes: ORG_UNITS_PEOPLE,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Volunteers (Phase 5)',
+  },
+
+  // Compensation and payroll: Phase 6.
+  {
+    key: 'compensation.read',
+    description: 'View compensation (SELF: one’s own)',
+    allowedScopes: ORG_SELF,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Compensation (Phase 6)',
+  },
+  {
+    key: 'compensation.propose',
+    description: 'Propose compensation changes',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Compensation (Phase 6)',
+  },
+  {
+    key: 'compensation.approve',
+    description: 'Approve compensation proposals (never one’s own)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Compensation (Phase 6)',
+  },
+  {
+    key: 'payroll.prepare',
+    description: 'Prepare payroll runs and exports',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Payroll (Phase 6)',
+  },
+  {
+    key: 'payroll.approve',
+    description: 'Approve payroll runs (never one’s own preparation)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Payroll (Phase 6)',
+  },
+
+  // Leave: Phase 8.
+  {
+    key: 'leave.request',
+    description: 'Request leave for oneself',
+    allowedScopes: ['SELF'],
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Leave (Phase 8)',
+  },
+  {
+    key: 'leave.read',
+    description: 'View leave (SELF: one’s own)',
+    allowedScopes: ANY,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Leave (Phase 8)',
+  },
+  {
+    key: 'leave.approve',
+    description: 'Approve leave (never one’s own)',
+    allowedScopes: ORG_UNITS_PEOPLE,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Leave (Phase 8)',
+  },
+
+  // Reports: Phase 9.
+  {
+    key: 'reports.read',
+    description: 'View reports',
+    allowedScopes: ORG_UNITS,
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'RESERVED',
+    module: 'Reports (Phase 9)',
+  },
+] as const satisfies readonly PermissionDefinition[];
+
+export type PermissionKey = (typeof PERMISSIONS)[number]['key'];
+
+export const PERMISSION_KEYS: readonly PermissionKey[] = PERMISSIONS.map((p) => p.key);
+
+export const PERMISSION_BY_KEY: ReadonlyMap<string, PermissionDefinition> = new Map(
+  PERMISSIONS.map((permission) => [permission.key, permission]),
+);
+
+export function isPermissionKey(value: string): value is PermissionKey {
+  return PERMISSION_BY_KEY.has(value);
+}
+
+export const SYSTEM_ROLE_KEYS = ['OWNER', 'ADMIN', 'EMPLOYEE', 'PAYROLL_STAFF'] as const;
+export type SystemRoleKey = (typeof SYSTEM_ROLE_KEYS)[number];
+
+export interface SystemRoleDefinition {
+  readonly key: SystemRoleKey;
+  readonly name: string;
+  readonly description: string;
+  /** Scopes this role may be granted at. */
+  readonly grantableScopes: readonly ScopeType[];
+  readonly permissions: readonly PermissionKey[];
+}
+
+/**
+ * Built-in roles. Immutable through the API; changed only by a reviewed migration.
+ * Organisations tailor access with custom roles.
+ */
+export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>> = {
+  OWNER: {
+    key: 'OWNER',
+    name: 'Owner',
+    description:
+      'Full organisational administration. Security rules still apply: no self-approval, no self-grants, the last active Owner is protected.',
+    grantableScopes: ['ORGANIZATION'],
+    // Every permission usable organisation-wide. SELF-only permissions (e.g. leave.request)
+    // would be inert at ORGANIZATION scope; an Owner who is also an employee holds them
+    // through an EMPLOYEE (SELF) grant like everyone else.
+    permissions: PERMISSIONS.filter((p) =>
+      (p.allowedScopes as readonly ScopeType[]).includes('ORGANIZATION'),
+    ).map((p) => p.key),
+  },
+  ADMIN: {
+    key: 'ADMIN',
+    name: 'Administrator',
+    description:
+      'General administration without ownership, role definition, audit-log access, system settings, compensation or payroll.',
+    grantableScopes: ['ORGANIZATION'],
+    permissions: [
+      'roles.read',
+      'roles.assign',
+      'grants.read',
+      'users.read',
+      'users.manage',
+      'settings.read',
+      'workforce.read',
+      'workforce.manage',
+      'assignments.manage',
+      'schedules.read',
+      'schedules.manage',
+      'attendance.read',
+      'attendance.manage',
+      'attendance.approve',
+      'kiosks.manage',
+      'volunteers.read',
+      'volunteers.manage',
+      'volunteers.approve',
+      'leave.read',
+      'leave.approve',
+      'reports.read',
+    ],
+  },
+  EMPLOYEE: {
+    key: 'EMPLOYEE',
+    name: 'Employee',
+    description: 'Self-service: one’s own account, record, schedule, attendance and leave.',
+    grantableScopes: ['SELF'],
+    permissions: [
+      'grants.read',
+      'users.read',
+      'workforce.read',
+      'schedules.read',
+      'attendance.read',
+      'volunteers.read',
+      'leave.request',
+      'leave.read',
+    ],
+  },
+  PAYROLL_STAFF: {
+    key: 'PAYROLL_STAFF',
+    name: 'Payroll Staff',
+    description:
+      'Least privilege for payroll preparation: read profiles and compensation, propose changes, prepare runs. Cannot approve compensation or payroll.',
+    grantableScopes: ['ORGANIZATION'],
+    permissions: ['workforce.read', 'compensation.read', 'compensation.propose', 'payroll.prepare'],
+  },
+};

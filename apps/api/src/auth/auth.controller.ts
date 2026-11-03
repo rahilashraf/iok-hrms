@@ -20,6 +20,7 @@ import {
   CurrentAuth,
   Public,
 } from './auth-context.js';
+import { SelfService } from '../access/access-decorators.js';
 import { AuthService } from './auth.service.js';
 import {
   clearSessionCookie,
@@ -45,6 +46,11 @@ function sessionResponse(
   };
 }
 
+/**
+ * Sign-in is public; every other route acts only on the caller's own account and session,
+ * so it is self-service (no permission needed beyond a valid session).
+ */
+@SelfService()
 @Controller('auth')
 export class AuthController {
   constructor(
