@@ -5,7 +5,12 @@ import { getRequestContext } from '../../common/context/request-context.js';
 import { normalizeIp } from '../../common/ip.js';
 import { redactFreeText } from '../../common/redaction.js';
 import { APP_CONFIG, type AppConfig } from '../../config/app-config.js';
-import type { Prisma, SessionRevocationReason } from '../../generated/prisma/client.js';
+import type {
+  CredentialState,
+  Prisma,
+  SessionRevocationReason,
+  UserStatus,
+} from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { AuditThrottle } from '../audit-throttle.js';
 import type { AuthContext, AuthenticatedSession } from '../auth-context.js';
@@ -15,6 +20,34 @@ export interface IssuedSession {
   /** Raw token for the Set-Cookie header. Never stored, logged or audited. */
   readonly token: string;
   readonly session: AuthenticatedSession;
+}
+
+interface LoadedSessionRow {
+  id: string;
+  created_at: Date;
+  last_seen_at: Date;
+  idle_expires_at: Date;
+  absolute_expires_at: Date;
+  revoked_at: Date | null;
+  revoked_reason: SessionRevocationReason | null;
+  user_id: string;
+  email: string;
+  display_name: string;
+  status: UserStatus;
+  credential_state: CredentialState;
+}
+
+interface LoadedSession extends AuthenticatedSession {
+  readonly lastSeenAt: Date;
+  readonly revokedAt: Date | null;
+  readonly revokedReason: SessionRevocationReason | null;
+  readonly user: {
+    readonly id: string;
+    readonly email: string;
+    readonly displayName: string;
+    readonly status: UserStatus;
+    readonly credentialState: CredentialState;
+  };
 }
 
 export type SessionCheck =
@@ -76,21 +109,26 @@ export class SessionService {
     return { token, session };
   }
 
-  /** Resolve a session token to an authenticated context, or reject. */
+  /**
+   * Resolve a session token to an authenticated context, or reject.
+   *
+   * Consistency: the decision is taken by the *last* database statement of this method, so
+   * a request is authorised only against state committed before validation finished:
+   *
+   * - Within the activity-write interval, validation is the single read below (session and
+   *   user in one statement snapshot). Nothing else touches the database before returning.
+   * - When activity is due, the decisive statement is a conditional UPDATE that re-checks,
+   *   against the latest committed rows, that the session is unrevoked and unexpired and the
+   *   account still active with a password. If anything changed after the read (logout,
+   *   revocation, password change, deactivation, credential reset), zero rows match: the
+   *   request is rejected and the session is never extended.
+   *
+   * Unavoidable: a revocation that commits *after* validation finished does not affect a
+   * request already being processed; it takes effect from that user's next request.
+   */
   async authenticate(token: string): Promise<SessionCheck> {
     const now = this.clock.now();
-    const session = await this.prisma.session.findUnique({
-      where: { tokenHash: hashSessionToken(token) },
-      select: {
-        ...SESSION_FIELDS,
-        lastSeenAt: true,
-        revokedAt: true,
-        revokedReason: true,
-        user: {
-          select: { id: true, email: true, displayName: true, status: true, credentialState: true },
-        },
-      },
-    });
+    const session = await this.loadSession(hashSessionToken(token));
 
     if (!session) return { ok: false };
 
@@ -129,10 +167,20 @@ export class SessionService {
       idleExpiresAt = new Date(
         Math.min(now.getTime() + this.settings.idleMs, session.absoluteExpiresAt.getTime()),
       );
-      await this.prisma.session.updateMany({
-        where: { id: session.id, revokedAt: null },
-        data: { lastSeenAt: now, idleExpiresAt },
-      });
+      const touched = await this.prisma.$executeRaw`
+        UPDATE sessions s
+        SET last_seen_at = ${now}::timestamptz, idle_expires_at = ${idleExpiresAt}::timestamptz
+        WHERE s.id = ${session.id}::uuid
+          AND s.revoked_at IS NULL
+          AND s.idle_expires_at > ${now}::timestamptz
+          AND s.absolute_expires_at > ${now}::timestamptz
+          AND EXISTS (
+            SELECT 1 FROM users u
+            WHERE u.id = s.user_id AND u.status = 'ACTIVE' AND u.credential_state = 'PASSWORD_SET'
+          )`;
+      // Zero rows: the session or account changed after the read. Never proceed on stale
+      // state; the next request classifies (and audits) the new state.
+      if (touched !== 1) return { ok: false };
     }
 
     const { user } = session;
@@ -147,6 +195,41 @@ export class SessionService {
           idleExpiresAt,
           absoluteExpiresAt: session.absoluteExpiresAt,
         },
+      },
+    };
+  }
+
+  /**
+   * The session and its user in ONE SQL statement, so both come from the same snapshot.
+   * (A relation `select` may be split into several queries by the ORM; this is explicit.)
+   */
+  private async loadSession(
+    tokenHash: Uint8Array<ArrayBuffer>,
+  ): Promise<LoadedSession | undefined> {
+    const rows = await this.prisma.$queryRaw<LoadedSessionRow[]>`
+      SELECT s.id, s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
+             s.revoked_at, s.revoked_reason::text AS revoked_reason,
+             u.id AS user_id, u.email::text AS email, u.display_name,
+             u.status::text AS status, u.credential_state::text AS credential_state
+      FROM sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ${tokenHash}`;
+    const row = rows[0];
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at,
+      idleExpiresAt: row.idle_expires_at,
+      absoluteExpiresAt: row.absolute_expires_at,
+      revokedAt: row.revoked_at,
+      revokedReason: row.revoked_reason,
+      user: {
+        id: row.user_id,
+        email: row.email,
+        displayName: row.display_name,
+        status: row.status,
+        credentialState: row.credential_state,
       },
     };
   }

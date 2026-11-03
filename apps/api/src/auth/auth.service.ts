@@ -6,6 +6,7 @@ import { getRequestContext } from '../common/context/request-context.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { approximateIp } from '../common/ip.js';
 import { FixedWindowRateLimiter } from '../common/security/rate-limit.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditThrottle } from './audit-throttle.js';
 import type { AuthContext, AuthenticatedUser } from './auth-context.js';
@@ -32,6 +33,14 @@ const SIGN_IN_FAILED =
   'The email or password is incorrect, or the account is temporarily locked. Please try again later.';
 
 const anonymous = { type: 'SYSTEM', label: 'anonymous-client' } as const;
+
+/** Account or credential state changed between verification and session issue. */
+class StaleAccountStateError extends Error {
+  constructor() {
+    super('Account state changed concurrently');
+    this.name = 'StaleAccountStateError';
+  }
+}
 
 export function normalizeEmail(email: string): string {
   return email.normalize('NFKC').trim().toLowerCase();
@@ -132,38 +141,51 @@ export class AuthService {
       ? await this.hasher.hash(input.password)
       : undefined;
 
-    const issued = await this.prisma.$transaction(async (tx) => {
-      const now = this.clock.now();
-      await tx.user.update({
-        where: { id: user.id },
-        data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now },
-      });
-      if (upgradedHash) {
-        await tx.passwordCredential.update({
-          where: { userId: user.id },
-          data: { passwordHash: upgradedHash },
+    let issued: IssuedSession;
+    try {
+      issued = await this.prisma.$transaction(async (tx) => {
+        const now = this.clock.now();
+        // The password was verified outside this transaction (Argon2 is slow and must not
+        // hold locks). Re-check, under the account lock, that nothing changed meanwhile.
+        if (!(await this.lockAccountAndConfirmCredential(tx, user.id, storedHash))) {
+          throw new StaleAccountStateError();
+        }
+        await tx.user.update({
+          where: { id: user.id },
+          data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now },
         });
-      }
-      // A browser that signs in again drops its previous session.
-      if (presentedToken) {
-        await this.sessions.revoke(
+        if (upgradedHash) {
+          await tx.passwordCredential.update({
+            where: { userId: user.id },
+            data: { passwordHash: upgradedHash },
+          });
+        }
+        // A browser that signs in again drops its previous session.
+        if (presentedToken) {
+          await this.sessions.revoke(
+            tx,
+            { tokenHash: hashSessionToken(presentedToken) },
+            'SUPERSEDED',
+          );
+        }
+        const session = await this.sessions.issue(tx, user.id);
+        await this.audit.record(
+          {
+            action: 'auth.login.succeeded',
+            actor: { type: 'USER', userId: user.id },
+            subject: { type: 'session', id: session.session.id },
+            details: { parametersUpgraded: upgradedHash !== undefined },
+          },
           tx,
-          { tokenHash: hashSessionToken(presentedToken) },
-          'SUPERSEDED',
         );
-      }
-      const session = await this.sessions.issue(tx, user.id);
-      await this.audit.record(
-        {
-          action: 'auth.login.succeeded',
-          actor: { type: 'USER', userId: user.id },
-          subject: { type: 'session', id: session.session.id },
-          details: { parametersUpgraded: upgradedHash !== undefined },
-        },
-        tx,
-      );
-      return session;
-    });
+        return session;
+      });
+    } catch (error) {
+      if (!(error instanceof StaleAccountStateError)) throw error;
+      // Same response as any other failure: no account-state or enumeration signal.
+      await this.recordFailure(user.id, 'account_changed');
+      throw this.signInFailed();
+    }
 
     return {
       kind: 'authenticated',
@@ -238,34 +260,49 @@ export class AuthService {
     }
 
     const newHash = await this.hasher.hash(input.newPassword);
-    return this.prisma.$transaction(async (tx) => {
-      const now = this.clock.now();
-      await tx.passwordCredential.update({
-        where: { userId: auth.user.id },
-        data: { passwordHash: newHash, changedAt: now },
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const now = this.clock.now();
+        // Lock order (everywhere): users → password_credentials → sessions.
+        if (
+          !(await this.lockAccountAndConfirmCredential(tx, auth.user.id, credential.passwordHash))
+        ) {
+          throw new StaleAccountStateError();
+        }
+        await tx.user.update({
+          where: { id: auth.user.id },
+          data: { credentialState: 'PASSWORD_SET', version: { increment: 1 } },
+        });
+        await tx.passwordCredential.update({
+          where: { userId: auth.user.id },
+          data: { passwordHash: newHash, changedAt: now },
+        });
+        const revokedOthers = await this.sessions.revoke(
+          tx,
+          { userId: auth.user.id, id: { not: auth.session.id } },
+          'PASSWORD_CHANGED',
+        );
+        // The session making this request must still be active (not revoked meanwhile).
+        if ((await this.sessions.revoke(tx, { id: auth.session.id }, 'PASSWORD_CHANGED')) !== 1) {
+          throw new StaleAccountStateError();
+        }
+        const issued = await this.sessions.issue(tx, auth.user.id);
+        await this.audit.record(
+          {
+            action: 'auth.password.changed',
+            actor: { type: 'USER', userId: auth.user.id },
+            subject: { type: 'user', id: auth.user.id },
+            details: { revokedOthers, rotatedCurrent: true },
+          },
+          tx,
+        );
+        return issued;
       });
-      await tx.user.update({
-        where: { id: auth.user.id },
-        data: { credentialState: 'PASSWORD_SET', version: { increment: 1 } },
-      });
-      const revokedOthers = await this.sessions.revoke(
-        tx,
-        { userId: auth.user.id, id: { not: auth.session.id } },
-        'PASSWORD_CHANGED',
-      );
-      await this.sessions.revoke(tx, { id: auth.session.id }, 'PASSWORD_CHANGED');
-      const issued = await this.sessions.issue(tx, auth.user.id);
-      await this.audit.record(
-        {
-          action: 'auth.password.changed',
-          actor: { type: 'USER', userId: auth.user.id },
-          subject: { type: 'user', id: auth.user.id },
-          details: { revokedOthers, rotatedCurrent: true },
-        },
-        tx,
-      );
-      return issued;
-    });
+    } catch (error) {
+      if (!(error instanceof StaleAccountStateError)) throw error;
+      // The account, credential or this session changed concurrently: nothing was written.
+      throw new AppException('UNAUTHENTICATED', { detail: 'Sign in to continue.' });
+    }
   }
 
   async listSessions(auth: AuthContext): Promise<SessionSummary[]> {
@@ -353,9 +390,34 @@ export class AuthService {
     });
   }
 
+  /**
+   * Inside a transaction: lock the account row (FOR UPDATE), then confirm, with a fresh
+   * statement, that the account is still active with a password and that the stored hash is
+   * exactly the one the caller verified against. Every account-state or credential change
+   * also writes the users row in its own transaction, so it either committed before this lock
+   * was granted (and is seen here) or waits until this transaction commits (and then sees, and
+   * revokes, the session issued here). Never call this with Argon2 work pending.
+   */
+  private async lockAccountAndConfirmCredential(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    verifiedHash: string,
+  ): Promise<boolean> {
+    const rows = await tx.$queryRaw<{ status: string; credential_state: string }[]>`
+      SELECT status::text AS status, credential_state::text AS credential_state
+      FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+    const account = rows[0];
+    if (account?.status !== 'ACTIVE' || account.credential_state !== 'PASSWORD_SET') return false;
+    const credential = await tx.passwordCredential.findUnique({
+      where: { userId },
+      select: { passwordHash: true },
+    });
+    return credential?.passwordHash === verifiedHash;
+  }
+
   private async recordFailure(
     userId: string | undefined,
-    reason: 'unknown_account' | 'account_unavailable' | 'invalid_password',
+    reason: 'unknown_account' | 'account_unavailable' | 'invalid_password' | 'account_changed',
     consecutiveFailures?: number,
   ): Promise<void> {
     // The attempted email is never stored: people sometimes type a password into it.

@@ -169,6 +169,35 @@ Status: established in Phase 1 / Batch 3.
   revoked. A deactivated account, or one whose password was invalidated, loses access on the
   next request.
 
+### Concurrency guarantees
+
+- **Session validation.** A request is authorised only against state committed before its
+  validation finished.
+  - Within the activity-write interval (default 60 s), validation is a single SQL statement
+    that reads the session and its user together, from one snapshot.
+  - When activity is due, the decisive step is a conditional `UPDATE`. It re-checks, against
+    the latest committed rows, that the session is unrevoked and unexpired and the account is
+    active with a password. If anything changed after the read (logout, revocation, password
+    change, deactivation, reset), no row matches, the request gets `401`, and the session is
+    never extended.
+  - _Unavoidable in-flight behaviour:_ a revocation that commits after a request's validation
+    does not stop that request. It applies from the user's next request.
+- **Sign-in and password change.** Argon2 runs outside any transaction. The transaction that
+  issues the session (or changes the password) then:
+  1. locks the `users` row;
+  2. re-reads the account state and the stored hash with a fresh statement;
+  3. proceeds only if the account is still active with a password and the hash is exactly
+     the one that was verified.
+
+  Otherwise nothing is written. A sign-in gets the generic `401 INVALID_CREDENTIALS` (audited
+  as `account_changed`; the attempt stays counted); a password change gets `401`. A password
+  change also requires its own session to still be active.
+
+- **Lock order** is always `users` → `password_credentials` → `sessions`. **Every future change
+  to account state or credentials must update the `users` row in the same transaction**, so it
+  serialises with sign-in and password change: it either commits before their check (and is
+  seen) or waits until they commit (and then revokes the session they issued).
+
 ### CSRF
 
 State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) pass two checks:
