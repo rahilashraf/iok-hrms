@@ -1,0 +1,19 @@
+import { forward } from '@/lib/server/forward';
+import { apiInternalUrl } from '@/lib/server/config';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+type Context = { params: Promise<{ path: string[] }> };
+
+async function handle(request: Request, context: Context): Promise<Response> {
+  const { path } = await context.params;
+  return forward(request, path, apiInternalUrl());
+}
+
+export const GET = handle;
+export const HEAD = handle;
+export const POST = handle;
+export const PATCH = handle;
+export const PUT = handle;
+export const DELETE = handle;

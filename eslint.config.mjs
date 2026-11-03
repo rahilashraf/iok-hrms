@@ -2,6 +2,8 @@
 import js from '@eslint/js';
 import globals from 'globals';
 import tseslint from 'typescript-eslint';
+import nextPlugin from '@next/eslint-plugin-next';
+import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
   {
@@ -10,6 +12,11 @@ export default tseslint.config(
       '**/dist/**',
       '**/coverage/**',
       'apps/api/src/generated/**',
+      'apps/web/.next/**',
+      'apps/web/next-env.d.ts',
+      'apps/web/postcss.config.mjs',
+      'apps/web/test-results/**',
+      'apps/web/playwright-report/**',
       'eslint.config.mjs',
     ],
   },
@@ -50,6 +57,18 @@ export default tseslint.config(
     files: ['**/*.spec.ts', '**/*.int-spec.ts', '**/test/**/*.ts'],
     rules: {
       '@typescript-eslint/unbound-method': 'off',
+    },
+  },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    plugins: { '@next/next': nextPlugin, 'react-hooks': reactHooks },
+    languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      ...nextPlugin.configs.recommended.rules,
+      ...nextPlugin.configs['core-web-vitals'].rules,
+      ...reactHooks.configs.recommended.rules,
+      // App Router only: there is no pages/ directory.
+      '@next/next/no-html-link-for-pages': 'off',
     },
   },
 );

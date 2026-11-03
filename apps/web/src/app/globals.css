@@ -1,0 +1,83 @@
+@import 'tailwindcss';
+
+/*
+ * IOK-HRMS design tokens (Phase 1 placeholders, decision Q8).
+ *
+ * Every colour, radius, shadow and font used by components comes from these tokens, so the
+ * IOK SIS visual identity can be applied later by editing this block only. Components use
+ * the generated utilities (bg-surface, text-ink-muted, border-line, ring-focus, …), never
+ * raw hex values.
+ */
+@theme {
+  /* Brand: restrained deep blue-teal (placeholder until the official IOK palette). */
+  --color-brand-50: #eef5f8;
+  --color-brand-100: #d6e7ee;
+  --color-brand-200: #adcfdc;
+  --color-brand-500: #2b6f8c;
+  --color-brand-600: #1f5a74;
+  --color-brand-700: #184a60;
+  --color-brand-800: #133b4d;
+  --color-brand-900: #0e2c3a;
+
+  /* Secondary accent (used sparingly: highlights, selected states). */
+  --color-accent-50: #f4f7ee;
+  --color-accent-600: #5b7a2c;
+
+  /* Neutral surfaces and text. */
+  --color-canvas: #f5f6f8;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f9fafb;
+  --color-line: #e2e5ea;
+  --color-line-strong: #c9ced6;
+  --color-ink: #18212b;
+  --color-ink-muted: #556170;
+  --color-ink-subtle: #6b7684;
+
+  /* Feedback (all ≥ 4.5:1 on their tinted backgrounds). */
+  --color-success-50: #ecf7f0;
+  --color-success-700: #1f6b3e;
+  --color-warning-50: #fdf6e7;
+  --color-warning-700: #8a5a00;
+  --color-danger-50: #fdf0ef;
+  --color-danger-600: #b4352b;
+  --color-danger-700: #96291f;
+  --color-info-50: #eef4fb;
+  --color-info-700: #1f4f86;
+
+  --color-focus: #2b6f8c;
+
+  --font-sans:
+    'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --radius-control: 0.5rem;
+  --radius-card: 0.75rem;
+
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.06);
+  --shadow-popover: 0 8px 24px rgb(16 24 40 / 0.12), 0 2px 6px rgb(16 24 40 / 0.06);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+  }
+  /* Visible, consistent keyboard focus everywhere. */
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,117 @@
+import type { EffectiveAccessResponse } from '@iok/contracts';
+import {
+  BarChart3,
+  CalendarDays,
+  Clock,
+  HandHeart,
+  LayoutDashboard,
+  type LucideIcon,
+  Palmtree,
+  Settings,
+  ShieldCheck,
+  Users,
+  Wallet,
+} from 'lucide-react';
+
+/** The caller's effective permissions (key → scopes), from `GET /access/me`. */
+export class PermissionSet {
+  private readonly scopes: ReadonlyMap<string, readonly string[]>;
+
+  constructor(access: EffectiveAccessResponse | null) {
+    this.scopes = new Map((access?.permissions ?? []).map((p) => [p.key, p.scopes]));
+  }
+
+  has(key: string): boolean {
+    return this.scopes.has(key);
+  }
+
+  /** Held organisation-wide (not only for one's own data). */
+  hasOrg(key: string): boolean {
+    return this.scopes.get(key)?.includes('ORGANIZATION') ?? false;
+  }
+
+  anyWithPrefix(prefix: string): boolean {
+    return [...this.scopes.keys()].some((k) => k.startsWith(prefix));
+  }
+}
+
+export interface NavItem {
+  readonly key: string;
+  readonly label: string;
+  readonly icon: LucideIcon;
+  /** Present only for implemented pages. */
+  readonly href?: string;
+  /** For modules not built yet: when they arrive. Shown disabled, never as a link. */
+  readonly arrives?: string;
+  /** Shown only to people whose permissions cover the module (the API still decides). */
+  readonly visible: (perms: PermissionSet) => boolean;
+}
+
+export const NAV_ITEMS: readonly NavItem[] = [
+  { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, href: '/', visible: () => true },
+  {
+    key: 'workforce',
+    label: 'Workforce',
+    icon: Users,
+    arrives: 'Phase 2',
+    visible: (p) => p.has('workforce.read'),
+  },
+  {
+    key: 'scheduling',
+    label: 'Scheduling',
+    icon: CalendarDays,
+    arrives: 'Phase 3',
+    visible: (p) => p.has('schedules.read'),
+  },
+  {
+    key: 'attendance',
+    label: 'Attendance',
+    icon: Clock,
+    arrives: 'Phase 4',
+    visible: (p) => p.has('attendance.read'),
+  },
+  {
+    key: 'volunteers',
+    label: 'Volunteers',
+    icon: HandHeart,
+    arrives: 'Phase 5',
+    visible: (p) => p.has('volunteers.read'),
+  },
+  {
+    key: 'payroll',
+    label: 'Compensation & Payroll',
+    icon: Wallet,
+    arrives: 'Phase 6',
+    visible: (p) => p.anyWithPrefix('compensation.') || p.anyWithPrefix('payroll.'),
+  },
+  {
+    key: 'leave',
+    label: 'Leave',
+    icon: Palmtree,
+    arrives: 'Phase 8',
+    visible: (p) => p.has('leave.read') || p.has('leave.request'),
+  },
+  {
+    key: 'reports',
+    label: 'Reports',
+    icon: BarChart3,
+    arrives: 'Phase 9',
+    visible: (p) => p.has('reports.read'),
+  },
+  {
+    key: 'users',
+    label: 'Users & Roles',
+    icon: ShieldCheck,
+    arrives: 'Phase 1, Batch 8',
+    visible: (p) => p.hasOrg('users.read') || p.has('roles.read'),
+  },
+  {
+    key: 'settings',
+    label: 'Settings & Audit',
+    icon: Settings,
+    arrives: 'a later Phase 1 batch',
+    visible: (p) => p.has('settings.read') || p.has('audit.read'),
+  },
+];
+
+export const PAGE_TITLES: Readonly<Record<string, string>> = { '/': 'Dashboard' };

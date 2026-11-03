@@ -96,6 +96,16 @@ pnpm dev:api       # build once and start the API (restarts when dist/ changes)
 
 For automatic rebuilds, run `pnpm --filter @iok/api dev:watch` in a second terminal.
 
+To run the API and the web app together (API on 3001, web on <http://localhost:3000>):
+
+```bash
+pnpm dev
+```
+
+`pnpm dev:web` starts only the web app. It reaches the API through its same-origin
+`/api/v1/*` forwarder at `API_INTERNAL_URL`, which defaults to `http://127.0.0.1:3001`. See
+[`FRONTEND.md`](FRONTEND.md).
+
 Check it:
 
 ```bash
@@ -108,6 +118,16 @@ curl -i http://localhost:3001/api/v1/health/ready   # 200 when DB is up, 503 whe
 ```bash
 pnpm verify        # format:check + lint + typecheck + unit tests + build
 ```
+
+### Browser tests (Playwright)
+
+```bash
+pnpm test:e2e
+```
+
+This builds the API and the web app, recreates the disposable, guarded `iok_hrms_e2e_test`
+database on your local server, and runs the browser suite against the real API. Details:
+[`FRONTEND.md`](FRONTEND.md#tests).
 
 ### Integration tests
 
@@ -171,9 +191,11 @@ test database if it grows large:
 dropdb iok_hrms_test && createdb iok_hrms_test
 ```
 
-### Accounts without a frontend (local walkthrough)
+### Accounts through the API (local walkthrough)
 
-There is no web app yet, so the one-time links are opened by calling the API directly. Run
+With the web app running (`pnpm dev`), open the printed activation link in the browser:
+it activates the account and leads to sign-in and MFA enrollment. The steps below do the
+same by calling the API directly. Run
 this against your **development** database only, with synthetic names and emails. Full
 behaviour: [`ACCOUNTS.md`](ACCOUNTS.md).
 
@@ -242,9 +264,10 @@ temporary `iok_*_test` databases on the same local server.
 
 ```
 apps/api            NestJS 12 REST API (/api/v1), Prisma 7 + PostgreSQL
+apps/web            Next.js 16 web app (App Router, Tailwind 4), Playwright browser tests
 packages/contracts  Shared zod schemas and types for API requests/responses
 docker/             Local database init scripts
-.github/workflows   CI (lint, typecheck, tests, migrations, drift, build, secret scan)
+.github/workflows   CI (lint, typecheck, tests, migrations, drift, build, browser tests, secret scan)
 ```
 
 ## Changing the database schema (later batches)
