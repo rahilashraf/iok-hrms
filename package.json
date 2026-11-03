@@ -1,0 +1,42 @@
+{
+  "name": "iok-hrms",
+  "version": "0.0.0",
+  "private": true,
+  "description": "IOK Human Resource Management System (modular monolith workspace)",
+  "license": "UNLICENSED",
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.11.0 <25",
+    "pnpm": ">=10.34.0 <11"
+  },
+  "scripts": {
+    "prepare:codegen": "pnpm --filter @iok/contracts build && pnpm --filter @iok/api db:generate",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "typecheck": "pnpm prepare:codegen && pnpm -r typecheck",
+    "lint": "pnpm prepare:codegen && eslint . --max-warnings=0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "pnpm prepare:codegen && pnpm -r test",
+    "test:integration": "pnpm prepare:codegen && pnpm --filter @iok/api test:integration",
+    "db:generate": "pnpm --filter @iok/api db:generate",
+    "db:migrate": "pnpm --filter @iok/api db:migrate:dev",
+    "db:deploy": "pnpm --filter @iok/api db:migrate:deploy",
+    "db:deploy:test": "pnpm --filter @iok/api db:migrate:deploy:test",
+    "db:status": "pnpm --filter @iok/api db:migrate:status",
+    "db:drift": "pnpm --filter @iok/api db:drift",
+    "dev:api": "pnpm prepare:codegen && pnpm --filter @iok/api dev",
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "eslint": "10.14.0",
+    "globals": "17.14.0",
+    "prettier": "3.9.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.72.1",
+    "vite": "8.3.5",
+    "vitest": "5.1.0"
+  }
+}

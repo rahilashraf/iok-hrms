@@ -1,0 +1,23 @@
+# Local development database only. Not used for deployment.
+# Credentials are local-only defaults; override them in a root .env file (see .env.example).
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-iok}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iok_local_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-iok_hrms_dev}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - iok_hrms_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'iok']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  iok_hrms_pgdata:

@@ -1,0 +1,11 @@
+# gitleaks configuration: default rules plus an allowlist for documented local/CI-only
+# placeholder credentials. Real secrets must never be committed.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Local-only and CI-only placeholder database credentials"
+regexes = [
+  '''iok_local_dev''',
+  '''iok_ci_only''',
+]

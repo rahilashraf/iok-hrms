@@ -1,0 +1,22 @@
+// IOK-HRMS database schema.
+//
+// Batch 1 (Phase 1) establishes only the Prisma/PostgreSQL foundation. Domain models
+// (identity, access, audit) are added by later, separately approved batches.
+//
+// Conventions for future models:
+//   - UUID primary keys; timestamps stored as timestamptz in UTC.
+//   - Mutable records carry createdAt/updatedAt (and actor/version where required).
+//   - Never store secrets in plain text (tokens and passwords are hashed).
+//
+// The connection URL lives in prisma.config.ts (Prisma 7), not in this file.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}

@@ -52,3 +52,23 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - QuickBooks subscription, supported Canadian APIs, export layouts, and final payroll responsibilities.
 - Brand assets and deployment domains.
 Record new decisions in this file after explicit approval.
+
+## Phase 1 decisions (approved 2026-11-03 with the Phase 1 plan)
+The Phase 1 architecture and 10-batch sequence were approved, subject to these decisions.
+
+- **Mail (Q1):** pluggable mail service. Initially, authorized one-time activation links are delivered by the inviting administrator; self-service email workflows are enabled when an email provider is configured.
+- **MFA (Q2):** TOTP MFA in Phase 1, mandatory for Owner, Admin and Payroll Staff, with recovery codes, safe enrollment and recovery procedures.
+- **Roles and audit (Q3):** only Owner manages custom roles by default. Audit-log access is its own permission and is not granted automatically to all Admins.
+- **Owners (Q4):** multiple Owners allowed; the last active Owner is protected; emergency Owner recovery is secure, audited, and must not become an unrestricted privilege-escalation path.
+- **Payroll Staff (Q5):** normally invited by an Owner through the UI, with a secure bootstrap command as fallback. Users may hold multiple roles, subject to strict privilege-escalation and self-approval protections. The seeded Payroll Staff role follows least privilege.
+- **Sessions (Q6):** configurable; defaults 30-minute idle and 12-hour absolute timeout.
+- **Scopes (Q7):** in Phase 1 only ORGANIZATION and SELF scopes are active; ASSIGNED_PEOPLE, PROGRAM and DEPARTMENT are reserved until Phase 2.
+- **Branding (Q8):** replaceable placeholder logo and design tokens initially; the final UI must follow the IOK SIS design language.
+- **Topology (Q9):** private backend behind same-origin frontend API forwarding; secure cookies, proxy trust and CSRF protection must be verified on Railway.
+- **Password reset (Q10):** administrator-assisted reset initially; self-service email recovery once an email provider is configured.
+- **Audit UI (Q11):** a simple, permission-controlled, read-only audit-log interface is part of Phase 1.
+- **Deferrals (Q12):** Organization and Person records are deferred to Phase 2 (`User.personId` added then).
+- **Language (Q13):** English only initially; UI text structured for future localization.
+- **Lockout:** progressive, temporary login lockouts; never indefinite account lockout.
+- **Secrets in logs:** invitation, recovery, MFA and bootstrap secrets never appear in ordinary logs.
+- **Stack versions:** evaluate NestJS 12 and use the latest stable compatible versions with all dependencies pinned. Batch 1 outcome: NestJS 12.3.2, Prisma 7.10.1 (the npm `latest` tag pointed at an 8.0 release candidate, so the latest stable 7.x was chosen), TypeScript 6.0.3 (TypeScript 7 is not yet supported by typescript-eslint), Node.js 24 LTS, pnpm 10.34.9 (latest 10.x maintenance line; pnpm 11/12 to be evaluated separately), PostgreSQL 17 in CI/Docker.
