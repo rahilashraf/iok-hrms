@@ -208,6 +208,32 @@ describe('database migrations', () => {
     });
   });
 
+  it('requires a revocation reason exactly for revoked grants, and activates users.read', async () => {
+    const userId = randomUUID();
+    await prisma.$executeRaw`
+      INSERT INTO users (id, email, display_name) VALUES
+        (${userId}::uuid, ${`grant.${userId}@example.test`}, 'Constraint Test')`;
+    const role = await prisma.$queryRaw<
+      { id: string }[]
+    >`SELECT id FROM roles WHERE key = 'EMPLOYEE'`;
+    const insertGrant = (revoked: boolean, reason: string | null) =>
+      prisma.$executeRaw`INSERT INTO user_role_grants
+        (id, user_id, role_id, scope_type, valid_from, granted_at, revoked_at, revocation_reason)
+        VALUES (${randomUUID()}::uuid, ${userId}::uuid, ${role[0]?.id}::uuid, 'SELF',
+          now(), now(), ${revoked ? new Date() : null}::timestamptz,
+          ${reason}::grant_revocation_reason)`;
+    await expect(insertGrant(true, null)).rejects.toThrow(
+      /user_role_grants_revocation_reason_check/,
+    );
+    await expect(insertGrant(false, 'REVOKED')).rejects.toThrow(
+      /user_role_grants_revocation_reason_check/,
+    );
+    await expect(insertGrant(true, 'ACCOUNT_DEACTIVATED')).resolves.toBe(1);
+    const permission = await prisma.$queryRaw<{ status: string }[]>`
+      SELECT status::text AS status FROM permissions WHERE key = 'users.read'`;
+    expect(permission[0]?.status).toBe('ACTIVE');
+  });
+
   it('enables the citext extension', async () => {
     const rows = await prisma.$queryRaw<{ extname: string }[]>`
       SELECT extname FROM pg_extension WHERE extname = 'citext'`;

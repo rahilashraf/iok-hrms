@@ -116,6 +116,7 @@ enum SessionRevocationReason {
   ABSOLUTE_TIMEOUT
   ACCOUNT_INACTIVE
   PASSWORD_RESET
+  ADMIN_REVOKED
 
   @@map("session_revocation_reason")
 }
@@ -272,20 +273,29 @@ model RolePermission {
   @@map("role_permissions")
 }
 
+enum GrantRevocationReason {
+  REVOKED
+  ACCOUNT_DEACTIVATED
+
+  @@map("grant_revocation_reason")
+}
+
 model UserRoleGrant {
-  id          String    @id @default(uuid(7)) @db.Uuid
-  userId      String    @map("user_id") @db.Uuid
-  roleId      String    @map("role_id") @db.Uuid
-  scopeType   ScopeType @map("scope_type")
+  id               String                 @id @default(uuid(7)) @db.Uuid
+  userId           String                 @map("user_id") @db.Uuid
+  roleId           String                 @map("role_id") @db.Uuid
+  scopeType        ScopeType              @map("scope_type")
   /// Department/program/person id for unit scopes (Phase 2); null for ORGANIZATION/SELF.
   /// No foreign key yet: those tables do not exist in Phase 1.
-  scopeId     String?   @map("scope_id") @db.Uuid
-  validFrom   DateTime  @map("valid_from") @db.Timestamptz(3)
-  validUntil  DateTime? @map("valid_until") @db.Timestamptz(3)
-  grantedAt   DateTime  @map("granted_at") @db.Timestamptz(3)
-  grantedById String?   @map("granted_by_id") @db.Uuid
-  revokedAt   DateTime? @map("revoked_at") @db.Timestamptz(3)
-  revokedById String?   @map("revoked_by_id") @db.Uuid
+  scopeId          String?                @map("scope_id") @db.Uuid
+  validFrom        DateTime               @map("valid_from") @db.Timestamptz(3)
+  validUntil       DateTime?              @map("valid_until") @db.Timestamptz(3)
+  grantedAt        DateTime               @map("granted_at") @db.Timestamptz(3)
+  grantedById      String?                @map("granted_by_id") @db.Uuid
+  revokedAt        DateTime?              @map("revoked_at") @db.Timestamptz(3)
+  revokedById      String?                @map("revoked_by_id") @db.Uuid
+  /// Why the grant ended: an explicit revocation, or the account's deactivation (Batch 6).
+  revocationReason GrantRevocationReason? @map("revocation_reason")
 
   user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "user_role_grants_user_id_fkey")
   role Role @relation(fields: [roleId], references: [id], onDelete: Restrict, map: "user_role_grants_role_id_fkey")

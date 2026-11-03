@@ -118,9 +118,10 @@ Issuing a reset, atomically:
 
 - refuses one's own account (use password change), and accounts that are not `ACTIVE` with a
   password (`409`: pending accounts need their invitation reissued);
-- requires the actor to **dominate the target**: the actor must be able to grant every role the
-  target holds (delegation rules). An Admin cannot reset an Owner's or Payroll Staff's
-  password, because that would hand over a more privileged account;
+- requires the actor to **control the target**: the actor must be able to grant every role the
+  target holds, including future-dated grants and pending invitation roles (delegation
+  rules; see [`USER-ADMINISTRATION.md`](USER-ADMINISTRATION.md)). An Admin cannot reset an
+  Owner's or Payroll Staff's password, because that would hand over a more privileged account;
 - sets the credential state to `RESET_REQUIRED`, so **the old password stops working
   immediately**;
 - revokes all the user's sessions (`PASSWORD_RESET`) and any earlier pending reset link;
@@ -253,7 +254,6 @@ None contains a token, link, password or hash.
 - Email delivery is not implemented; links are handed over manually (or via the local dev
   mailbox).
 - The public-endpoint rate limit is in memory and per instance, like the sign-in limits.
-- There is no user-administration API yet (listing, editing or deactivating users: Batch 6),
-  and no MFA (Batch 6b). Links for a deactivated account already stop working; Batch 6
-  deactivation should also mark them revoked so the history is explicit.
+- No MFA (Batch 6b). User administration (Batch 6) revokes a deactivated account's pending
+  invitation and reset links explicitly; see [`USER-ADMINISTRATION.md`](USER-ADMINISTRATION.md).
 - Emergency Owner recovery is deferred and will be designed separately.

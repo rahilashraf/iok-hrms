@@ -6,8 +6,6 @@ import type {
   PasswordResetPreviewResponse,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
-import { AuthorizationService } from '../access/authorization.service.js';
-import { checkDelegation } from '../access/delegation.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { PasswordHasher } from '../auth/password/password-hasher.js';
@@ -16,7 +14,9 @@ import { SessionService } from '../auth/session/session.service.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AccountControl } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import {
   buildAccountLink,
@@ -34,12 +34,40 @@ import { invalidLink, policyError } from './invitation.service.js';
  * signs the account out everywhere and supersedes any earlier reset link. The existing
  * password is never revealed or returned: it is replaced when the user completes the reset.
  */
+export interface LockedAccount {
+  readonly id: string;
+  readonly email: string;
+  readonly display_name: string;
+  readonly status: string;
+  readonly credential_state: string;
+  readonly version: number;
+}
+
+/** `SELECT … FOR UPDATE` of one account (lock order: users first, after the advisory lock). */
+export async function lockAccount(
+  tx: Prisma.TransactionClient,
+  userId: string,
+): Promise<LockedAccount | undefined> {
+  const rows = await tx.$queryRaw<LockedAccount[]>`
+    SELECT id, email::text AS email, display_name, status::text AS status,
+           credential_state::text AS credential_state, version
+    FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+  return rows[0];
+}
+
+export interface IssuedReset {
+  readonly reset: { id: string; userId: string; createdAt: Date; expiresAt: Date };
+  readonly token: string;
+  readonly email: string;
+  readonly displayName: string;
+}
+
 @Injectable()
 export class PasswordResetService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mutations: AccessMutations,
-    private readonly authz: AuthorizationService,
+    private readonly control: AccountControl,
     private readonly audit: AuditService,
     private readonly hasher: PasswordHasher,
     private readonly policy: PasswordPolicy,
@@ -65,19 +93,8 @@ export class PasswordResetService {
           },
         );
       }
-      // Lock order: access-control lock (taken by run) → users → sessions → reset tokens.
-      const rows = await tx.$queryRaw<
-        {
-          id: string;
-          email: string;
-          display_name: string;
-          status: string;
-          credential_state: string;
-        }[]
-      >`SELECT id, email::text AS email, display_name, status::text AS status,
-               credential_state::text AS credential_state
-        FROM users WHERE id = ${input.userId}::uuid FOR UPDATE`;
-      const target = rows[0];
+      // Lock order: access-control lock (taken by run) → users → reset tokens → sessions.
+      const target = await lockAccount(tx, input.userId);
       if (!target) throw new AccessRefusal('NOT_FOUND', 'No user with this ID.');
       if (
         target.status !== 'ACTIVE' ||
@@ -90,80 +107,69 @@ export class PasswordResetService {
       }
       // Resetting a password hands over the account: only someone who could grant every role
       // the target holds may do it (an Admin cannot take over an Owner or Payroll Staff).
-      const targetGrants = await this.authz.loadGrants(target.id, tx);
-      for (const grant of targetGrants) {
-        const refusal = checkDelegation({
-          actorUserId: auth.user.id,
-          actorGrants,
-          targetUserId: target.id,
-          role: { key: grant.roleKey, permissions: [...grant.permissions] },
-          scope: grant.scopeType,
-        });
-        if (refusal) {
-          throw new AccessRefusal('FORBIDDEN', 'You cannot reset the password of this account.', {
-            action: 'access.escalation_blocked',
-            subject: { type: 'user', id: target.id },
-            details: {
-              reason: refusal.reason,
-              operation: 'password_reset',
-              roleId: grant.roleId,
-              roleKey: grant.roleKey,
-              ...(refusal.missingPermissions
-                ? { missingPermissions: [...refusal.missingPermissions] }
-                : {}),
-            },
-          });
-        }
-      }
-
-      const now = this.clock.now();
-      await tx.user.update({
-        where: { id: target.id },
-        data: {
-          credentialState: 'RESET_REQUIRED',
-          version: { increment: 1 },
-          failedLoginCount: 0,
-          lockedUntil: null,
-        },
-      });
-      const revokedSessions = await this.sessions.revoke(
-        tx,
-        { userId: target.id },
-        'PASSWORD_RESET',
-      );
-      const superseded = await tx.passwordResetToken.updateMany({
-        where: { userId: target.id, status: 'PENDING' },
-        data: { status: 'REVOKED', revokedAt: now },
-      });
-      const token = generateOneTimeToken();
-      const reset = await tx.passwordResetToken.create({
-        data: {
-          userId: target.id,
-          tokenHash: hashOneTimeToken(token),
-          createdAt: now,
-          expiresAt: new Date(now.getTime() + this.config.accounts.passwordResetTtlMs),
-          issuedById: auth.user.id,
-        },
-        select: { id: true, userId: true, createdAt: true, expiresAt: true },
-      });
-      await this.audit.record(
-        {
-          action: 'identity.password_reset.issued',
-          actor: { type: 'USER', userId: auth.user.id },
-          subject: { type: 'user', id: target.id },
-          reason: input.reason,
-          details: {
-            resetId: reset.id,
-            expiresAt: reset.expiresAt.toISOString(),
-            signedOutCount: revokedSessions,
-            supersededResets: superseded.count,
-          },
-        },
-        tx,
-      );
-      return { reset, token, email: target.email, displayName: target.display_name };
+      await this.control.assertControls(tx, auth, actorGrants, target, 'password_reset');
+      return this.issueLocked(tx, auth.user.id, target, input.reason);
     });
+    return this.deliver(issued);
+  }
 
+  /**
+   * Issue a reset for an account the caller has locked (`SELECT … FOR UPDATE`) and authorised:
+   * RESET_REQUIRED, sessions revoked, earlier links revoked, new link, audit. Also used by
+   * reactivation.
+   */
+  async issueLocked(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+    target: LockedAccount,
+    reason: string,
+  ): Promise<IssuedReset> {
+    const now = this.clock.now();
+    await tx.user.update({
+      where: { id: target.id },
+      data: {
+        credentialState: 'RESET_REQUIRED',
+        version: { increment: 1 },
+        failedLoginCount: 0,
+        lockedUntil: null,
+      },
+    });
+    const superseded = await tx.passwordResetToken.updateMany({
+      where: { userId: target.id, status: 'PENDING' },
+      data: { status: 'REVOKED', revokedAt: now },
+    });
+    const revokedSessions = await this.sessions.revoke(tx, { userId: target.id }, 'PASSWORD_RESET');
+    const token = generateOneTimeToken();
+    const reset = await tx.passwordResetToken.create({
+      data: {
+        userId: target.id,
+        tokenHash: hashOneTimeToken(token),
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + this.config.accounts.passwordResetTtlMs),
+        issuedById: actorId,
+      },
+      select: { id: true, userId: true, createdAt: true, expiresAt: true },
+    });
+    await this.audit.record(
+      {
+        action: 'identity.password_reset.issued',
+        actor: { type: 'USER', userId: actorId },
+        subject: { type: 'user', id: target.id },
+        reason,
+        details: {
+          resetId: reset.id,
+          expiresAt: reset.expiresAt.toISOString(),
+          signedOutCount: revokedSessions,
+          supersededResets: superseded.count,
+        },
+      },
+      tx,
+    );
+    return { reset, token, email: target.email, displayName: target.display_name };
+  }
+
+  /** Hand the link to the delivery channel (after commit); the link is returned only for MANUAL. */
+  async deliver(issued: IssuedReset): Promise<PasswordResetIssuedResponse> {
     const url = buildAccountLink(this.config.accounts.publicUrl, 'resetPassword', issued.token);
     const delivery = await this.delivery.create().deliver({
       kind: 'password_reset',

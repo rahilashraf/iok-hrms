@@ -154,7 +154,10 @@ describe('access-control catalogue and database rules (PostgreSQL)', () => {
       it('refuses to revoke the last active Owner grant', async () => {
         const { grantId } = await onlyOwner();
         await expect(
-          prisma.userRoleGrant.update({ where: { id: grantId }, data: { revokedAt: new Date() } }),
+          prisma.userRoleGrant.update({
+            where: { id: grantId },
+            data: { revokedAt: new Date(), revocationReason: 'REVOKED' },
+          }),
         ).rejects.toThrow(/last active Owner cannot be removed/);
       });
 
@@ -171,7 +174,7 @@ describe('access-control catalogue and database rules (PostgreSQL)', () => {
         const secondGrant = await grantRole(app, second.id, 'OWNER');
         await prisma.userRoleGrant.update({
           where: { id: secondGrant },
-          data: { revokedAt: new Date() },
+          data: { revokedAt: new Date(), revocationReason: 'REVOKED' },
         });
         await expect(
           prisma.user.update({ where: { id: owner.id }, data: { status: 'DEACTIVATED' } }),

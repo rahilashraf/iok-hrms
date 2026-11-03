@@ -133,6 +133,8 @@ export const grantSchema = z
     grantedById: z.uuid().nullable(),
     revokedAt: isoDateTime.nullable(),
     revokedById: z.uuid().nullable(),
+    /** REVOKED: explicitly revoked. ACCOUNT_DEACTIVATED: ended by the account's deactivation. */
+    revocationReason: z.enum(['REVOKED', 'ACCOUNT_DEACTIVATED']).nullable(),
   })
   .strict();
 export type Grant = z.infer<typeof grantSchema>;
