@@ -20,8 +20,23 @@ function isPostgresUrl(value: string): boolean {
   }
 }
 
+function boundedInt(min: number, max: number, fallback: number) {
+  const message = `must be an integer between ${min} and ${max}`;
+  return z.coerce
+    .number({ error: message })
+    .int(message)
+    .min(min, message)
+    .max(max, message)
+    .default(fallback);
+}
+
+/** Strict boolean: only `true`/`false`/`1`/`0`, so a typo never silently disables a control. */
+const booleanFlag = z
+  .enum(['true', 'false', '1', '0'], { error: 'must be true or false' })
+  .transform((value) => value === 'true' || value === '1');
+
 /**
- * Environment variables accepted by the API in Batch 1. Later batches extend this schema.
+ * Environment variables accepted by the API. Later batches extend this schema.
  * Messages must never echo the received value: some variables contain credentials.
  */
 export const envSchema = z.object({
@@ -52,6 +67,14 @@ export const envSchema = z.object({
     .min(100, 'must be an integer between 100 and 30000')
     .max(30_000, 'must be an integer between 100 and 30000')
     .default(2000),
+  TRUST_PROXY_HOPS: boundedInt(0, 10, 0).describe(
+    'Number of reverse proxies in front of the API whose X-Forwarded-For entries are trusted.',
+  ),
+  RATE_LIMIT_ENABLED: booleanFlag.default(true),
+  RATE_LIMIT_WINDOW_MS: boundedInt(1000, 3_600_000, 60_000),
+  RATE_LIMIT_MAX: boundedInt(1, 100_000, 300),
+  HTTP_HSTS_ENABLED: booleanFlag.optional().describe('Defaults to true in production.'),
+  REQUEST_BODY_LIMIT_KB: boundedInt(1, 10_240, 100),
   DEFAULT_TIMEZONE: z
     .string()
     .trim()

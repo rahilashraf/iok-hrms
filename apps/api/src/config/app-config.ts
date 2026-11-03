@@ -7,7 +7,19 @@ export const APP_CONFIG = Symbol('APP_CONFIG');
 export interface AppConfig {
   readonly nodeEnv: 'development' | 'test' | 'production';
   readonly isProduction: boolean;
-  readonly http: { readonly host: string; readonly port: number };
+  readonly http: {
+    readonly host: string;
+    readonly port: number;
+    /** 0 = do not trust X-Forwarded-For; n = trust the n nearest proxies. */
+    readonly trustProxyHops: number;
+    readonly hstsEnabled: boolean;
+    readonly bodyLimitBytes: number;
+  };
+  readonly rateLimit: {
+    readonly enabled: boolean;
+    readonly windowMs: number;
+    readonly max: number;
+  };
   readonly logLevels: readonly NestLogLevel[];
   readonly database: { readonly url: string; readonly healthTimeoutMs: number };
   readonly defaultTimeZone: string;
@@ -49,7 +61,18 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   return Object.freeze({
     nodeEnv: env.NODE_ENV,
     isProduction: env.NODE_ENV === 'production',
-    http: Object.freeze({ host: env.HOST, port: env.PORT }),
+    http: Object.freeze({
+      host: env.HOST,
+      port: env.PORT,
+      trustProxyHops: env.TRUST_PROXY_HOPS,
+      hstsEnabled: env.HTTP_HSTS_ENABLED ?? env.NODE_ENV === 'production',
+      bodyLimitBytes: env.REQUEST_BODY_LIMIT_KB * 1024,
+    }),
+    rateLimit: Object.freeze({
+      enabled: env.RATE_LIMIT_ENABLED,
+      windowMs: env.RATE_LIMIT_WINDOW_MS,
+      max: env.RATE_LIMIT_MAX,
+    }),
     logLevels: Object.freeze(expandLogLevels(env.LOG_LEVEL)),
     database: Object.freeze({
       url: env.DATABASE_URL,

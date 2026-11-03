@@ -1,0 +1,66 @@
+import { z } from 'zod';
+
+/** Media type of every IOK-HRMS error response (RFC 9457). */
+export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
+
+/** Header carrying the request correlation ID, in both directions. */
+export const CORRELATION_ID_HEADER = 'x-correlation-id';
+
+/**
+ * Stable, machine-readable error codes. Clients branch on `code`, never on `title`/`detail`.
+ * Adding a code is backwards compatible; renaming or removing one is a breaking change.
+ */
+export const ERROR_CODES = [
+  'BAD_REQUEST',
+  'VALIDATION_FAILED',
+  'MALFORMED_JSON',
+  'UNAUTHENTICATED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'ROUTE_NOT_FOUND',
+  'METHOD_NOT_ALLOWED',
+  'CONFLICT',
+  'PAYLOAD_TOO_LARGE',
+  'UNSUPPORTED_MEDIA_TYPE',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+  'SERVICE_UNAVAILABLE',
+] as const;
+export const errorCodeSchema = z.enum(ERROR_CODES);
+export type ErrorCode = z.infer<typeof errorCodeSchema>;
+
+/** Where a rejected request value came from. */
+export const VALIDATION_LOCATIONS = ['body', 'query', 'params'] as const;
+export const validationLocationSchema = z.enum(VALIDATION_LOCATIONS);
+export type ValidationLocation = z.infer<typeof validationLocationSchema>;
+
+/** One field-level validation problem. Never echoes the submitted value. */
+export const fieldErrorSchema = z
+  .object({
+    location: validationLocationSchema,
+    /** Dotted path inside the location, e.g. `grants.0.roleId`; empty for the whole value. */
+    path: z.string(),
+    code: z.string(),
+    message: z.string(),
+  })
+  .strict();
+export type FieldError = z.infer<typeof fieldErrorSchema>;
+
+export const problemDetailsSchema = z
+  .object({
+    type: z.string(),
+    title: z.string(),
+    status: z.number().int().min(400).max(599),
+    code: errorCodeSchema,
+    detail: z.string().optional(),
+    instance: z.string().optional(),
+    correlationId: z.string(),
+    errors: z.array(fieldErrorSchema).optional(),
+  })
+  .strict();
+export type ProblemDetails = z.infer<typeof problemDetailsSchema>;
+
+/** `type` URI for a code: `urn:iok-hrms:problem:validation-failed`. */
+export function problemTypeFor(code: ErrorCode): string {
+  return `urn:iok-hrms:problem:${code.toLowerCase().replaceAll('_', '-')}`;
+}

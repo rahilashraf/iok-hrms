@@ -1,7 +1,7 @@
 # IOK-HRMS — Local Development Setup
 
-Status: Phase 1 / Batch 1 (workspace, API skeleton, database foundation, CI).
-There is no web app, authentication or domain data yet.
+Status: Phase 1 / Batch 2 (workspace, API skeleton, database foundation, CI, API
+infrastructure and audit trail). There is no web app, authentication or domain data yet.
 
 ## Prerequisites
 
@@ -50,6 +50,12 @@ list of invalid variable **names** (values are never printed).
 | `DATABASE_URL`               | — (required)      | `postgresql://` connection URL                             |
 | `DATABASE_HEALTH_TIMEOUT_MS` | `2000`            | Readiness-probe and connection timeout                     |
 | `DEFAULT_TIMEZONE`           | `America/Toronto` | Display time zone until the Organization record (Phase 2)  |
+| `TRUST_PROXY_HOPS`           | `0`               | Trusted reverse proxies for client IP (never trust all)    |
+| `RATE_LIMIT_ENABLED`         | `true`            | Global per-client rate limit (`true`/`false`)              |
+| `RATE_LIMIT_WINDOW_MS`       | `60000`           | Rate-limit window                                          |
+| `RATE_LIMIT_MAX`             | `300`             | Requests per client per window                             |
+| `HTTP_HSTS_ENABLED`          | prod: `true`      | Strict-Transport-Security header                           |
+| `REQUEST_BODY_LIMIT_KB`      | `100`             | Maximum JSON body size                                     |
 | `SHADOW_DATABASE_URL`        | — (optional)      | Only for `prisma migrate dev` when creating new migrations |
 
 ## 4. Migrate and run
@@ -118,6 +124,16 @@ DATABASE_URL=postgresql://iok:iok_local_dev@localhost:5432/iok_hrms_test pnpm db
 
 `pnpm db:deploy` (unguarded) is the operational command for development and deployment
 databases. Use `pnpm db:deploy:test` for test databases.
+
+API conventions (errors, validation, logging, audit) are described in
+[`API-CONVENTIONS.md`](API-CONVENTIONS.md).
+
+Integration tests write audit rows that, by design, can never be deleted. Recreate the local
+test database if it grows large:
+
+```bash
+dropdb iok_hrms_test && createdb iok_hrms_test
+```
 
 ## Workspace layout
 

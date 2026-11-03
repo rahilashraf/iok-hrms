@@ -20,3 +20,65 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+
+// ---------------------------------------------------------------------------
+// Audit (Phase 1 / Batch 2)
+//
+// Append-only security and business audit trail (HRMS-SPEC §3 "Integration and audit",
+// §7 "Audit"). Database triggers reject UPDATE, DELETE and TRUNCATE; CHECK constraints
+// enforce actor and action shape (see the migration SQL). `details` corresponds to the
+// specification's `safeDiff`: a redacted, size-limited JSON object, never a full record.
+//
+// `actorUserId` deliberately has no foreign key: audit history must outlive any change to
+// the referenced row, and the users table does not exist yet (Batch 3).
+// ---------------------------------------------------------------------------
+
+enum AuditActorType {
+  USER
+  SYSTEM
+  CLI
+
+  @@map("audit_actor_type")
+}
+
+enum AuditOutcome {
+  SUCCESS
+  DENIED
+  FAILURE
+
+  @@map("audit_outcome")
+}
+
+enum AuditSource {
+  API
+  CLI
+  SEED
+  SYSTEM
+
+  @@map("audit_source")
+}
+
+model AuditEvent {
+  id            String         @id @default(uuid(7)) @db.Uuid
+  occurredAt    DateTime       @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  actorType     AuditActorType @map("actor_type")
+  actorUserId   String?        @map("actor_user_id") @db.Uuid
+  actorLabel    String?        @map("actor_label") @db.VarChar(200)
+  action        String         @db.VarChar(100)
+  outcome       AuditOutcome
+  source        AuditSource
+  subjectType   String?        @map("subject_type") @db.VarChar(64)
+  subjectId     String?        @map("subject_id") @db.VarChar(128)
+  correlationId String?        @map("correlation_id") @db.VarChar(128)
+  reason        String?        @db.VarChar(1000)
+  details       Json?          @db.JsonB
+  ipAddress     String?        @map("ip_address") @db.Inet
+  userAgent     String?        @map("user_agent") @db.VarChar(512)
+
+  @@index([occurredAt(sort: Desc)], map: "audit_events_occurred_at_idx")
+  @@index([actorUserId, occurredAt(sort: Desc)], map: "audit_events_actor_user_idx")
+  @@index([subjectType, subjectId, occurredAt(sort: Desc)], map: "audit_events_subject_idx")
+  @@index([action, occurredAt(sort: Desc)], map: "audit_events_action_idx")
+  @@index([correlationId], map: "audit_events_correlation_idx")
+  @@map("audit_events")
+}
