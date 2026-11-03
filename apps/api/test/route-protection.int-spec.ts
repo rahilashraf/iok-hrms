@@ -83,6 +83,14 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/invitations/:id/reissue': 'perm:users.manage+roles.assign',
   'POST /api/v1/invitations/:id/revoke': 'perm:users.manage',
   'POST /api/v1/password-resets': 'perm:users.manage',
+  'GET /api/v1/users': 'perm:users.read',
+  'GET /api/v1/users/:id': 'resource:users.read',
+  'PATCH /api/v1/users/:id': 'perm:users.manage',
+  'POST /api/v1/users/:id/deactivate': 'perm:users.manage+roles.assign',
+  'POST /api/v1/users/:id/reactivate': 'perm:users.manage',
+  'GET /api/v1/users/:id/sessions': 'perm:users.manage',
+  'POST /api/v1/users/:id/sessions/revoke-all': 'perm:users.manage',
+  'POST /api/v1/users/:id/sessions/:sessionId/revoke': 'perm:users.manage',
 };
 
 describe('route protection', () => {

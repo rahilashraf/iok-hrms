@@ -22,6 +22,12 @@ export function authed(app: INestApplication, actor: Actor) {
         .set('cookie', actor.session.cookie)
         .set('x-csrf-token', actor.session.csrfToken)
         .send(body),
+    patch: (path: string, body: object = {}) =>
+      request(server)
+        .patch(`/api/v1${path}`)
+        .set('cookie', actor.session.cookie)
+        .set('x-csrf-token', actor.session.csrfToken)
+        .send(body),
   };
 }
 

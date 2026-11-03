@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { ErrorCode, PermissionKey } from '@iok/contracts';
 import { AuditService } from '../audit/audit.service.js';
+import { Clock } from '../common/clock.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AppException, type AppExceptionOptions } from '../common/errors/app-exception.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -30,8 +31,9 @@ export class AccessRefusal extends Error {
  * Runs an access-control mutation the same way everywhere (roles, grants, invitations,
  * password resets):
  * 1. take the access-control advisory lock;
- * 2. re-read the actor's authority inside the transaction (it may have been revoked since
- *    the request was authorised) and require every listed permission organisation-wide;
+ * 2. re-check that the actor's account and session are still active, and re-read the
+ *    actor's authority inside the transaction (it may have been revoked since the request
+ *    was authorised); require every listed permission organisation-wide;
  * 3. run `work`.
  * An {@link AccessRefusal} rolls everything back; its audit record is written after the
  * rollback (so it survives) and it becomes the matching API error.
@@ -42,6 +44,7 @@ export class AccessMutations {
     private readonly prisma: PrismaService,
     private readonly authz: AuthorizationService,
     private readonly audit: AuditService,
+    private readonly clock: Clock,
   ) {}
 
   async run<T>(
@@ -52,6 +55,22 @@ export class AccessMutations {
     try {
       return await this.prisma.$transaction(async (tx) => {
         await lockAccessControl(tx);
+        // The request was authenticated before the lock: its account or session may have
+        // ended since (deactivation, revocation, sign-out). Re-read both now. Deactivation takes
+        // this lock too, so it cannot change between this check and the commit.
+        const now = this.clock.now();
+        const current = await tx.$queryRaw<{ ok: boolean }[]>`
+          SELECT (u.status = 'ACTIVE' AND u.credential_state = 'PASSWORD_SET'
+                  AND s.revoked_at IS NULL AND s.idle_expires_at > ${now}::timestamptz
+                  AND s.absolute_expires_at > ${now}::timestamptz) AS ok
+          FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.id = ${auth.session.id}::uuid AND s.user_id = ${auth.user.id}::uuid`;
+        if (current[0]?.ok !== true) {
+          throw new AccessRefusal('UNAUTHENTICATED', 'Sign in to continue.', {
+            action: 'access.denied',
+            details: { required: [...permissions], where: 'transaction', cause: 'session_ended' },
+          });
+        }
         const actorGrants = await this.authz.loadGrants(auth.user.id, tx);
         for (const permission of permissions) {
           if (!(await this.authz.grantsCover(actorGrants, auth, permission, ORGANIZATION_TARGET))) {

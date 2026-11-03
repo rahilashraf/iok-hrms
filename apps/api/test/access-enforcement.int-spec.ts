@@ -196,7 +196,7 @@ describe('permission enforcement (PostgreSQL)', () => {
 
       await prisma.userRoleGrant.update({
         where: { id: grantId },
-        data: { revokedAt: clock.now() },
+        data: { revokedAt: clock.now(), revocationReason: 'REVOKED' },
       });
       expectForbidden(await get(actor, '/access/roles'));
     });

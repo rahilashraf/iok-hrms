@@ -18,6 +18,6 @@ import { PHASE_1_SCOPE_RESOLVERS } from './scope-resolvers.js';
     AuthorizationService,
     { provide: SCOPE_RESOLVERS, useValue: PHASE_1_SCOPE_RESOLVERS },
   ],
-  exports: [AuthorizationService, AccessMutations],
+  exports: [AuthorizationService, AccessMutations, AccessService],
 })
 export class AccessModule {}

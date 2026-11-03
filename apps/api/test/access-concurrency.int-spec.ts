@@ -74,7 +74,7 @@ describe('access-control concurrency (PostgreSQL)', () => {
     insideLockedMutation(async () => {
       await prisma.userRoleGrant.update({
         where: { id: adminGrant.id },
-        data: { revokedAt: new Date(), revokedById: owner.user.id },
+        data: { revokedAt: new Date(), revokedById: owner.user.id, revocationReason: 'REVOKED' },
       });
     });
     const res = await send(admin, '/access/grants', {

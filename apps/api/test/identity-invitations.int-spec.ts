@@ -465,7 +465,7 @@ describe('invitations and account activation (PostgreSQL)', () => {
       const { owner, admin, result } = await adminInvitation();
       await prisma.userRoleGrant.updateMany({
         where: { userId: admin.user.id },
-        data: { revokedAt: clock.now(), revokedById: owner.user.id },
+        data: { revokedAt: clock.now(), revokedById: owner.user.id, revocationReason: 'REVOKED' },
       });
       await expectRejected(result.invitation.id, result.token, 'inviter_authority_lost');
     });

@@ -48,7 +48,14 @@ describe('permission catalogue', () => {
       PERMISSIONS.filter((p) => p.status === 'ACTIVE')
         .map((p) => p.key)
         .sort(),
-    ).toEqual(['grants.read', 'roles.assign', 'roles.manage', 'roles.read', 'users.manage']);
+    ).toEqual([
+      'grants.read',
+      'roles.assign',
+      'roles.manage',
+      'roles.read',
+      'users.manage',
+      'users.read',
+    ]);
   });
 });
 

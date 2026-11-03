@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../access/access.module.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { AccountControl } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import { BootstrapService } from './bootstrap.service.js';
 import { IdentityController } from './identity.controller.js';
@@ -21,7 +22,8 @@ import { TokenEndpointRateLimit } from './token-rate-limit.js';
     BootstrapService,
     AccountLinkDeliveryFactory,
     TokenEndpointRateLimit,
+    AccountControl,
   ],
-  exports: [BootstrapService],
+  exports: [BootstrapService, AccountControl, PasswordResetService],
 })
 export class IdentityModule {}

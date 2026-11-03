@@ -138,7 +138,7 @@ describe('identity concurrency (PostgreSQL)', () => {
     insideLockedTransaction(async () => {
       await prisma.userRoleGrant.updateMany({
         where: { userId: admin.user.id },
-        data: { revokedAt: clock.now(), revokedById: owner.user.id },
+        data: { revokedAt: clock.now(), revokedById: owner.user.id, revocationReason: 'REVOKED' },
       });
     });
     const res = await authed(app, admin).post('/invitations', body);

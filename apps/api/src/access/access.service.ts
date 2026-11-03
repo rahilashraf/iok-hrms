@@ -54,6 +54,23 @@ function toRole(row: RoleRow): Role {
   };
 }
 
+/** Permission keys with the scopes at which the grants confer them, sorted by key. */
+export function summarizePermissions(
+  grants: readonly EffectiveGrant[],
+): { key: string; scopes: ScopeType[] }[] {
+  const scopes = new Map<string, Set<ScopeType>>();
+  for (const grant of grants) {
+    for (const key of grant.permissions) {
+      const set = scopes.get(key) ?? new Set<ScopeType>();
+      set.add(grant.scopeType);
+      scopes.set(key, set);
+    }
+  }
+  return [...scopes.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, set]) => ({ key, scopes: [...set].sort() }));
+}
+
 @Injectable()
 export class AccessService {
   constructor(
@@ -116,19 +133,12 @@ export class AccessService {
       grantedById: row.grantedById,
       revokedAt: row.revokedAt?.toISOString() ?? null,
       revokedById: row.revokedById,
+      revocationReason: row.revocationReason,
     }));
   }
 
   async effectiveAccess(auth: AuthContext): Promise<EffectiveAccessResponse> {
     const grants = await this.authz.grantsFor(auth);
-    const scopes = new Map<string, Set<ScopeType>>();
-    for (const grant of grants) {
-      for (const key of grant.permissions) {
-        const set = scopes.get(key) ?? new Set<ScopeType>();
-        set.add(grant.scopeType);
-        scopes.set(key, set);
-      }
-    }
     return {
       roles: grants.map((g) => ({
         roleId: g.roleId,
@@ -137,9 +147,7 @@ export class AccessService {
         scopeType: g.scopeType,
         scopeId: g.scopeId,
       })),
-      permissions: [...scopes.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, set]) => ({ key, scopes: [...set].sort() })),
+      permissions: summarizePermissions(grants),
     };
   }
 
@@ -464,7 +472,7 @@ export class AccessService {
       const now = this.clock.now();
       const revoked = await tx.userRoleGrant.updateMany({
         where: { id: grant.id, revokedAt: null },
-        data: { revokedAt: now, revokedById: auth.user.id },
+        data: { revokedAt: now, revokedById: auth.user.id, revocationReason: 'REVOKED' },
       });
       if (revoked.count !== 1)
         throw new AccessRefusal('NOT_FOUND', 'No active grant with this ID.');
