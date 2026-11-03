@@ -8,7 +8,7 @@ export default function RecoverPage() {
   return (
     <AuthCard
       title="Use a recovery code"
-      description="If you cannot use your authenticator app, enter one of your recovery codes."
+      description="If you cannot use Google Authenticator, enter one of your recovery codes."
     >
       <RecoveryForm />
     </AuthCard>

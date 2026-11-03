@@ -6,10 +6,7 @@ export const metadata: Metadata = { title: 'Verify sign-in' };
 
 export default function VerifyPage() {
   return (
-    <AuthCard
-      title="Two-step verification"
-      description="Enter the code from your authenticator app."
-    >
+    <AuthCard title="Two-step verification" description="Enter the code from Google Authenticator.">
       <MfaVerifyForm />
     </AuthCard>
   );

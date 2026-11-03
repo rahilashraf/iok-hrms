@@ -110,10 +110,18 @@ test.describe('multi-factor authentication', () => {
     await expect(
       page.getByText('Two-step verification is required for your account'),
     ).toBeVisible();
+    // Google Authenticator is the official app; no other app is recommended.
+    await expect(page.getByText(/IOK HRMS uses Google Authenticator/)).toBeVisible();
+    await expect(page.locator('main')).not.toContainText(/Microsoft|1Password/);
     // No session yet: the app is not reachable.
     expect((await context.cookies()).some((c) => c.name === 'iok_session')).toBe(false);
 
-    await page.getByRole('button', { name: 'Set up authenticator' }).click();
+    await page.getByRole('button', { name: 'Set up Google Authenticator' }).click();
+    await expect(
+      page.getByRole('heading', { name: '1. Scan this QR code with Google Authenticator' }),
+    ).toBeVisible();
+    await expect(page.getByText(/choose Scan a QR code/)).toBeVisible();
+    await expect(page.getByText(/Enter a setup key/)).toBeVisible();
     await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible();
     const key = await setupKey(page);
     expect(key).toMatch(/^[A-Z2-7]{32}$/);

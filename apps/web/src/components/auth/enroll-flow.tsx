@@ -66,7 +66,7 @@ export function EnrollFlow() {
     event.preventDefault();
     setError(null);
     if (!/^\d{6}$/.test(code)) {
-      setFieldError('Enter the 6-digit code from your authenticator app.');
+      setFieldError('Enter the 6-digit code from Google Authenticator.');
       return;
     }
     setFieldError(null);
@@ -104,13 +104,14 @@ export function EnrollFlow() {
       <div className="space-y-5">
         <Alert tone="info" title="Two-step verification is required for your account">
           Your role gives access to other people&rsquo;s information, so IOK HRMS requires a second
-          step when you sign in. You will need an authenticator app such as Google Authenticator,
-          Microsoft Authenticator or 1Password on your phone.
+          step when you sign in. IOK HRMS uses Google Authenticator, its official two-step
+          verification app. Install Google Authenticator on your phone from the App Store or Google
+          Play before you continue.
         </Alert>
         {errorAlert}
         <ol className="list-decimal space-y-2 pl-5 text-sm text-ink-muted marker:font-semibold marker:text-ink">
-          <li className="pl-1">Add IOK HRMS to your authenticator app.</li>
-          <li className="pl-1">Enter the 6-digit code it shows.</li>
+          <li className="pl-1">Add your IOK HRMS account to Google Authenticator.</li>
+          <li className="pl-1">Enter the 6-digit code Google Authenticator shows.</li>
           <li className="pl-1">Save your recovery codes somewhere safe.</li>
         </ol>
         <Button
@@ -119,7 +120,7 @@ export function EnrollFlow() {
           onClick={() => void start()}
           icon={<Smartphone aria-hidden className="size-4" />}
         >
-          Set up authenticator
+          Set up Google Authenticator
         </Button>
         <p className="text-xs text-ink-subtle">Expires at {formatTime(challenge.expiresAt)}</p>
         <div className="border-t border-line pt-4 text-sm">
@@ -141,12 +142,17 @@ export function EnrollFlow() {
       {errorAlert}
       <section aria-labelledby="scan-heading" className="space-y-3">
         <h2 id="scan-heading" className="text-sm font-semibold text-ink">
-          1. Scan this QR code with your authenticator app
+          1. Scan this QR code with Google Authenticator
         </h2>
+        <p className="text-sm text-ink-muted">
+          Open Google Authenticator, tap <strong className="font-medium text-ink">+</strong>, then
+          choose <strong className="font-medium text-ink">Scan a QR code</strong> and point your
+          camera at the code. The account appears as IOK HRMS with your email address.
+        </p>
         <div className="flex justify-center">
           <QrCode
             value={setup.otpauthUri}
-            label="QR code for adding IOK HRMS to an authenticator app"
+            label="QR code for adding your IOK HRMS account to Google Authenticator"
           />
         </div>
       </section>
@@ -154,6 +160,13 @@ export function EnrollFlow() {
         <h2 id="manual-heading" className="text-sm font-semibold text-ink">
           Can&rsquo;t scan? Enter this setup key instead
         </h2>
+        <p className="text-sm text-ink-muted">
+          In Google Authenticator, tap <strong className="font-medium text-ink">+</strong>, then{' '}
+          <strong className="font-medium text-ink">Enter a setup key</strong>. Enter{' '}
+          <strong className="font-medium text-ink">IOK HRMS</strong> as the account name, type or
+          paste the key below, keep <strong className="font-medium text-ink">Time based</strong>{' '}
+          selected, and tap <strong className="font-medium text-ink">Add</strong>.
+        </p>
         <p
           data-secret="setup-key"
           className="rounded-control border border-line bg-surface-muted px-3 py-2 font-mono text-sm break-all text-ink"
@@ -161,13 +174,13 @@ export function EnrollFlow() {
           {groupedKey}
         </p>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-ink-subtle">Time-based, 6 digits, 30 seconds.</p>
+          <p className="text-xs text-ink-subtle">Time based, 6 digits, 30 seconds.</p>
           <CopyButton text={setup.secret} label="Copy key" />
         </div>
       </section>
       <section aria-labelledby="code-heading" className="space-y-3">
         <h2 id="code-heading" className="text-sm font-semibold text-ink">
-          2. Enter the code from the app
+          2. Enter the code from Google Authenticator
         </h2>
         <CodeField value={code} onChange={setCode} error={fieldError} label="6-digit code" />
       </section>
@@ -181,7 +194,7 @@ export function EnrollFlow() {
       </Button>
       <p className="text-xs text-ink-subtle">
         Keep this page private: anyone who sees the QR code or key could add your account to their
-        app. Setup expires at {formatTime(setup.expiresAt)}
+        own Google Authenticator. Setup expires at {formatTime(setup.expiresAt)}
       </p>
     </form>
   );

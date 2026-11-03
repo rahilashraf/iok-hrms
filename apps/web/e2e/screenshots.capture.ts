@@ -84,7 +84,7 @@ for (const viewport of ['desktop', 'mobile'] as const) {
     await fillLogin(page, admin);
     await expect(page).toHaveURL(/\/login\/enroll$/);
     await shot(page, '04-mfa-enroll-intro', viewport);
-    await page.getByRole('button', { name: 'Set up authenticator' }).click();
+    await page.getByRole('button', { name: 'Set up Google Authenticator' }).click();
     await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible();
     await shot(page, '05-mfa-enroll-setup', viewport);
     const key = await setupKey(page);

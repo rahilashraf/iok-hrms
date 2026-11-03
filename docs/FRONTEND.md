@@ -75,7 +75,7 @@ in one terminal and `pnpm dev:web` in the other. To create the first account, us
 bootstrap command in [`LOCAL-SETUP.md`](LOCAL-SETUP.md). Open the printed
 `http://localhost:3000/activate#token=…` link in the browser. The page activates the account
 and then sends you to sign in. Because the Owner role requires MFA, the first sign-in walks
-you through authenticator enrollment.
+you through Google Authenticator enrollment.
 
 ## Environment variables
 
@@ -208,13 +208,19 @@ Sign-in errors are mapped by code:
 
 ### MFA details
 
+- **Google Authenticator only.** Google Authenticator is the official and only recommended
+  MFA app. The enrollment screens explain how to add the IOK HRMS account in it, by scanning
+  the QR code (**+** → **Scan a QR code**) or entering the setup key (**+** → **Enter a setup
+  key**, account name `IOK HRMS`, **Time based**). No other app is named. The app that
+  generated a code is not detected or enforced: standard TOTP carries no such information, so
+  the server simply verifies codes ([`MFA.md`](MFA.md#official-authenticator-app-google-authenticator)).
 - **Challenge in memory only.** The challenge token (VERIFY or ENROLL) lives only in React
   context (`SignInProvider`, which wraps the `(auth)` layout). Reloading the page loses it
   by design; the user then signs in again. It is never a session.
 - **Locally generated QR code.** The enrollment QR code is generated in the browser by the
   `qrcode` library from the real `otpauthUri` that the API returns. The setup key shown
   under it is the same secret, grouped for readability. Neither is ever logged, stored or
-  sent anywhere except the API's confirm call.
+  sent anywhere; only the 6-digit code goes to the API's confirm call.
 - **Recovery codes.** They are shown once and then cleared from memory when the user
   continues. The Copy action uses the Clipboard API.
 - **Secret markers.** The QR code, setup key and recovery codes carry `data-secret`

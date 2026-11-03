@@ -61,7 +61,7 @@ export function RecoveryForm() {
     <form noValidate onSubmit={(e) => void onSubmit(e)} className="space-y-5">
       <Alert tone="info">
         Each recovery code works once. After signing in, consider generating new codes if you have
-        used several, and set up your authenticator again if you lost it.
+        used several, and set up Google Authenticator again if you lost access to it.
       </Alert>
       {error ? (
         error.code === 'RATE_LIMITED' ? (
@@ -88,7 +88,7 @@ export function RecoveryForm() {
       </Button>
       <div className="flex justify-between border-t border-line pt-4 text-sm">
         <Link href="/login/verify" className="font-medium text-brand-600 hover:underline">
-          Use authenticator code
+          Use a Google Authenticator code
         </Link>
         <Link
           href="/login"

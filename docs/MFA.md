@@ -1,6 +1,6 @@
 # IOK-HRMS — Multi-Factor Authentication (TOTP)
 
-Status: established in Phase 1 / Batch 6b (backend only). Related documents:
+Status: established in Phase 1 / Batch 6b (backend); web screens in Batch 7. Related documents:
 
 - [`API-CONVENTIONS.md`](API-CONVENTIONS.md): sessions and errors.
 - [`ACCOUNTS.md`](ACCOUNTS.md): activation, resets and bootstrap.
@@ -27,10 +27,30 @@ How the policy behaves:
 - **Employees are never forced to enrol** merely because they work at IOK.
 - **An enrolled account always uses MFA,** until it is turned off (allowed only when its roles don't require it).
 
+## Official authenticator app: Google Authenticator
+
+**Google Authenticator is the official and only recommended MFA app for IOK HRMS.** The web
+app's enrollment, verification and recovery screens name only Google Authenticator. Users
+install it from the App Store or Google Play before setting up two-step verification.
+
+Adding an IOK HRMS account in Google Authenticator:
+
+1. **Scan the QR code:** in Google Authenticator, tap **+**, choose **Scan a QR code**, and point
+   the camera at the code on the enrollment page. The account appears as **IOK HRMS** with the
+   user's email address (the issuer is `MFA_ISSUER`, default `IOK HRMS`).
+2. **Or enter the setup key:** tap **+**, choose **Enter a setup key**, enter `IOK HRMS` as the
+   account name, type or paste the key shown under the QR code, keep **Time based** selected,
+   and tap **Add**.
+3. Enter the 6-digit code Google Authenticator shows to confirm, then store the recovery codes.
+
+**Not detected or enforced.** Standard TOTP (RFC 6238) codes carry no information about the app
+that generated them, so IOK HRMS does not, and cannot, detect or require a particular app. The
+recommendation is guidance and support policy; the server simply verifies standard TOTP codes.
+
 ## TOTP
 
 - **Standard:** RFC 6238 via `otpauth` 9.5.2 (MIT; uses Node's HMAC and `crypto.timingSafeEqual`).
-- **Parameters:** SHA-1, 6 digits, 30-second steps. These are the parameters that Google Authenticator, Microsoft Authenticator, 1Password and other common apps support universally (some silently ignore anything else). Security rests on the following, not on the hash function:
+- **Parameters:** SHA-1, 6 digits, 30-second steps. These are the parameters Google Authenticator, the official IOK HRMS app, supports (it silently ignores anything else). Security rests on the following, not on the hash function:
   - the 160-bit CSPRNG secret;
   - single use of each time step;
   - attempt limits.
@@ -155,7 +175,7 @@ Sessions record `mfa_verified_at`. On **every** authenticated request, the guard
 - **Regeneration:** `POST /auth/mfa/recovery-codes {code}` requires a current TOTP code. It invalidates the previous set.
 - **Remaining count:** shown in `GET /auth/mfa` and in the user detail.
 - **Advice for users:**
-  - Print them or store them in a password manager, separately from the phone that runs the authenticator.
+  - Print them or store them in a password manager, separately from the phone that runs Google Authenticator.
   - Never email or photograph them.
   - Regenerate them after using several.
 

@@ -181,7 +181,7 @@ pnpm --filter @iok/api cli bootstrap-owner --email owner@example.org --name "Fir
   written to a **new** file created with mode `0600` (an existing file is refused). Logs go to
   stderr and never contain the link.
 - The Owner opens the link, chooses a password (activation as above), then signs in. The first
-  sign-in returns an MFA **ENROLL** challenge: the Owner registers an authenticator app and
+  sign-in returns an MFA **ENROLL** challenge: the Owner adds the account to Google Authenticator (the official IOK HRMS MFA app) and
   receives recovery codes before the first session is issued ([`MFA.md`](MFA.md)). The
   bootstrap invitation is accepted only while **no active Owner exists**.
 - **Idempotent and safe to re-run:** run concurrently or repeatedly, the advisory lock

@@ -17,7 +17,7 @@ export function CodeField({
   return (
     <Field
       label={label}
-      hint="Enter the 6-digit code shown in your authenticator app."
+      hint="Enter the 6-digit code shown in Google Authenticator."
       name="code"
       inputMode="numeric"
       autoComplete="one-time-code"

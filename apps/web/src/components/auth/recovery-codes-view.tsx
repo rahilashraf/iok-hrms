@@ -27,7 +27,7 @@ export function RecoveryCodesView() {
 
   return (
     <div className="space-y-5">
-      <Alert tone="success" title="Authenticator added">
+      <Alert tone="success" title="Google Authenticator added">
         Two-step verification is now on for your account.
       </Alert>
       <Alert tone="warning" title="Save your recovery codes now">

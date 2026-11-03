@@ -61,7 +61,7 @@ export function MfaVerifyForm() {
   return (
     <form noValidate onSubmit={(e) => void onSubmit(e)} className="space-y-5">
       <Alert tone="info" title="Sign-in not complete">
-        Your password was accepted. Confirm it is you with your authenticator app to continue.
+        Your password was accepted. Confirm it is you with Google Authenticator to continue.
       </Alert>
       {error ? (
         error.code === 'RATE_LIMITED' ? (

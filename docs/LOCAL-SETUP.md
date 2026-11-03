@@ -223,7 +223,7 @@ behaviour: [`ACCOUNTS.md`](ACCOUNTS.md).
 
 3. Sign in. The Owner role requires MFA, so the first sign-in returns `202` with an `ENROLL`
    challenge instead of a session: call `POST /api/v1/auth/mfa/challenge/enrollment` with the
-   `challengeToken`, add the returned secret to an authenticator app, then
+   `challengeToken`, add the returned secret to Google Authenticator (the official IOK HRMS MFA app; tap **+**, then **Enter a setup key**), then
    `POST /api/v1/auth/mfa/challenge/enrollment/confirm` with the token and the 6-digit code; the
    response sets the session cookie, contains `csrfToken`, and shows the recovery codes once
    ([`MFA.md`](MFA.md)). For employees without MFA, a plain sign-in looks like this:
