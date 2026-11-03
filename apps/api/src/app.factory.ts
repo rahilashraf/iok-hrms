@@ -17,6 +17,7 @@ import {
   noStoreMiddleware,
   securityHeaders,
 } from './common/security/http-security.js';
+import { originCheckMiddleware } from './common/security/origin-check.js';
 import { FixedWindowRateLimiter, rateLimitMiddleware } from './common/security/rate-limit.js';
 import type { AppConfig } from './config/app-config.js';
 
@@ -33,7 +34,8 @@ export interface CreateAppOptions {
  * Shared by `main.ts` and the integration tests so both exercise identical behaviour.
  *
  * Express middleware order (first to last):
- *   correlation ID → request log → security headers → no-store → rate limit → JSON body
+ *   correlation ID → request log → security headers → no-store → rate limit → Origin check
+ *   → JSON body
  *   → Nest routes → JSON 404 fallback; all errors → problem+json.
  */
 export async function createApp(
@@ -75,6 +77,7 @@ export async function createApp(
       }),
     );
   }
+  app.use(originCheckMiddleware(config.auth.allowedOrigins));
   app.use(jsonBodyParser(config.http.bodyLimitBytes));
 
   app.setGlobalPrefix(API_GLOBAL_PREFIX);

@@ -1,6 +1,7 @@
 import { Controller, ForbiddenException, Get, HttpCode, Module, Post } from '@nestjs/common';
 import { z } from 'zod';
 import { AuditService } from '../../src/audit/audit.service.js';
+import { Public } from '../../src/auth/auth-context.js';
 import { AppException } from '../../src/common/errors/app-exception.js';
 import {
   ValidatedBody,
@@ -30,6 +31,8 @@ const itemBody = z
   })
   .strict();
 
+// Public: these probes exercise infrastructure, not authentication.
+@Public()
 @Controller('__probe')
 export class ProbeController {
   constructor(private readonly audit: AuditService) {}

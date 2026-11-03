@@ -139,3 +139,133 @@ await prisma.$transaction(async (tx) => {
   user row.
 - Reading the audit log (API and UI) arrives in later Phase 1 batches, behind its own
   permission (decision Q3/Q11).
+
+## Authentication and sessions
+
+Status: established in Phase 1 / Batch 3.
+
+### Protecting routes
+
+- A global guard requires a valid session on **every** route. Mark the rare exceptions with
+  `@Public()` (today: the two health checks and `POST /auth/login`). A test enumerates all
+  registered routes and fails if the public list changes, so a route can't become public by
+  accident.
+- Read the caller with `@CurrentAuth() auth: AuthContext`. It gives `auth.user` (id, email,
+  display name) and `auth.session`. Never log or return `auth.token`.
+- Batch 4 adds permission checks on top of this guard.
+
+### Sessions
+
+- Server-side sessions, not JWTs. The token is 256 random bits, sent only in an HttpOnly
+  cookie; the database stores only its SHA-256 hash.
+- Cookie: `__Host-iok_session` (Secure, HttpOnly, SameSite=Lax, Path=/, no Domain) in
+  production. For local plain-HTTP development only: `iok_session` without Secure.
+  Production configuration refuses to run with insecure cookies.
+- Timeouts: 30 minutes idle (sliding, written at most once a minute) and 12 hours absolute,
+  both configurable.
+- Missing, unknown, revoked and expired sessions all get the same `401 UNAUTHENTICATED`, and
+  the cookie is cleared.
+- Every sign-in issues a new session (no fixation), and any session the browser presented is
+  revoked. A deactivated account, or one whose password was invalidated, loses access on the
+  next request.
+
+### Concurrency guarantees
+
+- **Session validation.** A request is authorised only against state committed before its
+  validation finished.
+  - Within the activity-write interval (default 60 s), validation is a single SQL statement
+    that reads the session and its user together, from one snapshot.
+  - When activity is due, the decisive step is a conditional `UPDATE`. It re-checks, against
+    the latest committed rows, that the session is unrevoked and unexpired and the account is
+    active with a password. If anything changed after the read (logout, revocation, password
+    change, deactivation, reset), no row matches, the request gets `401`, and the session is
+    never extended.
+  - _Unavoidable in-flight behaviour:_ a revocation that commits after a request's validation
+    does not stop that request. It applies from the user's next request.
+- **Sign-in and password change.** Argon2 runs outside any transaction. The transaction that
+  issues the session (or changes the password) then:
+  1. locks the `users` row;
+  2. re-reads the account state and the stored hash with a fresh statement;
+  3. proceeds only if the account is still active with a password and the hash is exactly
+     the one that was verified.
+
+  Otherwise nothing is written. A sign-in gets the generic `401 INVALID_CREDENTIALS` (audited
+  as `account_changed`; the attempt stays counted); a password change gets `401`. A password
+  change also requires its own session to still be active.
+
+- **Lock order** is always `users` → `password_credentials` → `sessions`. **Every future change
+  to account state or credentials must update the `users` row in the same transaction**, so it
+  serialises with sign-in and password change: it either commits before their check (and is
+  seen) or waits until they commit (and then revokes the session they issued).
+
+### CSRF
+
+State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) pass two checks:
+
+1. **Origin / Fetch Metadata (every request, including sign-in).** `Origin` must be in
+   `ALLOWED_ORIGINS`, and `Sec-Fetch-Site` must be `same-origin` (or `none`). Requests without
+   either header come from non-browser clients, which carry no victim cookies.
+2. **Session-bound token (authenticated requests).** Send the `csrfToken` from the sign-in or
+   `GET /auth/me` response in the `X-CSRF-Token` header. It is
+   HMAC-SHA256(session token, context): stable for a session, rotated with it, and it reveals
+   nothing about the session token.
+
+Request bodies are JSON only, so a cross-site HTML form cannot post credentials (login CSRF).
+
+### Sign-in protection
+
+- Every failure (unknown email, wrong password, inactive or locked account) returns the same
+  `401 INVALID_CREDENTIALS` message and costs one Argon2 verification, so neither the
+  response nor its timing reveals whether an account exists.
+- In-memory limits per client IP and per normalised email run before any hashing, and apply
+  identically to unknown emails: `429` with `Retry-After`.
+- Progressive temporary lockout, stored in the database. Each attempt atomically claims a
+  failure slot before the password is checked, so concurrent guesses can't exceed the
+  threshold. The lock lasts `base × 2^(failures − threshold)` seconds, capped, and always
+  expires. A successful sign-in resets the counter.
+
+### Passwords
+
+- Argon2id with m=19 MiB, t=2, p=1 and a 32-byte output (OWASP minimum). Input is NFKC-normalised.
+  A hash made with older parameters is upgraded at the user's next sign-in.
+- Policy: 12–128 characters, no composition rules. The API rejects:
+  - passwords in the ~49k-entry common-password list (checked locally), including common
+    words decorated with digits or symbols;
+  - repetitive passwords;
+  - passwords containing the user's email, name or the organisation name;
+  - a new password equal to the current one.
+- Changing a password requires the current one. It revokes every other session and _rotates_
+  the current one: the user stays signed in with a new cookie and a new CSRF token.
+
+### Endpoints (`/api/v1`)
+
+| Method and path                     | Auth           | Purpose                                                              |
+| ----------------------------------- | -------------- | -------------------------------------------------------------------- |
+| `POST /auth/login`                  | public         | `{email, password}` → `200` session body plus cookie                 |
+| `POST /auth/logout`                 | session + CSRF | `204`; revokes the session, clears the cookie                        |
+| `GET /auth/me`                      | session        | `200` user, session and CSRF token                                   |
+| `POST /auth/password/change`        | session + CSRF | `{currentPassword, newPassword}` → `200` rotated session plus cookie |
+| `GET /auth/sessions`                | session        | `200` the caller's active sessions (IP coarsened)                    |
+| `DELETE /auth/sessions/:id`         | session + CSRF | `204`; revokes one of the caller's own sessions (`404` otherwise)    |
+| `POST /auth/sessions/revoke-others` | session + CSRF | `200 {revokedCount}`                                                 |
+
+Request and response schemas are in `@iok/contracts` (`auth.ts`).
+
+### Audit events
+
+| Action                         | When                                                |
+| ------------------------------ | --------------------------------------------------- |
+| `auth.login.succeeded`         | Sign-in succeeded                                   |
+| `auth.login.failed`            | Sign-in failed                                      |
+| `auth.login.locked`            | A lockout started                                   |
+| `auth.login.blocked`           | An attempt was made while locked (throttled)        |
+| `auth.logout.succeeded`        | Signed out                                          |
+| `auth.session.revoked`         | A session was revoked                               |
+| `auth.session.revoked_others`  | All other sessions were revoked                     |
+| `auth.session.expired`         | A session expired (recorded once)                   |
+| `auth.session.ended`           | A session ended because the account became inactive |
+| `auth.session.replay_rejected` | A revoked session was used again (throttled)        |
+| `auth.password.changed`        | Password changed                                    |
+| `auth.password.change_failed`  | Password change failed                              |
+
+None records a password, token, cookie, hash or the attempted email.

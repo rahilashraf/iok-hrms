@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client.js';
@@ -23,7 +24,11 @@ describe('database migrations', () => {
       ORDER BY migration_name`;
 
     expect(rows.map((r) => r.migration_name)).toEqual(
-      expect.arrayContaining(['20261103000000_enable_citext', '20261103120000_audit_events']),
+      expect.arrayContaining([
+        '20261103000000_enable_citext',
+        '20261103120000_audit_events',
+        '20261103180000_identity_sessions',
+      ]),
     );
   });
 
@@ -56,6 +61,87 @@ describe('database migrations', () => {
       { tgname: 'audit_events_no_truncate', tgenabled: 'O' },
       { tgname: 'audit_events_no_update_delete', tgenabled: 'O' },
     ]);
+  });
+
+  describe('identity tables', () => {
+    async function insertUser(email: string) {
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO users (id, email, display_name) VALUES (${id}::uuid, ${email}, 'Constraint Test')`;
+      return id;
+    }
+
+    it('creates the expected constraints and indexes', async () => {
+      const checks = await prisma.$queryRaw<{ conname: string }[]>`
+        SELECT conname FROM pg_constraint
+        WHERE conrelid IN ('users'::regclass, 'password_credentials'::regclass, 'sessions'::regclass)
+          AND contype IN ('c', 'f', 'u')
+        ORDER BY conname`;
+      expect(checks.map((c) => c.conname)).toEqual(
+        expect.arrayContaining([
+          'password_credentials_hash_check',
+          'password_credentials_user_id_fkey',
+          'sessions_expiry_check',
+          'sessions_revocation_check',
+          'sessions_token_hash_check',
+          'sessions_user_id_fkey',
+          'users_display_name_check',
+          'users_email_check',
+          'users_failed_login_count_check',
+          'users_version_check',
+        ]),
+      );
+      const indexes = await prisma.$queryRaw<{ indexname: string }[]>`
+        SELECT indexname FROM pg_indexes WHERE tablename IN ('users', 'sessions') ORDER BY indexname`;
+      expect(indexes.map((i) => i.indexname)).toEqual(
+        expect.arrayContaining([
+          'users_email_key',
+          'sessions_token_hash_key',
+          'sessions_user_active_idx',
+          'sessions_absolute_expires_idx',
+        ]),
+      );
+    });
+
+    it('enforces case-insensitive unique emails', async () => {
+      const local = `case.${randomUUID()}`;
+      await insertUser(`${local}@example.test`);
+      await expect(insertUser(`${local.toUpperCase()}@EXAMPLE.TEST`)).rejects.toThrow(
+        /users_email_key|unique/i,
+      );
+    });
+
+    it('rejects malformed users', async () => {
+      await expect(insertUser('no-at-sign')).rejects.toThrow(/users_email_check/);
+      const id = randomUUID();
+      await expect(
+        prisma.$executeRaw`INSERT INTO users (id, email, display_name, failed_login_count)
+          VALUES (${id}::uuid, ${`neg.${id}@example.test`}, 'x', -1)`,
+      ).rejects.toThrow(/users_failed_login_count_check/);
+    });
+
+    it('stores only Argon2id hashes', async () => {
+      const userId = await insertUser(`hash.${randomUUID()}@example.test`);
+      await expect(
+        prisma.$executeRaw`INSERT INTO password_credentials (user_id, password_hash, changed_at)
+          VALUES (${userId}::uuid, 'plaintext-password', now())`,
+      ).rejects.toThrow(/password_credentials_hash_check/);
+    });
+
+    it('rejects malformed sessions', async () => {
+      const userId = await insertUser(`session.${randomUUID()}@example.test`);
+      const insertSession = (hashBytes: number, idleHours: number, revoked: boolean) =>
+        prisma.$executeRaw`INSERT INTO sessions
+          (id, user_id, token_hash, created_at, last_seen_at, idle_expires_at, absolute_expires_at,
+           revoked_at, revoked_reason)
+          VALUES (${randomUUID()}::uuid, ${userId}::uuid, ${new Uint8Array(hashBytes)},
+            now(), now(), now() + make_interval(hours => ${idleHours}::int),
+            now() + interval '12 hours',
+            ${revoked ? new Date() : null}::timestamptz, NULL)`;
+      await expect(insertSession(16, 1, false)).rejects.toThrow(/sessions_token_hash_check/);
+      await expect(insertSession(32, 13, false)).rejects.toThrow(/sessions_expiry_check/);
+      await expect(insertSession(32, 1, true)).rejects.toThrow(/sessions_revocation_check/);
+    });
   });
 
   it('enables the citext extension', async () => {

@@ -5,6 +5,12 @@ const SECRET_PASSWORD = 'super-secret-password-123';
 const validEnv = {
   DATABASE_URL: `postgresql://iok:${SECRET_PASSWORD}@db.internal:5432/iok_hrms`,
 };
+/** Production additionally requires the browser origins of the web app. */
+const productionEnv = {
+  ...validEnv,
+  NODE_ENV: 'production',
+  ALLOWED_ORIGINS: 'https://hrms.example.org',
+};
 
 function captureError(env: NodeJS.ProcessEnv): ConfigValidationError {
   try {
@@ -30,8 +36,7 @@ describe('loadConfig', () => {
 
   it('parses explicit values', () => {
     const config = loadConfig({
-      ...validEnv,
-      NODE_ENV: 'production',
+      ...productionEnv,
       HOST: '::',
       PORT: '8080',
       LOG_LEVEL: 'warn',
@@ -55,11 +60,10 @@ describe('loadConfig', () => {
   });
 
   it('enables HSTS by default in production, and lets it be overridden', () => {
-    expect(loadConfig({ ...validEnv, NODE_ENV: 'production' }).http.hstsEnabled).toBe(true);
-    expect(
-      loadConfig({ ...validEnv, NODE_ENV: 'production', HTTP_HSTS_ENABLED: 'false' }).http
-        .hstsEnabled,
-    ).toBe(false);
+    expect(loadConfig(productionEnv).http.hstsEnabled).toBe(true);
+    expect(loadConfig({ ...productionEnv, HTTP_HSTS_ENABLED: 'false' }).http.hstsEnabled).toBe(
+      false,
+    );
     expect(loadConfig({ ...validEnv, HTTP_HSTS_ENABLED: '1' }).http.hstsEnabled).toBe(true);
   });
 
@@ -97,6 +101,61 @@ describe('loadConfig', () => {
         'TRUST_PROXY_HOPS',
       ].sort(),
     );
+  });
+
+  describe('authentication settings', () => {
+    it('defaults to 30-minute idle / 12-hour absolute sessions and local-only cookies', () => {
+      const { auth } = loadConfig(validEnv);
+      expect(auth.session).toEqual({
+        idleMs: 30 * 60_000,
+        absoluteMs: 12 * 3_600_000,
+        touchIntervalMs: 60_000,
+        cookieSecure: false,
+        cookieName: 'iok_session',
+      });
+      expect(auth.allowedOrigins).toEqual(['http://localhost:3000', 'http://127.0.0.1:3000']);
+      expect(auth.lockout).toEqual({ threshold: 5, baseSeconds: 60, maxSeconds: 1800 });
+      expect(auth.loginRateLimit).toEqual({ windowMs: 900_000, perIp: 50, perAccount: 10 });
+    });
+
+    it('uses a Secure __Host- cookie in production', () => {
+      const { auth } = loadConfig(productionEnv);
+      expect(auth.session.cookieSecure).toBe(true);
+      expect(auth.session.cookieName).toBe('__Host-iok_session');
+      expect(auth.allowedOrigins).toEqual(['https://hrms.example.org']);
+    });
+
+    it('parses a comma-separated origin list', () => {
+      const { auth } = loadConfig({
+        ...validEnv,
+        ALLOWED_ORIGINS: ' https://a.example.org , http://localhost:3000 ',
+      });
+      expect(auth.allowedOrigins).toEqual(['https://a.example.org', 'http://localhost:3000']);
+    });
+
+    it.each([
+      [{ SESSION_COOKIE_SECURE: 'false' }, 'SESSION_COOKIE_SECURE must not be false in production'],
+      [{ ALLOWED_ORIGINS: undefined }, 'ALLOWED_ORIGINS is required in production'],
+      [{ ALLOWED_ORIGINS: 'http://hrms.example.org' }, 'ALLOWED_ORIGINS must use https://'],
+    ])('rejects unsafe production settings %o', (overrides, message) => {
+      const error = captureError({ ...productionEnv, ...overrides });
+      expect(error.problems.join('\n')).toContain(message);
+    });
+
+    it.each([
+      [{ ALLOWED_ORIGINS: 'https://hrms.example.org/app' }, 'ALLOWED_ORIGINS'],
+      [{ ALLOWED_ORIGINS: '*' }, 'ALLOWED_ORIGINS'],
+      [{ SESSION_IDLE_MINUTES: '120', SESSION_ABSOLUTE_HOURS: '1' }, 'SESSION_IDLE_MINUTES'],
+      [
+        { LOGIN_LOCKOUT_BASE_SECONDS: '600', LOGIN_LOCKOUT_MAX_SECONDS: '300' },
+        'LOGIN_LOCKOUT_MAX_SECONDS',
+      ],
+      [{ LOGIN_LOCKOUT_THRESHOLD: '1' }, 'LOGIN_LOCKOUT_THRESHOLD'],
+      [{ SESSION_COOKIE_SECURE: 'maybe' }, 'SESSION_COOKIE_SECURE'],
+    ])('rejects invalid settings %o', (overrides, variable) => {
+      const error = captureError({ ...validEnv, ...overrides });
+      expect(error.problems.some((p) => p.startsWith(variable))).toBe(true);
+    });
   });
 
   it('returns an immutable configuration object', () => {
