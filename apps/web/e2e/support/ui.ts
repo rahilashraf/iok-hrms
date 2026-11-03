@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { WEB_ORIGIN } from '../env';
 import type { Account } from './fixtures';
 
 export async function fillLogin(page: Page, account: Pick<Account, 'email' | 'password'>) {
@@ -24,4 +25,16 @@ export async function setupKey(page: Page): Promise<string> {
 /** The app's alert (excluding Next.js's own route announcer, which also has role="alert"). */
 export function appAlert(page: Page) {
   return page.locator('[role="alert"]:not(#__next-route-announcer__)');
+}
+
+/**
+ * Put an existing API session (created through the real sign-in and MFA flow) into a
+ * browser context, as if the person had just signed in on this device.
+ */
+export async function useSession(page: Page, cookieValue: string) {
+  await page
+    .context()
+    .addCookies([
+      { name: 'iok_session', value: cookieValue, url: WEB_ORIGIN, httpOnly: true, sameSite: 'Lax' },
+    ]);
 }

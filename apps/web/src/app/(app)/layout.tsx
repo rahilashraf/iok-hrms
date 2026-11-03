@@ -16,7 +16,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const access = await effectiveAccess();
   return (
     <AppShell
-      user={{ displayName: session.user.displayName, email: session.user.email }}
+      user={{
+        id: session.user.id,
+        displayName: session.user.displayName,
+        email: session.user.email,
+      }}
       csrfToken={session.csrfToken}
       access={access}
     >

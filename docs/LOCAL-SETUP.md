@@ -191,11 +191,20 @@ test database if it grows large:
 dropdb iok_hrms_test && createdb iok_hrms_test
 ```
 
+### Accounts in the web app (local walkthrough)
+
+1. Create the first Owner's activation link with the bootstrap command in step 1 below.
+2. With `pnpm dev` running, open the link in the browser: it activates the account and leads
+   to sign-in and Google Authenticator enrollment.
+3. As the Owner, open **Users**, **Invitations** and **Roles & Permissions** in the sidebar.
+   - **Invite user** shows a one-time activation link to share privately. No email is sent.
+   - User details offer the other administrative actions: edit the name, assign and revoke
+     roles, sessions, password and two-step verification resets, and deactivation.
+   - Routes and rules: [`FRONTEND.md`](FRONTEND.md#administration-batch-8).
+
 ### Accounts through the API (local walkthrough)
 
-With the web app running (`pnpm dev`), open the printed activation link in the browser:
-it activates the account and leads to sign-in and MFA enrollment. The steps below do the
-same by calling the API directly. Run
+The steps below do the same by calling the API directly. Run
 this against your **development** database only, with synthetic names and emails. Full
 behaviour: [`ACCOUNTS.md`](ACCOUNTS.md).
 

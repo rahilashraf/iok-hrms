@@ -1,6 +1,7 @@
 # IOK-HRMS — Access Control
 
-Status: established in Phase 1 / Batch 4. The source of truth is
+Status: established in Phase 1 / Batch 4; administered from the web app's Roles & Permissions
+and user pages since Batch 8 ([`FRONTEND.md`](FRONTEND.md#administration-batch-8)). The source of truth is
 [`packages/contracts/src/permissions.ts`](../packages/contracts/src/permissions.ts). The
 database copy is seeded by migrations, and an integration test fails if the two differ. The
 tables below were generated from that file.

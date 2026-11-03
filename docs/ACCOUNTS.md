@@ -1,7 +1,8 @@
 # IOK-HRMS — Accounts: Invitations, Activation, Bootstrap and Password Reset
 
-Status: established in Phase 1 / Batch 5 (backend only; the web pages that open these links
-arrive with the frontend batches). Related: [`ACCESS-CONTROL.md`](ACCESS-CONTROL.md) for roles
+Status: established in Phase 1 / Batch 5 (backend). The web pages that open these links
+(`/activate`, `/reset-password`) arrived in Batch 7, and the pages that issue them
+(Invitations, user details) in Batch 8; see [`FRONTEND.md`](FRONTEND.md). Related: [`ACCESS-CONTROL.md`](ACCESS-CONTROL.md) for roles
 and delegation, [`API-CONVENTIONS.md`](API-CONVENTIONS.md) for sessions and errors.
 
 Nobody has a default or committed password. Every account gets its first password through a
