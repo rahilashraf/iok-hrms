@@ -182,12 +182,14 @@ reactivation restores none. Details: [`USER-ADMINISTRATION.md`](USER-ADMINISTRAT
 
 Every access mutation also re-checks, under the lock, that the actor's session and account are
 still active, so a sign-out, session revocation or deactivation that commits after the request
-was authenticated stops it.
+was authenticated stops it. It also re-checks MFA assurance against the fresh grants (Batch 6b:
+any non-SELF access requires a session that proved the second factor; see [`MFA.md`](MFA.md)).
 
 ### Lock order
 
-access-control advisory lock → `users` → `invitations` / `password_reset_tokens` →
-`password_credentials` → `sessions` → `roles` / `user_role_grants`. Invitation creation,
+access-control advisory lock → `users` → `invitations` / `password_reset_tokens` /
+`totp_credentials` / `recovery_codes` / `mfa_challenges` → `password_credentials` → `sessions` →
+`roles` / `user_role_grants`. Invitation creation,
 revocation, reissue and acceptance, password-reset issue, the Owner bootstrap and every user
 administration mutation take the access-control lock first. Batch 6 operations that both deactivate a user and touch grants must take
 the access-control lock first.

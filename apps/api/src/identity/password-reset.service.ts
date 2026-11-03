@@ -55,6 +55,41 @@ export async function lockAccount(
   return rows[0];
 }
 
+/** How long one administrator may not both reset a person's password and their MFA. */
+export const SEPARATION_OF_DUTIES_MS = 24 * 3_600_000;
+
+/**
+ * Separation of duties: resetting both the password and the second factor hands over an
+ * account completely, so the same administrator may not do both within 24 hours (a second
+ * authorised administrator must do the other).
+ */
+export async function assertSeparateFromMfaReset(
+  tx: Prisma.TransactionClient,
+  actorId: string,
+  targetId: string,
+  now: Date,
+): Promise<void> {
+  const recentMfaReset = await tx.totpCredential.count({
+    where: {
+      userId: targetId,
+      revokedById: actorId,
+      revocationReason: 'admin_reset',
+      revokedAt: { gt: new Date(now.getTime() - SEPARATION_OF_DUTIES_MS) },
+    },
+  });
+  if (recentMfaReset > 0) {
+    throw new AccessRefusal(
+      'FORBIDDEN',
+      'You reset this account’s multi-factor authentication recently. Another administrator must reset its password.',
+      {
+        action: 'access.escalation_blocked',
+        subject: { type: 'user', id: targetId },
+        details: { reason: 'separation_of_duties', operation: 'password_reset' },
+      },
+    );
+  }
+}
+
 export interface IssuedReset {
   readonly reset: { id: string; userId: string; createdAt: Date; expiresAt: Date };
   readonly token: string;
@@ -125,6 +160,7 @@ export class PasswordResetService {
     reason: string,
   ): Promise<IssuedReset> {
     const now = this.clock.now();
+    await assertSeparateFromMfaReset(tx, actorId, target.id, now);
     await tx.user.update({
       where: { id: target.id },
       data: {
@@ -137,6 +173,12 @@ export class PasswordResetService {
     const superseded = await tx.passwordResetToken.updateMany({
       where: { userId: target.id, status: 'PENDING' },
       data: { status: 'REVOKED', revokedAt: now },
+    });
+    // Sign-in challenges started with the old password die too (the version bump alone
+    // would already void them; revoking makes it explicit).
+    await tx.mfaChallenge.updateMany({
+      where: { userId: target.id, consumedAt: null, revokedAt: null },
+      data: { revokedAt: now, revocationReason: 'password_reset' },
     });
     const revokedSessions = await this.sessions.revoke(tx, { userId: target.id }, 'PASSWORD_RESET');
     const token = generateOneTimeToken();

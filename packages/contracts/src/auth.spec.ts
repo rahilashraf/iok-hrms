@@ -47,6 +47,7 @@ describe('auth contracts', () => {
         absoluteExpiresAt: '2026-11-04T00:00:00.000Z',
       },
       csrfToken: 'csrf',
+      mfa: { required: false, enrolled: false, verified: false },
     };
     expect(authSessionResponseSchema.safeParse(response).success).toBe(true);
     expect(

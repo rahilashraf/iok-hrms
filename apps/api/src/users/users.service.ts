@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type {
+  AdminMfaResetResponse,
   AdminSession,
   AdminSessionListResponse,
   DeactivateUserResponse,
@@ -26,7 +27,10 @@ import {
   type LockedAccount,
   lockAccount,
   PasswordResetService,
+  SEPARATION_OF_DUTIES_MS,
 } from '../identity/password-reset.service.js';
+import { mfaRequiredByGrants } from '../auth/mfa/mfa-policy.js';
+import { MfaService } from '../auth/mfa/mfa.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const MAX_GRANTS_IN_DETAIL = 100;
@@ -50,6 +54,7 @@ export class UsersService {
     private readonly access: AccessService,
     private readonly control: AccountControl,
     private readonly resets: PasswordResetService,
+    private readonly mfa: MfaService,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly clock: Clock,
@@ -140,6 +145,10 @@ export class UsersService {
       type: 'user',
       userId: row.id,
     });
+    const enrolledCredential = await this.prisma.totpCredential.findFirst({
+      where: { userId: row.id, status: 'ACTIVE' },
+      select: { confirmedAt: true },
+    });
     const pending = row.invitations.find((i) => i.status === 'PENDING');
     const accepted = row.invitations.find((i) => i.status === 'ACCEPTED');
     return {
@@ -159,6 +168,12 @@ export class UsersService {
             expired: pending.expiresAt <= now,
           }
         : null,
+      mfa: {
+        enrolled: enrolledCredential !== null,
+        required: enrolledCredential !== null || mfaRequiredByGrants(effective),
+        enrolledAt: enrolledCredential?.confirmedAt?.toISOString() ?? null,
+        recoveryCodesRemaining: enrolledCredential ? await this.mfa.remainingCodes(row.id) : 0,
+      },
     };
   }
 
@@ -248,6 +263,7 @@ export class UsersService {
           where: { userId, status: 'PENDING' },
           data: { status: 'REVOKED', revokedAt: now },
         });
+        await this.mfa.revokeOpenChallenges(tx, userId, 'account_deactivated');
         const signedOut = await this.sessions.revoke(tx, { userId }, 'ACCOUNT_INACTIVE');
         const grants = await tx.userRoleGrant.findMany({
           where: { userId, revokedAt: null },
@@ -342,6 +358,71 @@ export class UsersService {
     });
     const delivered = await this.resets.deliver(issued);
     return { user: await this.detail(auth, userId), ...delivered };
+  }
+
+  // -------------------------------------------------------------------------
+  // MFA recovery (users.manage)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Administrative MFA reset for someone who lost their authenticator and recovery codes.
+   * Requires control of the account (only an Owner for an Owner), never one's own, and
+   * separation of duties from a password reset of the same account. Revokes the
+   * authenticator, recovery codes, open challenges and every session; the account must enrol
+   * a new authenticator at its next sign-in if its roles require MFA. The password is
+   * unchanged, so the reset alone gives nobody access.
+   */
+  async resetMfa(
+    auth: AuthContext,
+    userId: string,
+    reason: string,
+  ): Promise<AdminMfaResetResponse> {
+    return this.mutations.run(auth, ['users.manage'], async (tx, actorGrants) => {
+      const target = await this.lockTarget(tx, userId);
+      await this.control.assertControls(tx, auth, actorGrants, target, 'mfa_reset');
+      const now = this.clock.now();
+      const recentPasswordReset = await tx.passwordResetToken.count({
+        where: {
+          userId,
+          issuedById: auth.user.id,
+          createdAt: { gt: new Date(now.getTime() - SEPARATION_OF_DUTIES_MS) },
+        },
+      });
+      if (recentPasswordReset > 0) {
+        throw new AccessRefusal(
+          'FORBIDDEN',
+          'You reset this account’s password recently. Another administrator must reset its multi-factor authentication.',
+          {
+            action: 'access.escalation_blocked',
+            subject: { type: 'user', id: userId },
+            details: { reason: 'separation_of_duties', operation: 'mfa_reset' },
+          },
+        );
+      }
+      const revoked = await this.mfa.revokeFactors(tx, userId, auth.user.id, 'admin_reset');
+      if (revoked.credentials === 0 && revoked.recoveryCodes === 0) {
+        throw new AccessRefusal('CONFLICT', 'This account has no authenticator to reset.');
+      }
+      await tx.user.update({ where: { id: userId }, data: { version: { increment: 1 } } });
+      const signedOut = await this.sessions.revoke(tx, { userId }, 'MFA_RESET');
+      const enrollmentRequired = mfaRequiredByGrants(await this.authz.loadGrants(userId, tx));
+      await this.audit.record(
+        {
+          action: 'identity.mfa.reset',
+          actor: { type: 'USER', userId: auth.user.id },
+          subject: { type: 'user', id: userId },
+          reason,
+          details: {
+            revokedAuthenticators: revoked.credentials,
+            revokedRecoveryCodes: revoked.recoveryCodes,
+            signedOutCount: signedOut,
+            enrollmentRequired,
+          },
+        },
+        tx,
+      );
+      return { userId, enrollmentRequired, signedOut };
+    });
   }
 
   // -------------------------------------------------------------------------

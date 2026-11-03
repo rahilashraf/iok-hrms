@@ -6,13 +6,21 @@ import { problemDetailsSchema } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCESS_REQUIREMENT, type AccessRequirement } from '../src/access/access-decorators.js';
-import { IS_PUBLIC_ROUTE } from '../src/auth/auth-context.js';
+import {
+  ALLOW_WITHOUT_MFA,
+  IS_MFA_CHALLENGE_ROUTE,
+  IS_PUBLIC_ROUTE,
+} from '../src/auth/auth-context.js';
 import { httpServer, startApp } from './helpers.js';
 
 interface DiscoveredRoute {
   readonly method: string;
   readonly path: string;
   readonly isPublic: boolean;
+  /** No session; authorised only by a sign-in MFA challenge token (Batch 6b). */
+  readonly isChallenge: boolean;
+  /** Reachable by a session that has not satisfied a required second factor. */
+  readonly allowWithoutMfa: boolean;
   /** `public`, `self-service`, `perm:a+b` (organisation-wide) or `resource:a+b`, or `NONE`. */
   readonly access: string;
 }
@@ -47,6 +55,8 @@ function discoverRoutes(app: INestApplication): DiscoveredRoute[] {
           method: RequestMethod[method as RequestMethod],
           path: `/api/v1/${[base, path].filter((p) => p && p !== '/').join('/')}`,
           isPublic: classPublic || Reflect.getMetadata(IS_PUBLIC_ROUTE, handler) === true,
+          isChallenge: Reflect.getMetadata(IS_MFA_CHALLENGE_ROUTE, handler) === true,
+          allowWithoutMfa: Reflect.getMetadata(ALLOW_WITHOUT_MFA, handler) === true,
           access: describeAccess(
             classPublic || Reflect.getMetadata(IS_PUBLIC_ROUTE, handler) === true,
             (Reflect.getMetadata(ACCESS_REQUIREMENT, handler) as AccessRequirement | undefined) ??
@@ -91,6 +101,12 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/users/:id/sessions': 'perm:users.manage',
   'POST /api/v1/users/:id/sessions/revoke-all': 'perm:users.manage',
   'POST /api/v1/users/:id/sessions/:sessionId/revoke': 'perm:users.manage',
+  'POST /api/v1/users/:id/mfa/reset': 'perm:users.manage',
+  'GET /api/v1/auth/mfa': 'self-service',
+  'POST /api/v1/auth/mfa/enrollment': 'self-service',
+  'POST /api/v1/auth/mfa/enrollment/confirm': 'self-service',
+  'POST /api/v1/auth/mfa/recovery-codes': 'self-service',
+  'POST /api/v1/auth/mfa/disable': 'self-service',
 };
 
 describe('route protection', () => {
@@ -127,8 +143,44 @@ describe('route protection', () => {
     ]);
   });
 
+  it('has exactly the intended MFA challenge routes, each refusing anything but a valid challenge', async () => {
+    const challengeRoutes = routes.filter((r) => r.isChallenge);
+    expect(challengeRoutes.map((r) => `${r.method} ${r.path}`).sort()).toEqual([
+      'POST /api/v1/auth/mfa/challenge/enrollment',
+      'POST /api/v1/auth/mfa/challenge/enrollment/confirm',
+      'POST /api/v1/auth/mfa/challenge/recover',
+      'POST /api/v1/auth/mfa/challenge/verify',
+    ]);
+    expect(challengeRoutes.every((r) => !r.isPublic)).toBe(true);
+    const bogus = 'Q'.repeat(43);
+    for (const route of challengeRoutes) {
+      const empty = await request(httpServer(app)).post(route.path).send({});
+      expect(problemDetailsSchema.parse(empty.body).code).toBe('VALIDATION_FAILED');
+      const res = await request(httpServer(app))
+        .post(route.path)
+        .send({
+          challengeToken: bogus,
+          ...(route.path.endsWith('recover') ? { recoveryCode: 'ABCD-EFGH-JKMN-PQRS' } : {}),
+          ...(route.path.endsWith('verify') || route.path.endsWith('confirm')
+            ? { code: '123456' }
+            : {}),
+        });
+      expect({ route: route.path, status: res.status }).toEqual({ route: route.path, status: 401 });
+      expect(problemDetailsSchema.parse(res.body).code).toBe('MFA_CHALLENGE_INVALID');
+    }
+  });
+
+  it('allows exactly these routes before a required second factor is satisfied', () => {
+    expect(
+      routes
+        .filter((r) => r.allowWithoutMfa)
+        .map((r) => `${r.method} ${r.path}`)
+        .sort(),
+    ).toEqual(['GET /api/v1/auth/me', 'GET /api/v1/auth/mfa', 'POST /api/v1/auth/logout']);
+  });
+
   it('rejects every other route without a session', async () => {
-    const protectedRoutes = routes.filter((r) => !r.isPublic);
+    const protectedRoutes = routes.filter((r) => !r.isPublic && !r.isChallenge);
     expect(protectedRoutes.map((r) => `${r.method} ${r.path}`).sort()).toEqual(
       Object.keys(EXPECTED_PROTECTED).sort(),
     );
@@ -147,7 +199,9 @@ describe('route protection', () => {
 
   it('declares an explicit access requirement on every protected route (default deny)', () => {
     const actual = Object.fromEntries(
-      routes.filter((r) => !r.isPublic).map((r) => [`${r.method} ${r.path}`, r.access]),
+      routes
+        .filter((r) => !r.isPublic && !r.isChallenge)
+        .map((r) => [`${r.method} ${r.path}`, r.access]),
     );
     // Changing a route's requirement must be a deliberate edit of this table.
     expect(actual).toEqual(EXPECTED_PROTECTED);

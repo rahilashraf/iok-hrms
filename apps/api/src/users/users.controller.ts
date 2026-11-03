@@ -1,5 +1,8 @@
 import { Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
 import {
+  type AdminMfaResetRequest,
+  adminMfaResetRequestSchema,
+  type AdminMfaResetResponse,
   type AdminSession,
   type AdminSessionListResponse,
   type DeactivateUserResponse,
@@ -117,5 +120,16 @@ export class UsersController {
     @ValidatedBody(userLifecycleRequestSchema) body: UserLifecycleRequest,
   ): Promise<AdminSession> {
     return this.users.revokeSession(auth, params.id, params.sessionId, body.reason);
+  }
+
+  @Post(':id/mfa/reset')
+  @HttpCode(200)
+  @RequirePermissions('users.manage')
+  resetMfa(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) params: { id: string },
+    @ValidatedBody(adminMfaResetRequestSchema) body: AdminMfaResetRequest,
+  ): Promise<AdminMfaResetResponse> {
+    return this.users.resetMfa(auth, params.id, body.reason);
   }
 }

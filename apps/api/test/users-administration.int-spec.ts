@@ -18,7 +18,7 @@ import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
-import { signIn } from './support/identity.js';
+import { createTestUser, signIn } from './support/identity.js';
 import {
   authed,
   invitationBody,
@@ -379,16 +379,19 @@ describe('user administration (PostgreSQL)', () => {
           },
         },
       });
-      const manager = await actorWith(app, []);
+      // Granted before signing in (organisation-wide access requires MFA, completed by
+      // the sign-in helper).
+      const managerUser = await createTestUser(app);
       await prisma.userRoleGrant.create({
         data: {
-          userId: manager.user.id,
+          userId: managerUser.id,
           roleId: role.id,
           scopeType: 'ORGANIZATION',
           validFrom: new Date(Date.UTC(2026, 0, 1)),
           grantedAt: new Date(Date.UTC(2026, 0, 1)),
         },
       });
+      const manager = { user: managerUser, session: await signIn(app, managerUser) };
       const victim = await target([]);
       expect(
         (await authed(app, manager).post(`/users/${victim.user.id}/deactivate`, { reason: 'x' }))

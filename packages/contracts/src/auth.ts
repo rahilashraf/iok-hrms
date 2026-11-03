@@ -77,6 +77,16 @@ export const authSessionResponseSchema = z
     user: authUserSchema,
     session: currentSessionSchema,
     csrfToken: z.string().min(1),
+    /** Multi-factor state of this account and session (Batch 6b). */
+    mfa: z
+      .object({
+        /** MFA is required for this account now (privileged role, or enrolled voluntarily). */
+        required: z.boolean(),
+        enrolled: z.boolean(),
+        /** This session proved the second factor. */
+        verified: z.boolean(),
+      })
+      .strict(),
   })
   .strict();
 export type AuthSessionResponse = z.infer<typeof authSessionResponseSchema>;

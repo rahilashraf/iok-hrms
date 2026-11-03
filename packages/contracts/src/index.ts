@@ -6,3 +6,4 @@ export * from './identity.js';
 export * from './permissions.js';
 export * from './problem.js';
 export * from './users.js';
+export * from './mfa.js';

@@ -239,17 +239,26 @@ Request bodies are JSON only, so a cross-site HTML form cannot post credentials 
 
 ### Endpoints (`/api/v1`)
 
-| Method and path                     | Auth           | Purpose                                                              |
-| ----------------------------------- | -------------- | -------------------------------------------------------------------- |
-| `POST /auth/login`                  | public         | `{email, password}` → `200` session body plus cookie                 |
-| `POST /auth/logout`                 | session + CSRF | `204`; revokes the session, clears the cookie                        |
-| `GET /auth/me`                      | session        | `200` user, session and CSRF token                                   |
-| `POST /auth/password/change`        | session + CSRF | `{currentPassword, newPassword}` → `200` rotated session plus cookie |
-| `GET /auth/sessions`                | session        | `200` the caller's active sessions (IP coarsened)                    |
-| `DELETE /auth/sessions/:id`         | session + CSRF | `204`; revokes one of the caller's own sessions (`404` otherwise)    |
-| `POST /auth/sessions/revoke-others` | session + CSRF | `200 {revokedCount}`                                                 |
+| Method and path                     | Auth           | Purpose                                                                                                                             |
+| ----------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/login`                  | public         | `{email, password}` → `200` session body plus cookie, or `202 {mfaChallenge}` (no cookie) when MFA is required ([`MFA.md`](MFA.md)) |
+| `POST /auth/logout`                 | session + CSRF | `204`; revokes the session, clears the cookie                                                                                       |
+| `GET /auth/me`                      | session        | `200` user, session and CSRF token                                                                                                  |
+| `POST /auth/password/change`        | session + CSRF | `{currentPassword, newPassword}` → `200` rotated session plus cookie                                                                |
+| `GET /auth/sessions`                | session        | `200` the caller's active sessions (IP coarsened)                                                                                   |
+| `DELETE /auth/sessions/:id`         | session + CSRF | `204`; revokes one of the caller's own sessions (`404` otherwise)                                                                   |
+| `POST /auth/sessions/revoke-others` | session + CSRF | `200 {revokedCount}`                                                                                                                |
 
-Request and response schemas are in `@iok/contracts` (`auth.ts`).
+Request and response schemas are in `@iok/contracts` (`auth.ts`, `mfa.ts`). Session responses
+include `mfa: {required, enrolled, verified}`.
+
+**Multi-factor authentication (Batch 6b).** Sessions record whether they proved the second
+factor. When an account requires MFA (privileged or org-wide roles, or enrolled), every route
+except `GET /auth/me`, `GET /auth/mfa` and `POST /auth/logout` answers `403 MFA_REQUIRED` to a
+session that did not. Challenge-bound routes (`POST /auth/mfa/challenge/*`) take no session:
+they are authorised only by the sign-in challenge token and are listed separately from public
+routes. Error codes: `MFA_REQUIRED` (403), `MFA_CHALLENGE_INVALID` (401, sign in again),
+`MFA_CODE_INVALID` (401). Details: [`MFA.md`](MFA.md).
 
 Accounts are created through invitations, and passwords are reset by administrators through
 one-time links (public `POST /activation/*` and `POST /password-reset/*`, permissioned

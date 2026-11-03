@@ -62,6 +62,14 @@ describe('isSecretKey', () => {
 });
 
 describe('redactString', () => {
+  it('removes authenticator provisioning URIs whole (they carry the TOTP secret)', () => {
+    const uri =
+      'otpauth://totp/IOK%20HRMS:a%40example.test?issuer=IOK%20HRMS&secret=JBSWY3DPEHPK3PXP&digits=6';
+    const out = redactString(`enrolment link ${uri} issued`);
+    expect(out).toBe(`enrolment link ${REDACTED} issued`);
+    expect(out).not.toContain('JBSWY3DPEHPK3PXP');
+  });
+
   it('masks credentials in connection URLs but keeps the rest', () => {
     expect(redactString('postgresql://iok:S3cret!@db.internal:5432/iok_hrms')).toBe(
       `postgresql://iok:${REDACTED}@db.internal:5432/iok_hrms`,

@@ -55,6 +55,14 @@ export interface AppConfig {
     /** Public token endpoints (activation, reset): attempts per client IP per login window. */
     readonly tokenRateLimitPerIp: number;
   };
+  readonly mfa: {
+    /** Current key first, then retired keys (decrypt only). Never logged or returned. */
+    readonly encryptionKeys: readonly Buffer[];
+    readonly issuer: string;
+    readonly challengeTtlMs: number;
+    readonly enrollmentTtlMs: number;
+    readonly challengeMaxAttempts: number;
+  };
 }
 
 /** Local web app origins accepted outside production when ALLOWED_ORIGINS is not set. */
@@ -143,5 +151,18 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       devMailboxDir: env.DEV_MAILBOX_DIR,
       tokenRateLimitPerIp: env.ACCOUNT_TOKEN_RATE_LIMIT_PER_IP,
     }),
+    mfa: Object.freeze({
+      encryptionKeys: Object.freeze(
+        [env.MFA_ENCRYPTION_KEY, ...env.MFA_ENCRYPTION_PREVIOUS_KEYS].map(decodeKey),
+      ),
+      issuer: env.MFA_ISSUER,
+      challengeTtlMs: env.MFA_CHALLENGE_TTL_SECONDS * 1000,
+      enrollmentTtlMs: env.MFA_ENROLLMENT_TTL_MINUTES * 60_000,
+      challengeMaxAttempts: env.MFA_CHALLENGE_MAX_ATTEMPTS,
+    }),
   });
+}
+
+function decodeKey(value: string): Buffer {
+  return Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 }

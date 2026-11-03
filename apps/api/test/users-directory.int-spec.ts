@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
-import { createTestUser } from './support/identity.js';
+import { createTestUser, signIn } from './support/identity.js';
 import {
   authed,
   invitationBody,
@@ -246,8 +246,11 @@ describe('user directory (PostgreSQL)', () => {
           permissions: { create: [{ permissionKey: 'users.read' }] },
         },
       });
-      const reader = await actorWith(app, []);
-      await grantRole(app, reader.user.id, { id: role.id }, 'ORGANIZATION');
+      // Granted before signing in: organisation-wide access requires MFA (Batch 6b), which
+      // the sign-in completes; a password-only session would get 403 MFA_REQUIRED.
+      const readerUser = await createTestUser(app);
+      await grantRole(app, readerUser.id, { id: role.id }, 'ORGANIZATION');
+      const reader = { user: readerUser, session: await signIn(app, readerUser) };
       const res = await authed(app, reader).get(`/users/${people[0]?.id}`).expect(200);
       expect(userDetailSchema.parse(res.body).grants).toBeNull();
       // Directory access does not include administration.

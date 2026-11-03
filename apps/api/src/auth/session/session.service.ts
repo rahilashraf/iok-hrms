@@ -30,6 +30,8 @@ interface LoadedSessionRow {
   absolute_expires_at: Date;
   revoked_at: Date | null;
   revoked_reason: SessionRevocationReason | null;
+  mfa_verified_at: Date | null;
+  mfa_enrolled: boolean;
   user_id: string;
   email: string;
   display_name: string;
@@ -41,6 +43,7 @@ interface LoadedSession extends AuthenticatedSession {
   readonly lastSeenAt: Date;
   readonly revokedAt: Date | null;
   readonly revokedReason: SessionRevocationReason | null;
+  readonly mfaEnrolled: boolean;
   readonly user: {
     readonly id: string;
     readonly email: string;
@@ -58,6 +61,7 @@ const SESSION_FIELDS = {
   createdAt: true,
   idleExpiresAt: true,
   absoluteExpiresAt: true,
+  mfaVerifiedAt: true,
 } as const;
 
 /**
@@ -83,8 +87,15 @@ export class SessionService {
     return this.config.auth.session;
   }
 
-  /** Create a fresh session (never reuses a presented token: no session fixation). */
-  async issue(tx: Prisma.TransactionClient, userId: string): Promise<IssuedSession> {
+  /**
+   * Create a fresh session (never reuses a presented token: no session fixation).
+   * `mfaVerifiedAt` records that the second factor was proved for this session.
+   */
+  async issue(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    options: { mfaVerifiedAt?: Date | null } = {},
+  ): Promise<IssuedSession> {
     const now = this.clock.now();
     const absoluteExpiresAt = new Date(now.getTime() + this.settings.absoluteMs);
     const idleExpiresAt = new Date(
@@ -103,6 +114,7 @@ export class SessionService {
         absoluteExpiresAt,
         ipAddress: normalizeIp(context?.ipAddress),
         userAgent: context?.userAgent ? redactFreeText(context.userAgent).slice(0, 512) : null,
+        mfaVerifiedAt: options.mfaVerifiedAt ?? null,
       },
       select: SESSION_FIELDS,
     });
@@ -194,7 +206,9 @@ export class SessionService {
           createdAt: session.createdAt,
           idleExpiresAt,
           absoluteExpiresAt: session.absoluteExpiresAt,
+          mfaVerifiedAt: session.mfaVerifiedAt,
         },
+        mfaEnrolled: session.mfaEnrolled,
       },
     };
   }
@@ -208,7 +222,9 @@ export class SessionService {
   ): Promise<LoadedSession | undefined> {
     const rows = await this.prisma.$queryRaw<LoadedSessionRow[]>`
       SELECT s.id, s.created_at, s.last_seen_at, s.idle_expires_at, s.absolute_expires_at,
-             s.revoked_at, s.revoked_reason::text AS revoked_reason,
+             s.revoked_at, s.revoked_reason::text AS revoked_reason, s.mfa_verified_at,
+             EXISTS (SELECT 1 FROM totp_credentials t
+                     WHERE t.user_id = u.id AND t.status = 'ACTIVE') AS mfa_enrolled,
              u.id AS user_id, u.email::text AS email, u.display_name,
              u.status::text AS status, u.credential_state::text AS credential_state
       FROM sessions s
@@ -224,6 +240,8 @@ export class SessionService {
       absoluteExpiresAt: row.absolute_expires_at,
       revokedAt: row.revoked_at,
       revokedReason: row.revoked_reason,
+      mfaVerifiedAt: row.mfa_verified_at,
+      mfaEnrolled: row.mfa_enrolled,
       user: {
         id: row.user_id,
         email: row.email,

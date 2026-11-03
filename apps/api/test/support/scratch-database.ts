@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { assertSafeTestDatabase } from '../../scripts/test-database-guard.js';
 import { PrismaClient } from '../../src/generated/prisma/client.js';
+import { TEST_ENV } from '../helpers.js';
 
 const run = promisify(execFile);
 
@@ -25,7 +26,7 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
   const name = `iok_${label}_${randomBytes(4).toString('hex')}_test`;
   const target = new URL(base);
   target.pathname = `/${name}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: target.toString() };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...TEST_ENV, DATABASE_URL: target.toString() };
   assertSafeTestDatabase(env);
 
   const admin = new PrismaClient({ adapter: new PrismaPg({ connectionString: base.toString() }) });

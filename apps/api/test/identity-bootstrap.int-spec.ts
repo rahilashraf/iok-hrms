@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { INestApplication } from '@nestjs/common';
-import { problemDetailsSchema } from '@iok/contracts';
+import { mfaChallengeResponseSchema, problemDetailsSchema } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EXIT, runCli } from '../src/cli/iok-cli.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -208,7 +208,18 @@ describe('first-Owner bootstrap CLI (fresh PostgreSQL database)', () => {
       where: { action: 'access.grant.created', subjectId: owner.id },
     });
     expect(grantAudit).toMatchObject({ actorType: 'CLI', actorLabel: 'bootstrap-owner' });
+    // First sign-in: the Owner role requires MFA, so the password yields only an
+    // enrollment-only challenge, never a session (Batch 6b).
+    const first = await publicPost(app, '/auth/login', {
+      email: 'founder@example.test',
+      password: NEW_PASSWORD,
+    });
+    expect(first.status).toBe(202);
+    expect(mfaChallengeResponseSchema.parse(first.body).mfaChallenge.purpose).toBe('ENROLL');
+    expect(first.headers['set-cookie']).toBeUndefined();
+    // The helper completes that enrollment through the real endpoints, then signs in.
     const session = await signIn(app, { email: 'founder@example.test', password: NEW_PASSWORD });
+    expect(session.body.mfa).toEqual({ required: true, enrolled: true, verified: true });
     expect(session.body.user.email).toBe('founder@example.test');
   });
 
