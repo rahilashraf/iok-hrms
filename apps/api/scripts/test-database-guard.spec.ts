@@ -171,7 +171,7 @@ describe('package.json database scripts run the guard first', () => {
   beforeEach(() => {
     shimDir = mkdtempSync(join(tmpdir(), 'iok-guard-'));
     logFile = join(shimDir, 'invocations.log');
-    for (const tool of ['prisma', 'vitest']) {
+    for (const tool of ['prisma', 'tsc', 'vitest']) {
       const shim = join(shimDir, tool);
       writeFileSync(shim, `#!/bin/sh\necho "${tool} $*" >> "${logFile}"\n`);
       chmodSync(shim, 0o755);
@@ -216,11 +216,12 @@ describe('package.json database scripts run the guard first', () => {
     }
   }
 
-  it('test:integration with a safe target runs migrations, then tests', () => {
+  it('test:integration with a safe target runs migrations, builds (for the CLI tests), then tests', () => {
     const { status, invocations } = runScript('test:integration', { DATABASE_URL: SAFE_URL });
     expect(status).toBe(0);
     expect(invocations).toEqual([
       'prisma migrate deploy',
+      'tsc -p tsconfig.build.json',
       'vitest run --config vitest.integration.config.ts',
     ]);
   });

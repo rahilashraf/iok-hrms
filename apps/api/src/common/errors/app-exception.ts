@@ -10,6 +10,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   BAD_REQUEST: { status: 400, title: 'Bad request' },
   VALIDATION_FAILED: { status: 400, title: 'Validation failed' },
   MALFORMED_JSON: { status: 400, title: 'Malformed JSON body' },
+  INVALID_TOKEN: { status: 400, title: 'Invalid or expired link' },
   UNAUTHENTICATED: { status: 401, title: 'Authentication required' },
   INVALID_CREDENTIALS: { status: 401, title: 'Sign-in failed' },
   FORBIDDEN: { status: 403, title: 'Forbidden' },

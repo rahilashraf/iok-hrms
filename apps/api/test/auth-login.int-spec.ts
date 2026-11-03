@@ -269,7 +269,11 @@ describe('POST /api/v1/auth/login', () => {
 describe('session cookie in production mode', () => {
   it('uses the __Host- prefix with Secure, HttpOnly, SameSite=Lax, Path=/ and no Domain', async () => {
     const app = await startApp(
-      testConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://hrms.example.org' }),
+      testConfig({
+        NODE_ENV: 'production',
+        ALLOWED_ORIGINS: 'https://hrms.example.org',
+        APP_PUBLIC_URL: 'https://hrms.example.org',
+      }),
     );
     try {
       const user = await createTestUser(app);

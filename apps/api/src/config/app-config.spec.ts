@@ -10,6 +10,7 @@ const productionEnv = {
   ...validEnv,
   NODE_ENV: 'production',
   ALLOWED_ORIGINS: 'https://hrms.example.org',
+  APP_PUBLIC_URL: 'https://hrms.example.org',
 };
 
 function captureError(env: NodeJS.ProcessEnv): ConfigValidationError {
@@ -196,5 +197,69 @@ describe('loadConfig', () => {
     expect(error.message).not.toContain(SECRET_PASSWORD);
     expect(error.message).not.toContain('db.internal');
     expect(JSON.stringify(error.problems)).not.toContain(SECRET_PASSWORD);
+  });
+  describe('account links (invitations, password resets)', () => {
+    it('defaults: manual delivery, 72 h invitations, 60 min resets, local web origin', () => {
+      const config = loadConfig(validEnv);
+      expect(config.accounts).toEqual({
+        publicUrl: 'http://localhost:3000',
+        invitationTtlMs: 72 * 3_600_000,
+        passwordResetTtlMs: 60 * 60_000,
+        delivery: 'manual',
+        devMailboxDir: '.dev-mailbox',
+        tokenRateLimitPerIp: 30,
+      });
+    });
+
+    it('parses explicit values', () => {
+      const config = loadConfig({
+        ...validEnv,
+        APP_PUBLIC_URL: 'http://localhost:4000',
+        INVITATION_TTL_HOURS: '24',
+        PASSWORD_RESET_TTL_MINUTES: '15',
+        INVITATION_DELIVERY: 'dev-mailbox',
+        DEV_MAILBOX_DIR: '/tmp/mailbox',
+        ACCOUNT_TOKEN_RATE_LIMIT_PER_IP: '5',
+      });
+      expect(config.accounts).toMatchObject({
+        publicUrl: 'http://localhost:4000',
+        invitationTtlMs: 24 * 3_600_000,
+        passwordResetTtlMs: 15 * 60_000,
+        delivery: 'dev-mailbox',
+        devMailboxDir: '/tmp/mailbox',
+        tokenRateLimitPerIp: 5,
+      });
+    });
+
+    it('rejects out-of-range lifetimes and unknown delivery channels', () => {
+      const error = captureError({
+        ...validEnv,
+        INVITATION_TTL_HOURS: '0',
+        PASSWORD_RESET_TTL_MINUTES: '5',
+        INVITATION_DELIVERY: 'smtp',
+        APP_PUBLIC_URL: 'http://localhost:3000/activate',
+      });
+      expect(error.problems.map((p) => p.split(' ')[0]).sort()).toEqual([
+        'APP_PUBLIC_URL',
+        'INVITATION_DELIVERY',
+        'INVITATION_TTL_HOURS',
+        'PASSWORD_RESET_TTL_MINUTES',
+      ]);
+    });
+
+    it('production requires an https APP_PUBLIC_URL and refuses the development mailbox', () => {
+      const { APP_PUBLIC_URL: _omit, ...withoutUrl } = productionEnv;
+      void _omit;
+      expect(captureError(withoutUrl).problems).toContain(
+        'APP_PUBLIC_URL is required in production',
+      );
+      expect(
+        captureError({ ...productionEnv, APP_PUBLIC_URL: 'http://hrms.example.org' }).problems,
+      ).toContain('APP_PUBLIC_URL must use https:// in production');
+      expect(
+        captureError({ ...productionEnv, INVITATION_DELIVERY: 'dev-mailbox' }).problems,
+      ).toContain('INVITATION_DELIVERY dev-mailbox is not allowed in production');
+      expect(loadConfig(productionEnv).accounts.publicUrl).toBe('https://hrms.example.org');
+    });
   });
 });

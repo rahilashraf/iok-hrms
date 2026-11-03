@@ -45,6 +45,16 @@ export interface AppConfig {
       readonly perAccount: number;
     };
   };
+  readonly accounts: {
+    /** Web app origin used to build one-time links (`…/activate#token=…`). */
+    readonly publicUrl: string;
+    readonly invitationTtlMs: number;
+    readonly passwordResetTtlMs: number;
+    readonly delivery: 'manual' | 'dev-mailbox';
+    readonly devMailboxDir: string;
+    /** Public token endpoints (activation, reset): attempts per client IP per login window. */
+    readonly tokenRateLimitPerIp: number;
+  };
 }
 
 /** Local web app origins accepted outside production when ALLOWED_ORIGINS is not set. */
@@ -124,6 +134,14 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
         perIp: env.LOGIN_RATE_LIMIT_PER_IP,
         perAccount: env.LOGIN_RATE_LIMIT_PER_ACCOUNT,
       }),
+    }),
+    accounts: Object.freeze({
+      publicUrl: env.APP_PUBLIC_URL ?? 'http://localhost:3000',
+      invitationTtlMs: env.INVITATION_TTL_HOURS * 3_600_000,
+      passwordResetTtlMs: env.PASSWORD_RESET_TTL_MINUTES * 60_000,
+      delivery: env.INVITATION_DELIVERY,
+      devMailboxDir: env.DEV_MAILBOX_DIR,
+      tokenRateLimitPerIp: env.ACCOUNT_TOKEN_RATE_LIMIT_PER_IP,
     }),
   });
 }

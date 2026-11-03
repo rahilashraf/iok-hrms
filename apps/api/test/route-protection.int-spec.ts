@@ -78,6 +78,11 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/access/users/:userId/grants': 'resource:grants.read',
   'POST /api/v1/access/grants': 'perm:roles.assign',
   'POST /api/v1/access/grants/:id/revoke': 'perm:roles.assign',
+  'GET /api/v1/invitations': 'perm:users.manage',
+  'POST /api/v1/invitations': 'perm:users.manage+roles.assign',
+  'POST /api/v1/invitations/:id/reissue': 'perm:users.manage+roles.assign',
+  'POST /api/v1/invitations/:id/revoke': 'perm:users.manage',
+  'POST /api/v1/password-resets': 'perm:users.manage',
 };
 
 describe('route protection', () => {
@@ -103,7 +108,15 @@ describe('route protection', () => {
         .filter((r) => r.isPublic)
         .map((r) => `${r.method} ${r.path}`)
         .sort(),
-    ).toEqual(['GET /api/v1/health/live', 'GET /api/v1/health/ready', 'POST /api/v1/auth/login']);
+    ).toEqual([
+      'GET /api/v1/health/live',
+      'GET /api/v1/health/ready',
+      'POST /api/v1/activation/complete',
+      'POST /api/v1/activation/verify',
+      'POST /api/v1/auth/login',
+      'POST /api/v1/password-reset/complete',
+      'POST /api/v1/password-reset/verify',
+    ]);
   });
 
   it('rejects every other route without a session', async () => {

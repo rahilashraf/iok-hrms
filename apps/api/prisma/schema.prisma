@@ -115,6 +115,7 @@ enum SessionRevocationReason {
   IDLE_TIMEOUT
   ABSOLUTE_TIMEOUT
   ACCOUNT_INACTIVE
+  PASSWORD_RESET
 
   @@map("session_revocation_reason")
 }
@@ -139,6 +140,8 @@ model User {
   passwordCredential PasswordCredential?
   sessions           Session[]
   roleGrants         UserRoleGrant[]
+  invitations        Invitation[]
+  passwordResets     PasswordResetToken[]
 
   @@map("users")
 }
@@ -250,8 +253,9 @@ model Role {
   updatedAt       DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version         Int         @default(1)
 
-  permissions RolePermission[]
-  grants      UserRoleGrant[]
+  permissions     RolePermission[]
+  grants          UserRoleGrant[]
+  invitationRoles InvitationRole[]
 
   @@map("roles")
 }
@@ -289,4 +293,93 @@ model UserRoleGrant {
   @@index([userId, revokedAt], map: "user_role_grants_user_active_idx")
   @@index([roleId, revokedAt], map: "user_role_grants_role_active_idx")
   @@map("user_role_grants")
+}
+
+// ---------------------------------------------------------------------------
+// Invitations, activation and administrator-assisted password reset (Phase 1 / Batch 5)
+//
+// Only SHA-256 hashes of one-time tokens are stored. Invitations and reset tokens are
+// never deleted (history). Hand-written CHECKs, partial unique indexes and triggers live in
+// the migration SQL. Actor ids (invited/issued/revoked by) have no foreign key, like
+// grants' `granted_by_id`, so history survives any change to the actor's account.
+// ---------------------------------------------------------------------------
+
+enum InvitationPurpose {
+  INVITE
+  BOOTSTRAP_OWNER
+
+  @@map("invitation_purpose")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  SUPERSEDED
+
+  @@map("invitation_status")
+}
+
+enum PasswordResetStatus {
+  PENDING
+  USED
+  REVOKED
+
+  @@map("password_reset_status")
+}
+
+model Invitation {
+  id               String            @id @default(uuid(7)) @db.Uuid
+  /// The INVITED account this invitation activates.
+  userId           String            @map("user_id") @db.Uuid
+  purpose          InvitationPurpose
+  /// SHA-256 of the 256-bit one-time token. The token itself is never stored.
+  tokenHash        Bytes             @unique(map: "invitations_token_hash_key") @map("token_hash") @db.ByteA
+  status           InvitationStatus  @default(PENDING)
+  createdAt        DateTime          @map("created_at") @db.Timestamptz(3)
+  expiresAt        DateTime          @map("expires_at") @db.Timestamptz(3)
+  /// Null only for the CLI bootstrap invitation.
+  invitedById      String?           @map("invited_by_id") @db.Uuid
+  acceptedAt       DateTime?         @map("accepted_at") @db.Timestamptz(3)
+  revokedAt        DateTime?         @map("revoked_at") @db.Timestamptz(3)
+  revokedById      String?           @map("revoked_by_id") @db.Uuid
+  /// Machine reason: admin_revoked, superseded, inviter_authority_lost, account_unavailable…
+  revocationReason String?           @map("revocation_reason") @db.VarChar(50)
+
+  user  User             @relation(fields: [userId], references: [id], onDelete: Restrict, map: "invitations_user_id_fkey")
+  roles InvitationRole[]
+
+  @@index([userId, status], map: "invitations_user_status_idx")
+  @@index([status, createdAt(sort: Desc)], map: "invitations_status_created_idx")
+  @@map("invitations")
+}
+
+/// Roles the invitation will grant on acceptance (re-authorised at that moment).
+model InvitationRole {
+  invitationId String    @map("invitation_id") @db.Uuid
+  roleId       String    @map("role_id") @db.Uuid
+  scopeType    ScopeType @map("scope_type")
+
+  invitation Invitation @relation(fields: [invitationId], references: [id], onDelete: Restrict, map: "invitation_roles_invitation_id_fkey")
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Restrict, map: "invitation_roles_role_id_fkey")
+
+  @@id([invitationId, roleId, scopeType])
+  @@map("invitation_roles")
+}
+
+model PasswordResetToken {
+  id         String              @id @default(uuid(7)) @db.Uuid
+  userId     String              @map("user_id") @db.Uuid
+  tokenHash  Bytes               @unique(map: "password_reset_tokens_token_hash_key") @map("token_hash") @db.ByteA
+  status     PasswordResetStatus @default(PENDING)
+  createdAt  DateTime            @map("created_at") @db.Timestamptz(3)
+  expiresAt  DateTime            @map("expires_at") @db.Timestamptz(3)
+  issuedById String              @map("issued_by_id") @db.Uuid
+  usedAt     DateTime?           @map("used_at") @db.Timestamptz(3)
+  revokedAt  DateTime?           @map("revoked_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "password_reset_tokens_user_id_fkey")
+
+  @@index([userId, status], map: "password_reset_tokens_user_status_idx")
+  @@map("password_reset_tokens")
 }

@@ -14,41 +14,13 @@ import {
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
-import { AppException, type AppExceptionOptions } from '../common/errors/app-exception.js';
-import type { ErrorCode } from '@iok/contracts';
+import { AppException } from '../common/errors/app-exception.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AccessMutations, AccessRefusal } from './access-mutation.js';
 import { AuthorizationService } from './authorization.service.js';
+import { checkDelegation, isSelfOnly } from './delegation.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from './authorization.types.js';
-
-/**
- * Every access-control mutation (role definitions, grants) takes this transaction-scoped
- * advisory lock first, so they run one at a time. Combined with re-reading the actor's
- * authority inside the transaction, this prevents stale-permission decisions (an actor whose
- * authority was just revoked) and concurrent removal of the last active Owner.
- *
- * Global lock order: access-control lock → users → password_credentials → sessions → roles /
- * user_role_grants. Future operations that change users AND grants (e.g. deactivating an
- * Owner, Batch 6) must take this lock first.
- */
-export const ACCESS_CONTROL_LOCK_KEY = 7_100_410_400n;
-
-/** A refusal decided inside a transaction; audited after the rollback, then thrown. */
-class AccessRefusal extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    readonly detail: string,
-    readonly audit?: {
-      action: string;
-      details: Record<string, unknown>;
-      subject?: { type: string; id: string };
-    },
-    readonly options: AppExceptionOptions = {},
-  ) {
-    super(detail);
-    this.name = 'AccessRefusal';
-  }
-}
 
 const ROLE_SELECT = {
   id: true,
@@ -89,6 +61,7 @@ export class AccessService {
     private readonly authz: AuthorizationService,
     private readonly audit: AuditService,
     private readonly clock: Clock,
+    private readonly mutations: AccessMutations,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -525,40 +498,12 @@ export class AccessService {
    * `permission` organisation-wide, then run `work`. Refusals roll back everything and are
    * audited afterwards (so the audit record survives the rollback).
    */
-  private async mutate<T>(
+  private mutate<T>(
     auth: AuthContext,
     permission: PermissionKey,
     work: (tx: Prisma.TransactionClient, actorGrants: EffectiveGrant[]) => Promise<T>,
   ): Promise<T> {
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
-        const actorGrants = await this.authz.loadGrants(auth.user.id, tx);
-        if (!(await this.authz.grantsCover(actorGrants, auth, permission, ORGANIZATION_TARGET))) {
-          throw new AccessRefusal(
-            'FORBIDDEN',
-            'You do not have permission to perform this action.',
-            {
-              action: 'access.denied',
-              details: { required: [permission], where: 'transaction' },
-            },
-          );
-        }
-        return work(tx, actorGrants);
-      });
-    } catch (error) {
-      if (!(error instanceof AccessRefusal)) throw error;
-      if (error.audit) {
-        await this.audit.record({
-          action: error.audit.action,
-          outcome: 'DENIED',
-          actor: { type: 'USER', userId: auth.user.id },
-          ...(error.audit.subject ? { subject: error.audit.subject } : {}),
-          details: error.audit.details,
-        });
-      }
-      throw new AppException(error.code, { detail: error.detail, ...error.options });
-    }
+    return this.mutations.run(auth, [permission], work);
   }
 
   private async getGrant(grantId: string): Promise<Grant> {
@@ -652,46 +597,29 @@ export class AccessService {
     scope: ScopeType,
     operation: 'grant' | 'revoke',
   ): void {
-    const refuse = (reason: string, extra: Record<string, unknown> = {}) =>
-      new AccessRefusal('FORBIDDEN', 'You cannot ' + operation + ' this role.', {
-        action: 'access.escalation_blocked',
-        subject: { type: 'user', id: targetUserId },
-        details: {
-          reason,
-          operation,
-          roleId: role.id,
-          roleKey: role.key,
-          scopeType: scope,
-          ...extra,
-        },
-      });
-
-    if (targetUserId === auth.user.id) throw refuse('own_grant');
-
-    const actorOrgPermissions = new Set<string>();
-    let actorIsOwner = false;
-    for (const grant of actorGrants) {
-      if (grant.scopeType !== 'ORGANIZATION') continue;
-      grant.permissions.forEach((key) => actorOrgPermissions.add(key));
-      if (grant.roleKey === 'OWNER') actorIsOwner = true;
-    }
-    if (role.key === 'OWNER' && !actorIsOwner) throw refuse('owner_role_requires_owner');
-
-    const conferred = role.permissions
-      .map((p) => p.permissionKey)
-      .filter((key) => PERMISSION_BY_KEY.get(key)?.allowedScopes.includes(scope));
-    // SELF-only permissions (e.g. leave.request) let the grantee act on their own records and
-    // nobody else's, and no one can hold them organisation-wide, so any roles.assign holder
-    // may delegate them. Every other permission must be held organisation-wide by the actor.
-    const missing = conferred.filter((key) => !actorOrgPermissions.has(key) && !isSelfOnly(key));
-    if (missing.length > 0)
-      throw refuse('exceeds_actor_permissions', { missingPermissions: missing.sort() });
+    const refusal = checkDelegation({
+      actorUserId: auth.user.id,
+      actorGrants,
+      targetUserId,
+      role: { key: role.key, permissions: role.permissions.map((p) => p.permissionKey) },
+      scope,
+    });
+    if (!refusal) return;
+    throw new AccessRefusal('FORBIDDEN', `You cannot ${operation} this role.`, {
+      action: 'access.escalation_blocked',
+      subject: { type: 'user', id: targetUserId },
+      details: {
+        reason: refusal.reason,
+        operation,
+        roleId: role.id,
+        roleKey: role.key,
+        scopeType: scope,
+        ...(refusal.missingPermissions
+          ? { missingPermissions: [...refusal.missingPermissions] }
+          : {}),
+      },
+    });
   }
-}
-
-function isSelfOnly(key: string): boolean {
-  const scopes = PERMISSION_BY_KEY.get(key)?.allowedScopes ?? [];
-  return scopes.length === 1 && scopes[0] === 'SELF';
 }
 
 function validation(path: string, message: string): AppException {

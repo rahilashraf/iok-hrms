@@ -251,6 +251,12 @@ Request bodies are JSON only, so a cross-site HTML form cannot post credentials 
 
 Request and response schemas are in `@iok/contracts` (`auth.ts`).
 
+Accounts are created through invitations, and passwords are reset by administrators through
+one-time links (public `POST /activation/*` and `POST /password-reset/*`, permissioned
+`/invitations` and `POST /password-resets`): see [`ACCOUNTS.md`](ACCOUNTS.md). The only public
+routes are `GET /health/live`, `GET /health/ready`, `POST /auth/login` and those four link
+endpoints; a test fails if another public route appears.
+
 ### Audit events
 
 | Action                         | When                                                |
@@ -285,14 +291,18 @@ Status: established in Phase 1 / Batch 4. Full model, catalogue and rules:
   nothing until their resolvers exist.
 - **Self-approval.** Approvals must also call `assertNotSelfApproval`.
 
-| Method and path                                  | Requirement                                                       | Purpose                                                                                  |
-| ------------------------------------------------ | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET /access/me`                                 | self-service                                                      | The caller's roles and effective permissions with scopes                                 |
-| `GET /access/permissions`                        | `roles.read`                                                      | The permission catalogue                                                                 |
-| `GET /access/roles`, `GET /access/roles/:id`     | `roles.read`                                                      | Roles with their permissions                                                             |
-| `POST /access/roles`                             | `roles.manage`                                                    | Create a custom role `{name, description?, permissionKeys, grantableScopes}`             |
-| `PATCH /access/roles/:id`                        | `roles.manage`                                                    | Change a custom role `{version, name?, description?, permissionKeys?, grantableScopes?}` |
-| `POST /access/roles/:id/deactivate` / `activate` | `roles.manage`                                                    | `{reason}`                                                                               |
-| `GET /access/users/:userId/grants`               | `grants.read` for that user (organisation, or SELF for one's own) | Grant history                                                                            |
-| `POST /access/grants`                            | `roles.assign`                                                    | `{userId, roleId, scopeType, validUntil?, reason?}`                                      |
-| `POST /access/grants/:id/revoke`                 | `roles.assign`                                                    | `{reason}`                                                                               |
+| Method and path                                      | Requirement                                                       | Purpose                                                                                  |
+| ---------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET /access/me`                                     | self-service                                                      | The caller's roles and effective permissions with scopes                                 |
+| `GET /access/permissions`                            | `roles.read`                                                      | The permission catalogue                                                                 |
+| `GET /access/roles`, `GET /access/roles/:id`         | `roles.read`                                                      | Roles with their permissions                                                             |
+| `POST /access/roles`                                 | `roles.manage`                                                    | Create a custom role `{name, description?, permissionKeys, grantableScopes}`             |
+| `PATCH /access/roles/:id`                            | `roles.manage`                                                    | Change a custom role `{version, name?, description?, permissionKeys?, grantableScopes?}` |
+| `POST /access/roles/:id/deactivate` / `activate`     | `roles.manage`                                                    | `{reason}`                                                                               |
+| `GET /access/users/:userId/grants`                   | `grants.read` for that user (organisation, or SELF for one's own) | Grant history                                                                            |
+| `POST /access/grants`                                | `roles.assign`                                                    | `{userId, roleId, scopeType, validUntil?, reason?}`                                      |
+| `POST /access/grants/:id/revoke`                     | `roles.assign`                                                    | `{reason}`                                                                               |
+| `GET /invitations`                                   | `users.manage`                                                    | Invitation summaries (never tokens or links)                                             |
+| `POST /invitations`, `POST /invitations/:id/reissue` | `users.manage` + `roles.assign`                                   | Issue or replace a one-time activation link ([`ACCOUNTS.md`](ACCOUNTS.md))               |
+| `POST /invitations/:id/revoke`                       | `users.manage`                                                    | `{reason}`                                                                               |
+| `POST /password-resets`                              | `users.manage`                                                    | `{userId, reason}`; administrator-initiated reset                                        |

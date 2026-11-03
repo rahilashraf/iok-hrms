@@ -42,33 +42,39 @@ cp apps/api/.env.example apps/api/.env
 `apps/api/.env` is git-ignored. The API validates every variable at startup and exits with a
 list of invalid variable **names** (values are never printed).
 
-| Variable                         | Default             | Purpose                                                                 |
-| -------------------------------- | ------------------- | ----------------------------------------------------------------------- |
-| `NODE_ENV`                       | `development`       | `development`, `test` or `production`                                   |
-| `HOST`                           | `0.0.0.0`           | Bind address; use `::` on Railway private networking                    |
-| `PORT`                           | `3001`              | HTTP port                                                               |
-| `LOG_LEVEL`                      | `log`               | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`                     |
-| `DATABASE_URL`                   | — (required)        | `postgresql://` connection URL                                          |
-| `DATABASE_HEALTH_TIMEOUT_MS`     | `2000`              | Readiness-probe and connection timeout                                  |
-| `DEFAULT_TIMEZONE`               | `America/Toronto`   | Display time zone until the Organization record (Phase 2)               |
-| `TRUST_PROXY_HOPS`               | `0`                 | Trusted reverse proxies for client IP (never trust all)                 |
-| `RATE_LIMIT_ENABLED`             | `true`              | Global per-client rate limit (`true`/`false`)                           |
-| `RATE_LIMIT_WINDOW_MS`           | `60000`             | Rate-limit window                                                       |
-| `RATE_LIMIT_MAX`                 | `300`               | Requests per client per window                                          |
-| `HTTP_HSTS_ENABLED`              | prod: `true`        | Strict-Transport-Security header                                        |
-| `REQUEST_BODY_LIMIT_KB`          | `100`               | Maximum JSON body size                                                  |
-| `SESSION_IDLE_MINUTES`           | `30`                | Session idle timeout (5–1440)                                           |
-| `SESSION_ABSOLUTE_HOURS`         | `12`                | Session absolute lifetime (1–168)                                       |
-| `SESSION_TOUCH_INTERVAL_SECONDS` | `60`                | Minimum gap between session activity writes                             |
-| `SESSION_COOKIE_SECURE`          | prod: `true`        | `__Host-iok_session` + Secure; `false` rejected in production           |
-| `ALLOWED_ORIGINS`                | dev: localhost:3000 | Origins allowed to send state-changing requests (prod: required, https) |
-| `LOGIN_LOCKOUT_THRESHOLD`        | `5`                 | Consecutive failures before a temporary lockout                         |
-| `LOGIN_LOCKOUT_BASE_SECONDS`     | `60`                | First lockout; doubles per further failure                              |
-| `LOGIN_LOCKOUT_MAX_SECONDS`      | `1800`              | Lockout cap (lockouts are never permanent)                              |
-| `LOGIN_RATE_LIMIT_WINDOW_MS`     | `900000`            | Sign-in rate-limit window                                               |
-| `LOGIN_RATE_LIMIT_PER_IP`        | `50`                | Sign-in attempts per client IP per window                               |
-| `LOGIN_RATE_LIMIT_PER_ACCOUNT`   | `10`                | Sign-in attempts per email per window                                   |
-| `SHADOW_DATABASE_URL`            | — (optional)        | Only for `prisma migrate dev` when creating new migrations              |
+| Variable                          | Default                 | Purpose                                                                   |
+| --------------------------------- | ----------------------- | ------------------------------------------------------------------------- |
+| `NODE_ENV`                        | `development`           | `development`, `test` or `production`                                     |
+| `HOST`                            | `0.0.0.0`               | Bind address; use `::` on Railway private networking                      |
+| `PORT`                            | `3001`                  | HTTP port                                                                 |
+| `LOG_LEVEL`                       | `log`                   | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`                       |
+| `DATABASE_URL`                    | — (required)            | `postgresql://` connection URL                                            |
+| `DATABASE_HEALTH_TIMEOUT_MS`      | `2000`                  | Readiness-probe and connection timeout                                    |
+| `DEFAULT_TIMEZONE`                | `America/Toronto`       | Display time zone until the Organization record (Phase 2)                 |
+| `TRUST_PROXY_HOPS`                | `0`                     | Trusted reverse proxies for client IP (never trust all)                   |
+| `RATE_LIMIT_ENABLED`              | `true`                  | Global per-client rate limit (`true`/`false`)                             |
+| `RATE_LIMIT_WINDOW_MS`            | `60000`                 | Rate-limit window                                                         |
+| `RATE_LIMIT_MAX`                  | `300`                   | Requests per client per window                                            |
+| `HTTP_HSTS_ENABLED`               | prod: `true`            | Strict-Transport-Security header                                          |
+| `REQUEST_BODY_LIMIT_KB`           | `100`                   | Maximum JSON body size                                                    |
+| `SESSION_IDLE_MINUTES`            | `30`                    | Session idle timeout (5–1440)                                             |
+| `SESSION_ABSOLUTE_HOURS`          | `12`                    | Session absolute lifetime (1–168)                                         |
+| `SESSION_TOUCH_INTERVAL_SECONDS`  | `60`                    | Minimum gap between session activity writes                               |
+| `SESSION_COOKIE_SECURE`           | prod: `true`            | `__Host-iok_session` + Secure; `false` rejected in production             |
+| `ALLOWED_ORIGINS`                 | dev: localhost:3000     | Origins allowed to send state-changing requests (prod: required, https)   |
+| `LOGIN_LOCKOUT_THRESHOLD`         | `5`                     | Consecutive failures before a temporary lockout                           |
+| `LOGIN_LOCKOUT_BASE_SECONDS`      | `60`                    | First lockout; doubles per further failure                                |
+| `LOGIN_LOCKOUT_MAX_SECONDS`       | `1800`                  | Lockout cap (lockouts are never permanent)                                |
+| `LOGIN_RATE_LIMIT_WINDOW_MS`      | `900000`                | Sign-in rate-limit window                                                 |
+| `LOGIN_RATE_LIMIT_PER_IP`         | `50`                    | Sign-in attempts per client IP per window                                 |
+| `LOGIN_RATE_LIMIT_PER_ACCOUNT`    | `10`                    | Sign-in attempts per email per window                                     |
+| `APP_PUBLIC_URL`                  | `http://localhost:3000` | Web app origin used in activation and reset links (prod: required, https) |
+| `INVITATION_TTL_HOURS`            | `72`                    | Invitation link lifetime (1–720)                                          |
+| `PASSWORD_RESET_TTL_MINUTES`      | `60`                    | Reset link lifetime (10–1440)                                             |
+| `INVITATION_DELIVERY`             | `manual`                | `manual` (link returned once) or `dev-mailbox` (local files; not prod)    |
+| `DEV_MAILBOX_DIR`                 | `.dev-mailbox`          | Where `dev-mailbox` writes messages (git-ignored)                         |
+| `ACCOUNT_TOKEN_RATE_LIMIT_PER_IP` | `30`                    | Public link-endpoint attempts per IP per sign-in window                   |
+| `SHADOW_DATABASE_URL`             | — (optional)            | Only for `prisma migrate dev` when creating new migrations                |
 
 ## 4. Migrate and run
 
@@ -127,6 +133,13 @@ pnpm db:deploy:test                    # guard, then apply migrations (no tests)
 The Vitest global setup runs the same guard again, so running Vitest directly is also
 protected.
 
+`test:integration` also builds the API (`tsc`), because the bootstrap tests run the real CLI
+(`dist/cli/iok-cli.js`) as a separate process. Those tests need a database with no Owner, so
+they create temporary databases named `iok_<label>_<random>_test` on the same local server
+(both the base and the temporary targets pass the guard), apply the migrations from empty,
+and drop them afterwards. The test database user therefore needs permission to create
+databases. The docker compose and CI users have it.
+
 `pnpm db:drift` is read-only. It exits non-zero when the live database differs from
 `schema.prisma`:
 
@@ -147,12 +160,67 @@ test database if it grows large:
 dropdb iok_hrms_test && createdb iok_hrms_test
 ```
 
-### Authentication without a frontend
+### Accounts without a frontend (local walkthrough)
 
-There is no account-creation flow yet: invitations and the Owner bootstrap command arrive in
-Batch 5. Authentication is exercised through direct HTTP requests in the integration tests
-(`apps/api/test/auth-*.int-spec.ts`), which insert synthetic users into the guarded test
-database. Do not insert users into a development or shared database by hand.
+There is no web app yet, so the one-time links are opened by calling the API directly. Run
+this against your **development** database only, with synthetic names and emails. Full
+behaviour: [`ACCOUNTS.md`](ACCOUNTS.md).
+
+1. Build and start the API (`pnpm --filter @iok/api dev`), then, in another terminal, create
+   the first Owner's activation link (printed only to an interactive terminal):
+
+   ```bash
+   pnpm --filter @iok/api cli bootstrap-owner --email owner@example.test --name "Local Owner" --operator "Local Developer"
+   ```
+
+2. Copy the token after `#token=` from the printed link and activate. Choose your own
+   compliant password; never reuse a real one:
+
+   ```bash
+   read -r TOKEN
+   ```
+
+   ```bash
+   read -rs NEW_PASSWORD
+   ```
+
+   ```bash
+   jq -n --arg token "$TOKEN" --arg password "$NEW_PASSWORD" '{token: $token, password: $password}' | curl -s -X POST http://localhost:3001/api/v1/activation/complete -H 'content-type: application/json' --data @-
+   ```
+
+3. Sign in normally and keep the cookie and CSRF token:
+
+   ```bash
+   jq -n --arg password "$NEW_PASSWORD" '{email: "owner@example.test", password: $password}' | curl -s -c .cookies -X POST http://localhost:3001/api/v1/auth/login -H 'content-type: application/json' --data @- | jq -r .csrfToken > .csrf
+   ```
+
+4. Invite Payroll Staff (the Owner is the only role that can):
+
+   ```bash
+   ROLE_ID=$(curl -s -b .cookies http://localhost:3001/api/v1/access/roles | jq -r '.roles[] | select(.key=="PAYROLL_STAFF") | .id')
+   ```
+
+   ```bash
+   jq -n --arg role "$ROLE_ID" '{email: "payroll@example.test", displayName: "Local Payroll", roles: [{roleId: $role, scopeType: "ORGANIZATION"}]}' | curl -s -b .cookies -H "x-csrf-token: $(cat .csrf)" -H 'content-type: application/json' -X POST http://localhost:3001/api/v1/invitations --data @-
+   ```
+
+   The response contains `activationUrl` once (manual delivery). Activate it as in step 2.
+
+5. Administrator reset for a user (`USER_ID` from the invitation response's `invitation.userId`):
+
+   ```bash
+   jq -n --arg id "$USER_ID" '{userId: $id, reason: "Local test"}' | curl -s -b .cookies -H "x-csrf-token: $(cat .csrf)" -H 'content-type: application/json' -X POST http://localhost:3001/api/v1/password-resets --data @-
+   ```
+
+   Complete it with `POST /api/v1/password-reset/complete` and `{token, password}`.
+
+Delete `.cookies` and `.csrf` afterwards. To have links written to files instead of returned,
+set `INVITATION_DELIVERY=dev-mailbox` in `apps/api/.env`: messages appear as JSON files in
+`apps/api/.dev-mailbox/` (git-ignored, owner-only permissions).
+
+Integration tests exercise all of this against the guarded test database
+(`apps/api/test/identity-*.int-spec.ts`); the bootstrap tests create and drop their own
+temporary `iok_*_test` databases on the same local server.
 
 ## Workspace layout
 
