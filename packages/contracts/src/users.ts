@@ -120,6 +120,16 @@ export const userDetailSchema = userSummarySchema
       .object({ id: z.uuid(), expiresAt: isoDateTime, expired: z.boolean() })
       .strict()
       .nullable(),
+    /** Multi-factor state (Batch 6b). Never contains secrets or codes. */
+    mfa: z
+      .object({
+        enrolled: z.boolean(),
+        /** Required by the account's current roles (or because it is enrolled). */
+        required: z.boolean(),
+        enrolledAt: isoDateTime.nullable(),
+        recoveryCodesRemaining: z.number().int().min(0),
+      })
+      .strict(),
   })
   .strict();
 export type UserDetail = z.infer<typeof userDetailSchema>;

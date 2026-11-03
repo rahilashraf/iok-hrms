@@ -117,6 +117,7 @@ enum SessionRevocationReason {
   ACCOUNT_INACTIVE
   PASSWORD_RESET
   ADMIN_REVOKED
+  MFA_RESET
 
   @@map("session_revocation_reason")
 }
@@ -143,6 +144,9 @@ model User {
   roleGrants         UserRoleGrant[]
   invitations        Invitation[]
   passwordResets     PasswordResetToken[]
+  totpCredentials    TotpCredential[]
+  recoveryCodes      RecoveryCode[]
+  mfaChallenges      MfaChallenge[]
 
   @@map("users")
 }
@@ -170,6 +174,9 @@ model Session {
   absoluteExpiresAt DateTime                 @map("absolute_expires_at") @db.Timestamptz(3)
   revokedAt         DateTime?                @map("revoked_at") @db.Timestamptz(3)
   revokedReason     SessionRevocationReason? @map("revoked_reason")
+  /// Authentication assurance: when this session's second factor was verified (Batch 6b).
+  /// Null for password-only sessions, which cannot use MFA-protected access.
+  mfaVerifiedAt     DateTime?                @map("mfa_verified_at") @db.Timestamptz(3)
   ipAddress         String?                  @map("ip_address") @db.Inet
   userAgent         String?                  @map("user_agent") @db.VarChar(512)
 
@@ -392,4 +399,89 @@ model PasswordResetToken {
 
   @@index([userId, status], map: "password_reset_tokens_user_status_idx")
   @@map("password_reset_tokens")
+}
+
+// ---------------------------------------------------------------------------
+// Multi-factor authentication (Phase 1 / Batch 6b)
+//
+// TOTP secrets are encrypted at rest (AES-256-GCM, application key outside the database);
+// recovery codes and challenge tokens are stored only as SHA-256 hashes.
+// ---------------------------------------------------------------------------
+
+enum TotpCredentialStatus {
+  PENDING
+  ACTIVE
+  REVOKED
+
+  @@map("totp_credential_status")
+}
+
+enum MfaChallengePurpose {
+  /// Password verified; prove the enrolled second factor.
+  VERIFY
+  /// Password verified; MFA is required but not enrolled: enrollment only.
+  ENROLL
+
+  @@map("mfa_challenge_purpose")
+}
+
+model TotpCredential {
+  id               String               @id @default(uuid(7)) @db.Uuid
+  userId           String               @map("user_id") @db.Uuid
+  status           TotpCredentialStatus
+  /// AES-256-GCM ciphertext of the secret; erased (null) once revoked.
+  secretCiphertext Bytes?               @map("secret_ciphertext") @db.ByteA
+  /// Which application key encrypted it (for rotation); not secret.
+  keyId            String?              @map("key_id") @db.VarChar(16)
+  createdAt        DateTime             @map("created_at") @db.Timestamptz(3)
+  /// Pending enrollments expire.
+  expiresAt        DateTime?            @map("expires_at") @db.Timestamptz(3)
+  confirmedAt      DateTime?            @map("confirmed_at") @db.Timestamptz(3)
+  revokedAt        DateTime?            @map("revoked_at") @db.Timestamptz(3)
+  revokedById      String?              @map("revoked_by_id") @db.Uuid
+  revocationReason String?              @map("revocation_reason") @db.VarChar(50)
+  /// Highest accepted TOTP time step: codes at or below it are replays.
+  lastUsedStep     BigInt?              @map("last_used_step")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "totp_credentials_user_id_fkey")
+
+  @@index([userId, status], map: "totp_credentials_user_status_idx")
+  @@map("totp_credentials")
+}
+
+model RecoveryCode {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  /// SHA-256 of the normalised code. The code itself is shown once and never stored.
+  codeHash  Bytes     @map("code_hash") @db.ByteA
+  createdAt DateTime  @map("created_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "recovery_codes_user_id_fkey")
+
+  @@unique([userId, codeHash], map: "recovery_codes_user_code_key")
+  @@map("recovery_codes")
+}
+
+model MfaChallenge {
+  id               String              @id @default(uuid(7)) @db.Uuid
+  userId           String              @map("user_id") @db.Uuid
+  purpose          MfaChallengePurpose
+  /// SHA-256 of the 256-bit challenge token (the token is returned once, never stored).
+  tokenHash        Bytes               @unique(map: "mfa_challenges_token_hash_key") @map("token_hash") @db.ByteA
+  createdAt        DateTime            @map("created_at") @db.Timestamptz(3)
+  expiresAt        DateTime            @map("expires_at") @db.Timestamptz(3)
+  attempts         Int                 @default(0)
+  maxAttempts      Int                 @map("max_attempts")
+  /// The account's version when the password was verified: any account change voids it.
+  userVersion      Int                 @map("user_version")
+  consumedAt       DateTime?           @map("consumed_at") @db.Timestamptz(3)
+  revokedAt        DateTime?           @map("revoked_at") @db.Timestamptz(3)
+  revocationReason String?             @map("revocation_reason") @db.VarChar(50)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "mfa_challenges_user_id_fkey")
+
+  @@index([userId, consumedAt], map: "mfa_challenges_user_open_idx")
+  @@map("mfa_challenges")
 }

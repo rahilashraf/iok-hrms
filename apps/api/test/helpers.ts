@@ -1,12 +1,32 @@
+import { createHash } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import type { DestinationStream } from 'pino';
 import { type CreateAppOptions, createApp } from '../src/app.factory.js';
 import { type AppConfig, loadConfig } from '../src/config/app-config.js';
 
+/**
+ * Synthetic MFA encryption key for tests only: derived at runtime from a public label, so
+ * it is reproducible and obviously not a production secret (production keys are random).
+ */
+export const TEST_MFA_ENCRYPTION_KEY = createHash('sha256')
+  .update('iok-hrms synthetic test key - not a secret')
+  .digest('base64');
+
+/** Environment additions every test process needs (also for spawned CLI processes). */
+export const TEST_ENV: NodeJS.ProcessEnv = {
+  MFA_ENCRYPTION_KEY: process.env.MFA_ENCRYPTION_KEY ?? TEST_MFA_ENCRYPTION_KEY,
+};
+
 /** Load configuration from the test environment, with optional overrides. */
 export function testConfig(overrides: NodeJS.ProcessEnv = {}): AppConfig {
-  return loadConfig({ ...process.env, NODE_ENV: 'test', LOG_LEVEL: 'error', ...overrides });
+  return loadConfig({
+    ...process.env,
+    ...TEST_ENV,
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'error',
+    ...overrides,
+  });
 }
 
 /** Create and initialise the real application (same factory as production). */

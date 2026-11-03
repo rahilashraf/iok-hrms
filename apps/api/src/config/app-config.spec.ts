@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigValidationError, loadConfig } from './app-config.js';
 
 const SECRET_PASSWORD = 'super-secret-password-123';
+/** Synthetic MFA key derived at runtime (never a real secret). */
+const MFA_KEY = createHash('sha256').update('app-config.spec synthetic key').digest('base64');
 const validEnv = {
   DATABASE_URL: `postgresql://iok:${SECRET_PASSWORD}@db.internal:5432/iok_hrms`,
+  MFA_ENCRYPTION_KEY: MFA_KEY,
 };
 /** Production additionally requires the browser origins of the web app. */
 const productionEnv = {
@@ -166,12 +170,15 @@ describe('loadConfig', () => {
   });
 
   it('requires DATABASE_URL', () => {
-    const error = captureError({});
+    const error = captureError({ MFA_ENCRYPTION_KEY: MFA_KEY });
     expect(error.problems).toEqual(['DATABASE_URL is required']);
   });
 
   it('rejects non-PostgreSQL URLs', () => {
-    const error = captureError({ DATABASE_URL: 'mysql://user:pw@localhost/db' });
+    const error = captureError({
+      DATABASE_URL: 'mysql://user:pw@localhost/db',
+      MFA_ENCRYPTION_KEY: MFA_KEY,
+    });
     expect(error.problems).toEqual(['DATABASE_URL must be a postgresql:// connection URL']);
   });
 
@@ -260,6 +267,54 @@ describe('loadConfig', () => {
         captureError({ ...productionEnv, INVITATION_DELIVERY: 'dev-mailbox' }).problems,
       ).toContain('INVITATION_DELIVERY dev-mailbox is not allowed in production');
       expect(loadConfig(productionEnv).accounts.publicUrl).toBe('https://hrms.example.org');
+    });
+  });
+  describe('MFA encryption keys', () => {
+    it('is required in every environment (MFA is never silently disabled)', () => {
+      for (const NODE_ENV of ['development', 'test', 'production']) {
+        const { MFA_ENCRYPTION_KEY: _omit, ...env } = { ...productionEnv, NODE_ENV };
+        void _omit;
+        expect(captureError(env).problems.some((p) => p.startsWith('MFA_ENCRYPTION_KEY'))).toBe(
+          true,
+        );
+      }
+    });
+
+    it.each([
+      ['too short', Buffer.alloc(16, 7).toString('base64')],
+      ['too long', Buffer.alloc(48, 7).toString('base64')],
+      ['not base64', '!'.repeat(43)],
+      ['a degenerate placeholder', Buffer.alloc(32, 0).toString('base64')],
+      ['empty', ''],
+    ])('rejects a key that is %s, without echoing it', (_label, key) => {
+      const error = captureError({ ...validEnv, MFA_ENCRYPTION_KEY: key });
+      expect(error.problems).toEqual([
+        'MFA_ENCRYPTION_KEY must be base64 of exactly 32 random bytes',
+      ]);
+      if (key) expect(error.message).not.toContain(key);
+    });
+
+    it('decodes the current key first, then retired keys; rejects reusing the current key', () => {
+      const old = createHash('sha256').update('retired synthetic key').digest('base64url');
+      const config = loadConfig({ ...validEnv, MFA_ENCRYPTION_PREVIOUS_KEYS: ` ${old} ` });
+      expect(config.mfa.encryptionKeys).toHaveLength(2);
+      expect(config.mfa.encryptionKeys.every((k) => k.length === 32)).toBe(true);
+      expect(config.mfa.encryptionKeys[0]?.toString('base64')).toBe(MFA_KEY);
+      expect(captureError({ ...validEnv, MFA_ENCRYPTION_PREVIOUS_KEYS: MFA_KEY }).problems).toEqual(
+        ['MFA_ENCRYPTION_PREVIOUS_KEYS must not contain the current MFA_ENCRYPTION_KEY'],
+      );
+      expect(captureError({ ...validEnv, MFA_ENCRYPTION_PREVIOUS_KEYS: 'abc' }).problems).toEqual([
+        'MFA_ENCRYPTION_PREVIOUS_KEYS must be comma-separated base64 keys of exactly 32 bytes each',
+      ]);
+    });
+
+    it('defaults: 5-minute challenges, 10-minute enrollment, 5 attempts', () => {
+      expect(loadConfig(validEnv).mfa).toMatchObject({
+        issuer: 'IOK HRMS',
+        challengeTtlMs: 300_000,
+        enrollmentTtlMs: 600_000,
+        challengeMaxAttempts: 5,
+      });
     });
   });
 });

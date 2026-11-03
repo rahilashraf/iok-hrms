@@ -267,7 +267,7 @@ Owner → POST /api/v1/users/<own id>/deactivate         → 403 "You cannot per
 - **No self-service profile editing.** One's own display name is changed by another administrator.
 - **Reactivation restores no roles.** This is by design: they must be granted again.
 - **Repeated deactivation.** If an account is deactivated, reactivated (with no roles) and deactivated again, reactivating it is checked against the roles from the last deactivation that ended any roles. This errs on the side of requiring more authority.
-- **No MFA (Batch 6b)** and no email delivery (links are handed over manually).
+- **No email delivery** (links are handed over manually). MFA is enforced for administrators (Batch 6b, [`MFA.md`](MFA.md)).
 - **No frontend yet.**
 
 ## Future frontend requirements

@@ -101,7 +101,9 @@ Completing an activation:
    invalid-link answer. Nothing is activated or granted. An administrator must invite again.
 
 Activation **does not sign the user in**: they sign in normally afterwards. This keeps a single
-sign-in path, where MFA enrolment (Batch 6b) will be enforced.
+sign-in path, where MFA is enforced: Owners, Admins and Payroll Staff receive an enrollment-only
+challenge at their first sign-in and must register an authenticator before any session exists
+(Batch 6b, [`MFA.md`](MFA.md)).
 
 ## Administrator-initiated password reset
 
@@ -124,7 +126,10 @@ Issuing a reset, atomically:
   Owner's or Payroll Staff's password, because that would hand over a more privileged account;
 - sets the credential state to `RESET_REQUIRED`, so **the old password stops working
   immediately**;
-- revokes all the user's sessions (`PASSWORD_RESET`) and any earlier pending reset link;
+- revokes all the user's sessions (`PASSWORD_RESET`), any earlier pending reset link and open MFA
+  sign-in challenges; **MFA is not removed** (the new password plus the authenticator are needed);
+- is refused if the same administrator reset this account's MFA in the last 24 hours
+  (separation of duties, [`MFA.md`](MFA.md));
 - never reads, returns or reveals the existing password or its hash.
 
 Completing a reset checks the policy, refuses the previous password, then (with the account
@@ -175,8 +180,10 @@ pnpm --filter @iok/api cli bootstrap-owner --email owner@example.org --name "Fir
   terminal (e.g. piped or captured by a log collector), pass `--output <file>`: the link is
   written to a **new** file created with mode `0600` (an existing file is refused). Logs go to
   stderr and never contain the link.
-- The Owner opens the link, chooses a password (activation as above), then signs in normally.
-  The bootstrap invitation is accepted only while **no active Owner exists**.
+- The Owner opens the link, chooses a password (activation as above), then signs in. The first
+  sign-in returns an MFA **ENROLL** challenge: the Owner registers an authenticator app and
+  receives recovery codes before the first session is issued ([`MFA.md`](MFA.md)). The
+  bootstrap invitation is accepted only while **no active Owner exists**.
 - **Idempotent and safe to re-run:** run concurrently or repeatedly, the advisory lock
   serialises the runs.
 

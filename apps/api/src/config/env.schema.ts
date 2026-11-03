@@ -46,6 +46,16 @@ function isOrigin(value: string): boolean {
 }
 
 /** Comma-separated origins, e.g. `https://hrms.example.org,https://staging.example.org`. */
+/**
+ * A 256-bit key, base64 (standard or url-safe). Rejects degenerate keys (one repeated byte)
+ * that indicate a placeholder rather than random material.
+ */
+function isEncryptionKey(value: string): boolean {
+  if (!/^[A-Za-z0-9+/_-]{43}=?$/.test(value)) return false;
+  const bytes = Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  return bytes.length === 32 && new Set(bytes).size > 1;
+}
+
 const originList = z
   .string()
   .transform((value) =>
@@ -143,6 +153,32 @@ export const envSchema = z
       .describe('manual: link returned once to the administrator. dev-mailbox: local files.'),
     DEV_MAILBOX_DIR: z.string().trim().min(1).default('.dev-mailbox'),
     ACCOUNT_TOKEN_RATE_LIMIT_PER_IP: boundedInt(1, 10_000, 30),
+
+    // Multi-factor authentication (Batch 6b). The key encrypts TOTP secrets at rest
+    // (AES-256-GCM). Required in every environment: MFA is never silently disabled.
+    MFA_ENCRYPTION_KEY: z
+      .string({ error: 'is required (base64 of 32 random bytes)' })
+      .trim()
+      .refine(isEncryptionKey, 'must be base64 of exactly 32 random bytes'),
+    MFA_ENCRYPTION_PREVIOUS_KEYS: z
+      .string()
+      .trim()
+      .optional()
+      .transform((value) =>
+        (value ?? '')
+          .split(',')
+          .map((k) => k.trim())
+          .filter((k) => k !== ''),
+      )
+      .refine(
+        (keys) => keys.every(isEncryptionKey),
+        'must be comma-separated base64 keys of exactly 32 bytes each',
+      )
+      .describe('Retired keys, kept only to decrypt secrets until they are re-encrypted.'),
+    MFA_ISSUER: z.string().trim().min(1).max(64).default('IOK HRMS'),
+    MFA_CHALLENGE_TTL_SECONDS: boundedInt(60, 900, 300),
+    MFA_ENROLLMENT_TTL_MINUTES: boundedInt(2, 30, 10),
+    MFA_CHALLENGE_MAX_ATTEMPTS: boundedInt(1, 10, 5),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {
@@ -186,6 +222,13 @@ export const envSchema = z
           message: 'must use https:// origins in production',
         });
       }
+    }
+    if (env.MFA_ENCRYPTION_PREVIOUS_KEYS.includes(env.MFA_ENCRYPTION_KEY)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['MFA_ENCRYPTION_PREVIOUS_KEYS'],
+        message: 'must not contain the current MFA_ENCRYPTION_KEY',
+      });
     }
     if (env.SESSION_IDLE_MINUTES > env.SESSION_ABSOLUTE_HOURS * 60) {
       ctx.addIssue({

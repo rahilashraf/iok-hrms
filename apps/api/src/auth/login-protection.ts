@@ -61,8 +61,38 @@ export class LoginProtection {
     }
   }
 
+  /**
+   * Per-IP limit only, for steps that are not keyed by an email (MFA challenges). Shares the
+   * sign-in per-IP budget, so splitting guesses across password and MFA steps gains nothing.
+   */
+  enforceIpRateLimit(ipAddress: string | undefined): void {
+    const byIp = this.perIp.hit(`ip:${ipAddress ?? 'unknown'}`);
+    if (!byIp.allowed) {
+      throw new AppException('RATE_LIMITED', {
+        detail: 'Too many sign-in attempts. Please wait before trying again.',
+        headers: { 'Retry-After': String(byIp.resetSeconds) },
+      });
+    }
+  }
+
   /** Atomically count this attempt as a failure unless the account is locked. */
   async claimAttempt(userId: string): Promise<AttemptClaim> {
+    return this.claim(userId, true);
+  }
+
+  /**
+   * Count a second-factor attempt (pessimistically, before checking it) WITHOUT being refused
+   * by a lock. MFA attempts are already bounded by their challenge, and a challenge is issued
+   * only when the password step was allowed (account not locked). Counting them here makes
+   * every failure lengthen the next lockout, so password + MFA guessing shares one
+   * progressive budget, while a lock set by the user's own password step can never block the
+   * second factor of that same sign-in (which would make the lockout permanent).
+   */
+  async countSecondFactorAttempt(userId: string): Promise<AttemptClaim> {
+    return this.claim(userId, false);
+  }
+
+  private async claim(userId: string, gated: boolean): Promise<AttemptClaim> {
     const now = this.clock.now();
     const { threshold, baseSeconds, maxSeconds } = this.config.auth.lockout;
 
@@ -84,7 +114,7 @@ export class LoginProtection {
         END,
         updated_at = ${now}::timestamptz
       WHERE id = ${userId}::uuid
-        AND (locked_until IS NULL OR locked_until <= ${now}::timestamptz)
+        AND (NOT ${gated} OR locked_until IS NULL OR locked_until <= ${now}::timestamptz)
       RETURNING failed_login_count, locked_until`;
 
     const row = rows[0];

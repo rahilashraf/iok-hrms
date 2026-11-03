@@ -13,7 +13,17 @@ import { AuthorizationService, forbidden } from '../access/authorization.service
 import { ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
-import { type AuthContext, IS_PUBLIC_ROUTE, setAuthContext } from './auth-context.js';
+import { AuditService } from '../audit/audit.service.js';
+import { Clock } from '../common/clock.js';
+import { AuditThrottle } from './audit-throttle.js';
+import {
+  ALLOW_WITHOUT_MFA,
+  type AuthContext,
+  IS_MFA_CHALLENGE_ROUTE,
+  IS_PUBLIC_ROUTE,
+  setAuthContext,
+} from './auth-context.js';
+import { mfaRequiredByGrants } from './mfa/mfa-policy.js';
 import { clearSessionCookie, readSessionToken } from './session/session-cookie.js';
 import { deriveCsrfToken, safeEqual } from './session/session-token.js';
 import { SessionService } from './session/session.service.js';
@@ -46,10 +56,13 @@ export class AuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly sessions: SessionService,
     private readonly authz: AuthorizationService,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   private readonly logger = new Logger(AuthGuard.name);
+  private readonly stepUpAudit = new AuditThrottle(15 * 60_000);
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     if (context.getType() !== 'http') return false;
@@ -59,6 +72,8 @@ export class AuthGuard implements CanActivate {
       context.getClass(),
     ]);
     if (isPublic === true) return true;
+    // Sign-in MFA challenge routes: no session; the handler verifies the challenge token.
+    if (this.flag(context, IS_MFA_CHALLENGE_ROUTE)) return true;
 
     const http = context.switchToHttp();
     const req = http.getRequest<Request>();
@@ -84,8 +99,44 @@ export class AuthGuard implements CanActivate {
     }
 
     setAuthContext(req, check.context);
+    if (!this.flag(context, ALLOW_WITHOUT_MFA)) await this.enforceMfa(req, check.context);
     await this.authorize(context, req, check.context);
     return true;
+  }
+
+  private flag(context: ExecutionContext, key: string): boolean {
+    return (
+      this.reflector.getAllAndOverride<boolean | undefined>(key, [
+        context.getHandler(),
+        context.getClass(),
+      ]) === true
+    );
+  }
+
+  /**
+   * Authentication assurance. If the account requires MFA now (it is enrolled, or a currently
+   * effective grant requires it), the session must have proved the second factor. Evaluated
+   * on every request from the same grants used for authorisation, so a role granted while a
+   * password-only session exists can never be exercised through that session: it gets
+   * 403 MFA_REQUIRED and must sign in again (which then demands the second factor).
+   */
+  private async enforceMfa(req: Request, auth: AuthContext): Promise<void> {
+    if (auth.session.mfaVerifiedAt !== null) return;
+    const required = auth.mfaEnrolled || mfaRequiredByGrants(await this.authz.grantsFor(auth));
+    if (!required) return;
+    if (this.stepUpAudit.shouldRecord(auth.session.id, this.clock.nowMs())) {
+      await this.audit.record({
+        action: 'auth.mfa.step_up_required',
+        outcome: 'DENIED',
+        actor: { type: 'USER', userId: auth.user.id },
+        subject: { type: 'session', id: auth.session.id },
+        details: { route: `${req.method} ${routePath(req)}`, enrolled: auth.mfaEnrolled },
+      });
+    }
+    throw new AppException('MFA_REQUIRED', {
+      detail:
+        'Multi-factor authentication is required for this account. Sign in again to complete it.',
+    });
   }
 
   /**

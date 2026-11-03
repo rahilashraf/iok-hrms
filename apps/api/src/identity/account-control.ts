@@ -19,7 +19,8 @@ export type AccountOperation =
   | 'deactivate'
   | 'reactivate'
   | 'session_view'
-  | 'session_revoke';
+  | 'session_revoke'
+  | 'mfa_reset';
 
 type Reader = Prisma.TransactionClient;
 

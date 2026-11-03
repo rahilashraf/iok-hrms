@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../config/app-config.js';
 import { runWithRequestContext } from '../context/request-context.js';
@@ -5,7 +6,12 @@ import { createLogger, NestLoggerAdapter } from './logger.js';
 
 function capture(logLevel = 'debug') {
   const lines: string[] = [];
-  const config = loadConfig({ DATABASE_URL: 'postgresql://u:p@localhost/db', LOG_LEVEL: logLevel });
+  const config = loadConfig({
+    DATABASE_URL: 'postgresql://u:p@localhost/db',
+    LOG_LEVEL: logLevel,
+    // Synthetic, derived at runtime: configuration requires an MFA key in every environment.
+    MFA_ENCRYPTION_KEY: createHash('sha256').update('logger.spec synthetic key').digest('base64'),
+  });
   const logger = createLogger(config, { write: (chunk: string) => void lines.push(chunk) });
   return {
     logger,

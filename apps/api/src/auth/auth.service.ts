@@ -13,20 +13,22 @@ import type { AuthContext, AuthenticatedUser } from './auth-context.js';
 import { LoginProtection } from './login-protection.js';
 import { PasswordHasher } from './password/password-hasher.js';
 import { PasswordPolicy } from './password/password-policy.js';
+import { type IssuedChallenge, MfaService } from './mfa/mfa.service.js';
 import { type IssuedSession, SessionService } from './session/session.service.js';
 import { hashSessionToken } from './session/session-token.js';
 
 /**
- * Result of a sign-in. Batch 6b (MFA) adds `{ kind: 'mfa_required', … }`: after the
- * password is verified, accounts with MFA receive a short-lived pending challenge instead of
- * a session, and `issue()` runs only after the second factor. Callers already branch on
- * `kind`, so that step slots in without reshaping this flow.
+ * Result of a sign-in. Accounts that require MFA (privileged roles, or enrolled) never get a
+ * session from the password alone: they get a short-lived, single-purpose challenge
+ * (`VERIFY` the enrolled factor, or `ENROLL` one first), completed by MfaService.
  */
-export type LoginResult = {
-  readonly kind: 'authenticated';
-  readonly user: AuthenticatedUser;
-  readonly issued: IssuedSession;
-};
+export type LoginResult =
+  | {
+      readonly kind: 'authenticated';
+      readonly user: AuthenticatedUser;
+      readonly issued: IssuedSession;
+    }
+  | { readonly kind: 'mfa_required'; readonly challenge: IssuedChallenge };
 
 /** One message for every sign-in failure: never reveals whether the account exists. */
 const SIGN_IN_FAILED =
@@ -59,6 +61,7 @@ export class AuthService {
     private readonly hasher: PasswordHasher,
     private readonly policy: PasswordPolicy,
     private readonly protection: LoginProtection,
+    private readonly mfa: MfaService,
     private readonly clock: Clock,
   ) {
     this.passwordChangeLimiter = new FixedWindowRateLimiter(clock, 5, 15 * 60_000);
@@ -141,25 +144,37 @@ export class AuthService {
       ? await this.hasher.hash(input.password)
       : undefined;
 
-    let issued: IssuedSession;
+    let result: IssuedSession | IssuedChallenge;
     try {
-      issued = await this.prisma.$transaction(async (tx) => {
+      result = await this.prisma.$transaction(async (tx) => {
         const now = this.clock.now();
         // The password was verified outside this transaction (Argon2 is slow and must not
         // hold locks). Re-check, under the account lock, that nothing changed meanwhile.
-        if (!(await this.lockAccountAndConfirmCredential(tx, user.id, storedHash))) {
+        const version = await this.lockAccountAndConfirmCredential(tx, user.id, storedHash);
+        if (version === null) {
           throw new StaleAccountStateError();
         }
-        await tx.user.update({
-          where: { id: user.id },
-          data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now },
-        });
         if (upgradedHash) {
           await tx.passwordCredential.update({
             where: { userId: user.id },
             data: { passwordHash: upgradedHash },
           });
         }
+        // MFA is decided from the account's currently effective grants, under its lock.
+        const mfa = await this.mfa.requirement(tx, user.id);
+        if (mfa.required) {
+          // No session yet. The failure counter is NOT reset here: it is reset only when the
+          // second factor succeeds, so password + MFA guesses share one progressive lockout.
+          return this.mfa.issueChallenge(
+            tx,
+            { id: user.id, version },
+            mfa.enrolled ? 'VERIFY' : 'ENROLL',
+          );
+        }
+        await tx.user.update({
+          where: { id: user.id },
+          data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now },
+        });
         // A browser that signs in again drops its previous session.
         if (presentedToken) {
           await this.sessions.revoke(
@@ -187,10 +202,11 @@ export class AuthService {
       throw this.signInFailed();
     }
 
+    if ('purpose' in result) return { kind: 'mfa_required', challenge: result };
     return {
       kind: 'authenticated',
       user: { id: user.id, email: user.email, displayName: user.displayName },
-      issued,
+      issued: result,
     };
   }
 
@@ -265,7 +281,11 @@ export class AuthService {
         const now = this.clock.now();
         // Lock order (everywhere): users → password_credentials → sessions.
         if (
-          !(await this.lockAccountAndConfirmCredential(tx, auth.user.id, credential.passwordHash))
+          (await this.lockAccountAndConfirmCredential(
+            tx,
+            auth.user.id,
+            credential.passwordHash,
+          )) === null
         ) {
           throw new StaleAccountStateError();
         }
@@ -286,7 +306,9 @@ export class AuthService {
         if ((await this.sessions.revoke(tx, { id: auth.session.id }, 'PASSWORD_CHANGED')) !== 1) {
           throw new StaleAccountStateError();
         }
-        const issued = await this.sessions.issue(tx, auth.user.id);
+        const issued = await this.sessions.issue(tx, auth.user.id, {
+          mfaVerifiedAt: auth.session.mfaVerifiedAt,
+        });
         await this.audit.record(
           {
             action: 'auth.password.changed',
@@ -398,21 +420,27 @@ export class AuthService {
    * was granted (and is seen here) or waits until this transaction commits (and then sees, and
    * revokes, the session issued here). Never call this with Argon2 work pending.
    */
+  /**
+   * Lock the account row and confirm it is still ACTIVE with the verified password hash.
+   * Returns the account version (null if anything changed).
+   */
   private async lockAccountAndConfirmCredential(
     tx: Prisma.TransactionClient,
     userId: string,
     verifiedHash: string,
-  ): Promise<boolean> {
-    const rows = await tx.$queryRaw<{ status: string; credential_state: string }[]>`
-      SELECT status::text AS status, credential_state::text AS credential_state
+  ): Promise<number | null> {
+    const rows = await tx.$queryRaw<
+      { status: string; credential_state: string; version: number }[]
+    >`
+      SELECT status::text AS status, credential_state::text AS credential_state, version
       FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
     const account = rows[0];
-    if (account?.status !== 'ACTIVE' || account.credential_state !== 'PASSWORD_SET') return false;
+    if (account?.status !== 'ACTIVE' || account.credential_state !== 'PASSWORD_SET') return null;
     const credential = await tx.passwordCredential.findUnique({
       where: { userId },
       select: { passwordHash: true },
     });
-    return credential?.passwordHash === verifiedHash;
+    return credential?.passwordHash === verifiedHash ? account.version : null;
   }
 
   private async recordFailure(

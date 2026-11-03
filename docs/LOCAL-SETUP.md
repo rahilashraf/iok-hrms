@@ -40,41 +40,52 @@ cp apps/api/.env.example apps/api/.env
 ```
 
 `apps/api/.env` is git-ignored. The API validates every variable at startup and exits with a
-list of invalid variable **names** (values are never printed).
+list of invalid variable **names** (values are never printed). Set your own
+`MFA_ENCRYPTION_KEY` in `apps/api/.env` (the API will not start without it):
 
-| Variable                          | Default                 | Purpose                                                                   |
-| --------------------------------- | ----------------------- | ------------------------------------------------------------------------- |
-| `NODE_ENV`                        | `development`           | `development`, `test` or `production`                                     |
-| `HOST`                            | `0.0.0.0`               | Bind address; use `::` on Railway private networking                      |
-| `PORT`                            | `3001`                  | HTTP port                                                                 |
-| `LOG_LEVEL`                       | `log`                   | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`                       |
-| `DATABASE_URL`                    | — (required)            | `postgresql://` connection URL                                            |
-| `DATABASE_HEALTH_TIMEOUT_MS`      | `2000`                  | Readiness-probe and connection timeout                                    |
-| `DEFAULT_TIMEZONE`                | `America/Toronto`       | Display time zone until the Organization record (Phase 2)                 |
-| `TRUST_PROXY_HOPS`                | `0`                     | Trusted reverse proxies for client IP (never trust all)                   |
-| `RATE_LIMIT_ENABLED`              | `true`                  | Global per-client rate limit (`true`/`false`)                             |
-| `RATE_LIMIT_WINDOW_MS`            | `60000`                 | Rate-limit window                                                         |
-| `RATE_LIMIT_MAX`                  | `300`                   | Requests per client per window                                            |
-| `HTTP_HSTS_ENABLED`               | prod: `true`            | Strict-Transport-Security header                                          |
-| `REQUEST_BODY_LIMIT_KB`           | `100`                   | Maximum JSON body size                                                    |
-| `SESSION_IDLE_MINUTES`            | `30`                    | Session idle timeout (5–1440)                                             |
-| `SESSION_ABSOLUTE_HOURS`          | `12`                    | Session absolute lifetime (1–168)                                         |
-| `SESSION_TOUCH_INTERVAL_SECONDS`  | `60`                    | Minimum gap between session activity writes                               |
-| `SESSION_COOKIE_SECURE`           | prod: `true`            | `__Host-iok_session` + Secure; `false` rejected in production             |
-| `ALLOWED_ORIGINS`                 | dev: localhost:3000     | Origins allowed to send state-changing requests (prod: required, https)   |
-| `LOGIN_LOCKOUT_THRESHOLD`         | `5`                     | Consecutive failures before a temporary lockout                           |
-| `LOGIN_LOCKOUT_BASE_SECONDS`      | `60`                    | First lockout; doubles per further failure                                |
-| `LOGIN_LOCKOUT_MAX_SECONDS`       | `1800`                  | Lockout cap (lockouts are never permanent)                                |
-| `LOGIN_RATE_LIMIT_WINDOW_MS`      | `900000`                | Sign-in rate-limit window                                                 |
-| `LOGIN_RATE_LIMIT_PER_IP`         | `50`                    | Sign-in attempts per client IP per window                                 |
-| `LOGIN_RATE_LIMIT_PER_ACCOUNT`    | `10`                    | Sign-in attempts per email per window                                     |
-| `APP_PUBLIC_URL`                  | `http://localhost:3000` | Web app origin used in activation and reset links (prod: required, https) |
-| `INVITATION_TTL_HOURS`            | `72`                    | Invitation link lifetime (1–720)                                          |
-| `PASSWORD_RESET_TTL_MINUTES`      | `60`                    | Reset link lifetime (10–1440)                                             |
-| `INVITATION_DELIVERY`             | `manual`                | `manual` (link returned once) or `dev-mailbox` (local files; not prod)    |
-| `DEV_MAILBOX_DIR`                 | `.dev-mailbox`          | Where `dev-mailbox` writes messages (git-ignored)                         |
-| `ACCOUNT_TOKEN_RATE_LIMIT_PER_IP` | `30`                    | Public link-endpoint attempts per IP per sign-in window                   |
-| `SHADOW_DATABASE_URL`             | — (optional)            | Only for `prisma migrate dev` when creating new migrations                |
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Integration tests derive a synthetic key automatically (`test/helpers.ts`); a real key is
+never needed or committed for tests.
+
+| Variable                                                                                  | Default                 | Purpose                                                                   |
+| ----------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------- |
+| `NODE_ENV`                                                                                | `development`           | `development`, `test` or `production`                                     |
+| `HOST`                                                                                    | `0.0.0.0`               | Bind address; use `::` on Railway private networking                      |
+| `PORT`                                                                                    | `3001`                  | HTTP port                                                                 |
+| `LOG_LEVEL`                                                                               | `log`                   | `fatal`, `error`, `warn`, `log`, `debug`, `verbose`                       |
+| `DATABASE_URL`                                                                            | — (required)            | `postgresql://` connection URL                                            |
+| `DATABASE_HEALTH_TIMEOUT_MS`                                                              | `2000`                  | Readiness-probe and connection timeout                                    |
+| `DEFAULT_TIMEZONE`                                                                        | `America/Toronto`       | Display time zone until the Organization record (Phase 2)                 |
+| `TRUST_PROXY_HOPS`                                                                        | `0`                     | Trusted reverse proxies for client IP (never trust all)                   |
+| `RATE_LIMIT_ENABLED`                                                                      | `true`                  | Global per-client rate limit (`true`/`false`)                             |
+| `RATE_LIMIT_WINDOW_MS`                                                                    | `60000`                 | Rate-limit window                                                         |
+| `RATE_LIMIT_MAX`                                                                          | `300`                   | Requests per client per window                                            |
+| `HTTP_HSTS_ENABLED`                                                                       | prod: `true`            | Strict-Transport-Security header                                          |
+| `REQUEST_BODY_LIMIT_KB`                                                                   | `100`                   | Maximum JSON body size                                                    |
+| `SESSION_IDLE_MINUTES`                                                                    | `30`                    | Session idle timeout (5–1440)                                             |
+| `SESSION_ABSOLUTE_HOURS`                                                                  | `12`                    | Session absolute lifetime (1–168)                                         |
+| `SESSION_TOUCH_INTERVAL_SECONDS`                                                          | `60`                    | Minimum gap between session activity writes                               |
+| `SESSION_COOKIE_SECURE`                                                                   | prod: `true`            | `__Host-iok_session` + Secure; `false` rejected in production             |
+| `ALLOWED_ORIGINS`                                                                         | dev: localhost:3000     | Origins allowed to send state-changing requests (prod: required, https)   |
+| `LOGIN_LOCKOUT_THRESHOLD`                                                                 | `5`                     | Consecutive failures before a temporary lockout                           |
+| `LOGIN_LOCKOUT_BASE_SECONDS`                                                              | `60`                    | First lockout; doubles per further failure                                |
+| `LOGIN_LOCKOUT_MAX_SECONDS`                                                               | `1800`                  | Lockout cap (lockouts are never permanent)                                |
+| `LOGIN_RATE_LIMIT_WINDOW_MS`                                                              | `900000`                | Sign-in rate-limit window                                                 |
+| `LOGIN_RATE_LIMIT_PER_IP`                                                                 | `50`                    | Sign-in attempts per client IP per window                                 |
+| `LOGIN_RATE_LIMIT_PER_ACCOUNT`                                                            | `10`                    | Sign-in attempts per email per window                                     |
+| `APP_PUBLIC_URL`                                                                          | `http://localhost:3000` | Web app origin used in activation and reset links (prod: required, https) |
+| `INVITATION_TTL_HOURS`                                                                    | `72`                    | Invitation link lifetime (1–720)                                          |
+| `PASSWORD_RESET_TTL_MINUTES`                                                              | `60`                    | Reset link lifetime (10–1440)                                             |
+| `INVITATION_DELIVERY`                                                                     | `manual`                | `manual` (link returned once) or `dev-mailbox` (local files; not prod)    |
+| `DEV_MAILBOX_DIR`                                                                         | `.dev-mailbox`          | Where `dev-mailbox` writes messages (git-ignored)                         |
+| `MFA_ENCRYPTION_KEY`                                                                      | — (required)            | Base64 of 32 random bytes; encrypts TOTP secrets ([`MFA.md`](MFA.md))     |
+| `MFA_ENCRYPTION_PREVIOUS_KEYS`                                                            | — (optional)            | Retired keys, decrypt only (rotation)                                     |
+| `MFA_CHALLENGE_TTL_SECONDS` / `MFA_ENROLLMENT_TTL_MINUTES` / `MFA_CHALLENGE_MAX_ATTEMPTS` | `300` / `10` / `5`      | Sign-in MFA challenge limits                                              |
+| `ACCOUNT_TOKEN_RATE_LIMIT_PER_IP`                                                         | `30`                    | Public link-endpoint attempts per IP per sign-in window                   |
+| `SHADOW_DATABASE_URL`                                                                     | — (optional)            | Only for `prisma migrate dev` when creating new migrations                |
 
 ## 4. Migrate and run
 
@@ -188,7 +199,12 @@ behaviour: [`ACCOUNTS.md`](ACCOUNTS.md).
    jq -n --arg token "$TOKEN" --arg password "$NEW_PASSWORD" '{token: $token, password: $password}' | curl -s -X POST http://localhost:3001/api/v1/activation/complete -H 'content-type: application/json' --data @-
    ```
 
-3. Sign in normally and keep the cookie and CSRF token:
+3. Sign in. The Owner role requires MFA, so the first sign-in returns `202` with an `ENROLL`
+   challenge instead of a session: call `POST /api/v1/auth/mfa/challenge/enrollment` with the
+   `challengeToken`, add the returned secret to an authenticator app, then
+   `POST /api/v1/auth/mfa/challenge/enrollment/confirm` with the token and the 6-digit code; the
+   response sets the session cookie, contains `csrfToken`, and shows the recovery codes once
+   ([`MFA.md`](MFA.md)). For employees without MFA, a plain sign-in looks like this:
 
    ```bash
    jq -n --arg password "$NEW_PASSWORD" '{email: "owner@example.test", password: $password}' | curl -s -c .cookies -X POST http://localhost:3001/api/v1/auth/login -H 'content-type: application/json' --data @- | jq -r .csrfToken > .csrf

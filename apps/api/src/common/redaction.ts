@@ -67,6 +67,8 @@ export function isSecretKey(key: string): boolean {
 const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]*:\/\/)([^:/?#@\s]+):([^@/?#\s]+)@/gi;
 const BEARER_TOKEN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g;
+/** Authenticator provisioning URIs carry the TOTP secret: always removed whole. */
+const OTPAUTH_URI = /\botpauth:\/\/\S+/gi;
 // Values stop before trailing sentence punctuation, so "token=abc123." keeps its full stop.
 const KEY_VALUE_SECRET =
   /\b(password|passwd|passphrase|passcode|pwd|secret|token|api[_-]?key|pin|otp)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s&,;]*[^\s&,;.)])/gi;
@@ -77,6 +79,7 @@ export function redactString(value: string, maxLength = 2000): string {
     .replace(URL_CREDENTIALS, `$1$2:${REDACTED}@`)
     .replace(BEARER_TOKEN, `$1 ${REDACTED}`)
     .replace(JWT, REDACTED)
+    .replace(OTPAUTH_URI, REDACTED)
     .replace(KEY_VALUE_SECRET, `$1$2${REDACTED}`);
   return redacted.length > maxLength ? `${redacted.slice(0, maxLength)}…[truncated]` : redacted;
 }

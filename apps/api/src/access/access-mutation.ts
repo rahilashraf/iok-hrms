@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { AuthorizationService } from './authorization.service.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from './authorization.types.js';
 import { lockAccessControl } from './delegation.js';
+import { mfaRequiredByGrants } from '../auth/mfa/mfa-policy.js';
 
 /** A refusal decided inside a transaction; audited after the rollback, then thrown. */
 export class AccessRefusal extends Error {
@@ -59,10 +60,15 @@ export class AccessMutations {
         // ended since (deactivation, revocation, sign-out). Re-read both now. Deactivation takes
         // this lock too, so it cannot change between this check and the commit.
         const now = this.clock.now();
-        const current = await tx.$queryRaw<{ ok: boolean }[]>`
+        const current = await tx.$queryRaw<
+          { ok: boolean; mfa_verified: boolean; mfa_enrolled: boolean }[]
+        >`
           SELECT (u.status = 'ACTIVE' AND u.credential_state = 'PASSWORD_SET'
                   AND s.revoked_at IS NULL AND s.idle_expires_at > ${now}::timestamptz
-                  AND s.absolute_expires_at > ${now}::timestamptz) AS ok
+                  AND s.absolute_expires_at > ${now}::timestamptz) AS ok,
+                 (s.mfa_verified_at IS NOT NULL) AS mfa_verified,
+                 EXISTS (SELECT 1 FROM totp_credentials t
+                         WHERE t.user_id = u.id AND t.status = 'ACTIVE') AS mfa_enrolled
           FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.id = ${auth.session.id}::uuid AND s.user_id = ${auth.user.id}::uuid`;
         if (current[0]?.ok !== true) {
@@ -72,6 +78,23 @@ export class AccessMutations {
           });
         }
         const actorGrants = await this.authz.loadGrants(auth.user.id, tx);
+        // Fresh grants may include a role granted after the guard ran: the session must meet
+        // the MFA requirement of the authority actually used here.
+        const session = current[0];
+        if (
+          session &&
+          !session.mfa_verified &&
+          (session.mfa_enrolled || mfaRequiredByGrants(actorGrants))
+        ) {
+          throw new AccessRefusal(
+            'MFA_REQUIRED',
+            'Multi-factor authentication is required for this account. Sign in again to complete it.',
+            {
+              action: 'access.denied',
+              details: { required: [...permissions], where: 'transaction', cause: 'mfa_required' },
+            },
+          );
+        }
         for (const permission of permissions) {
           if (!(await this.authz.grantsCover(actorGrants, auth, permission, ORGANIZATION_TARGET))) {
             throw new AccessRefusal(
