@@ -22,7 +22,40 @@ describe('database migrations', () => {
       WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
       ORDER BY migration_name`;
 
-    expect(rows.map((r) => r.migration_name)).toContain('20261103000000_enable_citext');
+    expect(rows.map((r) => r.migration_name)).toEqual(
+      expect.arrayContaining(['20261103000000_enable_citext', '20261103120000_audit_events']),
+    );
+  });
+
+  it('creates the audit table with its indexes, constraints and append-only triggers', async () => {
+    const indexes = await prisma.$queryRaw<{ indexname: string }[]>`
+      SELECT indexname FROM pg_indexes WHERE tablename = 'audit_events' ORDER BY indexname`;
+    expect(indexes.map((i) => i.indexname)).toEqual([
+      'audit_events_action_idx',
+      'audit_events_actor_user_idx',
+      'audit_events_correlation_idx',
+      'audit_events_occurred_at_idx',
+      'audit_events_pkey',
+      'audit_events_subject_idx',
+    ]);
+
+    const checks = await prisma.$queryRaw<{ conname: string }[]>`
+      SELECT conname FROM pg_constraint
+      WHERE conrelid = 'audit_events'::regclass AND contype = 'c' ORDER BY conname`;
+    expect(checks.map((c) => c.conname)).toEqual([
+      'audit_events_action_format_check',
+      'audit_events_actor_check',
+      'audit_events_details_check',
+      'audit_events_subject_check',
+    ]);
+
+    const triggers = await prisma.$queryRaw<{ tgname: string; tgenabled: string }[]>`
+      SELECT tgname, tgenabled::text AS tgenabled FROM pg_trigger
+      WHERE tgrelid = 'audit_events'::regclass AND NOT tgisinternal ORDER BY tgname`;
+    expect(triggers).toEqual([
+      { tgname: 'audit_events_no_truncate', tgenabled: 'O' },
+      { tgname: 'audit_events_no_update_delete', tgenabled: 'O' },
+    ]);
   });
 
   it('enables the citext extension', async () => {

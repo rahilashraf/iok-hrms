@@ -1,0 +1,56 @@
+import type { ErrorCode, FieldError } from '@iok/contracts';
+
+interface ErrorDefinition {
+  readonly status: number;
+  readonly title: string;
+}
+
+/** HTTP status and human title for every error code. Titles never vary per occurrence. */
+export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
+  BAD_REQUEST: { status: 400, title: 'Bad request' },
+  VALIDATION_FAILED: { status: 400, title: 'Validation failed' },
+  MALFORMED_JSON: { status: 400, title: 'Malformed JSON body' },
+  UNAUTHENTICATED: { status: 401, title: 'Authentication required' },
+  FORBIDDEN: { status: 403, title: 'Forbidden' },
+  NOT_FOUND: { status: 404, title: 'Not found' },
+  ROUTE_NOT_FOUND: { status: 404, title: 'Route not found' },
+  METHOD_NOT_ALLOWED: { status: 405, title: 'Method not allowed' },
+  CONFLICT: { status: 409, title: 'Conflict' },
+  PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
+  UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
+  RATE_LIMITED: { status: 429, title: 'Too many requests' },
+  INTERNAL_ERROR: { status: 500, title: 'Internal server error' },
+  SERVICE_UNAVAILABLE: { status: 503, title: 'Service unavailable' },
+};
+
+export interface AppExceptionOptions {
+  /** Client-safe explanation. Must not contain secrets, internal names or raw input. */
+  readonly detail?: string;
+  readonly errors?: readonly FieldError[];
+  /** Extra response headers (e.g. `Retry-After`). */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Internal cause for server-side logs only; never sent to clients. */
+  readonly cause?: unknown;
+}
+
+/**
+ * The exception application code throws for expected failures. Everything in it except
+ * `cause` is considered client-safe and is rendered as `application/problem+json`.
+ */
+export class AppException extends Error {
+  readonly code: ErrorCode;
+  readonly status: number;
+  readonly detail: string | undefined;
+  readonly errors: readonly FieldError[] | undefined;
+  readonly headers: Readonly<Record<string, string>>;
+
+  constructor(code: ErrorCode, options: AppExceptionOptions = {}) {
+    super(options.detail ?? ERROR_DEFINITIONS[code].title, { cause: options.cause });
+    this.name = 'AppException';
+    this.code = code;
+    this.status = ERROR_DEFINITIONS[code].status;
+    this.detail = options.detail;
+    this.errors = options.errors;
+    this.headers = options.headers ?? {};
+  }
+}

@@ -1,15 +1,51 @@
-import { type DynamicModule, Module } from '@nestjs/common';
+import { type DynamicModule, Module, type Type } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { AuditModule } from './audit/audit.module.js';
+import { Clock } from './common/clock.js';
+import { ProblemDetailsFilter } from './common/errors/problem-details.filter.js';
+import { APP_LOGGER, type AppLogger } from './common/logging/logger.js';
 import type { AppConfig } from './config/app-config.js';
 import { ConfigModule } from './config/config.module.js';
 import { HealthModule } from './health/health.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
+export interface AppModuleOptions {
+  readonly logger: AppLogger;
+  readonly clock: Clock;
+  /** Test harness only: extra modules (e.g. probe controllers) mounted into the app. */
+  readonly extraModules?: readonly Type[];
+}
+
+/** Process-wide infrastructure providers (logger, clock) available to every module. */
+@Module({})
+class InfrastructureModule {
+  static forRoot(options: AppModuleOptions): DynamicModule {
+    return {
+      module: InfrastructureModule,
+      global: true,
+      providers: [
+        { provide: APP_LOGGER, useValue: options.logger },
+        { provide: Clock, useValue: options.clock },
+      ],
+      exports: [APP_LOGGER, Clock],
+    };
+  }
+}
+
 @Module({})
 export class AppModule {
-  static forRoot(config: AppConfig): DynamicModule {
+  static forRoot(config: AppConfig, options: AppModuleOptions): DynamicModule {
     return {
       module: AppModule,
-      imports: [ConfigModule.forRoot(config), PrismaModule, HealthModule],
+      imports: [
+        ConfigModule.forRoot(config),
+        InfrastructureModule.forRoot(options),
+        PrismaModule,
+        AuditModule,
+        HealthModule,
+        ...(options.extraModules ?? []),
+      ],
+      providers: [{ provide: APP_FILTER, useClass: ProblemDetailsFilter }],
     };
   }
 }

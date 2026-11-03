@@ -22,7 +22,7 @@ describe('loadConfig', () => {
 
     expect(config.nodeEnv).toBe('development');
     expect(config.isProduction).toBe(false);
-    expect(config.http).toEqual({ host: '0.0.0.0', port: 3001 });
+    expect(config.http).toMatchObject({ host: '0.0.0.0', port: 3001 });
     expect(config.database.healthTimeoutMs).toBe(2000);
     expect(config.defaultTimeZone).toBe('America/Toronto');
     expect(config.logLevels).toEqual(['fatal', 'error', 'warn', 'log']);
@@ -40,10 +40,63 @@ describe('loadConfig', () => {
     });
 
     expect(config.isProduction).toBe(true);
-    expect(config.http).toEqual({ host: '::', port: 8080 });
+    expect(config.http).toMatchObject({ host: '::', port: 8080 });
     expect(config.logLevels).toEqual(['fatal', 'error', 'warn']);
     expect(config.database.healthTimeoutMs).toBe(500);
     expect(config.defaultTimeZone).toBe('America/Vancouver');
+  });
+
+  it('applies safe security defaults', () => {
+    const config = loadConfig(validEnv);
+    expect(config.http.trustProxyHops).toBe(0);
+    expect(config.http.hstsEnabled).toBe(false);
+    expect(config.http.bodyLimitBytes).toBe(100 * 1024);
+    expect(config.rateLimit).toEqual({ enabled: true, windowMs: 60_000, max: 300 });
+  });
+
+  it('enables HSTS by default in production, and lets it be overridden', () => {
+    expect(loadConfig({ ...validEnv, NODE_ENV: 'production' }).http.hstsEnabled).toBe(true);
+    expect(
+      loadConfig({ ...validEnv, NODE_ENV: 'production', HTTP_HSTS_ENABLED: 'false' }).http
+        .hstsEnabled,
+    ).toBe(false);
+    expect(loadConfig({ ...validEnv, HTTP_HSTS_ENABLED: '1' }).http.hstsEnabled).toBe(true);
+  });
+
+  it('parses security settings', () => {
+    const config = loadConfig({
+      ...validEnv,
+      TRUST_PROXY_HOPS: '2',
+      RATE_LIMIT_ENABLED: 'false',
+      RATE_LIMIT_WINDOW_MS: '5000',
+      RATE_LIMIT_MAX: '10',
+      REQUEST_BODY_LIMIT_KB: '256',
+    });
+    expect(config.http.trustProxyHops).toBe(2);
+    expect(config.http.bodyLimitBytes).toBe(256 * 1024);
+    expect(config.rateLimit).toEqual({ enabled: false, windowMs: 5000, max: 10 });
+  });
+
+  it('rejects ambiguous booleans and out-of-range security settings', () => {
+    const error = captureError({
+      ...validEnv,
+      RATE_LIMIT_ENABLED: 'yes',
+      HTTP_HSTS_ENABLED: 'on',
+      TRUST_PROXY_HOPS: '-1',
+      RATE_LIMIT_MAX: '0',
+      RATE_LIMIT_WINDOW_MS: '10',
+      REQUEST_BODY_LIMIT_KB: '999999',
+    });
+    expect(error.problems.map((p) => p.split(' ')[0]).sort()).toEqual(
+      [
+        'HTTP_HSTS_ENABLED',
+        'RATE_LIMIT_ENABLED',
+        'RATE_LIMIT_MAX',
+        'RATE_LIMIT_WINDOW_MS',
+        'REQUEST_BODY_LIMIT_KB',
+        'TRUST_PROXY_HOPS',
+      ].sort(),
+    );
   });
 
   it('returns an immutable configuration object', () => {
