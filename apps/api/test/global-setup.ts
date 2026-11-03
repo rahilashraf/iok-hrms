@@ -1,26 +1,10 @@
+import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
+
 /**
- * Guard rail for integration tests: they must run against a dedicated test database.
- * Refuses any DATABASE_URL whose database name does not end in "_test", so a developer
- * can never point the suite at a development or production database by accident.
+ * Second line of defence for running Vitest directly (e.g. `vitest run -c
+ * vitest.integration.config.ts`). The primary check runs in the `test:integration` script
+ * before Prisma migrations execute.
  */
 export default function setup(): void {
-  const raw = process.env.DATABASE_URL;
-  if (!raw) {
-    throw new Error(
-      'Integration tests require DATABASE_URL pointing at a *_test database (see docs/LOCAL-SETUP.md).',
-    );
-  }
-
-  let databaseName: string;
-  try {
-    databaseName = decodeURIComponent(new URL(raw).pathname.replace(/^\//, ''));
-  } catch {
-    throw new Error('Integration tests: DATABASE_URL is not a valid URL.');
-  }
-
-  if (!databaseName.endsWith('_test')) {
-    throw new Error(
-      `Integration tests refuse to run: database "${databaseName}" does not end in "_test".`,
-    );
-  }
+  assertSafeTestDatabase(process.env);
 }

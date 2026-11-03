@@ -71,8 +71,9 @@ jobs:
       - name: Validate Prisma schema
         run: pnpm --filter @iok/api db:validate
 
-      - name: Apply migrations to a fresh database
-        run: pnpm db:deploy
+      # The guard validates the database target before any migration touches it.
+      - name: Apply migrations to the guarded test database
+        run: pnpm db:deploy:test
 
       - name: Check schema drift (migrations vs schema.prisma)
         run: pnpm db:drift

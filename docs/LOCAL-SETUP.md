@@ -74,15 +74,50 @@ curl -i http://localhost:3001/api/v1/health/ready   # 200 when DB is up, 503 whe
 pnpm verify        # format:check + lint + typecheck + unit tests + build
 ```
 
-Integration tests need a migrated **test** database. They refuse to run unless the database
-name ends in `_test`:
+### Integration tests
+
+Integration tests change data, so they only run against a disposable local **test**
+database. `pnpm test:integration` first runs the test-database guard
+(`apps/api/scripts/test-database-guard.ts`), then applies migrations, then runs the tests.
+If the guard fails, **nothing touches the database**: no migrations and no tests run.
 
 ```bash
 DATABASE_URL=postgresql://iok:iok_local_dev@localhost:5432/iok_hrms_test pnpm test:integration
+```
+
+The guard checks the whole target and lists every problem it finds. The password is never
+printed. It requires:
+
+- the database name to be lowercase and end in `_test`;
+- the host to be `localhost`, `127.0.0.1` or `::1`. To allow a container hostname as well,
+  set `TEST_DATABASE_ALLOWED_HOSTS` to a comma-separated list, e.g.
+  `TEST_DATABASE_ALLOWED_HOSTS=db`;
+- no Railway host (`*.railway.app`, `*.railway.internal`, `*.rlwy.net`), even if allowlisted;
+- no `host`, `hostaddr`, `dbname` or `service` connection parameters, since these can
+  redirect the connection;
+- `NODE_ENV`, `APP_ENV`, `RAILWAY_ENVIRONMENT_NAME` and `RAILWAY_ENVIRONMENT` not set to a
+  production value, and no Railway runtime variables (`RAILWAY_PROJECT_ID` and similar);
+- `SHADOW_DATABASE_URL`, if set, to meet the same rules.
+
+Related commands:
+
+```bash
+pnpm --filter @iok/api db:guard:test   # run only the guard against DATABASE_URL
+pnpm db:deploy:test                    # guard, then apply migrations (no tests)
+```
+
+The Vitest global setup runs the same guard again, so running Vitest directly is also
+protected.
+
+`pnpm db:drift` is read-only. It exits non-zero when the live database differs from
+`schema.prisma`:
+
+```bash
 DATABASE_URL=postgresql://iok:iok_local_dev@localhost:5432/iok_hrms_test pnpm db:drift
 ```
 
-`pnpm db:drift` exits non-zero when the live database differs from `schema.prisma`.
+`pnpm db:deploy` (unguarded) is the operational command for development and deployment
+databases. Use `pnpm db:deploy:test` for test databases.
 
 ## Workspace layout
 
