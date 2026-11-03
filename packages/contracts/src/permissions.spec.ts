@@ -43,12 +43,12 @@ describe('permission catalogue', () => {
     }
   });
 
-  it('marks only the access-control permissions used by Batch 4 endpoints as ACTIVE', () => {
+  it('marks only the permissions enforced by current endpoints as ACTIVE', () => {
     expect(
       PERMISSIONS.filter((p) => p.status === 'ACTIVE')
         .map((p) => p.key)
         .sort(),
-    ).toEqual(['grants.read', 'roles.assign', 'roles.manage', 'roles.read']);
+    ).toEqual(['grants.read', 'roles.assign', 'roles.manage', 'roles.read', 'users.manage']);
   });
 });
 

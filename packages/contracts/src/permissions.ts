@@ -112,8 +112,8 @@ export const PERMISSIONS = [
     allowedScopes: ORG,
     sensitivity: 'RESTRICTED',
     delegable: true,
-    status: 'RESERVED',
-    module: 'User administration (Phase 1, Batches 5–6)',
+    status: 'ACTIVE',
+    module: 'Invitations and resets (Phase 1, Batch 5); user administration (Batch 6)',
   },
   {
     key: 'settings.read',

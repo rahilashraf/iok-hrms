@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client.js';
@@ -141,6 +141,70 @@ describe('database migrations', () => {
       await expect(insertSession(16, 1, false)).rejects.toThrow(/sessions_token_hash_check/);
       await expect(insertSession(32, 13, false)).rejects.toThrow(/sessions_expiry_check/);
       await expect(insertSession(32, 1, true)).rejects.toThrow(/sessions_revocation_check/);
+    });
+  });
+
+  describe('invitation and password-reset tables', () => {
+    async function insertUser(email: string) {
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO users (id, email, display_name, status) VALUES
+          (${id}::uuid, ${email}, 'Constraint Test', 'INVITED')`;
+      return id;
+    }
+    const insertInvitation = (
+      userId: string,
+      options: {
+        hashBytes?: number;
+        status?: string;
+        purpose?: string;
+        inviter?: string | null;
+      } = {},
+    ) =>
+      prisma.$executeRaw`INSERT INTO invitations
+        (id, user_id, purpose, token_hash, status, created_at, expires_at, invited_by_id)
+        VALUES (${randomUUID()}::uuid, ${userId}::uuid,
+          ${options.purpose ?? 'BOOTSTRAP_OWNER'}::invitation_purpose,
+          ${new Uint8Array(randomBytes(options.hashBytes ?? 32))},
+          ${options.status ?? 'PENDING'}::invitation_status, now(), now() + interval '1 hour',
+          ${options.inviter ?? null}::uuid)`;
+
+    it('enforces hash length, status consistency, inviter presence and one pending invitation', async () => {
+      const userId = await insertUser(`inv.${randomUUID()}@example.test`);
+      await expect(insertInvitation(userId, { hashBytes: 43 })).rejects.toThrow(
+        /invitations_token_hash_check/,
+      );
+      await expect(insertInvitation(userId, { status: 'ACCEPTED' })).rejects.toThrow(
+        /invitations_status_check/,
+      );
+      await expect(insertInvitation(userId, { purpose: 'INVITE' })).rejects.toThrow(
+        /invitations_inviter_check/,
+      );
+      await insertInvitation(userId);
+      await expect(insertInvitation(userId)).rejects.toThrow(
+        /invitations_one_pending_per_user_idx/,
+      );
+    });
+
+    it('never deletes invitation or reset history, and activates users.manage', async () => {
+      const userId = await insertUser(`inv.${randomUUID()}@example.test`);
+      await insertInvitation(userId);
+      await expect(
+        prisma.$executeRaw`DELETE FROM invitations WHERE user_id = ${userId}::uuid`,
+      ).rejects.toThrow(/never deleted/);
+      const triggers = await prisma.$queryRaw<{ tgname: string }[]>`
+        SELECT tgname FROM pg_trigger WHERE tgname LIKE '%no_delete' AND NOT tgisinternal
+          AND tgrelid IN ('invitations'::regclass, 'invitation_roles'::regclass,
+                          'password_reset_tokens'::regclass)
+        ORDER BY tgname`;
+      expect(triggers.map((t) => t.tgname)).toEqual([
+        'invitation_roles_no_delete',
+        'invitations_no_delete',
+        'password_reset_tokens_no_delete',
+      ]);
+      const permission = await prisma.$queryRaw<{ status: string }[]>`
+        SELECT status::text AS status FROM permissions WHERE key = 'users.manage'`;
+      expect(permission[0]?.status).toBe('ACTIVE');
     });
   });
 

@@ -26,3 +26,10 @@ apps/api/src/generated/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local development mailbox (INVITATION_DELIVERY=dev-mailbox): contains one-time links
+.dev-mailbox/
+
+# Local API walkthrough artefacts (docs/LOCAL-SETUP.md)
+.cookies
+.csrf

@@ -127,6 +127,22 @@ export const envSchema = z
     LOGIN_RATE_LIMIT_WINDOW_MS: boundedInt(60_000, 86_400_000, 900_000),
     LOGIN_RATE_LIMIT_PER_IP: boundedInt(1, 10_000, 50),
     LOGIN_RATE_LIMIT_PER_ACCOUNT: boundedInt(1, 1000, 10),
+
+    // Invitations, activation and administrator-assisted password reset (Batch 5).
+    APP_PUBLIC_URL: z
+      .string()
+      .trim()
+      .refine(isOrigin, 'must be the web app origin, e.g. https://hrms.example.org')
+      .optional()
+      .describe('Base of one-time activation/reset links. Required (https) in production.'),
+    INVITATION_TTL_HOURS: boundedInt(1, 720, 72),
+    PASSWORD_RESET_TTL_MINUTES: boundedInt(10, 1440, 60),
+    INVITATION_DELIVERY: z
+      .enum(['manual', 'dev-mailbox'], { error: 'must be manual or dev-mailbox' })
+      .default('manual')
+      .describe('manual: link returned once to the administrator. dev-mailbox: local files.'),
+    DEV_MAILBOX_DIR: z.string().trim().min(1).default('.dev-mailbox'),
+    ACCOUNT_TOKEN_RATE_LIMIT_PER_IP: boundedInt(1, 10_000, 30),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {
@@ -135,6 +151,26 @@ export const envSchema = z
           code: 'custom',
           path: ['SESSION_COOKIE_SECURE'],
           message: 'must not be false in production',
+        });
+      }
+      if (!env.APP_PUBLIC_URL) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APP_PUBLIC_URL'],
+          message: 'is required in production',
+        });
+      } else if (!env.APP_PUBLIC_URL.startsWith('https://')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APP_PUBLIC_URL'],
+          message: 'must use https:// in production',
+        });
+      }
+      if (env.INVITATION_DELIVERY === 'dev-mailbox') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['INVITATION_DELIVERY'],
+          message: 'dev-mailbox is not allowed in production',
         });
       }
       if (!env.ALLOWED_ORIGINS) {

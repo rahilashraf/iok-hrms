@@ -8,11 +8,12 @@
   "scripts": {
     "build": "prisma generate && tsc -p tsconfig.build.json",
     "start": "node --enable-source-maps dist/main.js",
+    "cli": "node --env-file-if-exists=.env --enable-source-maps dist/cli/iok-cli.js",
     "dev": "prisma generate && tsc -p tsconfig.build.json && node --env-file-if-exists=.env --enable-source-maps --watch-path=dist dist/main.js",
     "dev:watch": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --config vitest.config.ts",
-    "test:integration": "node scripts/test-database-guard.ts && prisma migrate deploy && vitest run --config vitest.integration.config.ts",
+    "test:integration": "node scripts/test-database-guard.ts && prisma migrate deploy && tsc -p tsconfig.build.json && vitest run --config vitest.integration.config.ts",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate:dev": "prisma migrate dev",

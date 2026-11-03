@@ -72,3 +72,11 @@ The Phase 1 architecture and 10-batch sequence were approved, subject to these d
 - **Lockout:** progressive, temporary login lockouts; never indefinite account lockout.
 - **Secrets in logs:** invitation, recovery, MFA and bootstrap secrets never appear in ordinary logs.
 - **Stack versions:** evaluate NestJS 12 and use the latest stable compatible versions with all dependencies pinned. Batch 1 outcome: NestJS 12.3.2, Prisma 7.10.1 (the npm `latest` tag pointed at an 8.0 release candidate, so the latest stable 7.x was chosen), TypeScript 6.0.3 (TypeScript 7 is not yet supported by typescript-eslint), Node.js 24 LTS, pnpm 10.34.9 (latest 10.x maintenance line; pnpm 11/12 to be evaluated separately), PostgreSQL 17 in CI/Docker.
+
+## Phase 1 batch decisions
+
+- **Built-in roles (approved 2026-11-03, Batch 5):** the four built-in roles are immutable through the API. Owners customize access using custom roles.
+- **Account links (Batch 5):** invitations and administrator resets use single-use, expiring links whose token is stored only as a SHA-256 hash and travels in the URL fragment. Activation and reset never sign the user in; they sign in normally afterwards (the single sign-in path where MFA will be enforced). Acceptance re-authorises the inviter and the roles at that moment.
+- **Payroll Staff setup (Batch 5, refines Q5):** Payroll Staff are invited by an Owner through the invitation API (the UI follows). No separate Payroll Staff bootstrap command exists: the only state in which nobody can invite is "no Owner", which the one-time Owner bootstrap covers, and a second command that grants a privileged role without an authenticated, authorised actor would be an unrestricted escalation path. Revisit only with an explicit decision.
+- **Owner bootstrap (Batch 5):** an operator-run CLI creates a one-time Owner activation link (never a password). It works only while no active Owner exists and has no HTTP endpoint. Emergency Owner recovery remains a separate, deferred design.
+
