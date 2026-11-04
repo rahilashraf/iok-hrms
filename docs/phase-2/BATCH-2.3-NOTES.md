@@ -86,6 +86,42 @@ grants and invitations; Admins cannot define roles; the built-in role cannot be 
 gains no protected access; the Employee cannot reach another Person's protected data; no
 `/me/person`). The Phase 1 delegation suites pass unchanged.
 
+## Privacy tradeoff: `hiddenCandidates` (reviewed 2026-11-04)
+
+When a creation matches an age-protected Person (KNOWN_MINOR or UNKNOWN, or a contradicted
+adult) and the caller lacks `workforce.read_minors`, the `409 POSSIBLE_DUPLICATE` response says
+only `hiddenCandidates: true`.
+
+- **What it discloses, by design (API-CONTRACTS §3):** that at least one record the caller may
+  not see matches the identity the caller typed (an exact legal name, work email or work phone).
+  The caller learns nothing beyond what they supplied plus "a protected match exists".
+- **Why:** without it, an Admin could create a second record for a protected child; with it,
+  creation stops and the Admin asks someone holding `workforce.read_minors`.
+- **What it never discloses:** the hidden Person's id, names, preferred name, contact values,
+  age category, protection status, record status, which rule matched, or how many hidden
+  matches exist. Visible matches are still listed normally.
+- **No way past it:** no confirmation token is issued while any match is hidden, and a token is
+  accepted only if no match is hidden _at the time it is used_, for the same actor, the same
+  request and the same candidate set. Retrying, changing the request, reusing an older token
+  (issued before the protected match existed or before a candidate was reclassified as a
+  minor) and borrowing a token issued to someone who can see minors are all refused.
+- **Directory:** hidden Persons stay out of search results (by name or work email), totals and
+  pages.
+- **Residual risk (accepted):** someone holding `workforce.manage` but not `read_minors` can
+  test whether a protected record exists for an exact name, work email or work phone they
+  already know, by attempting a creation. Such attempts need organization-wide
+  `workforce.manage`, which is a restricted, MFA-protected grant. A refused creation writes
+  nothing and is not audited, the same as any other refusal in the API.
+
+Tests: `test/people-duplicate-privacy.int-spec.ts`:
+
+- KNOWN_MINOR and UNKNOWN matches; a match by work email alone;
+- visible and hidden matches together;
+- retries, varied requests, old, tampered and borrowed tokens;
+- a token voided by reclassification;
+- directory search by name and email;
+- the exact set of response members.
+
 ## Security acceptance (Batch 2.3)
 
 | Criterion                                                              | Evidence                                                                                                                      |
@@ -96,7 +132,7 @@ gains no protected access; the Employee cannot reach another Person's protected 
 | D. Totals, search and paging reveal no hidden Person                   | Directory test (totals, page beyond, search by a hidden name)                                                                 |
 | E. Age classification cannot be downgraded by an unrelated update      | Contract (no `ageCategory` on PATCH), DB trigger, DOB rules need `read_minors`                                                |
 | F. Historical protected information stays protected                    | History tests: removed date of birth stays in protected snapshots only; protected-era revisions hidden after reclassification |
-| G. Duplicate detection never reveals unauthorized candidates           | `hiddenCandidates` without ids, names or token                                                                                |
+| G. Duplicate detection never reveals unauthorized candidates           | `hiddenCandidates` (boolean only, no token); `people-duplicate-privacy.int-spec.ts`                                           |
 | H. Privileged mutations use current grants and session                 | `people-concurrency.int-spec.ts`: revocation and session end mid-request; exclusive-lock wait                                 |
 | I. Account and Person stay independent                                 | No `users.person_id`; no `/me/person`; Persons created without accounts                                                       |
 | J. Existing features keep working                                      | Full integration (Phase 1, 2.1), web unit and Playwright suites                                                               |

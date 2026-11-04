@@ -74,7 +74,10 @@ phone. No fuzzy or similarity matching. Creations sharing any of these keys are 
 advisory locks. A match returns `409 POSSIBLE_DUPLICATE` (see
 [`API-CONVENTIONS.md`](API-CONVENTIONS.md)); hidden (age-protected) candidates are reported only
 as `hiddenCandidates: true`, and no confirmation token is issued until someone who can see them
-reviews the request. A confirmed creation records one `CONFIRMED_DISTINCT` review per candidate
+reviews the request. `hiddenCandidates` is a deliberate, limited disclosure (existence only);
+the tradeoff and its tests are described in
+[`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md#privacy-tradeoff-hiddencandidates-reviewed-2026-11-04).
+A confirmed creation records one `CONFIRMED_DISTINCT` review per candidate
 and the audit event `workforce.person.duplicate_confirmed`.
 
 ## Record history

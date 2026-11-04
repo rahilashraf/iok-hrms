@@ -45,7 +45,9 @@ A create that resembles existing records (Batch 2.3: Persons) returns `409` with
 - `subject` (`"person"`);
 - `candidates`: only records the caller may see, as `{id, displayName, status, matchedRules}`.
   Rules are identifiers (`legal_name`, `work_email`, `work_phone`), never the matched values;
-- `hiddenCandidates`: `true` when other matches exist that the caller may not see (no detail);
+- `hiddenCandidates`: a boolean, `true` when other matches exist that the caller may not see.
+  It is an intentional, limited disclosure (existence only: no id, name, contact, age category,
+  matched rule or count); see `docs/phase-2/BATCH-2.3-NOTES.md`;
 - `duplicateConfirmationToken`: present only when no candidate is hidden. Resubmit the same
   request with `duplicateConfirmationToken` and `duplicateConfirmationReason` to confirm it is a
   different record. The token is single use, valid for 10 minutes, and bound to the actor, the
