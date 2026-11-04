@@ -46,7 +46,7 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - QuickBooks disconnected/failed never signifies successful export, payment, official payslip, statutory deductions, or tax filings.
 
 ## Unresolved operational settings (not blockers for Phase 1)
-- Exact department/program seeds and employer entity mappings.
+- Exact program configuration (entered by IOK through the application; example program names are not seeded). The organization, the sole legal employer and the optional status of departments were confirmed on 2026-11-04 (below).
 - Specific staff break durations, overtime policies, late/early matching windows and holiday rules.
 - Leave accrual and employment law implementation details.
 - QuickBooks subscription, supported Canadian APIs, export layouts, and final payroll responsibilities.
@@ -96,3 +96,14 @@ The Phase 1 architecture and 10-batch sequence were approved, subject to these d
 - **HSTS (Batch 10, pending IOK's domain decision):** the public web app sends `Strict-Transport-Security: max-age=31536000` in production. `includeSubDomains` and `preload` are not set, because they affect every IOK subdomain; IOK decides.
 - **Rate-limit store (Batch 10, confirms the single-instance assumption):** request and sign-in rate limits stay in memory per API instance; the progressive account lockout is in the database. Phase 1 runs one API instance. A shared store (PostgreSQL or Redis) is a future decision, not added for hypothetical scale.
 - **Owner recovery (Batch 10):** no emergency Owner-access bypass is implemented. Prevention (two or more Owners, recovery codes in a safe, MFA key escrow) is the control; a two-person, audited database procedure must be designed and approved by IOK before go-live (`docs/BACKUP-RECOVERY.md`).
+
+## Phase 2 organizational clarification (approved 2026-11-04)
+These were stated by IOK as approved business requirements in the Phase 2 design revision. The rest of the Phase 2 design remains a proposal until approved (`docs/phase-2/`).
+
+- **One organization:** Institute of Knowledge Foundation (IOK). Single-organization system; no multi-tenant infrastructure.
+- **One legal employer:** Institute of Knowledge Foundation is the sole current legal employer of IOK's paid personnel. IOK Islamic School, IOK Masjid, Weekend School and Full-Time Hifdh are not separate legal employers. A legal-employer abstraction is kept for future flexibility without multi-employer workflow complexity.
+- **Programs are the primary operational units:** configurable records (for example IOK Masjid, IOK Islamic School, Weekend School, Full-Time Hifdh, future programs); example names are not hardcoded.
+- **Departments are optional:** IOK has no formal departments; people, engagements, assignments, supervision and scoped access must work without any department record.
+- **Staff may work across multiple programs** with one Person identity.
+- **One employment engagement may contain assignments in multiple programs.**
+- **Programs do not create separate employment relationships.**

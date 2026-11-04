@@ -1,277 +1,221 @@
-# Phase 2 Implementation Roadmap
+# Phase 2 Implementation Roadmap (Revision 2)
 
-Status: **proposal for review. No batch starts without explicit approval of this plan, and each
-batch needs its own approval after review** **[Confirmed]**.
+Status: **proposal for review.**
 
-Every batch follows the strict order **[Confirmed]**:
+- No batch starts without explicit authorization, and each batch is reviewed and approved
+  before the next begins **[Confirmed]**.
+- Every batch is one narrowly scoped PR against `main`, on a feature branch, never merged or
+  deployed by Claude.
+- Order within each batch: backend → frontend → integration → testing → user review and
+  approval.
 
-1. backend and database;
-2. frontend (where applicable);
-3. integration;
-4. automated and manual verification;
-5. user review and approval.
+## Dependency graph
 
-Every batch is one narrowly scoped PR against `main`, on a feature branch. It is never merged
-or deployed by Claude. The PR includes the change summary, the tests actually run, limitations,
-migration impact and reviewer steps.
+```
+2.1 Org & programs API ──► 2.2 Org & programs UI
+        │
+        ▼
+2.3 Person core API ──┬──► 2.4 Engagements & assignments API ──┐
+                      └──► 2.5 Account linking API ────────────┤
+                                                               ▼
+                                                      2.6 Workforce UI
+                                                               │
+2.4 ──► 2.7 Supervision & oversight API ──► 2.8 Program & supervisor scope authorization API
+                                                               │
+                                                               ▼
+                                              2.9 Supervision & scoped-access UI
+                                                               │
+2.8 ──► 2.10 Documents & qualifications API ──► 2.11 Documents & qualifications UI
+                                                               │
+2.11 ──► 2.12 Duplicate review & merge (optional) ──► 2.13 Integration & acceptance
+```
 
-Pairs of batches deliver backend then frontend for the same capability, so each backend lands
-and is reviewed before any UI depends on it.
+| Batch | Requires                                                          | Why                                                                                         |
+| ----- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 2.2   | 2.1                                                               | UI over the 2.1 API                                                                         |
+| 2.3   | 2.1                                                               | Assignments need programs, but Persons do not. 2.3 needs only the reference picker endpoint |
+| 2.4   | 2.3                                                               | Engagements belong to Persons                                                               |
+| 2.5   | 2.3                                                               | Links Persons to accounts. Independent of 2.4                                               |
+| 2.6   | 2.4, 2.5                                                          | The UI shows assignments and links                                                          |
+| 2.7   | 2.4 (+ 2.5 for the self-designation check via the actor's Person) | Supervision attaches to assignments and Persons                                             |
+| 2.8   | 2.5, 2.7                                                          | ASSIGNED_PEOPLE is anchored to the grantee's linked Person and reads supervision            |
+| 2.9   | 2.8                                                               | The UI for supervision and scoped grants                                                    |
+| 2.10  | 2.8                                                               | Document authorization is built once, on the final resolvers                                |
+| 2.11  | 2.10                                                              | UI over the documents API                                                                   |
+| 2.12  | 2.10                                                              | A merge moves documents and qualifications too                                              |
+| 2.13  | All                                                               | Final verification                                                                          |
 
-## Overview
+## Batches
 
-| Batch | Goal                                                                                                      | Type               | Depends on | Activates                                                                                                   |
-| ----- | --------------------------------------------------------------------------------------------------------- | ------------------ | ---------- | ----------------------------------------------------------------------------------------------------------- |
-| 2.1   | Organization structure API                                                                                | Backend + DB       | Phase 1    | `organization.read`, `organization.manage` (new)                                                            |
-| 2.2   | Organization structure UI                                                                                 | Frontend           | 2.1        | —                                                                                                           |
-| 2.3   | Person core API (directory, profile, contacts, protected details, minors, duplicate detection, revisions) | Backend + DB       | 2.1        | `workforce.read` (Org, Self), `workforce.manage` (Org), `workforce.read_protected`, `workforce.read_minors` |
-| 2.4   | Engagements and assignments API                                                                           | Backend + DB       | 2.3        | `assignments.manage` (Org)                                                                                  |
-| 2.5   | Account linking API (`users.person_id`, SELF → Person)                                                    | Backend + DB       | 2.3        | — (extends SELF)                                                                                            |
-| 2.6   | Workforce UI: directory, person profile, engagements and assignments, account link, My record             | Frontend           | 2.4, 2.5   | —                                                                                                           |
-| 2.7   | Supervision and scoped access API (DEPARTMENT, PROGRAM, ASSIGNED_PEOPLE resolvers; scoped grants)         | Backend + DB       | 2.4, 2.5   | Unit scopes become grantable and evaluable                                                                  |
-| 2.8   | Scoped access UI: scoped grants, supervisors, My team                                                     | Frontend           | 2.7        | —                                                                                                           |
-| 2.9   | Documents, qualifications and eligibility API (storage interface, local adapter)                          | Backend + DB       | 2.7        | `documents.*` (new)                                                                                         |
-| 2.10  | Documents and qualifications UI                                                                           | Frontend           | 2.9        | —                                                                                                           |
-| 2.11  | Duplicate review and merge (API + UI)                                                                     | Backend + frontend | 2.9        | `workforce.merge` (new)                                                                                     |
-| 2.12  | Phase 2 integration, acceptance, a11y, performance, security review, release docs                         | Verification       | All        | —                                                                                                           |
+### 2.1 Organization and program structure API
 
-Batch 2.11 is optional if [Decision P14] defers merging to a later phase.
+| Aspect          | Content                                                                                                                                                                                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Organization singleton (seeded: Institute of Knowledge Foundation, `America/Toronto`); legal employer (seeded: Institute of Knowledge Foundation; view and edit operating name only); programs; positions; work locations; program–location links; `/organization/reference`; `@RequireAnyPermission` |
+| Dependencies    | Phase 1 (`main` `8f6cf23`)                                                                                                                                                                                                                                                                            |
+| Database impact | New tables `organizations`, `legal_employers`, `programs`, `program_work_locations`, `positions`, `work_locations`; triggers; 2 seed rows; new permissions `organization.read` and `organization.manage`; OWNER and (if approved) ADMIN `role_permissions` rows via a reviewed system-role migration  |
+| Backend         | `organization` module, contracts, audit actions catalogued                                                                                                                                                                                                                                            |
+| Frontend        | None                                                                                                                                                                                                                                                                                                  |
+| Integration     | Reference endpoint ready for later pickers                                                                                                                                                                                                                                                            |
+| Tests           | Contracts; CRUD and refusals per role; singleton and last-employer guards; deactivation guards (via SQL fixtures for future references); route protection; catalogue; migration test (Phase 1 data unchanged); backup rehearsal                                                                       |
+| Security risks  | A built-in role change (reviewed migration); the new decorator must stay pinned                                                                                                                                                                                                                       |
+| Acceptance      | An Owner (and an Admin, if P12a is approved) manages programs, positions and locations; an Employee and Payroll Staff get `403`; only 2 seed rows; no program seeds; no department objects                                                                                                            |
+| Approval gate   | **Decisions required before 2.1** ([`OPEN-DECISIONS.md` §1](OPEN-DECISIONS.md#1-decisions-required-before-batch-21)); IOK review of the PR                                                                                                                                                            |
 
-## Batch details
+### 2.2 Organization and program UI
 
-### 2.1 Organization structure API
-
-- **Backend and schema:**
-  - tables `organizations` (singleton, seeded with the approved display name and
-    `America/Toronto`), `legal_employers`, `departments`, `programs`, `department_programs`,
-    `positions` and `work_locations`;
-  - triggers: no cycles, name checks;
-  - the `/organization/*` endpoints and `/organization/reference`;
-  - the `@RequireAnyPermission` decorator;
-  - new permissions in the catalogue and migration, and OWNER role additions (reviewed
-    migration);
-  - ADMIN additions per [Decision P12];
-  - audit actions catalogued for the viewer.
-- **Frontend:** none.
-- **Tests:**
-  - contracts;
-  - integration CRUD and refusals per permission;
-  - deactivation guards (assignment and grant reference counts are zero until 2.4 and 2.7,
-    and the guard is tested with direct SQL fixtures);
-  - cycle trigger; singleton guard; route protection; catalogue; backup rehearsal fingerprint.
-- **Acceptance:** an Owner and an Admin (if approved) manage every entity; an Employee and
-  Payroll Staff get `403`; nothing is seeded except the organization row; drift is clean.
-- **Risks:** naming disputes (WorkLocation, [Decision P5]); built-in role change review.
-- **Approval gate:** decisions P2, P3, P5, P6 and P12 resolved before the PR; IOK review of
-  the PR.
-
-### 2.2 Organization structure UI
-
-- **Frontend:**
-  - Administration → Organization overview;
-  - Departments (tree), Programs (with department associations), Positions, Work locations,
-    Legal employers;
-  - create, edit, deactivate and reactivate dialogs with reasons;
-  - navigation and breadcrumbs.
-- **Tests:** E2E flows; keyboard tree navigation; axe on every page and dialog; mobile
-  screenshots.
-- **Acceptance:** structure manageable on desktop and mobile; refusals shown in place;
-  screenshots reviewed.
-- **Risks:** tree accessibility.
-- **Approval gate:** UI review by IOK.
+| Aspect          | Content                                                                                                                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Administration → Programs (list, detail with locations and usage, create, edit, deactivate, reactivate), Positions, Work locations, Legal employer (single-record page), Organization details |
+| Dependencies    | 2.1                                                                                                                                                                                           |
+| Database impact | None                                                                                                                                                                                          |
+| Frontend        | New pages and dialogs in the existing design system; navigation updates                                                                                                                       |
+| Tests           | E2E; axe on every page and dialog; mobile; screenshots (synthetic)                                                                                                                            |
+| Security risks  | None new (the API enforces)                                                                                                                                                                   |
+| Acceptance      | Programs manageable on desktop and mobile; refusals shown in place                                                                                                                            |
+| Approval gate   | UI review                                                                                                                                                                                     |
 
 ### 2.3 Person core API
 
-- **Backend and schema:**
-  - `persons`, `person_protected_details`, `person_contact_points`,
-    `person_emergency_contacts`, `person_duplicate_reviews` and `workforce_revisions` (with
-    append-only triggers);
-  - directory and profile endpoints; protected-details endpoints (audited reads);
-  - minor filtering; duplicate detection and its confirmation token;
-  - activates `workforce.read` (ORGANIZATION and SELF resolvers only: SELF covers nothing for
-    Persons until 2.5) and `workforce.manage` (narrowed to Org, [Decision P32]);
-  - new permissions `workforce.read_protected` and `workforce.read_minors`.
-- **Tests:**
-  - tier separation (schema scan);
-  - minors hidden (`404`);
-  - Payroll Staff tier-1 only;
-  - duplicate detection, including concurrency;
-  - revisions written atomically and immutable;
-  - audited protected reads;
-  - performance seed for 5,000 people.
-- **Acceptance:** A7, A10 (partly), A13 and A14 at the API level.
-- **Risks:** personal-data minimization choices (P7, P8, P9); duplicate rules too strict or
-  too loose (P13).
-- **Approval gate:** P7–P9 and P13 resolved; IOK review.
+| Aspect          | Content                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Persons, contacts, protected details, emergency contacts (if P8), age category and verification, age-protection predicate, revisions, duplicate detection and confirmation, idempotency keys, directory, profile, protected endpoints                                                                                                                                                 |
+| Dependencies    | 2.1                                                                                                                                                                                                                                                                                                                                                                                   |
+| Database impact | `persons`, `person_protected_details`, `person_contact_points`, `person_emergency_contacts`, `person_duplicate_reviews`, `workforce_revisions`, `idempotency_keys`; append-only triggers; age SQL function; activates `workforce.read` (Org, Self) and `workforce.manage` (narrowed to Org); new `workforce.read_protected` and `workforce.read_minors`; EMPLOYEE additions (if P12b) |
+| Backend         | `workforce` module (people), tier-tagged contracts                                                                                                                                                                                                                                                                                                                                    |
+| Frontend        | None                                                                                                                                                                                                                                                                                                                                                                                  |
+| Tests           | Tier scan; age protection (minor, unknown, conflict) including `404`s and list totals; Payroll tier-1 only; duplicate rules and races; audited protected reads; revisions immutable; performance seed                                                                                                                                                                                 |
+| Security risks  | Personal-data exposure: the tiering and age predicate are the core controls                                                                                                                                                                                                                                                                                                           |
+| Acceptance      | A7, A12 and A15 (detection) at the API level                                                                                                                                                                                                                                                                                                                                          |
+| Approval gate   | P7, P8, P9, P13, P31, P32 and P39 resolved; review                                                                                                                                                                                                                                                                                                                                    |
 
-### 2.4 Engagements and assignments API
+### 2.4 Engagement and assignment API
 
-- **Backend and schema:**
-  - `engagements`, `assignments` and the enums;
-  - CHECKs and containment triggers;
-  - the optional exclusion constraint (P19);
-  - engagement and assignment endpoints (organization scope);
-  - activates `assignments.manage`.
-- **Tests:**
-  - kinds and employer rules;
-  - overlap rules (same kind and employer refused; cross-kind allowed);
-  - containment;
-  - ending cascades to assignments;
-  - cancellation; revisions; concurrency (§4 of the test plan);
-  - no pay fields (schema scan).
-- **Acceptance:** A1, A3, A4 and A5 at the API level.
-- **Risks:** date-zone mistakes (all "today" computations in the organization time zone,
-  tested around midnight Toronto time); over-restrictive overlap rules (P15).
-- **Approval gate:** P1, P15, P17–P20 resolved; IOK review.
+| Aspect          | Content                                                                                                                                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Engagements (default legal employer; concurrent-engagement confirmation); assignments (program required; supply pool; duplicate confirmation); end and cancel cascades; organization-scope management    |
+| Dependencies    | 2.3                                                                                                                                                                                                      |
+| Database impact | `engagements`, `assignments`, enums, CHECKs, containment triggers; activates `assignments.manage` (Org)                                                                                                  |
+| Backend         | Workforce module (work)                                                                                                                                                                                  |
+| Frontend        | None                                                                                                                                                                                                     |
+| Tests           | Kind and employer rules; containment; concurrency of engagements (confirmation, not prohibition); overlapping assignments allowed; end cascades; Toronto-date phase derivation around DST; no pay fields |
+| Security risks  | Date or time-zone errors affecting later scope coverage                                                                                                                                                  |
+| Acceptance      | A1–A6 and A20 at the API level                                                                                                                                                                           |
+| Approval gate   | P15 (revised), P17, P18 and P20 resolved; review                                                                                                                                                         |
 
 ### 2.5 Account linking API
 
-- **Backend and schema:**
-  - `users.person_id` (nullable, unique, FK; no backfill);
-  - the `ACCOUNT_UNLINKED` enum value (separate migration);
-  - suggestions, link and unlink endpoints;
-  - SELF resolver extended to the Person; `/me/person`, `/me/assignments`;
-  - `GET /users/:id` gains `person`.
-- **Tests:**
-  - every link rule (own account, account control, Owner accounts, deactivated, already
-    linked);
-  - unlink revokes ASSIGNED_PEOPLE grants (fixture via SQL until 2.7);
-  - SELF coverage;
-  - existing users stay null after migration (migration test);
-  - concurrency.
-- **Acceptance:** A6 at the API level.
-- **Risks:** this is the highest-sensitivity change to a Phase 1 table, so the PR is kept
-  minimal.
-- **Approval gate:** IOK review.
+| Aspect          | Content                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | `users.person_id`; suggestions, link and unlink; SELF → Person; `/me/person`, `/me/assignments`; `GET /users/:id` person summary |
+| Dependencies    | 2.3 (2.4 optional, for `/me/assignments` content)                                                                                |
+| Database impact | Nullable column + unique index + foreign key on `users` (no backfill); enum value `ACCOUNT_UNLINKED` (separate migration)        |
+| Backend         | Link service under the exclusive access lock                                                                                     |
+| Frontend        | None                                                                                                                             |
+| Tests           | Every link rule; unlink revokes anchored grants (fixtures via SQL until 2.8); existing users unaffected; concurrency             |
+| Security risks  | Highest-sensitivity Phase 1 table change; kept minimal                                                                           |
+| Acceptance      | A8 at the API level                                                                                                              |
+| Approval gate   | Review                                                                                                                           |
 
 ### 2.6 Workforce UI
 
-- **Frontend:**
-  - Workforce directory (filters, table and cards, pagination in the URL);
-  - Create Person with the duplicate-review step;
-  - Person page tabs: Overview, Engagements & assignments (timeline; add, end, cancel and
-    correct dialogs), Personal details (reveal-on-demand), Account (link and unlink),
-    History;
-  - My record (self, read-only);
-  - navigation: Workforce enabled.
-- **Tests:** E2E A1, A3–A7, A10 and A14 through the UI; axe; keyboard; screenshots (desktop,
-  tablet, mobile).
-- **Acceptance:** an Admin can onboard the "Person T" world entirely through the UI.
-- **Risks:** form complexity on mobile. The design keeps one task per dialog.
-- **Approval gate:** UI review by IOK.
+| Aspect          | Content                                                                                                                                                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scope           | Workforce → Directory, People (create with age category and duplicate step), Person profile sections (Identity, Relationships, Program assignments, Personal details reveal, Linked account, History), Engagements & assignments list, My record |
+| Dependencies    | 2.4, 2.5                                                                                                                                                                                                                                         |
+| Database impact | None                                                                                                                                                                                                                                             |
+| Frontend        | Pages and dialogs: timeline, date inputs, protected reveal                                                                                                                                                                                       |
+| Tests           | E2E A1–A8, A12 and A20 through the UI (organization-level users); axe; screenshots                                                                                                                                                               |
+| Security risks  | None new                                                                                                                                                                                                                                         |
+| Acceptance      | An Admin onboards the synthetic world through the UI                                                                                                                                                                                             |
+| Approval gate   | UI review; P10 confirmed                                                                                                                                                                                                                         |
 
-### 2.7 Supervision and scoped access API
+### 2.7 Supervision and oversight API
 
-- **Backend and schema:**
-  - `assignment_supervisors` (+ triggers);
-  - DEPARTMENT, PROGRAM and ASSIGNED_PEOPLE resolvers with `covers` and `listPredicate`;
-  - per-request scope-fact loader;
-  - field narrowing for scoped readers;
-  - `ACTIVE_SCOPE_TYPES` extended;
-  - scoped grants and custom-role scopes accepted;
-  - `user_role_grants` scope-reference trigger;
-  - unit deactivation guard;
-  - a pre-flight migration check that no unrevoked unit-scoped grant exists;
-  - supervisor endpoints; `supervisedByMe` filters.
-- **Tests:**
-  - **the resolver parity test**;
-  - the matrix test for template roles;
-  - escalation tests (self-supervision, unit moves, stale grants, relinking);
-  - MFA required for scoped grants;
-  - performance with `EXPLAIN` on scoped lists;
-  - concurrency.
-- **Acceptance:** A2, A8 and A9 at the API level.
-- **Risks:** this is the core security change of Phase 2. It is the largest batch, so it may be
-  split into 2.7a (supervision) and 2.7b (resolvers) if review prefers.
-- **Approval gate:** P4, P21, P22 and P24 resolved; IOK security review.
+| Aspect          | Content                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Assignment supervision, person supervision, program oversight; cycle and self safeguards. **No access effects yet**                               |
+| Dependencies    | 2.4, 2.5                                                                                                                                          |
+| Database impact | `supervision_relationships`, `program_oversight`; triggers                                                                                        |
+| Backend         | Supervision service                                                                                                                               |
+| Frontend        | None                                                                                                                                              |
+| Tests           | Self and cycle refusals (same-program mutual refused, cross-program allowed); self-designation refused; dates within the assignment; end cascades |
+| Security risks  | Self-designation (blocked)                                                                                                                        |
+| Acceptance      | Relationships recorded with full history; designations confer nothing                                                                             |
+| Approval gate   | P21 (revised), P33, P40, P41 and P45 resolved; review                                                                                             |
 
-### 2.8 Scoped access UI
+### 2.8 Program and supervisor scope authorization API
 
-- **Frontend:**
-  - the grant dialog supports unit scopes (department or program picker; "People they
-    supervise", enabled only for linked accounts);
-  - custom-role editor scope options;
-  - supervisor management on assignments;
-  - the My team view;
-  - navigation for scoped users.
-- **Tests:** E2E A2, A8 and A9 through the UI, as the Department Lead, the Program Coordinator
-  and Supervisor S; axe; screenshots.
-- **Approval gate:** UI review.
+| Aspect          | Content                                                                                                                                                                                                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scope           | PROGRAM and ASSIGNED_PEOPLE resolvers (`covers` + `listPredicate`); field narrowing for engagements, assignments, supervision and history; `ACTIVE_SCOPE_TYPES` extended; scoped grants and role scopes; scope-reference trigger; shared and exclusive advisory lock for workforce mutations; transfer rules |
+| Dependencies    | 2.5, 2.7                                                                                                                                                                                                                                                                                                     |
+| Database impact | Trigger and partial index on `user_role_grants`; a pre-flight check that no unit-scoped grants exist                                                                                                                                                                                                         |
+| Backend         | Resolvers; authorization service extensions                                                                                                                                                                                                                                                                  |
+| Frontend        | None                                                                                                                                                                                                                                                                                                         |
+| Tests           | **Resolver parity**; matrix test for recommended roles; escalation tests (transfers, reinstatement, self-acts, relinking, expiry); MFA for scoped grants; races; `EXPLAIN`                                                                                                                                   |
+| Security risks  | The core authorization change of Phase 2. Independent security review requested                                                                                                                                                                                                                              |
+| Acceptance      | A9, A10 and A11 at the API level                                                                                                                                                                                                                                                                             |
+| Approval gate   | P11, P22 and P24 resolved; review including a security sign-off                                                                                                                                                                                                                                              |
 
-### 2.9 Documents, qualifications and eligibility API
+### 2.9 Supervision and scoped-access UI
 
-- **Backend and schema:**
-  - document categories, documents, versions (immutable trigger), qualification types, person
-    qualifications and eligibility requirements;
-  - the `DocumentStore` interface with local-filesystem and in-memory adapters (the production
-    adapter waits for P28);
-  - multipart upload with magic-byte checks and size limits;
-  - streamed, audited downloads;
-  - verification with separation of duties;
-  - derived eligibility; the expiring list;
-  - web forwarder: a route-specific body limit and `Content-Disposition` allowlisted for the
-    download route;
-  - `BACKUP-RECOVERY.md` extended for object storage.
-- **Tests:**
-  - type spoofing refused;
-  - oversize gives `413`;
-  - restricted categories hidden;
-  - self-verification refused;
-  - a new version resets verification;
-  - uploads that fail mid-transaction leave no orphan objects or rows;
-  - the download is audited;
-  - eligibility derivation around expiry dates.
-- **Acceptance:** A11 and A15 at the API level.
-- **Risks:** storage provider and residency (P28); no malware scanning (P30).
-- **Approval gate:** P23 and P26–P31 resolved; IOK review.
+| Aspect          | Content                                                                                                                                                                                            |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Supervisors section on profiles; program oversight on program pages; the grant dialog with a program picker and "People they supervise" (enabled for linked accounts); role-editor scopes; My team |
+| Dependencies    | 2.8                                                                                                                                                                                                |
+| Database impact | None                                                                                                                                                                                               |
+| Tests           | E2E A9–A11 as the School Manager, the Weekend Manager and Supervisor S; axe; screenshots                                                                                                           |
+| Approval gate   | UI review                                                                                                                                                                                          |
 
-### 2.10 Documents and qualifications UI
+### 2.10 Documents and qualifications API
 
-- **Frontend:**
-  - Person → Documents & qualifications tab (upload with progress, versions, verify and reject
-    dialogs, expiry badges);
-  - Organization → Document categories, Qualifications & requirements;
-  - My record documents;
-  - an expiring-items list.
-- **Tests:** E2E A11 and A15; axe (including the upload control); screenshots.
-- **Approval gate:** UI review.
+| Aspect          | Content                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope           | Categories, documents, immutable versions, append-only verifications; qualification types, qualifications, append-only verifications; effective-dated requirements; derived eligibility; expiring list; `DocumentStore` with local and memory adapters; **production refuses to start with local or memory storage**, and document endpoints return `503` until an approved provider adapter exists; forwarder route exceptions |
+| Dependencies    | 2.8                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Database impact | Document and qualification tables and triggers; new `documents.*` permissions; ADMIN and EMPLOYEE additions (if P12c)                                                                                                                                                                                                                                                                                                           |
+| Backend         | Documents module, upload pipeline, streamed downloads                                                                                                                                                                                                                                                                                                                                                                           |
+| Frontend        | None                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Tests           | Type spoofing refused; oversize gives `413`; restricted and self visibility; program visibility; separation of duties; immutable versions and append-only decisions; expiry versus historical verification (A14); no orphan objects on failure; audited downloads; production configuration refusal                                                                                                                             |
+| Security risks  | Real-document handling is **not** production-ready until P28 and P30 are resolved and a reviewed provider adapter exists                                                                                                                                                                                                                                                                                                        |
+| Acceptance      | A13 and A14 at the API level                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Approval gate   | P23, P26, P27 (revised), P29, P43 and P44 resolved. P28 and P30 block only **production enablement**, not this batch                                                                                                                                                                                                                                                                                                            |
 
-### 2.11 Duplicate review and merge
+### 2.11 Documents and qualifications UI
 
-- **Backend:** candidate pairs; distinct confirmation; the merge transaction (locks, moves,
-  revisions, refusals).
-- **Frontend:** Duplicate review page and merge wizard (side-by-side comparison, typed
-  confirmation and a reason).
-- **Tests:** A16; merge concurrency; refusals (linked accounts, own Person); history after a
-  merge.
-- **Risks:** irreversible data movement. Mitigations: preview, typed confirmation, full
-  revisions, a backup before production use.
-- **Approval gate:** P14 approved (or the batch is deferred).
+| Aspect        | Content                                                                                                                                                                       |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope         | Documents & qualifications section (upload with progress, versions, verification history, verify, reject or revoke); configuration pages; expiring items; My record documents |
+| Dependencies  | 2.10                                                                                                                                                                          |
+| Tests         | E2E A13 and A14; axe (upload control); screenshots                                                                                                                            |
+| Approval gate | UI review                                                                                                                                                                     |
 
-### 2.12 Phase 2 integration and acceptance
+### 2.12 Duplicate review and merge (optional)
 
-- **Work:**
-  - run every acceptance scenario A1–A16 end to end;
-  - full regression including Phase 1;
-  - the axe audit of every page;
-  - the performance smoke test at Phase 2 volume;
-  - a backup and restore rehearsal with the new tables;
-  - a security review of the scope resolvers, linking, documents and minors;
-  - `PHASE-2-ACCEPTANCE.md`;
-  - updates to `ACCESS-CONTROL.md`, `DECISIONS.md` (approved decisions only), `FRONTEND.md`,
-    `SECURITY-OPERATIONS.md` and the deployment notes (object storage variables, placeholders
-    only).
-- **Acceptance:** every scenario is PASS or explicitly DEFERRED by decision; no open Critical
-  or High findings.
-- **Approval gate:** final Phase 2 approval by IOK. Phase 3 needs separate authorization.
+| Aspect          | Content                                                                                                    |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| Scope           | Candidate pairs, distinct confirmation, merge transaction, merge wizard UI                                 |
+| Dependencies    | 2.10                                                                                                       |
+| Database impact | New permission `workforce.merge`                                                                           |
+| Tests           | A15 (merge); refusals; races; history after a merge                                                        |
+| Security risks  | Irreversible movement. Mitigations: preview, typed confirmation, revisions, a backup before production use |
+| Approval gate   | P14 approved, otherwise the batch is deferred                                                              |
 
-## Sequencing notes
+### 2.13 Final integration, security, accessibility and acceptance
 
-- **Batches 2.4 and 2.5 are independent** after 2.3 and could run in either order. They are
-  listed separately to keep each Phase 1 table change in its own small PR.
-- **Scoped access (2.7) comes after linking (2.5)**, because ASSIGNED_PEOPLE is anchored to the
-  grantee's linked Person.
-- **Documents (2.9) come after scoped access (2.7)**, so document authorization is built on the
-  final scope resolvers once, rather than retrofitted.
-- **No batch introduces** scheduling, attendance, compensation, payroll, volunteer hours or
-  leave **[Confirmed]**.
+| Aspect        | Content                                                                                                                                                                                                                                                                                                                                                        |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope         | A1–A20 end to end; full regression; axe on every page; performance smoke at Phase 2 volume; backup rehearsal; security review (scopes, linking, age protection, documents); `PHASE-2-ACCEPTANCE.md`; updates to `ACCESS-CONTROL.md`, `FRONTEND.md`, `SECURITY-OPERATIONS.md`, `BACKUP-RECOVERY.md`, `DEPLOYMENT.md` (placeholders only) and approved decisions |
+| Acceptance    | All scenarios PASS or explicitly DEFERRED; no open Critical or High findings                                                                                                                                                                                                                                                                                   |
+| Approval gate | Final Phase 2 approval. Phase 3 needs separate authorization                                                                                                                                                                                                                                                                                                   |
+
+## Notes
+
+- **Fewer PRs is possible but not recommended.**
+  - 2.4 and 2.5 could merge into one PR, but 2.5 alone touches a Phase 1 table, so it stays
+    separate.
+  - 2.7 and 2.8 are split exactly as requested, so the relationship model is reviewed before
+    access depends on it.
+- **No batch introduces** scheduling, attendance, compensation, payroll, volunteer hours,
+  leave or departments **[Confirmed / Decision P35]**.

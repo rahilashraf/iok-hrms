@@ -1,766 +1,761 @@
-# Phase 2 Architecture and Design — Organization & Workforce
+# Phase 2 Architecture — Organization & Workforce (Revision 2)
 
-Status: **proposal for review.** Labels are explained in [`README.md`](README.md):
+Status: **final proposal for review. Nothing is implemented.**
 
-- **[Confirmed]**, **[Existing]** and **[Proposal]** mark where each statement comes from.
-- **[Decision Pn]** refers to an open decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
+Labels used in this document:
 
-Companion documents:
+- **[Confirmed]** — from the specification, the decision log, or IOK's approved clarification
+  of 2026-11-04;
+- **[Existing]** — Phase 1 behaviour already in `main`;
+- **[Proposal]** — awaiting approval;
+- **[Decision Pn]** — an open decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
 
-- [`DATA-MODEL.md`](DATA-MODEL.md): tables and constraints;
-- [`API-CONTRACTS.md`](API-CONTRACTS.md): endpoints;
-- [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md): access.
+Revision 2 incorporates IOK's review of Revision 1 (`2f349a9`). What changed and why is listed
+in [`DESIGN-REVIEW-SUMMARY.md`](DESIGN-REVIEW-SUMMARY.md).
 
-## 1. Phase 1 audit: what Phase 2 extends and must preserve
+## 0. Approved organizational clarification [Confirmed]
 
-### 1.1 Guarantees that must not change [Existing]
+Recorded in `DECISIONS.md` and `HRMS-SPEC.md` §2:
 
-| Guarantee                                                                                                                                 | Where                                                  | Phase 2 obligation                                                                                                                                                                       |
-| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deny by default: every route declares a requirement; a pinned test lists them                                                             | `access-decorators.ts`, `route-protection.int-spec.ts` | Every new route declares one; the pinned list is extended, never loosened                                                                                                                |
-| Effective grants read fresh per request (one SQL statement); revocation applies from the next request                                     | `AuthorizationService.loadGrants`                      | Unchanged; scope coverage also reads fresh data per request                                                                                                                              |
-| Scopes without a resolver cover nothing (fail closed)                                                                                     | `AuthorizationService.resolverFor`                     | New resolvers are added; unknown scopes still cover nothing                                                                                                                              |
-| Delegation: no self-grants; only an Owner grants Owner; a role is granted only if every permission is held by the actor organization-wide | `delegation.ts`                                        | **Unchanged.** Scoped grants are also issued only by organization-wide `roles.assign` holders (see [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md#6-delegation-and-escalation)) |
-| Account control: administering an account requires being able to grant every role it holds                                                | `account-control.ts`                                   | Reused for linking and unlinking a Person and an account                                                                                                                                 |
-| Last active Owner protected by API rules, an advisory lock and a database trigger                                                         | migration `20261103200000_access_control`              | Untouched                                                                                                                                                                                |
-| Built-in roles immutable through the API; changed only by a reviewed migration                                                            | trigger + `iok.allow_system_role_change`               | Any built-in role change is an explicit, separately approved migration                                                                                                                   |
-| MFA is required for any non-SELF grant                                                                                                    | `mfa-policy.ts`                                        | **Automatic consequence:** anyone given a department, program or supervisor scope must enroll Google Authenticator                                                                       |
-| Append-only audit log; redacted details; no secrets                                                                                       | `audit_events` triggers, `AuditService`                | New actions are catalogued for the viewer (`audit-actions.spec.ts` forces this). No personal values go into `details`, only field names                                                  |
-| Optimistic concurrency (`version`, `409`) and the access-control advisory lock                                                            | `AccessMutations`                                      | Reused, with a documented lock order for workforce tables                                                                                                                                |
-| Web forwarder: allowlisted methods and headers, `no-store`, 1 MB body limit                                                               | `apps/web/src/lib/server/forward.ts`                   | Document uploads need a route-specific body limit and an allowlisted `Content-Disposition` response header (Batch 2.9)                                                                   |
-| Synthetic data only; no secrets in Git                                                                                                    | gitleaks in CI                                         | Unchanged; all fixtures synthetic                                                                                                                                                        |
+1. **One organization:** Institute of Knowledge Foundation (IOK). No multi-tenant
+   infrastructure.
+2. **One legal employer:** Institute of Knowledge Foundation is the sole current legal employer
+   of paid personnel. Programs are not legal employers.
+3. **Programs are the primary operational units:** configurable records; example names are not
+   hardcoded.
+4. **Departments are optional.** Nothing may require a department.
+5. **Staff may work across multiple programs** with a single Person identity.
+6. **One employment engagement may contain assignments in several programs.**
+7. **Programs do not create separate employment relationships.**
 
-### 1.2 Structures Phase 2 must extend [Existing → Proposal]
+## 1. Phase 1 audit
 
-| Structure                                                           | Today                                                                       | Phase 2 change                                                                                                                                     |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scope_type` enum                                                   | Already has `DEPARTMENT`, `PROGRAM`, `ASSIGNED_PEOPLE`                      | No enum change                                                                                                                                     |
-| `ACTIVE_SCOPE_TYPES` and `activeScopeTypeSchema` (`@iok/contracts`) | `ORGANIZATION`, `SELF`                                                      | Gains the three unit scopes in Batch 2.7 only, when their resolvers exist                                                                          |
-| `ResourceTarget` union                                              | `organization`, `user`, `department`, `program`, `person`                   | Adds `engagement`, `assignment` and `document` targets. A target carries only its id; the resolver loads its facts                                 |
-| `ScopeResolver` interface                                           | `covers(grant, target, actor)`                                              | Adds `listPredicate(grant, subject)`, returning a SQL fragment for list filtering (§6.3)                                                           |
-| `SelfScopeResolver`                                                 | Covers the actor's user account                                             | Also covers the actor's linked Person and that Person's records                                                                                    |
-| `user_role_grants.scope_id`                                         | No foreign key (tables did not exist); CHECK: unit scopes carry an id       | Insert/update trigger validates that the id references an existing row of the right kind (§6.4). Still no FK, because the reference is polymorphic |
-| `users`                                                             | No `person_id`                                                              | `person_id uuid NULL UNIQUE REFERENCES persons(id)` (§3.6)                                                                                         |
-| `grant_revocation_reason` enum                                      | `REVOKED`, `ACCOUNT_DEACTIVATED`                                            | Adds `ACCOUNT_UNLINKED` (ASSIGNED_PEOPLE grants end when the account's Person link is removed)                                                     |
-| `invitation_roles`                                                  | Primary key `(invitation, role, scope_type)`; no scope id                   | **Unchanged in Phase 2** [Decision P11]: invitations stay at ORGANIZATION/SELF; scoped roles are granted after activation                          |
-| Permission catalogue (`permissions.ts`, migrations, catalogue test) | Workforce permissions RESERVED                                              | Activated per batch; new keys added (see [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md))                                                 |
-| Built-in roles                                                      | OWNER = every ORG permission; ADMIN, EMPLOYEE and PAYROLL_STAFF fixed lists | OWNER automatically gains new ORG permissions (by migration). ADMIN additions are [Decision P12]. EMPLOYEE and PAYROLL_STAFF are unchanged         |
-| `GET /access/me`                                                    | Permissions with scopes                                                     | Unchanged shape; scoped entries now appear                                                                                                         |
-| `GET /users/:id`                                                    | Account detail                                                              | Adds `person: {id, displayName} \| null`, shown only when the caller also holds `workforce.read` covering that Person                              |
-| `ERROR_CODES`                                                       | 20 codes                                                                    | Adds `POSSIBLE_DUPLICATE` (§3.7); other conflicts use `CONFLICT` with a safe `detail`                                                              |
-| Audit viewer action catalogue                                       | Phase 1 actions                                                             | Adds every `organization.*` and `workforce.*` action                                                                                               |
-| Web navigation                                                      | "Workforce: Arrives in Phase 2" (disabled)                                  | Enabled per batch. "Organization" joins the Administration group                                                                                   |
-| Lock-order documentation                                            | access lock → users → …                                                     | Extended in [`DATA-MODEL.md`](DATA-MODEL.md#7-concurrency-and-lock-order)                                                                          |
+### 1.1 Guarantees Phase 2 must preserve [Existing]
 
-### 1.3 Gaps found in the Phase 1 model that Phase 2 must close [Proposal]
+| Guarantee                                                                                                                 | Implementation                                         | Phase 2 obligation                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authentication, Google Authenticator MFA, activation, recovery                                                            | `auth/*`, `identity/*`, `mfa-policy.ts`                | Untouched. **Consequence:** any PROGRAM or ASSIGNED_PEOPLE grant is non-SELF, so its holder must use MFA                                       |
+| Deny by default; every route declares a requirement; the declarations are pinned by a test                                | `access-decorators.ts`, `route-protection.int-spec.ts` | Every new route declares one. One new decorator, `@RequireAnyPermission`, is added and also pinned                                             |
+| Effective-dated grants, read fresh per request                                                                            | `AuthorizationService.loadGrants`                      | Unchanged; scope facts are also read fresh per request                                                                                         |
+| Scopes without a resolver cover nothing                                                                                   | `resolverFor`                                          | PROGRAM and ASSIGNED_PEOPLE resolvers are added. DEPARTMENT stays unresolved, covering nothing, unless departments are approved [Decision P35] |
+| Delegation safeguards (no self-grant; only an Owner grants Owner; the actor must hold every permission organization-wide) | `delegation.ts`                                        | **Unchanged**, including for scoped grants                                                                                                     |
+| Account control                                                                                                           | `account-control.ts`                                   | Reused for account linking                                                                                                                     |
+| Session revocation                                                                                                        | `sessions`                                             | Unchanged. Workforce changes never need a session revocation, because access is re-evaluated on every request                                  |
+| Last active Owner protection                                                                                              | Trigger, advisory lock, API rules                      | Untouched                                                                                                                                      |
+| Audit log is append-only and redacted                                                                                     | `audit_events` triggers, `AuditService`                | New actions are catalogued. `details` holds field names and ids only                                                                           |
+| Optimistic concurrency                                                                                                    | `version` columns, `409`                               | On every new mutable row                                                                                                                       |
+| Secure API forwarding                                                                                                     | `forward.ts` allowlists, 1 MB limit                    | Upload and download routes get route-specific exceptions only (Batch 2.10)                                                                     |
+| Sensitive-value redaction                                                                                                 | `redactFreeText`                                       | Applied to reasons and revision notes                                                                                                          |
+| Production configuration validation                                                                                       | `env.schema.ts`, `instrumentation.ts`                  | Extended: production refuses local document storage (§9.3)                                                                                     |
 
-1. **Payroll Staff would see too much.**
-   - **Today:** the built-in PAYROLL_STAFF role holds `workforce.read` organization-wide. The
-     catalogue calls that permission "View people, engagements and assignments".
-   - **Problem:** if `workforce.read` also exposed dates of birth, personal contacts,
-     emergency contacts, documents and minors' records, Payroll Staff would get all of them.
-   - **Fix:** Phase 2 splits those into separately permissioned tiers (§3.3), which
-     PAYROLL_STAFF does not hold.
+### 1.2 Structures Phase 2 extends
 
-     This keeps the confirmed rule "Payroll Staff has read-only profile access" **[Confirmed]**
-     without changing the built-in role.
-2. **Self-administration through linking.**
-   - **Problem:** linking an account to a Person changes what SELF covers. In Phase 6 that
-     would include one's own compensation. An actor linking their own account to someone
-     else's Person would be an escalation path.
-   - **Fix:** linking is therefore treated like a role grant: no self-linking, account control
-     required, and audited (§3.6).
-3. **The supervisor designation is not itself access.**
-   - **Problem:** if naming someone a supervisor conferred access automatically, anyone with
-     `assignments.manage` could create access.
-   - **Fix:** access requires an explicit ASSIGNED_PEOPLE grant, and nobody may designate
-     themselves (§6.5).
+| Structure                    | Phase 2 change                                                                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ScopeType` enum             | No change. It already contains PROGRAM, ASSIGNED_PEOPLE and DEPARTMENT                                                                      |
+| `ACTIVE_SCOPE_TYPES`         | `+ PROGRAM, ASSIGNED_PEOPLE` in Batch 2.8. `DEPARTMENT` is added only if departments are approved                                           |
+| `ResourceTarget`             | `+ engagement`, `assignment`, `supervision`, `document`, `qualification`. The `department` member is unused unless departments are approved |
+| `ScopeResolver`              | `+ listPredicate()`, so list filtering and single-resource checks share one definition (§8.4)                                               |
+| `SelfScopeResolver`          | Also covers the actor's linked Person (Batch 2.5)                                                                                           |
+| `users`                      | `+ person_id` (nullable, unique, foreign key)                                                                                               |
+| `user_role_grants`           | A scope-reference trigger; a partial index on `(scope_type, scope_id)`                                                                      |
+| `grant_revocation_reason`    | `+ ACCOUNT_UNLINKED`                                                                                                                        |
+| `invitation_roles`           | Unchanged [Decision P11]                                                                                                                    |
+| Permission catalogue         | 3 reserved keys activated; 9 new keys (see [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md))                                        |
+| Access-control advisory lock | Workforce mutations that change scope membership take it in **shared** mode. Grant changes keep taking it **exclusively** (§8.6)            |
+| `ERROR_CODES`                | `+ POSSIBLE_DUPLICATE`                                                                                                                      |
+| Web navigation               | Workforce is enabled; Administration gains Programs, Positions, Work locations and Legal employer                                           |
 
-## 2. Organization structure
+### 1.3 Gaps closed by the design
+
+1. **Payroll Staff profile access.**
+   - **Today:** the built-in role holds `workforce.read` organization-wide.
+   - **Fix:** sensitive tiers get separate permissions (§4.3), so payroll keeps basic profile
+     access only **[Confirmed: read-only profile access]**.
+2. **Linking defines SELF.**
+   - **Why it matters:** linking an account to a Person decides what SELF means.
+   - **Fix:** linking is treated like a privilege change (§4.6).
+3. **Supervision is not permission.**
+   - **Why it matters:** if a designation gave access, anyone who can designate could create
+     access.
+   - **Fix:** designations never confer access (§7).
+
+## 2. Organization and programs
 
 ### 2.1 Entities
 
-| Entity                | Purpose                                                                                            | Key rules                                                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| **Organization**      | The single IOK operating organization: display name, time zone (`America/Toronto` **[Confirmed]**) | Singleton row (a database guard prevents a second). Edited by `organization.manage`                                               |
-| **LegalEmployer**     | A legal entity that employs paid staff (payroll, accounting, T4s later)                            | **No seeds** [Decision P1]. Required on paid engagements **[Confirmed: "required for applicable paid employment"]**               |
-| **Department**        | An administrative unit, optionally nested (`parentDepartmentId`)                                   | Hierarchy is for display and grouping only in Phase 2. Scope coverage is exact, not inherited [Decision P4]. Cycles are prevented |
-| **Program**           | An educational, religious or community offering (for example School, Weekend School, Hifdh)        | No seeds [Decision P2]. Independent of departments                                                                                |
-| **DepartmentProgram** | An effective-dated association between a department and a program                                  | Informational and for filtering. **Never widens access** (§6.2)                                                                   |
-| **Position**          | A job or role title, for example "Teacher", "Imam", "Office Administrator"                         | Not tied to one department (one "Teacher" position is used across programs). Optional free-text `category` [Decision P3]          |
-| **WorkLocation**      | A physical site where work happens (address, time zone)                                            | See §2.3 for the name                                                                                                             |
+| Entity                                                                        | Status                                    | Purpose and rules                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Organization**                                                              | Phase 2 (2.1)                             | Singleton row: "Institute of Knowledge Foundation" **[Confirmed]**, time zone `America/Toronto` **[Confirmed]**. Seeded by migration. Editable display fields only                                                                                                                                                                          |
+| **LegalEmployer**                                                             | Phase 2 (2.1)                             | **One seeded row:** legal name "Institute of Knowledge Foundation" **[Confirmed]**. Paid engagements reference it (§5.1). The table supports more rows in the future, but Phase 2 has no create or deactivate endpoint and the UI shows a single "Legal employer" page [Decision P36]. The last active legal employer cannot be deactivated |
+| **Program**                                                                   | Phase 2 (2.1)                             | First-class, configurable: name, optional code, optional description, status, optional operational start and end dates (informational), optional work locations. **No seeded programs**; IOK enters IOK Masjid, IOK Islamic School, Weekend School, Full-Time Hifdh and others through the UI **[Confirmed: not hardcoded]**                |
+| **ProgramWorkLocation**                                                       | Phase 2 (2.1)                             | Optional many-to-many between programs and the work locations where they operate (informational; never affects access) [Decision P38]                                                                                                                                                                                                       |
+| **Position**                                                                  | Phase 2 (2.1)                             | Job or role title (Teacher, Imam, Office Administrator, Volunteer Helper…). Not tied to a program, so one "Teacher" position serves every program. Optional free-text category [Decision P3]                                                                                                                                                |
+| **WorkLocation**                                                              | Phase 2 (2.1)                             | A physical site (name and address). All sites use the organization time zone [Decision P47]                                                                                                                                                                                                                                                 |
+| **Program association** ("Weekend School is administered through IOK Masjid") | **Deferred** [Decision P37]               | Not needed for any Phase 2 workflow. If IOK wants it recorded, a simple effective-dated `program_associations(program, related_program, relationship = ADMINISTERED_BY)` is added later. It is informational and never widens access. No hierarchy is introduced                                                                            |
+| **Department**                                                                | **Deferred (recommended)** [Decision P35] | See §2.3                                                                                                                                                                                                                                                                                                                                    |
 
-All of them are **deactivated, never deleted** (`status ACTIVE | INACTIVE`):
+Reference records are **deactivated, never deleted**:
 
-- Deactivating one is refused while active assignments, engagements or scoped grants
-  reference it (`409` with counts).
-- Reactivation is allowed.
-- Each change bumps `version` and writes an audit event.
+- Deactivating one is refused (`409`, with counts) while current or upcoming assignments,
+  engagements or scoped grants reference it.
+- Every change bumps `version`, writes a revision and writes an audit event.
 
-### 2.2 Representing IOK's programs without assuming a hierarchy [Proposal]
+### 2.2 Representing IOK's programs [Proposal]
 
-The specification says Departments, Programs and DepartmentProgram "support useful associations
-without rigid hierarchy" **[Confirmed]**. No hierarchy is seeded.
+| Real-world unit                                                                        | Representation                                                                                                                    |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| IOK Islamic School                                                                     | Program (configured by IOK)                                                                                                       |
+| IOK Masjid                                                                             | Program                                                                                                                           |
+| Weekend School                                                                         | Program. That it is administered through IOK Masjid is not modelled in Phase 2 [Decision P37]; it stays its own workforce program |
+| Full-Time Hifdh                                                                        | Program                                                                                                                           |
+| A future educational, religious, administrative or community unit                      | A new program record; no code change                                                                                              |
+| Organization-wide work (for example executive or office roles not tied to one program) | A program IOK creates for it (for example "IOK Administration"), or a nullable program [Decision P20]                             |
 
-**One possible configuration.** IOK chooses the real one [Decision P2]:
+**Access follows each assignment's own program.** A School manager therefore sees a teacher's
+School assignment but not their Weekend School or Masjid assignments (§7).
 
-| Real-world unit    | One possible representation                                                                                                         |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| IOK Islamic School | Department "Islamic School"; program "Full-Time School" associated with it                                                          |
-| IOK Masjid         | Department "Masjid"; programs "Daily Salah", "Jumu'ah" associated with it                                                           |
-| Weekend School     | Program "Weekend School", associated with the "Islamic School" department or with a separate "Education" department, as IOK prefers |
-| Full-Time Hifdh    | Program "Full-Time Hifdh", associated with whichever department administers it                                                      |
-| A future program   | Add a program; associate it with zero or more departments; no code change                                                           |
+### 2.3 Departments: evaluated and recommended for deferral [Decision P35]
 
-**Why this works for any final hierarchy:**
+| Option                     | Effect                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Defer (recommended)** | No `departments` table, API, UI or `department_id` column in Phase 2. The DEPARTMENT scope stays in the enum with no resolver, so it covers nothing (it already does today). The application works with no department concept at all, which satisfies "must operate completely without a single Department record" structurally |
+| B. Minimal hidden support  | Table, API and a nullable `assignments.department_id`, with the UI disabled. This costs a migration, endpoints, tests, a resolver and a parity test for something that is unused                                                                                                                                                |
 
-- **Each assignment names a department and/or a program directly.** So a teacher's School
-  assignment (department Islamic School, program Full-Time School) and their Hifdh assignment
-  (program Full-Time Hifdh) carry their own unit references.
-- **Access follows those references.** A Hifdh program coordinator sees the Hifdh assignment,
-  not the School one (§6).
-- **Restructuring later** (for example making Weekend School a department) means re-associating
-  rows and ending or starting assignments with new dates. History is preserved, and nothing is
-  hardcoded.
+**Future introduction (Option A) is additive:**
 
-### 2.3 Location naming [Proposal]
+1. create the `departments` table;
+2. add a nullable `assignments.department_id` column (a metadata-only change);
+3. register a DEPARTMENT resolver;
+4. activate DEPARTMENT in `ACTIVE_SCOPE_TYPES`.
 
-`HRMS-SPEC.md` uses `Location`. In the code, "location" already means something else:
+No existing data changes. The spec's `Department` entity is retained as optional
+(`HRMS-SPEC.md` §3, updated with the approved clarification).
 
-- `ValidationLocation` and the `location` field of validation errors in `@iok/contracts`
-  (`body | query | params`);
-- the HTTP `Location` header.
+### 2.4 Single-organization invariants (organization ids re-evaluated) [Decision P6]
 
-A bare `Location` model and a `locationId` field would therefore be ambiguous in contracts,
-logs and UI code.
+**Recommendation:** one `organizations` row. **No `organization_id` columns** on workforce or
+reference tables.
 
-**Proposal:**
+| Aspect                        | Analysis                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Benefits                      | No redundant foreign keys or tenant predicates; no "wrong tenant" class of bug; simpler queries, indexes and contracts; matches "not multi-tenant SaaS" **[Confirmed]**                                                                                                                                                                                                                                                                                 |
+| Limitations                   | The schema cannot hold a second organization. Reports cannot group by organization                                                                                                                                                                                                                                                                                                                                                                      |
+| Future migration              | If IOK ever needed a second organization (unlikely, and not planned): add a nullable `organization_id`, backfill it with the singleton id in one statement per table, set it `NOT NULL` with a foreign key, then add tenant predicates. This is mechanical, but touches every query, so it would be a deliberate project, not a hidden cost now                                                                                                         |
+| How the invariant is enforced | (1) `organizations` has a `singleton` boolean column with a CHECK that it is true and a unique index, so a second row is impossible. (2) No API accepts an organization id. (3) Organization-scoped data is implicitly IOK's. (4) The legal identity used for payroll lives on `legal_employers`, which engagements reference explicitly, so no organization id is needed for pay. (5) The ORGANIZATION scope keeps meaning "all of IOK" **[Existing]** |
 
-- name the entity **`WorkLocation`**: table `work_locations`, field `workLocationId`, routes
-  `/organization/work-locations`;
-- the UI label is **"Work locations"**, matching the Phase 2 authorization's wording;
-- it is physical sites only. Remote or off-site work has `workLocationId = null`;
-- Phase 4 kiosks reference `workLocationId`;
-- **spec deviation:** a naming change only, recorded once approved [Decision P5].
+## 3. Locations and naming [Decision P5, spec deviation D1]
 
-### 2.4 Multiple legal employers without multiple organizations
+- **The entity is `WorkLocation`** (table `work_locations`, field `workLocationId`; UI label
+  "Work locations").
+- **Why:** `location` is already used in `@iok/contracts` for validation error locations
+  (`ValidationLocation`: body, query, params), and `Location` is an HTTP header. That is a
+  genuine, if minor, ambiguity in contracts and logs.
+- **Scope:** physical sites only. Remote or unspecified work has `workLocationId = null`.
 
-- **Engagements carry the employer.** A legal employer is a property of a paid **engagement**,
-  not of a department, program or person.
-- **Consequences:**
-  - one person can be employed by two legal employers at once (two EMPLOYMENT engagements);
-  - one department can contain staff of different employers;
-  - payroll (Phase 6) groups by employer through pay groups, not through the organization
-    tree.
-- **No tenant concept.** There are no organization ids on business tables and no row-level
-  tenancy [Decision P6].
+## 4. Person
 
-## 3. Person model
+### 4.1 One identity [Confirmed]
 
-### 3.1 One identity, many relationships [Confirmed]
+One Person per human being, with or without an HRMS account. A Person may teach at IOK Islamic
+School, teach Weekend School, do supply work, volunteer for IOK Masjid and supervise others, as
+engagements and assignments of **one** record.
 
-A **Person** is one human being, with or without an HRMS account. A Person is never duplicated
-for a second program, role or engagement.
+### 4.2 Minimal fields [Proposal]
 
-| Part of a Person          | What it holds                   |
-| ------------------------- | ------------------------------- |
-| Engagements               | Their relationships with IOK    |
-| Assignments               | Their work, through engagements |
-| Supervision               | Supervisors per assignment      |
-| Contacts                  | Contact points                  |
-| Documents, qualifications | Their records                   |
-| Account                   | At most one linked `User`       |
+| Field                                 | Tier                  | Notes                                                                                |
+| ------------------------------------- | --------------------- | ------------------------------------------------------------------------------------ |
+| `legalGivenNames`, `legalFamilyName?` | 1                     | Supports people with a single name                                                   |
+| `preferredName?`                      | 1                     | The display name is derived (preferred name, else legal names)                       |
+| `status`                              | 1                     | `ACTIVE`, `INACTIVE` or `MERGED` (record status; work status comes from engagements) |
+| Work email and work phone             | 1                     | `person_contact_points` with purpose WORK                                            |
+| `ageCategory`                         | — (drives protection) | `KNOWN_ADULT`, `KNOWN_MINOR` or `UNKNOWN`, chosen explicitly at creation (§4.4)      |
+| `ageVerification`                     | 2                     | `UNVERIFIED` or `VERIFIED` (method, by whom, when)                                   |
+| `dateOfBirth?`                        | 2                     | Only where needed [Decision P7]                                                      |
+| Personal email and phone              | 2                     | Optional                                                                             |
+| Emergency contacts                    | 2                     | Optional, minimal [Decision P8]                                                      |
+| Linked account                        | 1 (summary)           | `hasAccount`. Account details only with `users.read` organization-wide               |
 
-### 3.2 Fields and data minimization [Proposal]
+**Not collected in Phase 2** [Decision P9]: SIN, home address, banking, medical or health
+information, and photographs. They are excluded from schemas, contracts, the UI and fixtures.
 
-**Directory profile** (tier 1, readable with `workforce.read`):
+### 4.3 Information tiers [Proposal]
 
-| Field               | Notes                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `legalGivenNames`   | Required. Supports multiple given names                                                                                      |
-| `legalFamilyName`   | Optional (people with a single name)                                                                                         |
-| `preferredName`     | Optional. Shown in the UI where set                                                                                          |
-| `displayName`       | Derived: preferred name, else given + family names. Not stored separately; a search expression index is built over the names |
-| `status`            | `ACTIVE`, `INACTIVE` or `MERGED` (record status, not employment status, which comes from engagements)                        |
-| Work contact points | Work email and work phone                                                                                                    |
-| `hasAccount`        | Boolean, plus an account summary only for callers allowed to see users                                                       |
-| `isMinor`           | Derived (§3.4). Exposed only as a protection marker to callers who can see minors                                            |
+| Tier                              | Content                                                                                | Permission (covering the Person or record)                             |
+| --------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| 1. Directory                      | Names, record status, work contacts, the program assignments the reader is entitled to | `workforce.read`                                                       |
+| 2. Protected personal information | Date of birth, age verification, personal contacts, emergency contacts                 | `workforce.read_protected` (served by its own endpoint; reads audited) |
+| 3. Age-protected records          | **Every** response about a Person whose effective age status is minor **or unknown**   | `workforce.read_minors`, in addition to the tier needed for the data   |
+| 4. Workforce documents            | Metadata and content of non-restricted categories; qualifications                      | `documents.read`                                                       |
+| 5. Restricted documents           | Categories marked restricted (for example a police vulnerable-sector check)            | `documents.read_restricted` (organization-wide only)                   |
 
-**Protected details** (tier 2, need `workforce.read_protected`):
+- **No response mixes tiers.**
+  - Contracts tag every field with its tier.
+  - A contract test fails if a tier-2 field name appears in a tier-1 schema.
+  - Field-level classification is the "privacy classification" of the model.
+- **Self access:** see §4.7.
 
-| Field                    | Notes                                                                                               |
-| ------------------------ | --------------------------------------------------------------------------------------------------- |
-| `dateOfBirth`            | Optional [Decision P7]. Collected only if IOK confirms the need (minors' protection, later payroll) |
-| Personal email and phone | Optional                                                                                            |
-| Emergency contacts       | Optional [Decision P8]. These are third parties' data: name, relationship, phone                    |
-| `minorDeclared`          | Lets staff mark a minor without recording a date of birth                                           |
+### 4.4 Age classification and minors [Proposal, Decision P7/P39]
 
-**Not collected in Phase 2 (explicitly excluded):**
+The design separates five facts:
 
-- **Out of Phase 2:** home address, health information and banking details.
-- **SIN:** not collected, and not to be added without a separate privacy decision (Phase 6)
-  [Decision P9].
-- **Other sensitive categories:** religion-related or ethnicity data, and photos.
+| Fact             | Storage                                                                                                                                                      | Notes                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Date of birth    | `person_protected_details.date_of_birth` (optional)                                                                                                          | Not collected for every worker                                           |
+| Age category     | `persons.age_category`: `KNOWN_ADULT`, `KNOWN_MINOR` or `UNKNOWN`                                                                                            | **Required at creation.** No default, so the creator decides consciously |
+| Age verification | `person_protected_details.age_verification_status` (`UNVERIFIED` or `VERIFIED`), plus method (`DOCUMENT_SIGHTED`, `DECLARATION`, `OTHER`), verifier and time | A declaration is not verification                                        |
+| Known minor      | `KNOWN_MINOR`, or a date of birth under 18                                                                                                                   |                                                                          |
+| Unknown age      | `UNKNOWN`, with no date of birth                                                                                                                             | **Treated as protected**                                                 |
 
-The audit redactor already masks SIN-like values in free text.
+**Effective age status** is evaluated at query time, in SQL, with the organization's
+date-of-today parameter:
 
-### 3.3 Information tiers [Proposal]
+- **With a date of birth:** minor if under 18 [Decision P7], else adult.
+  - If the date of birth contradicts the category (for example `KNOWN_ADULT` with a date of
+    birth under 18), the **more protective** answer wins and the record is flagged
+    `ageConflict` for review.
+- **Without a date of birth:** `KNOWN_ADULT` gives adult; `KNOWN_MINOR` or `UNKNOWN` gives
+  protected.
+  - A `KNOWN_MINOR` without a date of birth never ages out automatically. Someone authorized
+    must reclassify the record.
 
-| Tier                 | Content                                                                                                                                                | Read permission (covering the Person)                                         |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| 1. Directory profile | Names, record status, work contacts, engagement and assignment summaries within the reader's scope                                                     | `workforce.read`                                                              |
-| 2. Protected details | Date of birth, personal contacts, emergency contacts, minor declaration                                                                                | `workforce.read_protected` (new)                                              |
-| 3. Minors            | Any Person who is a minor is **excluded from every list and detail response** unless the reader also holds `workforce.read_minors` (new) covering them | `workforce.read_minors`                                                       |
-| 4. Documents         | Document metadata and content                                                                                                                          | `documents.read`; restricted categories also need `documents.read_restricted` |
+**Access behaviour, conservative by design:**
 
-**Self access.** A SELF-scoped reader sees their own record at every tier, including their
-own protected details and documents (the data subject's own data). Self-editing is deferred to
-Phase 8 [Decision P10].
+- **Visibility:** age-protected Persons (minor or unknown) are excluded **in SQL** from every
+  list and detail response, unless `workforce.read_minors` covers them. A hidden Person returns
+  `404`, so their existence is not revealed.
+- **Unknown is protected:** unknown age never means adult. A Person created as `UNKNOWN`
+  disappears from the view of readers without `workforce.read_minors`.
+- **Reclassification:** changing `ageCategory`, or setting a date of birth that changes the
+  effective status, requires `workforce.manage` **and** `workforce.read_minors`, both
+  organization-wide, plus a reason. It is audited. So nobody can reveal a protected record by
+  reclassifying it unless they can already see it.
+- **Data minimization:** a date of birth is **not** needed for most adult staff. An authorized
+  creator records `KNOWN_ADULT` (for example for employed adults) with verification
+  `UNVERIFIED` or `VERIFIED` by sighting a document, without storing the date. A date of birth
+  is collected only where a specific legal or operational need exists (for example
+  age-specific rules for student volunteers, or a later payroll requirement), per
+  [Decision P7].
 
-Protected details are served by a **separate endpoint**. They are never embedded in the
-profile response. So:
+### 4.5 History [Proposal]
 
-- each read is a deliberate action;
-- each read is audited (`workforce.person.protected_viewed`);
-- the default profile page never loads them.
+| Kind              | Question it answers                  | Mechanism                                                                                                                                                                      |
+| ----------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Effective history | When was it true?                    | Start and end dates on engagements, assignments, supervision and oversight. Ended rows are kept. `CANCELLED` marks entries made in error, which are kept too                   |
+| Record history    | Who changed what, and when?          | `workforce_revisions`: an append-only snapshot per change, written in the same transaction. Protected fields go in a separate column. The audit event carries field names only |
+| Decision history  | Who verified what, on what evidence? | Append-only verification tables (§10)                                                                                                                                          |
 
-### 3.4 Minors [Proposal]
+### 4.6 Linking a User account [Proposal]
 
-- **When a Person counts as a minor** (`isMinor`):
-  - `minorDeclared = true`; or
-  - their date of birth places them under the age of majority (18 in Ontario
-    [Decision P7]).
+**Schema:**
 
-  This is evaluated at query time, so protection lifts automatically at majority, with no
-  background job.
+- `users.person_id uuid NULL` with a unique index and a foreign key to `persons(id)`
+  (`ON DELETE RESTRICT`).
+- **No backfill.** Existing Phase 1 accounts keep working with `person_id = NULL`.
 
-- **Protection.** Minors are filtered out in SQL for readers without `workforce.read_minors`
-  covering them. The API answers `404`, never `403`, so their existence is not revealed.
-- **No volunteer decisions.** No student-volunteer eligibility, OSSD or certificate logic is
-  introduced in Phase 2 **[Confirmed scope]**.
+**Never automatic:**
 
-### 3.5 History [Proposal]
+- an exact email match (work email always; personal email only for callers allowed to see
+  personal contacts) is offered as a **suggestion** only;
+- names are never matched.
 
-There are two kinds of history, and they are kept distinct:
-
-| Kind                  | Question it answers                           | Mechanism                                                                                                                                                                                        |
-| --------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Effective history** | "When was this true in the world?"            | Engagements, assignments, supervision, associations and qualifications carry `startDate`/`endDate`. Ending sets an end date; it never deletes. Corrections create a new revision                 |
-| **Record history**    | "Who changed our records, when, and to what?" | `workforce_revisions`: an append-only snapshot table written in the same transaction as each change (protected fields in a separate column), plus a minimal audit event (field names, no values) |
-
-- **Access to record history.** Record history may contain personal data, so it lives in the
-  workforce schema under workforce permissions, **not** in the audit log. Readers get only the
-  tiers they are allowed.
-- **Spec alignment.** This matches "Preserve historical policy versions" and "Historical
-  records" **[Confirmed]** without copying personal data into `audit_events`, which the audit
-  conventions forbid **[Existing]**.
-
-### 3.6 Linking a Person to a User account [Proposal]
-
-**Schema** (in the batch that introduces linking, 2.5):
-
-- `ALTER TABLE users ADD COLUMN person_id uuid NULL`;
-- a unique index on `person_id`;
-- `REFERENCES persons(id) ON DELETE RESTRICT`.
-
-**Safety of the migration:**
-
-- **Existing accounts are untouched:** every existing user keeps `person_id = NULL`, and there
-  is no backfill.
-- **Cheap to apply:** adding a nullable column without a default is a metadata-only change, and
-  the foreign key validates instantly on an all-null column.
-- **No behaviour change:** no Phase 1 query reads the column until linking ships.
-
-**Never automatic** **[Confirmed]**:
-
-- nothing is linked by a name match;
-- an exact email match between an unlinked active account and the Person's work or personal
-  email is only offered as a **suggestion**, which an authorized administrator must confirm.
-
-**Link rules:** all must hold, checked under the access-control lock.
+**Link rules** (all checked inside one transaction holding the access-control lock
+**exclusively**):
 
 1. **Permissions:** the actor holds `workforce.manage` and `users.manage`, both
    organization-wide.
-2. **Account control:** the actor has control of the account (can grant every role it holds).
-   So only an Owner can link an Owner's account.
-3. **No self-link:** the actor is not the account being linked, and is not the Person being
-   linked.
+2. **Account control:** the actor can grant every role the account holds **[Existing rule]**.
+   So only an Owner links an Owner's account, and an Admin cannot link a Payroll Staff account.
+3. **No self-link:** the actor is neither the account nor the Person (the actor's own linked
+   Person, if any).
 4. **Account state:** the account is `INVITED` or `ACTIVE`, not `DEACTIVATED`.
-5. **Person state:** the Person is `ACTIVE`, not `MERGED`.
-6. **No existing link:** neither side is already linked. Re-linking is unlink followed by link,
-   two audited actions.
-7. **Reason:** required.
-8. **Version check:** both `users.version` and `persons.version` are checked (`409` if stale)
-   and bumped. Bumping `users.version` voids any pending MFA challenge, consistent with "account
-   changes void challenges" **[Existing]**.
+5. **Person state:** the Person is `ACTIVE`.
+6. **Visibility:** the Person is visible to the actor, including age protection, so linking
+   cannot be used to probe hidden records.
+7. **No existing link:** neither side is linked already (a unique index enforces this too).
+8. **Reason:** required.
+9. **Versions:** `users.version` and `persons.version` are checked and bumped. Bumping the
+   account version voids pending MFA challenges **[Existing]**.
 
-**Unlink:**
+**Unlinking:**
 
-- Same rules 1–3 and 7–8.
-- In the same transaction, the account's ASSIGNED_PEOPLE grants are revoked with reason
-  `ACCOUNT_UNLINKED`, because they were anchored to that Person.
-- SELF coverage of the Person ends on the next request.
+- Same rules 1–3, 8 and 9.
+- In the same transaction, revoke every grant anchored to the old Person: ASSIGNED_PEOPLE
+  grants, with reason `ACCOUNT_UNLINKED`.
+- SELF coverage of the Person ends with the commit, because access is evaluated per request.
+  Nothing that depended on the old identity survives the transaction.
 
-**Audit:** `workforce.account.linked` and `workforce.account.unlinked`, with userId, personId
-and reason.
+**Audit:** `workforce.account.linked` and `workforce.account.unlinked`. Refusals are audited as
+`access.escalation_blocked` (`own_account_link`).
 
-**Why this level of protection:** the link decides what SELF means. From Phase 6 that includes
-one's own compensation, and from Phase 4 one's own attendance.
+### 4.7 Self access [Proposal, Decisions P10, P23]
 
-### 3.7 Duplicate detection and reconciliation [Proposal]
+An Employee, holding the SELF-scoped `workforce.read` and approved SELF additions, sees their
+own:
 
-**Detection** at creation and at a name or contact change. It is deterministic, with no
-fuzzy-match extension by default [Decision P13]. A candidate is an existing non-merged Person
-with:
+- profile and protected details;
+- engagements, assignments and supervisors' names;
+- qualifications and verification state;
+- documents only in categories marked `selfServiceVisibility = VISIBLE` (§9).
 
-- the same normalized full legal name (case-, accent- and whitespace-insensitive); or
-- an identical normalized email or phone contact; or
-- the same date of birth plus the same family name.
+Self-editing is deferred to Phase 8. Age protection does not hide a person's own record from
+themselves.
 
-**Flow:**
+### 4.8 Duplicate detection and reconciliation [Proposal]
 
-1. `POST /people` finds candidates and returns `409 POSSIBLE_DUPLICATE`, listing each
-   candidate's summary and which rule matched, plus a single-use, 10-minute
-   `duplicateConfirmationToken` bound to the payload hash. Creating a Person requires
-   organization scope, so the creator can see every candidate.
-2. The administrator either opens the existing Person and adds an engagement there, or
-   resubmits with the token to confirm a genuinely different person.
-3. Confirmed creations are recorded with the candidates in `person_duplicate_reviews` (status
-   `CONFIRMED_DISTINCT`), so the decision is auditable.
+- **Deterministic candidates** [Decision P13]: a candidate shares one of:
+  - a normalized full legal name;
+  - an identical work or personal email or phone (normalized);
+  - the same date of birth and family name.
+- **On creation:** `409 POSSIBLE_DUPLICATE` with in-view candidate summaries and the matched
+  rules, plus a single-use, 10-minute confirmation token bound to the payload.
+  - Resubmitting with the token creates the Person and records a `CONFIRMED_DISTINCT` review.
+  - Creating a Person requires organization scope.
+  - Age-protected candidates the creator cannot see are reported only as "a possible match
+    exists that you are not permitted to view; ask an authorized administrator". Creation is
+    then held until someone with `workforce.read_minors` confirms.
+- **Merge** (optional batch, [Decision P14]): `workforce.merge`, organization-wide.
+  - It moves engagements, contacts, documents, qualifications and supervision from the source
+    to the target. The source becomes `MERGED`.
+  - **Refused when:**
+    - both Persons are linked to different accounts;
+    - the actor's own Person or account is involved;
+    - age protection hides either Person from the actor.
+  - **No automatic unmerge.** The revisions make every movement traceable.
 
-**Reconciliation (merge)** [Decision P14], `workforce.merge`, organization-wide, restricted:
+### 4.9 Status [Proposal]
 
-- **What a merge does:** merges a _source_ Person into a _target_, in one transaction under
-  locks:
-  1. moves engagements (with their assignments), contacts, documents, qualifications and
-     supervision where the source is the supervisor;
-  2. sets the source to `status = MERGED` with `mergedIntoPersonId`;
-  3. writes revisions for every moved row and one `workforce.person.merged` audit event.
-- **Refused when:**
-  - both Persons are linked to different accounts (unlink one first);
-  - the source is the actor's own Person or the target's account is the actor's;
-  - the merge would create a forbidden overlap, for example two volunteer engagements
-    [Decision P15].
-- **No automatic unmerge.** Reversal is a manual, audited correction; the revisions make it
-  traceable.
-- **Merged records stay readable**, through history only, for organization-scope readers.
-
-### 3.8 Status and deactivation [Proposal]
-
-- **`INACTIVE`** hides a Person from default directory views.
-  - It requires no current or upcoming engagement (`409` otherwise: end the engagements first).
-  - A linked account is **not** deactivated automatically. Account lifecycle stays in the
-    Users module.
-  - The page shows a warning when the linked account is still active, and an administrator
-    deactivates it separately.
+- **`INACTIVE`:**
+  - requires no current or upcoming engagement;
+  - never changes the linked account (account lifecycle stays in Users);
+  - a warning is shown when the account is still active.
 - **`MERGED`** is terminal.
-- **Nothing is deleted.** Legal retention and erasure rules are [Decision P16].
-
-## 4. Engagement model
-
-### 4.1 Definition [Confirmed + Proposal]
-
-An **Engagement** is a relationship between a Person and IOK under which work is done:
-
-| Kind             | Paid | Legal employer | Typical use                                                          |
-| ---------------- | ---- | -------------- | -------------------------------------------------------------------- |
-| `EMPLOYMENT`     | Yes  | Required       | Permanent or contract staff: teacher, Imam, office staff             |
-| `TEMPORARY_PAID` | Yes  | Required       | Casual, temporary and supply-only staff with no permanent employment |
-| `VOLUNTEER`      | No   | None           | Regular, occasional, walk-in and student volunteers                  |
-
-The kinds are as in `HRMS-SPEC.md` **[Confirmed]**.
-
-**Optional `employmentCategory` for paid kinds:** `FULL_TIME`, `PART_TIME`, `FIXED_TERM` or
-`CASUAL` [Decision P17]. It is descriptive only, with no rules attached in Phase 2.
-
-### 4.2 Supply teaching [Proposal]
-
-"Supply" is **work**, not a separate kind of relationship. It is modelled on the **assignment**:
-`assignmentKind = SUPPLY_POOL` means available to be assigned cover (Phase 3 schedules the actual
-occurrences).
-
-| Situation                                                 | Engagements                                                    | Assignments                                                                                 |
-| --------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Supply-only teacher                                       | `TEMPORARY_PAID`                                               | `SUPPLY_POOL`, Teacher, School                                                              |
-| Permanent teacher who also does supply, covered by salary | `EMPLOYMENT`                                                   | `REGULAR` Teacher, School; plus `SUPPLY_POOL` Teacher, School under the **same** engagement |
-| Permanent teacher who also does paid supply               | `EMPLOYMENT` and `TEMPORARY_PAID` (same or different employer) | `REGULAR` under EMPLOYMENT; `SUPPLY_POOL` under TEMPORARY_PAID                              |
-
-How supply is paid (hourly, daily, per shift, or included in salary) is a **compensation**
-question for Phase 6 **[Confirmed: supply compensation types]**. Phase 2 only records which
-engagement the supply assignment belongs to, which is enough for Phase 6 to attach the
-agreement.
-
-### 4.3 Dates and status [Proposal]
-
-- **Calendar dates, not timestamps.** `startDate` and an optional inclusive `endDate` are
-  `date`s, interpreted in the organization's time zone, because engagements begin and end on
-  calendar days.
-  - Role grants, by contrast, use timestamps, because access needs exact instants **[Existing]**.
-- **Stored status:**
-  - `ACTIVE`;
-  - `CANCELLED` (entered in error: kept, but excluded from every computation).
-- **Lifecycle phase is derived, never stored:** `UPCOMING` (start > today), `CURRENT`, or
-  `ENDED` (end < today). No background job is needed, consistent with the decision not to add
-  a worker **[Confirmed]**.
-- **Ending an engagement:**
-  - set `endDate` and `endReasonCategory` (`COMPLETED`, `RESIGNED`, `ENDED_BY_ORGANIZATION`
-    or `OTHER`) [Decision P18], plus a reason for the audit trail;
-  - its open assignments and supervision rows are ended on the same date, in the same
-    transaction.
-- **Corrections** (for example a wrong start date) use `PATCH` with `version` and a required
-  reason, and create a revision.
-
-### 4.4 Concurrency of engagements [Confirmed + Proposal]
-
-- **Allowed:** concurrent engagements of different kinds, or with different legal employers,
-  including paid plus volunteer **[Confirmed]**.
-- **Refused** [Proposal, Decision P15]: two non-cancelled engagements of the **same kind and
-  same legal employer** for one Person with overlapping dates (a likely duplicate). This
-  includes two overlapping VOLUNTEER engagements.
-  - **Enforced** in the application under a `persons` row lock.
-  - **Database backstop:** an exclusion constraint, which needs the `btree_gist` extension
-    [Decision P19].
-
-### 4.5 How engagements differ from other concepts
-
-| Concept                | What it answers                                                                          | Phase           |
-| ---------------------- | ---------------------------------------------------------------------------------------- | --------------- |
-| Engagement             | _Under what relationship_ (and which legal employer) does this person work or volunteer? | 2               |
-| Assignment             | _What work, where, for which unit, and under whom?_                                      | 2               |
-| Compensation agreement | _How is this engagement or assignment paid?_ (rates, pay type)                           | 6               |
-| User account           | _Can this person sign in, and what may they do in the HRMS?_                             | 1 (linked in 2) |
-
-Phase 2 stores **no** rates, salaries, pay types or pay calculations **[Confirmed]**. A volunteer
-engagement can never later carry pay: the Phase 6 agreement will be validated against the
-engagement kind.
-
-## 5. Assignments
-
-### 5.1 Fields [Proposal]
-
-| Field                       | Notes                                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `engagementId`, `personId`  | `personId` is denormalized for indexing. A composite foreign key `(engagementId, personId)` guarantees consistency |
-| `kind`                      | `REGULAR` or `SUPPLY_POOL` (§4.2)                                                                                  |
-| `positionId`                | Required, active position                                                                                          |
-| `departmentId`, `programId` | At least one is required [Decision P20]. Both may be set                                                           |
-| `workLocationId`            | Optional primary work location                                                                                     |
-| `startDate`, `endDate`      | Must lie within the engagement's dates (database trigger plus API check)                                           |
-| `status`                    | `ACTIVE` or `CANCELLED`; phase derived as for engagements                                                          |
-| `endReasonCategory`         | When ended                                                                                                         |
-
-### 5.2 Overlaps [Confirmed]
-
-- **No global prohibition:** a Person may hold any number of overlapping assignments, across
-  engagements, departments and programs.
-- **Phase 3 owns overlap control:** standing, temporary or one-time overlap authorizations and
-  physical-compatibility warnings.
-- **What Phase 2 keeps for Phase 3:** stable assignment ids, the person, unit, position, work
-  location and effective dates. That is everything an `OverlapAuthorization(assignmentPair,
-validFrom, validTo)` needs to reference.
-- **Exact duplicates are prevented** [Proposal]: the same engagement, position, department,
-  program and kind with overlapping dates is refused.
-
-### 5.3 What Phase 2 does **not** add [Confirmed]
-
-Phase 2 adds none of the following:
-
-- schedules, recurrence or occurrences;
-- attendance mode or attendance policy;
-- breaks, FTE or hours;
-- pay type.
-
-Phase 4 resolves attendance policy from assignment overrides, then position, then department,
-then organization defaults. Phase 2's `positionId`, `departmentId` and assignment `id` are
-exactly the keys that precedence needs.
-
-## 6. Supervisors and scoped permissions
-
-The full matrices are in [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md). This section
-explains the design.
-
-### 6.1 Supervision [Proposal]
-
-- **Assignment-level supervision.** `assignment_supervisors(assignmentId, supervisorPersonId,
-role PRIMARY | ADDITIONAL, startDate, endDate, status)`.
-  - Supervision is per **assignment**, because one person can have different supervisors for
-    School and for Hifdh.
-  - **Spec deviation:** `SupervisorRelationship(personId, supervisorPersonId)` is replaced by
-    assignment-level supervision [Decision P21].
-- **Rules:**
-  - at most one current PRIMARY supervisor per assignment;
-  - a supervisor must be an `ACTIVE` Person with a current engagement;
-  - a Person can never supervise their own assignment (database trigger);
-  - **an actor cannot add or remove themselves as a supervisor** (separation of duties,
-    §6.5).
-- **Supervisors are Persons, not accounts.** A supervisor without an HRMS account is valid as
-  a record. They simply have no system access until an account is linked and granted.
-
-### 6.2 Scope semantics [Proposal]
-
-A grant's scope covers a target as follows. Everything is evaluated against **current or
-upcoming** effective records [Decision P22]: end date null or ≥ today, status ACTIVE.
-
-| Scope (`scope_id`)                          | Covers a **Person** when…                                                                                         | Covers an **Assignment** when…             |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| `ORGANIZATION` (none)                       | Always                                                                                                            | Always                                     |
-| `DEPARTMENT` (department id)                | The Person has a current or upcoming assignment whose `departmentId` = scope id                                   | Its `departmentId` = scope id              |
-| `PROGRAM` (program id)                      | The Person has a current or upcoming assignment whose `programId` = scope id                                      | Its `programId` = scope id                 |
-| `ASSIGNED_PEOPLE` (grantee's own person id) | The Person has a current or upcoming assignment with a current supervision row naming the grantee's linked Person | That assignment has such a supervision row |
-| `SELF` (none)                               | The Person is the actor's linked Person                                                                           | It belongs to the actor's linked Person    |
-
-What these rules mean:
-
-- **Coverage is exact.**
-  - Department hierarchy does **not** cascade (no access to child departments)
-    [Decision P4].
-  - DepartmentProgram associations do **not** widen access: a department grant does not cover
-    program-only assignments.
-- **Field narrowing for scoped readers.** A scoped reader of a covered Person sees:
-  - the directory profile;
-  - **only the assignments their scope covers**;
-  - the engagements those assignments belong to (kind, dates, employer).
-
-  The Person's other assignments are not shown. ORGANIZATION and SELF readers see everything
-  they are permitted.
-
-- **Engagement and document targets** inherit coverage from their Person, with the field
-  narrowing above. Restricted document categories never pass through a unit scope [Decision P23].
-- **ASSIGNED_PEOPLE anchoring.** `scope_id` is the grantee's **own Person id**, and coverage
-  additionally requires `users.person_id = scope_id` at evaluation time. If the account is
-  unlinked or relinked, the grant covers nothing (and is revoked, §3.6). This satisfies the
-  existing CHECK ("unit scopes always carry a scope id") without changing it.
-
-### 6.3 How scope resolution is implemented [Proposal]
-
-1. **Single resource.**
-   - **Facts:** `authz.assert(auth, permission, target)` loads the target's _scope facts_
-     once per request in one SQL statement: the department ids, program ids and supervisor
-     person ids of the relevant current assignments, and the minor flag.
-   - **Check:** each grant's resolver checks membership against those facts.
-   - **Cache:** facts are cached per request, like grants.
-2. **Lists.**
-   - **Predicate:** each resolver implements `listPredicate(grant, subject)`, returning a
-     parameterized `Prisma.Sql` fragment, for example:
-
-     ```sql
-     EXISTS (SELECT 1 FROM assignments a
-             WHERE a.person_id = p.id AND a.department_id = $1 AND <current>)
-     ```
-
-   - **Combining grants:**
-     - grants holding the permission are OR'ed;
-     - ORGANIZATION gives `TRUE`;
-     - no grant gives `FALSE`, and the result is empty, not an error.
-   - **Minors:** the minor filter is AND'ed in unless `workforce.read_minors` covers.
-   - **Never in memory:** nothing is fetched and then filtered **[Existing convention]**.
-3. **Parity test** (the key safeguard).
-   - **Setup:** a randomized, seeded fixture generator builds people, engagements, assignments,
-     supervision, minors and grants of every scope.
-   - **Assertion:** for every (grant set × permission × person), `listPredicate` inclusion must
-     equal `covers`, and SELF coverage must match `users.person_id`.
-   - **Effect:** any divergence between list and detail authorization fails CI.
-4. **Mutations** check coverage **inside the transaction, under the row locks**, against the
-   **old and the new** state.
-   - Moving an assignment from department A to B requires coverage of A (current) and B (new).
-   - So a department manager can neither pull people in from units they don't control nor push
-     them out of reach.
-5. **Fail closed.**
-   - An unknown scope type, a missing scope row, an inactive department or program (no current
-     assignments), or a grant whose `scope_id` doesn't match its type all cover nothing.
-   - A resolver error is a `500` and is never treated as allow.
-
-### 6.4 Scoped grants [Proposal]
-
-- **Granting:** `POST /access/grants` accepts `scopeType` DEPARTMENT, PROGRAM or ASSIGNED_PEOPLE
-  with `scopeId` from Batch 2.7.
-- **Validation** (API and a database trigger on `user_role_grants`):
-  - DEPARTMENT and PROGRAM: the `scope_id` refers to an existing **active** row;
-  - ASSIGNED_PEOPLE: `scope_id` equals the grantee's `users.person_id`, so the grantee must be
-    linked first.
-- **Roles:**
-  - The role must list the scope in `grantableScopes`. Built-in roles stay ORG/SELF only, so
-    scoped access comes from **custom roles** that the Owner defines, for example "Department
-    Lead", "Program Coordinator" or "Supervisor".
-  - Phase 2 seeds **no** such roles [Decision P24]; documented templates are provided instead.
-- **Deactivating a unit** is refused while unrevoked grants are scoped to it (`409` with the
-  count). The Owner revokes them explicitly.
-- **Effective dating and revocation** use the existing `validFrom`/`validUntil`/`revokedAt`
-  **[Existing]** and apply from the next request.
-- **Multi-role accounts:** coverage is the union of grants **[Existing]**. A person may be an
-  Employee (SELF), a Program Coordinator (PROGRAM: Hifdh) and a Supervisor (ASSIGNED_PEOPLE) at
-  the same time.
-
-### 6.5 Escalation analysis [Proposal]
-
-| Attempt                                                                         | Prevented by                                                                                                                    |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Department manager grants themselves wider access                               | Grants need organization-wide `roles.assign` plus the unchanged delegation rules; self-grants are refused                       |
-| Manager moves a person from another department into theirs                      | Mutations need coverage of both the old and the new unit                                                                        |
-| Manager names themselves supervisor of someone to gain ASSIGNED_PEOPLE access   | Self-designation is refused. Supervision alone confers nothing; the ASSIGNED_PEOPLE grant is a separate, organization-level act |
-| Admin links their own account to another Person (Phase 6: see that pay as SELF) | No self-linking; account control; audit                                                                                         |
-| Payroll Staff reads dates of birth, emergency contacts, documents or minors     | Separate permissions that PAYROLL_STAFF does not hold                                                                           |
-| Scoped reader enumerates people outside their scope by id                       | `404` for uncovered or minor targets (existence not revealed)                                                                   |
-| A stale grant to an inactive department                                         | No current assignments means it covers nothing; deactivation requires revoking grants first                                     |
-| Account unlinked but ASSIGNED_PEOPLE grant remains                              | Revoked in the same transaction; the resolver also requires `users.person_id = scope_id`                                        |
-| Merging Persons to inherit someone's link                                       | Refused when the Persons are linked to different accounts, or involve the actor's own Person or account                         |
-
-### 6.6 Payroll Staff [Confirmed + Proposal]
-
-- **Confirmed:** read-only profile access; no approval rights.
-- **Gets (unchanged built-in role):**
-  - `workforce.read` organization-wide: tier 1 profile, engagements (including the legal
-    employer), assignments and supervision.
-- **Does not get:**
-  - protected details, minors, documents, merge or link;
-  - any write to workforce records.
-- **Phase 6 needs** (address and date of birth for payroll) are a separate decision then
-  [Decision P25].
-
-## 7. Workforce documents and eligibility
-
-### 7.1 Model [Proposal]
-
-| Entity                     | Purpose                                                                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `DocumentCategory`         | Configurable, for example "Employment contract", "Teaching certificate", "Police check". Flags: `restricted` (needs `documents.read_restricted`), `requiresExpiry`. No seeded categories [Decision P26]                  |
-| `WorkforceDocument`        | Logical document for a Person: category, title, status (`ACTIVE` or `ARCHIVED`)                                                                                                                                          |
-| `WorkforceDocumentVersion` | Immutable file version: opaque storage key, SHA-256, size, media type, sanitized original filename, issued and expiry dates, uploader. Verification fields (status, verifier, time, note) are the only updatable columns |
-| `QualificationType`        | Configurable, for example "Ontario Certified Teacher", "First Aid", "Vulnerable Sector Check". Optional default validity                                                                                                 |
-| `PersonQualification`      | A Person holds a qualification: issued, expires, verification status, optional evidence document                                                                                                                         |
-| `EligibilityRequirement`   | "Assignments matching X require qualification Y": applies to position, department, program and/or engagement kind                                                                                                        |
-
-**Eligibility is derived, not stored.**
-
-- **How:** a Person meets a requirement when they hold a VERIFIED, unexpired
-  `PersonQualification` of the required type. The result is computed at read time.
-- **Why:** this avoids stale stored results without a background job.
-- **Spec deviation:** `PersonEligibility` becomes a derived view [Decision P27].
-- **Phase 2 limits:** Phase 2 **displays** unmet or expiring requirements only. It does **not**
-  block assignments, schedules or attendance (later phases decide enforcement). It makes **no**
-  student-volunteer eligibility decisions and generates **no** certificates **[Confirmed]**.
-
-### 7.2 Storage [Proposal; provider is Decision P28]
-
-- **Metadata and authorization in PostgreSQL. Content in an object store** behind a
-  `DocumentStore` interface: `put(stream) → key`, `get(key) → stream`, `exists(key)`.
-  - There is **no delete** in Phase 2: archiving keeps versions, and retention is
-    [Decision P16].
-  - **Adapters:** local filesystem (development; a git-ignored folder), in-memory (tests), and
-    an S3-compatible adapter once IOK chooses a provider and data residency (for example a
-    Canadian region).
-- **Upload through the API** (not presigned browser URLs). Authorization, validation and audit
-  then stay in one place.
-  - **Size and type:** maximum 10 MB [Decision P29]; PDF, JPEG and PNG only.
-  - **Content checks:** the content type is verified by magic bytes; the filename is
-    sanitized; the server generates the key (no user input in keys).
-  - **Duplicates:** the same SHA-256 as the current version is refused.
-- **Download** is streamed through the API with:
-  - `Content-Disposition: attachment`;
-  - `X-Content-Type-Options: nosniff`;
-  - `Cache-Control: no-store`.
-
-  It is never rendered inline in the app. Every download is audited
-  (`workforce.document.downloaded`).
-
-- **Web forwarder changes** (Batch 2.9):
-  - a larger body limit for the upload route only;
-  - `Content-Disposition` added to the response-header allowlist for the download route only.
-- **Encryption and scanning:**
-  - **At rest:** provider encryption. Optional application-level envelope encryption with a key
-    separate from `MFA_ENCRYPTION_KEY` [Decision P30].
-  - **Malware scanning:** none is available without an external service, so versions are
-    stored with `scanStatus = NOT_SCANNED` and are only ever downloaded as attachments
-    [Decision P30].
-- **Backups:** object storage needs its own backup and retention plan. `BACKUP-RECOVERY.md` is
-  extended in Batch 2.9.
-
-### 7.3 Verification [Proposal]
-
-- **Who:** `documents.verify` covering the Person.
-- **Separation of duties:**
-  - the uploader of a version cannot verify that version;
-  - a Person cannot verify their own documents or qualifications. This reuses
-    `assertNotSelfApproval` **[Existing]**.
-- **Statuses:** `UNVERIFIED`, `VERIFIED` or `REJECTED` (reason required). `EXPIRED` is derived
-  from `expiresOn`.
-- **Approval binding:** a verification is tied to the exact version id. A new version starts
-  unverified, consistent with "approval links exact subject revision" **[Confirmed]**.
-
-## 8. Frontend architecture
-
-Everything uses the Batch 7–10 design system **[Existing]**:
-
-- tokens in `globals.css`;
-- `Dialog`, `ApiErrorAlert`, tables from 768 px and cards below, URL-held list state;
-- server-side page guards (UX only);
-- "No early success";
-- the axe suite extended to every new page.
-
-None of the pages below is implemented in this task.
-
-### 8.1 Navigation [Proposal]
-
-- **Workforce** (main navigation, enabled):
-  - **Directory** — `workforce.read` at any scope other than SELF;
-  - **My team** — ASSIGNED_PEOPLE, DEPARTMENT or PROGRAM `workforce.read`; a pre-filtered
-    directory;
-  - **My record** — SELF `workforce.read` and a linked Person.
-- **Administration → Organization** — `organization.read` organization-wide:
-  - Departments, Programs, Positions, Work locations, Legal employers;
-  - Document categories, Qualifications & requirements.
-- **Administration → Duplicate review** — `workforce.merge`.
-
-### 8.2 Pages [Proposal]
-
-| Route                                                               | Kind            | Content                                                                                                              | Guard (UX only; the API decides)                            |
-| ------------------------------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `/organization`                                                     | Admin           | Overview cards with counts per entity; links                                                                         | `organization.read` (organization)                          |
-| `/organization/departments`                                         | Admin           | Indented tree list, status filter, create/edit dialogs, linked programs                                              | `organization.read`; edit needs `organization.manage`       |
-| `/organization/programs`                                            | Admin           | List, associations with departments (effective-dated)                                                                | Same                                                        |
-| `/organization/positions`                                           | Admin           | List, category filter                                                                                                | Same                                                        |
-| `/organization/work-locations`                                      | Admin           | List with address and time zone                                                                                      | Same                                                        |
-| `/organization/legal-employers`                                     | Admin           | List                                                                                                                 | Same                                                        |
-| `/organization/document-categories`, `/organization/qualifications` | Admin           | Categories, qualification types, eligibility requirements                                                            | Same                                                        |
-| `/workforce`                                                        | Admin or scoped | Directory: search, filters (unit, position, engagement kind, record status, has account), table or cards, pagination | `workforce.read` (non-SELF)                                 |
-| `/workforce/people/new`                                             | Admin           | Create Person with the duplicate-review step, then optional first engagement and assignment                          | `workforce.manage` (organization)                           |
-| `/workforce/people/[id]`                                            | Admin or scoped | Tabs below                                                                                                           | `workforce.read` covering (the API returns `404` otherwise) |
-| `/workforce/duplicates`                                             | Admin           | Pending reviews; merge wizard (compare, confirm, reason)                                                             | `workforce.merge`                                           |
-| `/me/record`                                                        | Employee        | Read-only own profile, engagements, assignments, supervisors, own documents and qualifications                       | SELF `workforce.read` + linked                              |
-
-**Person page tabs:**
-
-| Tab                            | Content                                                                                                                                   |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Overview**                   | Names, status, work contacts, current assignments summary, account badge                                                                  |
-| **Engagements & assignments**  | Timeline grouped by engagement, with UPCOMING, CURRENT and ENDED badges. Add, end, cancel and correct dialogs. Supervisors per assignment |
-| **Personal details**           | Protected. Collapsed until "Show protected details" is pressed, which calls the audited endpoint                                          |
-| **Documents & qualifications** | Restricted categories hidden unless permitted. Upload (progress, type and size validation), versions, verify and reject                   |
-| **Account**                    | Link or unlink an account, with suggestions by exact email. Visible to holders of `users.manage` + `workforce.manage`                     |
-| **History**                    | Record revisions, newest first, tier-filtered                                                                                             |
-
-### 8.3 Self-service boundaries [Proposal]
-
-Employees (SELF):
-
-- **May view their own:**
-  - profile;
-  - protected details;
-  - engagements and assignments, including supervisor names;
-  - documents and qualifications (including restricted categories about themselves, unless IOK
-    decides otherwise [Decision P23]).
-- **May not:**
-  - edit anything in Phase 2 (self-service edits are Phase 8 [Decision P10]);
-  - see other people, except their supervisors' names on their own assignments.
-
-### 8.4 New UI building blocks [Proposal]
-
-- a date input with the organization time zone note;
-- an effective-period badge;
-- a tree list (keyboard accessible);
-- a "protected section" reveal pattern;
-- a file upload field with an accessible progress bar;
-- a timeline list;
-- a comparison table for merges.
-
-Every one is checked by axe and keyboard tests.
+- **Nothing is deleted.** Retention is [Decision P16].
+
+## 5. Engagements
+
+### 5.1 Definition [Confirmed + Proposal]
+
+An Engagement is the **relationship** with IOK, never a specific program assignment.
+
+| Kind             | Paid | Legal employer                              |
+| ---------------- | ---- | ------------------------------------------- |
+| `EMPLOYMENT`     | Yes  | Required: Institute of Knowledge Foundation |
+| `TEMPORARY_PAID` | Yes  | Required: Institute of Knowledge Foundation |
+| `VOLUNTEER`      | No   | None (database CHECK)                       |
+
+- **Default employer.** When exactly one active legal employer exists (the confirmed case), the
+  API **defaults** a paid engagement's employer to it and the UI shows no picker.
+  - Supplying a different, non-existent or inactive employer is refused.
+  - The column stays explicit, so Phase 6 pay groups can reference the employer
+    **[Confirmed: abstraction kept]**.
+- **Optional descriptive `employmentCategory`** for paid kinds [Decision P17].
+
+### 5.2 Multiple assignments, one engagement [Confirmed]
+
+One Person, one EMPLOYMENT engagement, two assignments (Weekday Teacher at IOK Islamic School;
+Weekend Teacher at Weekend School). Adding the second assignment **never** requires or suggests
+a second engagement. The UI's primary action on an existing engagement is "Add assignment".
+
+### 5.3 Concurrent engagements: revised rules [Decision P15, revised]
+
+Date overlap is **not** treated as proof of duplication.
+
+| Situation                                                                                            | Handling                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Assignments in several programs under one relationship                                               | Assignments under the same engagement (normal path)                                                                                                                                                                                                   |
+| Paid employment and volunteering                                                                     | Different kinds: always allowed, no warning                                                                                                                                                                                                           |
+| Permanent employment plus separately agreed temporary paid work (for example supply paid separately) | `EMPLOYMENT` + `TEMPORARY_PAID`: allowed, no warning                                                                                                                                                                                                  |
+| Two concurrent EMPLOYMENT engagements (for example two genuinely separate contracts)                 | Allowed after **confirmation**: the API returns `409 POSSIBLE_DUPLICATE` (subject `engagement`) listing the existing engagement. Resubmitting with `concurrentEngagementJustification` (a reason) creates it. The justification is stored and audited |
+| Two concurrent TEMPORARY_PAID or VOLUNTEER engagements                                               | The same confirmation flow                                                                                                                                                                                                                            |
+| An accidental double submission                                                                      | `Idempotency-Key` header on create endpoints: a replay with the same key and payload returns the original result; the same key with a different payload gives `409`                                                                                   |
+| Exactly identical engagement (same kind, employer and start date, still active)                      | The same confirmation flow, with a stronger message ("identical engagement exists")                                                                                                                                                                   |
+
+There is **no** hard database exclusion constraint, so the `btree_gist` extension is not needed
+(Decision P19 withdrawn).
+
+### 5.4 Effective dates [Spec deviation D5; Proposal]
+
+- **Dates are calendar dates.** `startDate` and an optional inclusive `endDate` are `DATE`
+  values interpreted in **America/Toronto**.
+- **Why dates rather than timestamps:** engagements and assignments begin and end on calendar
+  days.
+  - A date has no time-of-day, so it is **immune to daylight-saving transitions**.
+  - A local day in Toronto is 23, 24 or 25 hours long; the date means "that whole local day"
+    whatever its length.
+- **Today:** "today" is computed once per request by the API from the injected `Clock` and the
+  organization time zone (never the database session's `current_date`). Tests pin instants
+  around midnight and around both DST changes.
+- **Phase** is derived, never stored:
+  - `UPCOMING` (start > today);
+  - `CURRENT` (start ≤ today ≤ end, or no end);
+  - `ENDED` (end < today).
+
+  No background job is needed **[Confirmed: no worker unless justified]**.
+
+- **Future-dated changes:** recorded in advance as ending the old record (end = D − 1) and
+  starting the new one (start = D). For example, a position change from 1 January: A ends on
+  31 December and B starts on 1 January. Both are visible immediately, as `CURRENT` and
+  `UPCOMING`.
+- **Corrections:** a `PATCH` with a reason corrects a mistake (for example a wrong start date).
+  It writes a revision; the old value stays in record history.
+- **`CANCELLED`** marks a record entered in error. It is kept but ignored.
+- **Concurrent assignments:** overlapping date ranges are allowed (§6.2).
+- **Relationship to later timestamps:**
+  - Scheduling (Phase 3) occurrences and attendance events (Phase 4) are `timestamptz`.
+  - An occurrence or event at instant _t_ is attributable to assignment _A_ if the
+    **local date of _t_** (in America/Toronto) lies within _A_'s dates.
+    - Overnight occurrences use their start's local date. The Phase 3 design will confirm
+      this.
+  - Workforce dates never move because of time-based records; attendance never edits
+    assignments.
+- **Grants keep timestamps:** role grants remain `timestamptz` **[Existing]**, because access
+  needs exact instants.
+
+### 5.5 What engagements are not
+
+| Concept                | Answers                                                            | Phase           |
+| ---------------------- | ------------------------------------------------------------------ | --------------- |
+| Engagement             | Under what relationship, and with which legal employer?            | 2               |
+| Assignment             | What work, in which program, in which position, where, under whom? | 2               |
+| Compensation agreement | How is an engagement or assignment paid?                           | 6               |
+| User account           | Can they sign in, and what may they do in the HRMS?                | 1 (linked in 2) |
+
+Phase 2 contains no rates, pay types, deductions or calculations **[Confirmed]**.
+
+## 6. Assignments
+
+### 6.1 Fields [Proposal]
+
+| Field                                      | Notes                                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `engagementId` (+ denormalized `personId`) | A composite foreign key guarantees the person matches the engagement                          |
+| `kind`                                     | `REGULAR` or `SUPPLY_POOL` (supply availability; Phase 3 schedules actual cover)              |
+| `positionId`                               | Required, active                                                                              |
+| `programId`                                | **Required** [Decision P20], active. Access, oversight and later scheduling are program-based |
+| `workLocationId?`                          | Optional                                                                                      |
+| `startDate`, `endDate?`                    | Within the engagement's dates (enforced by triggers on both tables)                           |
+| `status`                                   | `ACTIVE` or `CANCELLED`; phase derived                                                        |
+| `endReasonCategory?`                       | [Decision P18]                                                                                |
+
+There is no `departmentId` in Phase 2 [Decision P35]. Revisions are written per change.
+
+### 6.2 Overlaps [Confirmed]
+
+- **No global prohibition.** Any number of overlapping assignments are allowed, across
+  engagements and programs, including the same position in two programs.
+- **Exact duplicates are soft-checked only:** the same engagement, position, program and kind
+  with overlapping dates gives `409 POSSIBLE_DUPLICATE` and needs a confirmation reason.
+- **Phase 3 owns overlap authorization.** Phase 2 provides the stable ids and dates it will
+  reference.
+
+### 6.3 Supply work [Proposal]
+
+| Case                                               | Records                                                                        |
+| -------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Supply-only worker                                 | `TEMPORARY_PAID` → `SUPPLY_POOL` Teacher at IOK Islamic School                 |
+| Permanent teacher who also covers, within salary   | One `EMPLOYMENT` → `REGULAR` Teacher + `SUPPLY_POOL` Teacher (same engagement) |
+| Permanent teacher who also covers, paid separately | `EMPLOYMENT` → `REGULAR`; `TEMPORARY_PAID` → `SUPPLY_POOL`                     |
+
+How supply is paid (hourly, daily, per shift, or included in salary) is a Phase 6
+compensation question **[Confirmed]**.
+
+## 7. Supervision and oversight (spec deviation D3, revised)
+
+### 7.1 Three relationship types [Proposal, Decision P21 revised]
+
+| Relationship                     | Table                                                   | Meaning                                                                                | Who may create or end it                                                   |
+| -------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **Assignment supervision**       | `supervision_relationships` with `assignment_id`        | X supervises Y's specific assignment (for example Hifdh teaching), for a period        | `assignments.manage` covering that assignment's program                    |
+| **Person supervision** (general) | `supervision_relationships` with `supervisee_person_id` | X is Y's general supervisor across their work, for a period                            | `assignments.manage` **organization-wide** only, because it spans programs |
+| **Program oversight**            | `program_oversight`                                     | X coordinates or oversees program P (role `COORDINATOR` or `SUPERVISOR`), for a period | `assignments.manage` organization-wide [Decision P45]                      |
+
+- **Common to all three:** effective `startDate`/`endDate`, status `ACTIVE`/`CANCELLED`,
+  optional `kind` (`PRIMARY` or `SECONDARY`), a reason, revisions and audit.
+- **Temporary supervision** is the same relationship with an end date.
+- **Volunteer supervisors:** any Person with a current engagement of any kind may supervise
+  [Decision P33].
+
+### 7.2 Relationships are not permissions [Confirmed]
+
+- **A designation confers no access.** Being a supervisor or coordinator gives nothing in the
+  system by itself.
+- **Access needs an effective role grant:**
+  - **ASSIGNED_PEOPLE** (covers people the grantee supervises; §8.2);
+  - **PROGRAM** (covers a program's assignments).
+- **Program oversight never feeds any scope.** Program access comes **only** from PROGRAM
+  grants. The UI shows a hint when a coordinator has no matching grant, and the reverse, so
+  the two can be reconciled by an administrator.
+
+### 7.3 Safeguards [Proposal]
+
+| Risk                                                                        | Safeguard                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Self-supervision                                                            | A database trigger rejects supervisor = supervisee, and supervisor = the person of the supervised assignment                                                                                                                                                                                                                                                                                                                                                                                              |
+| Self-designation                                                            | An actor cannot create, change or end a relationship in which **their own Person** is the supervisor, the supervisee, the assignment holder or the overseer (`403`, audited `access.escalation_blocked` / `self_supervision`)                                                                                                                                                                                                                                                                             |
+| Circular supervision                                                        | **Person supervision:** a trigger refuses a relationship that would create a cycle among _current or overlapping_ person-level relationships (A → B → … → A; recursive check with depth cap 32). **Assignment supervision:** refused when the reverse relationship exists for an assignment in the **same program** over overlapping dates. Cross-program mutual supervision is allowed with a warning (A supervises B in School while B supervises A's Masjid volunteering is legitimate) [Decision P41] |
+| Scoped manager names themselves supervisor to gain ASSIGNED_PEOPLE coverage | Self-designation is refused, and the ASSIGNED_PEOPLE grant itself needs organization-wide `roles.assign`                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A supervision row outliving its assignment                                  | Supervision dates must lie within the assignment's (trigger). Ending the assignment ends its supervision rows in the same transaction                                                                                                                                                                                                                                                                                                                                                                     |
+| A stale supervisor after the account is unlinked                            | ASSIGNED_PEOPLE grants are revoked on unlink, and the resolver requires `users.person_id = scope_id`                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+## 8. Authorization: scopes
+
+### 8.1 Active scopes in Phase 2
+
+ORGANIZATION, SELF, **PROGRAM** and **ASSIGNED_PEOPLE**. DEPARTMENT is optional and inert
+[Decision P35].
+
+### 8.2 Coverage rules [Proposal]
+
+Coverage is evaluated against **current or upcoming** records only: status ACTIVE and end date
+null or ≥ today.
+
+| Scope (`scope_id`)                        | Person covered when…                                                                                                                                                          | Assignment covered when…                                                                                                           | Fields visible                                                                                                            |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| ORGANIZATION (–)                          | Always                                                                                                                                                                        | Always                                                                                                                             | Everything permitted by tier                                                                                              |
+| SELF (–)                                  | The actor's linked Person                                                                                                                                                     | The actor's own                                                                                                                    | Own record (§4.7)                                                                                                         |
+| PROGRAM (program id)                      | The Person has a current or upcoming assignment in that program                                                                                                               | Its `programId` = scope id                                                                                                         | Directory profile + **only that program's assignments**, their engagements (kind, dates, employer), and their supervision |
+| ASSIGNED_PEOPLE (grantee's own Person id) | A started, current supervision relationship names the grantee as supervisor, **either** of one of the Person's current or upcoming assignments **or** of the Person generally | Assignment supervision: that assignment. Person supervision: every current or upcoming assignment of the supervisee [Decision P40] | Directory profile + covered assignments only                                                                              |
+
+**Never inherited:**
+
+- program oversight;
+- the program–location links;
+- ended assignments (no access after the end date [Decision P22]);
+- the deferred program associations.
+
+**Age-protected Persons** need `workforce.read_minors` coverage as well. This is evaluated in
+the same predicate.
+
+### 8.3 Cross-program isolation [Confirmed requirement]
+
+A worker in School, Weekend School and Masjid is visible to each program's manager. Each sees
+**only their own program's assignments**:
+
+- **Where:** assignments are filtered in SQL with the same predicate in lists, details,
+  engagement views, history and documents.
+- **Engagement views:** an engagement is shown only with its covered assignments, and is
+  omitted if it has none in scope.
+- **Record history:** shows revisions only for entities the reader covers. Person-level
+  revisions show tier-1 fields only.
+- **Documents:** a document may be linked to an assignment (optional `assignmentId`).
+  - Program-scoped readers see documents linked to covered assignments, plus person-level
+    documents of non-restricted categories marked `programVisible`.
+  - Restricted categories never pass through unit scopes [Decision P23].
+
+### 8.4 Implementation [Proposal]
+
+1. **Single resource:** `authz.assert(auth, permission, target)` loads the target's _scope
+   facts_ once per request in one SQL statement:
+   - for each relevant current assignment: program id and supervisor person ids;
+   - person-level supervisor ids;
+   - the effective age status.
+
+   Each grant's resolver then checks membership.
+
+2. **Lists:** `listPredicate(grant, subjectAlias)` returns a parameterized `Prisma.Sql`
+   `EXISTS (…)` fragment.
+   - Grants holding the permission are OR'ed; ORGANIZATION gives `TRUE`; nothing gives
+     `FALSE`.
+   - The age-protection predicate is AND'ed.
+   - Nothing is filtered in memory **[Existing convention]**.
+3. **Field narrowing:** sub-resource queries (assignments, engagements, supervision, documents,
+   history) apply the **assignment-level** predicate, not just the person-level one.
+4. **Parity test:**
+   - a seeded random generator builds people, engagements, assignments, supervision, ages and
+     grants;
+   - for every combination, list inclusion must equal `covers` at the person level **and**
+     the assignment level;
+   - any divergence fails CI.
+5. **Fail closed:** unknown scopes, missing or inactive scope rows, mismatched `scope_id`
+   anchors and resolver errors never allow.
+
+### 8.5 Escalation safeguards [Proposal]
+
+| Operation                                                                                  | Check (inside the transaction, after locks)                                                                                                                                        |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Assignment transfer or program reassignment                                                | `assignments.manage` must cover **both** the old and the new program. A manager cannot pull work into, or push it out of, their program                                            |
+| Creating an assignment                                                                     | Coverage of the new program, plus `workforce.read` covering the Person (the Person must be visible, including age protection)                                                      |
+| Correcting or reinstating an ended assignment (moving the end date forward or clearing it) | **Organization scope only**, because ended assignments are outside every unit scope                                                                                                |
+| Ending or cancelling                                                                       | Coverage of the assignment, which must be current or upcoming                                                                                                                      |
+| Account linking                                                                            | §4.6                                                                                                                                                                               |
+| Role grants (scoped)                                                                       | Organization-wide `roles.assign`, unchanged delegation rules, a scope-reference trigger (an active program; ASSIGNED_PEOPLE anchored to the grantee's own Person). Never one's own |
+| Supervisor designation                                                                     | §7.3                                                                                                                                                                               |
+| Person deactivation and reactivation                                                       | `workforce.manage` organization-wide (+ `workforce.read_minors` for age-protected)                                                                                                 |
+| Program deactivation                                                                       | `organization.manage`; refused while current or upcoming assignments or unrevoked PROGRAM grants reference it                                                                      |
+| Expired assignments                                                                        | Outside unit scopes immediately after their end date (today computed per request)                                                                                                  |
+| Expired role grants                                                                        | Ignored by `loadGrants` **[Existing]**                                                                                                                                             |
+| Concurrent permission changes                                                              | See §8.6                                                                                                                                                                           |
+
+### 8.6 Transactions and races [Proposal]
+
+- **Every workforce mutation** runs in one transaction:
+  1. take the access-control advisory lock in **shared** mode (`pg_advisory_xact_lock_shared`);
+  2. lock the Person row (`FOR UPDATE`);
+  3. **re-read the actor's grants and session state** inside the transaction;
+  4. re-evaluate coverage of the old and new state;
+  5. write the change, the revision and the audit event.
+- **Grant and role changes, linking and unlinking** take the same lock **exclusively**
+  **[Existing]**.
+- **Effect:**
+  - a grant revocation cannot interleave with a scoped mutation. Either the revocation commits
+    first (and the mutation sees it and is refused), or it waits for the mutation;
+  - workforce mutations do not serialize with each other, beyond the per-Person row lock.
+- **Lock order:** access-control lock → `users` → `persons` (ascending id when two are
+  involved) → engagements → assignments → supervision → contacts and protected details →
+  documents and qualifications → `user_role_grants`.
+
+## 9. Documents
+
+### 9.1 Model [Spec deviation D6; Proposal]
+
+| Entity                     | Notes                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DocumentCategory`         | `restricted` (needs `documents.read_restricted`); `selfServiceVisibility` (`HIDDEN` or `VISIBLE`; default HIDDEN for restricted categories); `programVisible` (whether program-scoped readers may see person-level documents of this category); `requiresExpiry`. No seeded categories [Decision P26] |
+| `WorkforceDocument`        | Person, category, optional `assignmentId` (program context), title, status (`ACTIVE` or `ARCHIVED`), current version                                                                                                                                                                                  |
+| `WorkforceDocumentVersion` | **Fully immutable:** storage provider + opaque key, SHA-256, size, verified media type, sanitized filename, issued and expiry dates, uploader, scan status                                                                                                                                            |
+| `DocumentVerification`     | **Append-only** decisions per version: `VERIFIED`, `REJECTED` or `REVOKED`, decider, time, method, note. The current state is the latest decision                                                                                                                                                     |
+
+### 9.2 Access [Proposal]
+
+| Who                                             | What                                                                                                   |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `documents.read` covering                       | Non-restricted categories (program-scoped: as §8.3)                                                    |
+| `documents.read_restricted` (organization-wide) | Restricted categories                                                                                  |
+| Self                                            | Own documents in `VISIBLE` categories only. Restricted categories are hidden by default [Decision P23] |
+| Upload, new version, archive                    | `documents.manage` covering (+ `read_restricted` for restricted categories)                            |
+| Verify, reject, revoke                          | `documents.verify` covering. Never the uploader of that version, never the Person themselves           |
+| Every download                                  | Audited (`workforce.document.downloaded`)                                                              |
+
+### 9.3 Storage and security [Proposal; Decisions P28–P30]
+
+| Environment       | Storage                                                                                                                      | Status                                                                                                                                                                                                                                       |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local development | Local filesystem adapter (a git-ignored folder)                                                                              | Available in Batch 2.10                                                                                                                                                                                                                      |
+| Automated tests   | In-memory adapter                                                                                                            | Available in Batch 2.10                                                                                                                                                                                                                      |
+| Production        | An S3-compatible adapter **only after** IOK approves a provider, region and data residency, encryption, backups and scanning | **Not enabled.** Production configuration validation refuses to start with document storage set to local or memory. Without an approved provider, document endpoints return `503 SERVICE_UNAVAILABLE` ("Document storage is not configured") |
+
+**Production requirements, before any real personnel document is stored:**
+
+- **Residency:** data in Canada [Decision P28].
+- **Encryption and versioning:**
+  - encryption at rest (provider-managed, plus optional application envelope encryption with a
+    key separate from `MFA_ENCRYPTION_KEY` [Decision P30]);
+  - bucket versioning or object lock.
+- **Access:** least-privileged credentials used by the API only; access logging.
+- **Backups:** an independent backup and retention plan, documented in `BACKUP-RECOVERY.md`.
+  The database backup does **not** include the files.
+- **Malware scanning:** required before production use with real documents [Decision P30].
+  Until then, versions record `scanStatus = NOT_SCANNED`.
+
+**Upload validation, a necessary but not sufficient safeguard:**
+
+- size limit 10 MB [Decision P29];
+- media type verified by magic bytes;
+- PDF, JPEG or PNG only;
+- filename sanitized; server-generated keys;
+- duplicate content (same SHA-256 as the current version) refused.
+
+**These checks do not make a file safe.** The design does not claim real documents are safe
+for production on the strength of them.
+
+**Download:**
+
+- streamed through the API;
+- `Content-Disposition: attachment`, `nosniff`, `no-store`;
+- never rendered inline.
+
+**Future storage migration:**
+
+- each version records `storageProvider` and `storageKey`;
+- migration copies objects, verifies SHA-256, then switches provider per version, in batches,
+  with no metadata loss.
+
+## 10. Qualifications and eligibility (spec deviation D4, revised)
+
+| #   | Concept                                                                           | Table                                                                                                               | Mutability                                                                                                                                                                                                                                                                                                                                |
+| --- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Qualification type                                                                | `qualification_types`                                                                                               | Versioned reference data                                                                                                                                                                                                                                                                                                                  |
+| 2   | Qualification record (the claim: type, issuer, issued and expiry dates, evidence) | `person_qualifications`                                                                                             | Mutable with `version` + revisions. Any change to type, dates or evidence bumps `version`                                                                                                                                                                                                                                                 |
+| 3   | **Verification decision**                                                         | `qualification_verifications`                                                                                       | **Append-only.** Each decision records: qualification id **and the qualification version it verified**, decision (`VERIFIED`, `REJECTED` or `REVOKED`), method (`DOCUMENT_REVIEWED`, `ORIGINAL_SIGHTED`, `ISSUER_CONFIRMED` or `OTHER`), evidence document version ids, decider, time, note, and the expiry date as it was at that moment |
+| 4   | Eligibility requirement                                                           | `eligibility_requirements`                                                                                          | Effective-dated (`startDate`/`endDate`), versioned. Applies by position, program and/or engagement kind                                                                                                                                                                                                                                   |
+| 5   | Current derived eligibility                                                       | Computed (no table)                                                                                                 | A Person meets a requirement today if a qualification of the required type has a latest decision `VERIFIED` **for its current version**, and its expiry date is null or ≥ today                                                                                                                                                           |
+| 6   | Historical eligibility assessment                                                 | `eligibility_assessments`, **deferred** to the phase that first makes eligibility decisions (3 or 5) [Decision P44] | Will snapshot requirement version + verification ids + outcome                                                                                                                                                                                                                                                                            |
+
+- **Expiry never rewrites history.** A later expiry changes the _current derived_ state to
+  EXPIRED. The verification decision stays exactly as recorded.
+- **Edits void current verification without erasing it.** Editing a qualification (for
+  example correcting its expiry) makes it unverified for its new version. The old decision
+  remains, tied to the old version.
+- **Phase 2 displays only:** met, missing, unverified, expiring soon and expired. It enforces
+  nothing on assignments, scheduling or volunteering **[Confirmed]**. Student-volunteer
+  eligibility and certificates are Phase 5.
+
+## 11. Frontend information architecture [Proposal]
+
+### 11.1 Navigation
+
+**Workforce:**
+
+| Item                      | Visible with (UX only; the API decides)                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Directory                 | `workforce.read` at a non-SELF scope                                                                         |
+| People: create, profile   | Profile via the Directory. "Add person" needs `workforce.manage` organization-wide                           |
+| Engagements & assignments | `workforce.read` at a non-SELF scope. A filterable assignment list per program (program managers start here) |
+| My team                   | ASSIGNED_PEOPLE or PROGRAM `workforce.read` (a pre-filtered assignment view)                                 |
+| My record                 | SELF `workforce.read` and a linked Person                                                                    |
+
+**Administration:**
+
+| Item                                                      | Visible with                             |
+| --------------------------------------------------------- | ---------------------------------------- |
+| Programs                                                  | `organization.read`                      |
+| Positions                                                 | `organization.read`                      |
+| Work locations                                            | `organization.read`                      |
+| Legal employer                                            | `organization.read` (single-record page) |
+| Departments                                               | Hidden unless approved [Decision P35]    |
+| Document categories, qualification types and requirements | `organization.read` (from Batch 2.11)    |
+| Users, Invitations, Roles & Permissions, Audit log        | Existing **[Existing]**                  |
+| Duplicate review                                          | `workforce.merge` (if approved)          |
+
+**Programs** is the main administrative grouping. A program page shows:
+
+- its details;
+- work locations;
+- current assignments (filtered for the reader);
+- oversight designations;
+- holders of PROGRAM-scoped grants (for administrators with `grants.read`).
+
+### 11.2 Person profile sections
+
+Each section is clearly separated and loaded on demand:
+
+1. **Identity:** names, record status, age category badge, work contacts.
+2. **Relationships:** engagements (kind, legal employer, dates, phase).
+3. **Program assignments:** grouped by program; position, location, dates, phase.
+4. **Supervisors:** assignment and general supervisors, and program oversight.
+5. **Personal details** (protected): collapsed; "Show protected details" calls the audited
+   endpoint.
+6. **Documents & qualifications:** with verification history.
+7. **Linked account:** summary; link and unlink for authorized administrators.
+8. **History:** record revisions, tier-filtered.
+
+### 11.3 Rules
+
+- The Phase 1 design system is used as is **[Existing]**.
+- **Mobile:** one task per dialog; date inputs with an "America/Toronto" note; tables from
+  768 px and cards below.
+- **Accessibility:** axe on every page and dialog.
+- No example program names in code or seed data.
+- Self-service is read-only in Phase 2.
+
+## 12. Cross-phase compatibility
+
+| Later need                                                                                                                                                                                      | Phase 2 provision                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Phase 3:** staff in several programs; temporary supply; different supervisors; overlapping windows; explicit overlap authorization; assignment-specific shift occurrences                     | Stable assignment ids per program; `SUPPLY_POOL` assignments; assignment and person supervision; overlapping assignments allowed; ids and dates for `OverlapAuthorization(assignmentA, assignmentB, validFrom, validTo)`; local-date attribution rule (§5.4)                                                                                                             |
+| **Phase 4:** one clock-in covering several eligible assignments; one physical timeline; assignment attribution; PRESENCE confirmations; salaried staff who clock in; unscheduled attendance     | Attendance attaches to `personId` (the physical timeline) and allocates to `assignmentId`s that are current on the event's local date. Policy precedence (assignment → position → department → organization) works with position and program ids; departments are optional and absent from the chain until approved. Nothing in Phase 2 ties attendance mode to pay type |
+| **Phase 5:** paid staff who volunteer; volunteers without accounts; student volunteers; program-based service; supervisor verification; historical evidence                                     | `VOLUNTEER` engagements beside paid ones; Persons without accounts; age classification and protection; program-required assignments; supervision relationships; append-only verification pattern reusable for service approvals                                                                                                                                          |
+| **Phase 6:** one legal employer; several assignments per engagement; assignment-specific compensation; employment and volunteering together; effective-dated pay; Payroll Staff least privilege | Explicit `legal_employer_id` on paid engagements; assignment ids for compensation agreements; volunteer engagements identifiable by kind (no pay may attach); calendar-date effective periods compatible with effective-dated agreements; tiered profile access                                                                                                          |
+
+Nothing in Phase 2 calculates hours, pay, attendance or service credit.

@@ -15,6 +15,7 @@ Core principles:
 
 ## 2. Architecture
 - One operating Organization; Departments, Programs, Positions, Locations and explicit LegalEmployer mappings when different payroll employers are involved.
+- **Approved organizational clarification (2026-11-04, Phase 2):** the organization is Institute of Knowledge Foundation (IOK), which is also the single current legal employer of IOK's paid personnel. IOK Islamic School, IOK Masjid, Weekend School, Full-Time Hifdh and future programs are **programs** of IOK, not separate legal employers. Programs are the primary operational units; IOK has no formal departments, so departments are optional and nothing may require them. Staff may work across multiple programs, one employment engagement may contain assignments in several programs, and programs do not create separate employment relationships. Proposed amendments to the conceptual entities below are pending approval in `docs/phase-2/DESIGN-REVIEW-SUMMARY.md`.
 - Modular monolith: Next.js 16 TypeScript/Tailwind web; NestJS TypeScript REST API; PostgreSQL/Prisma; pnpm workspace. Railway deployment target. Background worker/Redis only if demonstrably needed.
 - REST API versioned /api/v1. API enforces authentication, authorization, tenant/organization scope (single IOK), validation, transactions, idempotency and audit events.
 - Web: login with official logo, collapsible navigation, dashboard, Workforce, Scheduling, Attendance/Kiosks, Volunteers, Payroll, Leave, Reports, Users & Roles, Settings & Audit. Responsive and accessible.
@@ -26,7 +27,7 @@ Entity names are conceptual, not a final Prisma migration. UUID primary keys rec
 ### Organizational
 - Organization(id, name, timezone='America/Toronto', active).
 - LegalEmployer(id, organizationId, legalName, active); required for applicable paid employment/pay groups.
-- Department(id, organizationId, parentDepartmentId?, name, active).
+- Department(id, organizationId, parentDepartmentId?, name, active). **Optional** (approved clarification above); never required by people, engagements, assignments, supervision or access.
 - Program(id, organizationId, name, active); DepartmentProgram(departmentId, programId) supports useful associations without rigid hierarchy.
 - Position(id, name, category, active).
 - Location(id, organizationId, timezone, active).
@@ -158,4 +159,4 @@ Minimum mandatory regression cases:
 See `docs/IMPLEMENTATION-PLAN.md` for scoped phases and approval gates. Order: (1) Foundation/Access, (2) Organization/Workforce, (3) Scheduling/Supply, (4) Attendance/Kiosks, (5) Volunteers, (6) Compensation/Payroll, (7) QuickBooks, (8) Leave/Self-Service, (9) Dashboard/Reports/Production.
 
 ## 10. Open configuration decisions
-Exact departments/legal employers, brand assets, breaks and overtime rules, leave rules, screening and local privacy policy, QuickBooks Canada subscriptions/API access, deployment domains, and statutory payroll authority need confirmation in their respective phases. None licenses guessing in code. No implementation is authorized by this specification alone.
+Exact program configuration (the organization and sole legal employer are now confirmed), brand assets, breaks and overtime rules, leave rules, screening and local privacy policy, QuickBooks Canada subscriptions/API access, deployment domains, and statutory payroll authority need confirmation in their respective phases. None licenses guessing in code. No implementation is authorized by this specification alone.

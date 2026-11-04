@@ -1,73 +1,57 @@
-# IOK-HRMS — Phase 2 Design Package: Organization & Workforce
+# IOK-HRMS — Phase 2 Design Package: Organization & Workforce (Revision 2)
 
-Status: **proposal for review (Phase 2, Task 1: design gate).** Nothing here is implemented.
-No migration, endpoint or page exists for Phase 2. Implementation starts only after IOK
-explicitly approves this plan and the decisions it depends on.
+Status: **final proposal for review (design gate). Nothing is implemented.**
 
-Baseline: `main` at `8f6cf23` (Phase 1 complete and merged).
+- No migration, endpoint, page or permission activation exists for Phase 2.
+- Implementation starts only after IOK explicitly approves this design and the decisions it
+  depends on.
+
+|            |                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------- |
+| Baseline   | `main` at `8f6cf23` (Phase 1 complete and merged)                                     |
+| Revision 1 | `2f349a9`                                                                             |
+| Revision 2 | Incorporates IOK's review and the approved organizational clarification of 2026-11-04 |
+
+## Start here
+
+[`DESIGN-REVIEW-SUMMARY.md`](DESIGN-REVIEW-SUMMARY.md): what changed, the six specification
+deviations, the decisions needed before Batch 2.1, and the readiness recommendation.
 
 ## Documents
 
-| #   | Deliverable                                                                                                                | File                                                         |
-| --- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| 1   | Architecture and design (audit of Phase 1, organization, person, engagement, assignment, supervision, documents, frontend) | [`ARCHITECTURE.md`](ARCHITECTURE.md)                         |
-| 2   | Proposed Prisma schema and relationship design                                                                             | [`DATA-MODEL.md`](DATA-MODEL.md)                             |
-| 3   | API contract matrix                                                                                                        | [`API-CONTRACTS.md`](API-CONTRACTS.md)                       |
-| 4   | Permission and scope matrix                                                                                                | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)     |
-| 5   | Test and acceptance plan                                                                                                   | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
-| 6   | Batch-by-batch implementation roadmap                                                                                      | [`ROADMAP.md`](ROADMAP.md)                                   |
-| 7   | Unresolved business decisions                                                                                              | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                     |
+| #   | Deliverable                                                                                                                                                                   | File                                                         |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| —   | Design review summary                                                                                                                                                         | [`DESIGN-REVIEW-SUMMARY.md`](DESIGN-REVIEW-SUMMARY.md)       |
+| 1   | Architecture: Phase 1 audit, organization and programs, Person, engagements, assignments, supervision, scopes, documents, qualifications, frontend, cross-phase compatibility | [`ARCHITECTURE.md`](ARCHITECTURE.md)                         |
+| 2   | Proposed Prisma schema, constraints, indexing, locking, migration strategy                                                                                                    | [`DATA-MODEL.md`](DATA-MODEL.md)                             |
+| 3   | API contract matrix                                                                                                                                                           | [`API-CONTRACTS.md`](API-CONTRACTS.md)                       |
+| 4   | Permission and scope matrix                                                                                                                                                   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)     |
+| 5   | Test and acceptance plan (A1–A20)                                                                                                                                             | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
+| 6   | Batch roadmap and dependency graph                                                                                                                                            | [`ROADMAP.md`](ROADMAP.md)                                   |
+| 7   | Decision register (confirmed, before 2.1, later) and spec deviations                                                                                                          | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                     |
 
-## How to read these documents
+## Labels
 
-Every statement is labelled with where it comes from:
+| Label             | Meaning                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **[Confirmed]**   | Stated in `CLAUDE.md`, `HRMS-SPEC.md`, `DECISIONS.md`, `IMPLEMENTATION-PLAN.md`, or IOK's approved clarifications |
+| **[Existing]**    | Phase 1 behaviour in `main`, preserved                                                                            |
+| **[Proposal]**    | A design choice awaiting approval                                                                                 |
+| **[Decision Pn]** | An open decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                                                      |
+| **Dn**            | One of the six specification deviations                                                                           |
 
-| Label             | Meaning                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| **[Confirmed]**   | Stated in `CLAUDE.md`, `HRMS-SPEC.md`, `DECISIONS.md`, `IMPLEMENTATION-PLAN.md`, or the Phase 2 authorization |
-| **[Existing]**    | Phase 1 behaviour already in `main`; Phase 2 must preserve it                                                 |
-| **[Proposal]**    | A design choice made here; it becomes binding only once approved                                              |
-| **[Decision Pn]** | Needs an IOK business decision, listed in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                            |
+## Naming used consistently across the package
 
-Where a proposal differs from the conceptual entities in `HRMS-SPEC.md` §3, the difference is
-called out as a **spec deviation**. The specification says its entity names are "conceptual,
-not a final Prisma migration".
-
-## Summary of the proposal
-
-- **One organization.**
-  - A singleton `organizations` row holds the organization-wide settings (name, time zone).
-  - Legal employers, departments, programs, positions and work locations are reference data
-    for that one organization. There is no tenant column or tenant plumbing.
-- **One Person per human being.**
-  - People without accounts are first-class.
-  - `users.person_id` is added as a nullable, unique, explicitly linked column. It is never
-    matched automatically.
-  - Personal details are split into tiers:
-    - the **directory profile**;
-    - **protected details**: date of birth, personal contacts and emergency contacts;
-    - **documents**.
-
-    Each tier needs its own permission.
-- **Engagements, assignments and supervision are separate.**
-  - **Engagement:** the relationship (employment, temporary paid, volunteer), with a legal
-    employer when paid.
-  - **Assignment:** the work (position, department and/or program, work location), with
-    calendar-date effective periods.
-  - **Assignment supervision:** effective-dated.
-  - Overlapping assignments are allowed. Overlap authorization is Phase 3.
-- **Scoped access.**
-  - The DEPARTMENT, PROGRAM and ASSIGNED_PEOPLE scope resolvers are registered.
-  - Each resolver checks a single target and also filters SQL lists. A parity test proves the
-    two give the same answers.
-  - Person and engagement changes stay organization-wide. Scoped managers manage assignments
-    and supervisors inside their own unit.
-- **Reserved permissions** (`workforce.read`, `workforce.manage`, `assignments.manage`) are
-  activated one at a time, each in the batch whose endpoints enforce it, by an explicit
-  migration. A small set of new permissions is proposed for the organization, protected
-  details, minors, record merging and documents.
-- **Documents.** Metadata and authorization live in PostgreSQL. File content sits behind a
-  provider-neutral storage interface. The production provider is an IOK decision.
-- **No pay, attendance, scheduling or eligibility decisions** are introduced in Phase 2.
-- **12 small batches**, each backend → frontend → integration → tests → review, with an
-  approval gate after every batch.
+| Concept                           | Name                                                                                                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization                      | `Organization` (singleton: Institute of Knowledge Foundation)                                                                                                                                             |
+| Legal employer                    | `LegalEmployer` (one seeded row: Institute of Knowledge Foundation)                                                                                                                                       |
+| Operational units                 | `Program`, `ProgramWorkLocation`, `ProgramOversight`                                                                                                                                                      |
+| Jobs and sites                    | `Position`, `WorkLocation`                                                                                                                                                                                |
+| People                            | `Person` (+ `PersonProtectedDetails`, `PersonContactPoint`, `PersonEmergencyContact`)                                                                                                                     |
+| Relationships and work            | `Engagement`, `Assignment`, `SupervisionRelationship`                                                                                                                                                     |
+| Documents                         | `DocumentCategory`, `WorkforceDocument`, `WorkforceDocumentVersion`, `DocumentVerification`                                                                                                               |
+| Qualifications                    | `QualificationType`, `PersonQualification`, `QualificationVerification`, `EligibilityRequirement`                                                                                                         |
+| Permissions (new)                 | `organization.read`, `organization.manage`, `workforce.read_protected`, `workforce.read_minors`, `documents.read`, `documents.read_restricted`, `documents.manage`, `documents.verify`, `workforce.merge` |
+| Permissions (reserved, activated) | `workforce.read`, `workforce.manage` (narrowed to Org), `assignments.manage`                                                                                                                              |
+| Active scopes in Phase 2          | ORGANIZATION, SELF, PROGRAM, ASSIGNED_PEOPLE (DEPARTMENT inert)                                                                                                                                           |
