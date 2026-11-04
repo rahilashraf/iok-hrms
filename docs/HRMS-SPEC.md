@@ -14,8 +14,8 @@ Core principles:
 7. Role-scoped backend authorization, auditability, effective-dated business policies and strong regression tests are required.
 
 ## 2. Architecture
-- One operating Organization; Departments, Programs, Positions, Locations and explicit LegalEmployer mappings when different payroll employers are involved.
-- **Approved organizational clarification (2026-11-04, Phase 2):** the organization is Institute of Knowledge Foundation (IOK), which is also the single current legal employer of IOK's paid personnel. IOK Islamic School, IOK Masjid, Weekend School, Full-Time Hifdh and future programs are **programs** of IOK, not separate legal employers. Programs are the primary operational units; IOK has no formal departments, so departments are optional and nothing may require them. Staff may work across multiple programs, one employment engagement may contain assignments in several programs, and programs do not create separate employment relationships. Proposed amendments to the conceptual entities below are pending approval in `docs/phase-2/DESIGN-REVIEW-SUMMARY.md`.
+- One operating Organization; Programs (the primary operational units), Positions, WorkLocations and an explicit LegalEmployer on paid engagements; Departments optional (deferred).
+- **Approved organizational clarification (2026-11-04, Phase 2):** the organization is Institute of Knowledge Foundation (IOK), which is also the single current legal employer of IOK's paid personnel. IOK Islamic School, IOK Masjid, Weekend School, Full-Time Hifdh and future programs are **programs** of IOK, not separate legal employers. Programs are the primary operational units; IOK has no formal departments, so departments are optional and nothing may require them. Staff may work across multiple programs, one employment engagement may contain assignments in several programs, and programs do not create separate employment relationships. The Phase 2 amendments D1–D6 to the conceptual entities below were approved on 2026-11-04 (`docs/phase-2/OPEN-DECISIONS.md` §3).
 - Modular monolith: Next.js 16 TypeScript/Tailwind web; NestJS TypeScript REST API; PostgreSQL/Prisma; pnpm workspace. Railway deployment target. Background worker/Redis only if demonstrably needed.
 - REST API versioned /api/v1. API enforces authentication, authorization, tenant/organization scope (single IOK), validation, transactions, idempotency and audit events.
 - Web: login with official logo, collapsible navigation, dashboard, Workforce, Scheduling, Attendance/Kiosks, Volunteers, Payroll, Leave, Reports, Users & Roles, Settings & Audit. Responsive and accessible.
@@ -25,22 +25,24 @@ Core principles:
 Entity names are conceptual, not a final Prisma migration. UUID primary keys recommended. All mutable effective-dated objects track creator, modifier, timestamps and revision as appropriate.
 
 ### Organizational
-- Organization(id, name, timezone='America/Toronto', active).
-- LegalEmployer(id, organizationId, legalName, active); required for applicable paid employment/pay groups.
-- Department(id, organizationId, parentDepartmentId?, name, active). **Optional** (approved clarification above); never required by people, engagements, assignments, supervision or access.
-- Program(id, organizationId, name, active); DepartmentProgram(departmentId, programId) supports useful associations without rigid hierarchy.
-- Position(id, name, category, active).
-- Location(id, organizationId, timezone, active).
+Amended 2026-11-04 (Phase 2 deviations D1, D2, approved). Single organization: no `organizationId` columns on business tables; the singleton is enforced by the database.
+- Organization(id, legalName [protected], displayName, shortName?, timezone='America/Toronto' [protected], version). Exactly one row: Institute of Knowledge Foundation.
+- LegalEmployer(id, legalName [protected], operatingName?, status [protected], version); required on paid engagements. One current row: Institute of Knowledge Foundation. **Legal identity** (legal names, employer status, time zone, singleton) changes only through an Owner-only, audited path; ordinary administration edits only display/operating names.
+- Program(id, name, code?, description?, operational dates?, status); ProgramWorkLocation(programId, workLocationId, startDate, endDate?). Programs are the primary operational units; program associations (e.g. "administered by") are deferred and never widen access.
+- Position(id, title, code?, category?, status).
+- WorkLocation(id, name, address?, status). **Renamed from Location (D1).** All work locations use the organization time zone.
+- Department: **optional and deferred** (Phase 2 decision P35). If introduced later: Department(id, name, parentDepartmentId?, status) with an optional `Assignment.departmentId`; never required by people, engagements, assignments, supervision or access. The former DepartmentProgram association is not used.
 
 ### People and access
 - Person(id, legalName, preferredName?, contacts, status). Do not require login.
-- Engagement(id, personId, kind[EMPLOYMENT,TEMPORARY_PAID,VOLUNTEER], legalEmployerId?, startAt, endAt?, status). Historical engagements retained.
-- Assignment(id, engagementId, positionId, departmentId?, programId?, supervisorId?, startAt, endAt?, activeStatus). Multiple concurrent assignments allowed.
-- SupervisorRelationship(id, personId, supervisorPersonId, scope, validFrom, validTo?).
-- WorkforceDocument(id, personId, category, objectKey, accessScope, version).
-- EligibilityRequirement(id, category, applicability, expirationRule); PersonEligibility(id, personId, requirementId, status, verifiedAt, expiresAt?).
+- Engagement(id, personId, kind[EMPLOYMENT,TEMPORARY_PAID,VOLUNTEER], legalEmployerId? (required iff paid), startDate, endDate?, status). Historical engagements retained. One engagement may hold assignments in several programs.
+- Assignment(id, engagementId, personId, positionId, programId, workLocationId?, kind[REGULAR,SUPPLY_POOL], startDate, endDate?, status). Multiple concurrent and overlapping assignments allowed.
+- **Effective periods (D5):** engagements, assignments, supervision, oversight and eligibility requirements use calendar dates (`startDate`, inclusive `endDate?`) in America/Toronto; current/upcoming/ended is derived from the local date. Scheduling and attendance instants remain timestamps and attribute to assignments by their Toronto local date.
+- **Supervision (D3):** SupervisionRelationship(id, supervisorPersonId, assignmentId? XOR superviseePersonId?, kind, startDate, endDate?, status) for assignment-specific or general (person-level) supervision; ProgramOversight(id, programId, personId, role[COORDINATOR,SUPERVISOR], startDate, endDate?, status). Relationships never confer system access; access requires an effective role grant. Self-supervision, self-designation and circular supervision are prevented.
+- **Documents (D6):** DocumentCategory(id, name, restricted, selfServiceVisibility, programVisible, requiresExpiry); WorkforceDocument(id, personId, categoryId, assignmentId?, title, status, currentVersionId); WorkforceDocumentVersion(id, documentId, versionNumber, storageProvider, storageKey, sha256, size, mediaType, issuedOn?, expiresOn?, uploadedBy) — immutable; DocumentVerification(id, versionId, decision, method, decidedBy, decidedAt) — append-only. Files live in provider-neutral storage; metadata and authorization in PostgreSQL.
+- **Qualifications and eligibility (D4):** QualificationType(id, name, requiresExpiry, defaultValidity?); PersonQualification(id, personId, typeId, issuer?, issuedOn?, expiresOn?, evidenceVersionId?, version); QualificationVerification(id, qualificationId, qualificationVersion, decision, method, evidence, expiresOnAtDecision, decidedBy, decidedAt) — append-only, never rewritten by later expiry or edits; EligibilityRequirement(id, typeId, positionId?, programId?, engagementKind?, startDate, endDate?). Current eligibility is derived; historical EligibilityAssessment snapshots are added in the first phase that makes eligibility decisions.
 - User(id, personId?, email UNIQUE, credentialState, status), Role(id, name, isProtected), Permission(key, resource, action), RolePermission(roleId, permissionKey), UserRoleGrant(userId, roleId, scopeType, scopeId?, effectiveDates), Session(id, userId, expiresAt, revokedAt?), Invitation(id, email, roleId, expiresAt, status).
-- KioskDevice(id, locationId, name, status, credentialVersion); KioskCredential(id, personId, pinHash, effectiveDates, active). PIN is NOT a web login.
+- KioskDevice(id, workLocationId, name, status, credentialVersion); KioskCredential(id, personId, pinHash, effectiveDates, active). PIN is NOT a web login.
 
 ### Scheduling
 - ScheduleTemplate(id, assignmentId, recurrenceRule, localStart, localEnd, timezone, effectiveDates).
@@ -52,7 +54,7 @@ Entity names are conceptual, not a final Prisma migration. UUID primary keys rec
 
 ### Attendance policy and events
 - AttendancePolicy(id, measurementType[TIMED,PRESENCE,NONE], recordingMethods, clockRules, matchWindows, approvalRules, breakPolicyId?, version).
-- PolicyDefault(id, scopeType[POSITION,DEPARTMENT,ORGANIZATION], scopeId, policyId, effectiveDates).
+- PolicyDefault(id, scopeType[POSITION,DEPARTMENT,ORGANIZATION], scopeId, policyId, effectiveDates). DEPARTMENT applies only if departments are introduced; otherwise precedence skips it.
 - AssignmentPolicyOverride(id, assignmentId, policyId, effectiveDates).
 - BreakPolicy(id, paid/unpaid rule definitions, recordingMethod, thresholds).
 - PolicySnapshot(id, resolvedPolicy, version). Precedence: assignment override > position > department > organization. Equal-specificity conflict needs configuration resolution; never random.
@@ -127,7 +129,7 @@ Entity names are conceptual, not a final Prisma migration. UUID primary keys rec
 ## 7. Module contracts
 - Identity: authenticate/invite/revoke; grant scoped roles; issue device credentials securely.
 - Workforce: manage Person/Engagement/Assignment and eligibility; publish authorized information.
-- Organization: manage legal employers, departments, programs, positions and locations.
+- Organization: manage programs, positions and work locations; Owner-only changes to protected legal identity; departments optional (deferred).
 - Scheduling: create occurrences and supply coverage; resolve and authorize overlaps; no false attendance.
 - Attendance: ResolveEffectivePolicy, ResolveEligibleAssignments, RecordAttendanceEvent, AllocateAttendance, ApproveAttendanceCorrection; no direct payroll calculations.
 - Volunteers: SubmitServiceHours, ApproveServiceHours, AssessCommunityInvolvement, IssueVerification; distinct from payroll.

@@ -1,6 +1,7 @@
 # Phase 2 Permission and Scope Matrix (Revision 2)
 
-Status: **proposal for review.** Nothing is activated until the named batch is approved and
+Status: **approved baseline (2026-11-04) for the Batch 2.1 decisions; the rest is a proposal
+until its batch gate.** Nothing is activated until the named batch is approved and
 merged. No reserved permission is activated silently: each activation is listed here, put in
 its batch's migration, and pinned by the catalogue test.
 
@@ -41,17 +42,18 @@ These Phase 1 rules are unchanged **[Existing]**:
 
 ### 2.2 New keys
 
-| Key                         | Allowed scopes               | Sensitivity | Delegable | Batch | Purpose                                                                                                                                                |
-| --------------------------- | ---------------------------- | ----------- | --------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `organization.read`         | Org                          | Standard    | Yes       | 2.1   | Organization, legal employer, programs, positions, work locations (administration pages)                                                               |
-| `organization.manage`       | Org                          | Restricted  | Yes       | 2.1   | Edit the organization and legal employer; create, edit, deactivate programs, positions, locations; later categories, qualification types, requirements |
-| `workforce.read_protected`  | Org, Program, Assigned, Self | Restricted  | Yes       | 2.3   | Tier 2: date of birth, age verification, personal contacts, emergency contacts                                                                         |
-| `workforce.read_minors`     | Org, Program, Assigned       | Sensitive   | Yes       | 2.3   | Tier 3: Persons who are minors **or of unknown age**                                                                                                   |
-| `documents.read`            | Org, Program, Assigned, Self | Sensitive   | Yes       | 2.10  | Tier 4: non-restricted documents, qualifications, verification history                                                                                 |
-| `documents.read_restricted` | Org                          | Restricted  | Yes       | 2.10  | Tier 5: restricted categories                                                                                                                          |
-| `documents.manage`          | Org, Program                 | Sensitive   | Yes       | 2.10  | Upload, version, archive; record qualifications                                                                                                        |
-| `documents.verify`          | Org, Program                 | Sensitive   | Yes       | 2.10  | Verify, reject or revoke documents and qualifications (never one's own or one's own upload)                                                            |
-| `workforce.merge`           | Org                          | Restricted  | Yes       | 2.12  | Reconcile duplicate Persons                                                                                                                            |
+| Key                            | Allowed scopes               | Sensitivity | Delegable           | Batch | Purpose                                                                                                                                                                                                                                                 |
+| ------------------------------ | ---------------------------- | ----------- | ------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `organization.read`            | Org                          | Standard    | Yes                 | 2.1   | Organization, legal employer, programs, positions, work locations (administration pages)                                                                                                                                                                |
+| `organization.manage`          | Org                          | Restricted  | Yes                 | 2.1   | Edit the organization's display and short names and the legal employer's operating name; create, edit, deactivate programs, positions, locations; later categories, qualification types, requirements. **Never** legal identity, time zone or singleton |
+| `organization.manage_identity` | Org                          | Restricted  | **No (OWNER only)** | 2.1   | Change protected legal identity: the organization's legal name and the legal employer's legal name (ARCHITECTURE §2.5)                                                                                                                                  |
+| `workforce.read_protected`     | Org, Program, Assigned, Self | Restricted  | Yes                 | 2.3   | Tier 2: date of birth, age verification, personal contacts, emergency contacts                                                                                                                                                                          |
+| `workforce.read_minors`        | Org, Program, Assigned       | Sensitive   | Yes                 | 2.3   | Tier 3: Persons who are minors **or of unknown age**                                                                                                                                                                                                    |
+| `documents.read`               | Org, Program, Assigned, Self | Sensitive   | Yes                 | 2.10  | Tier 4: non-restricted documents, qualifications, verification history                                                                                                                                                                                  |
+| `documents.read_restricted`    | Org                          | Restricted  | Yes                 | 2.10  | Tier 5: restricted categories                                                                                                                                                                                                                           |
+| `documents.manage`             | Org, Program                 | Sensitive   | Yes                 | 2.10  | Upload, version, archive; record qualifications                                                                                                                                                                                                         |
+| `documents.verify`             | Org, Program                 | Sensitive   | Yes                 | 2.10  | Verify, reject or revoke documents and qualifications (never one's own or one's own upload)                                                                                                                                                             |
+| `workforce.merge`              | Org                          | Restricted  | Yes                 | 2.12  | Reconcile duplicate Persons                                                                                                                                                                                                                             |
 
 **Picker access** uses `@RequireAnyPermission` (pinned by the route-protection test).
 `GET /organization/reference` is available to holders of any of `organization.read`,
@@ -65,29 +67,30 @@ minimal lists only.
 
 ## 3. Built-in roles: least privilege (revised [Decision P12])
 
-| Permission                  | OWNER (Org) | ADMIN (Org)                 | EMPLOYEE (Self)                        | PAYROLL_STAFF (Org)      |
-| --------------------------- | ----------- | --------------------------- | -------------------------------------- | ------------------------ |
-| `organization.read`         | ✓ auto      | ✓ proposed                  | —                                      | —                        |
-| `organization.manage`       | ✓ auto      | ✓ proposed                  | —                                      | —                        |
-| `workforce.read`            | ✓ (has)     | ✓ (has)                     | ✓ (has; own)                           | ✓ (has): **tier 1 only** |
-| `workforce.manage`          | ✓ (has)     | ✓ (has)                     | —                                      | —                        |
-| `assignments.manage`        | ✓ (has)     | ✓ (has)                     | —                                      | —                        |
-| `workforce.read_protected`  | ✓ auto      | **—** (via a custom role)   | ✓ proposed (own)                       | —                        |
-| `workforce.read_minors`     | ✓ auto      | **—** (via a custom role)   | — (own record always visible)          | —                        |
-| `documents.read`            | ✓ auto      | ✓ proposed (non-restricted) | ✓ proposed (own, `VISIBLE` categories) | —                        |
-| `documents.manage`          | ✓ auto      | ✓ proposed                  | —                                      | —                        |
-| `documents.read_restricted` | ✓ auto      | **—**                       | —                                      | —                        |
-| `documents.verify`          | ✓ auto      | **—** (via a custom role)   | —                                      | —                        |
-| `workforce.merge`           | ✓ auto      | **—** (via a custom role)   | —                                      | —                        |
+| Permission                     | OWNER (Org)            | ADMIN (Org)                        | EMPLOYEE (Self)                        | PAYROLL_STAFF (Org)      |
+| ------------------------------ | ---------------------- | ---------------------------------- | -------------------------------------- | ------------------------ |
+| `organization.read`            | ✓ auto                 | ✓ proposed                         | —                                      | —                        |
+| `organization.manage`          | ✓ auto                 | ✓ proposed                         | —                                      | —                        |
+| `organization.manage_identity` | ✓ auto (non-delegable) | **— (cannot hold: non-delegable)** | —                                      | —                        |
+| `workforce.read`               | ✓ (has)                | ✓ (has)                            | ✓ (has; own)                           | ✓ (has): **tier 1 only** |
+| `workforce.manage`             | ✓ (has)                | ✓ (has)                            | —                                      | —                        |
+| `assignments.manage`           | ✓ (has)                | ✓ (has)                            | —                                      | —                        |
+| `workforce.read_protected`     | ✓ auto                 | **—** (via a custom role)          | ✓ proposed (own)                       | —                        |
+| `workforce.read_minors`        | ✓ auto                 | **—** (via a custom role)          | — (own record always visible)          | —                        |
+| `documents.read`               | ✓ auto                 | ✓ proposed (non-restricted)        | ✓ proposed (own, `VISIBLE` categories) | —                        |
+| `documents.manage`             | ✓ auto                 | ✓ proposed                         | —                                      | —                        |
+| `documents.read_restricted`    | ✓ auto                 | **—**                              | —                                      | —                        |
+| `documents.verify`             | ✓ auto                 | **—** (via a custom role)          | —                                      | —                        |
+| `workforce.merge`              | ✓ auto                 | **—** (via a custom role)          | —                                      | —                        |
 
 ### Why each role gets what it gets
 
-| Role              | Rationale                                                                                                                                                                                                                                                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **OWNER**         | Keeps the existing model: every organization-level permission. Safeguards still apply: audited sensitive reads, reasons, no self-acts (self-grant, self-link, self-supervision, self-verification), last-Owner protection                                                                              |
-| **ADMIN**         | Ordinary administration: the organization structure; people, engagements and assignments of **adults** (tier 1); non-restricted paperwork. Not protected details, minors or unknown age, restricted documents, verification authority or merge. Those are granted explicitly through custom roles      |
-| **EMPLOYEE**      | Own data only: own record, protected details and self-visible documents. Read-only                                                                                                                                                                                                                     |
-| **PAYROLL_STAFF** | Unchanged **[Confirmed]**: tier-1 profile (names, work contacts, engagements with legal employer, assignments, positions, programs) for payroll preparation. No protected details, minors, documents or writes. Phase 6 needs (for example paying an employed minor, or an address) are [Decision P25] |
+| Role              | Rationale                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **OWNER**         | Keeps the existing model: every organization-level permission. Safeguards still apply: audited sensitive reads, reasons, no self-acts (self-grant, self-link, self-supervision, self-verification), last-Owner protection                                                                                                                                                                                                           |
+| **ADMIN**         | Ordinary administration (approved, P12a): programs, positions, work locations and ordinary organizational configuration, but **never** legal identity, the time zone or the singleton; people, engagements and assignments of **adults** (tier 1); non-restricted paperwork. Not protected details, minors or unknown age, restricted documents, verification authority or merge. Those are granted explicitly through custom roles |
+| **EMPLOYEE**      | Own data only: own record, protected details and self-visible documents. Read-only                                                                                                                                                                                                                                                                                                                                                  |
+| **PAYROLL_STAFF** | Unchanged **[Confirmed]**: tier-1 profile (names, work contacts, engagements with legal employer, assignments, positions, programs) for payroll preparation. No protected details, minors, documents or writes. Phase 6 needs (for example paying an employed minor, or an address) are [Decision P25]                                                                                                                              |
 
 **Consequence of the narrower Admin, and why it is intended:**
 
@@ -121,7 +124,8 @@ Notation:
 
 | Area           | Operation                                                                                                                                  | Requirement                                                                                                                                                   |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Organization   | View organization, legal employer, programs, positions, locations                                                                          | `organization.read` Org                                                                                                                                       |
+| Organization   | Change legal identity (organization legal name; legal employer legal name)                                                                 | `organization.manage_identity` Org (**OWNER only**) + reason + typed confirmation. Time zone, employer status and singleton: reviewed migration only          |
+|                | View organization, legal employer, programs, positions, locations                                                                          | `organization.read` Org                                                                                                                                       |
 |                | Edit the organization or legal employer; create, edit, deactivate or reactivate programs, positions, locations; link programs to locations | `organization.manage` Org                                                                                                                                     |
 |                | Pickers (`/organization/reference`)                                                                                                        | Any of the four permissions above (Any)                                                                                                                       |
 |                | Program page: assignments list                                                                                                             | `workforce.read` Cov(program); shows only covered assignments                                                                                                 |

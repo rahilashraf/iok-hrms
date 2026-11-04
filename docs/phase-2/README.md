@@ -1,6 +1,7 @@
 # IOK-HRMS — Phase 2 Design Package: Organization & Workforce (Revision 2)
 
-Status: **final proposal for review (design gate). Nothing is implemented.**
+Status: **architecture approved 2026-11-04 (PR #13 review), with the Batch 2.1 decisions and
+specification deviations D1–D6. Later-batch decisions remain open. Nothing is implemented.**
 
 - No migration, endpoint, page or permission activation exists for Phase 2.
 - Implementation starts only after IOK explicitly approves this design and the decisions it
@@ -26,7 +27,7 @@ deviations, the decisions needed before Batch 2.1, and the readiness recommendat
 | 2   | Proposed Prisma schema, constraints, indexing, locking, migration strategy                                                                                                    | [`DATA-MODEL.md`](DATA-MODEL.md)                             |
 | 3   | API contract matrix                                                                                                                                                           | [`API-CONTRACTS.md`](API-CONTRACTS.md)                       |
 | 4   | Permission and scope matrix                                                                                                                                                   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)     |
-| 5   | Test and acceptance plan (A1–A20)                                                                                                                                             | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
+| 5   | Test and acceptance plan (A1–A21)                                                                                                                                             | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
 | 6   | Batch roadmap and dependency graph                                                                                                                                            | [`ROADMAP.md`](ROADMAP.md)                                   |
 | 7   | Decision register (confirmed, before 2.1, later) and spec deviations                                                                                                          | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                     |
 
@@ -42,16 +43,16 @@ deviations, the decisions needed before Batch 2.1, and the readiness recommendat
 
 ## Naming used consistently across the package
 
-| Concept                           | Name                                                                                                                                                                                                      |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Organization                      | `Organization` (singleton: Institute of Knowledge Foundation)                                                                                                                                             |
-| Legal employer                    | `LegalEmployer` (one seeded row: Institute of Knowledge Foundation)                                                                                                                                       |
-| Operational units                 | `Program`, `ProgramWorkLocation`, `ProgramOversight`                                                                                                                                                      |
-| Jobs and sites                    | `Position`, `WorkLocation`                                                                                                                                                                                |
-| People                            | `Person` (+ `PersonProtectedDetails`, `PersonContactPoint`, `PersonEmergencyContact`)                                                                                                                     |
-| Relationships and work            | `Engagement`, `Assignment`, `SupervisionRelationship`                                                                                                                                                     |
-| Documents                         | `DocumentCategory`, `WorkforceDocument`, `WorkforceDocumentVersion`, `DocumentVerification`                                                                                                               |
-| Qualifications                    | `QualificationType`, `PersonQualification`, `QualificationVerification`, `EligibilityRequirement`                                                                                                         |
-| Permissions (new)                 | `organization.read`, `organization.manage`, `workforce.read_protected`, `workforce.read_minors`, `documents.read`, `documents.read_restricted`, `documents.manage`, `documents.verify`, `workforce.merge` |
-| Permissions (reserved, activated) | `workforce.read`, `workforce.manage` (narrowed to Org), `assignments.manage`                                                                                                                              |
-| Active scopes in Phase 2          | ORGANIZATION, SELF, PROGRAM, ASSIGNED_PEOPLE (DEPARTMENT inert)                                                                                                                                           |
+| Concept                           | Name                                                                                                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Organization                      | `Organization` (singleton: Institute of Knowledge Foundation)                                                                                                                                                                                          |
+| Legal employer                    | `LegalEmployer` (one seeded row: Institute of Knowledge Foundation)                                                                                                                                                                                    |
+| Operational units                 | `Program`, `ProgramWorkLocation`, `ProgramOversight`                                                                                                                                                                                                   |
+| Jobs and sites                    | `Position`, `WorkLocation`                                                                                                                                                                                                                             |
+| People                            | `Person` (+ `PersonProtectedDetails`, `PersonContactPoint`, `PersonEmergencyContact`)                                                                                                                                                                  |
+| Relationships and work            | `Engagement`, `Assignment`, `SupervisionRelationship`                                                                                                                                                                                                  |
+| Documents                         | `DocumentCategory`, `WorkforceDocument`, `WorkforceDocumentVersion`, `DocumentVerification`                                                                                                                                                            |
+| Qualifications                    | `QualificationType`, `PersonQualification`, `QualificationVerification`, `EligibilityRequirement`                                                                                                                                                      |
+| Permissions (new)                 | `organization.read`, `organization.manage`, `organization.manage_identity` (OWNER only), `workforce.read_protected`, `workforce.read_minors`, `documents.read`, `documents.read_restricted`, `documents.manage`, `documents.verify`, `workforce.merge` |
+| Permissions (reserved, activated) | `workforce.read`, `workforce.manage` (narrowed to Org), `assignments.manage`                                                                                                                                                                           |
+| Active scopes in Phase 2          | ORGANIZATION, SELF, PROGRAM, ASSIGNED_PEOPLE (DEPARTMENT inert)                                                                                                                                                                                        |

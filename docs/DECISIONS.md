@@ -107,3 +107,18 @@ These were stated by IOK as approved business requirements in the Phase 2 design
 - **Staff may work across multiple programs** with one Person identity.
 - **One employment engagement may contain assignments in multiple programs.**
 - **Programs do not create separate employment relationships.**
+
+## Phase 2 design decisions (approved 2026-11-04, PR #13 review)
+The overall program-centred Phase 2 architecture (`docs/phase-2/`) is approved, with these decisions. Later-batch decisions remain open until their gates.
+
+- **Roadmap (P34):** the 13-batch Phase 2 sequence (2.12 merge optional); each batch needs its own authorization.
+- **Departments (P35):** deferred entirely (no table, API, UI or `assignments.department_id`); the DEPARTMENT scope stays inert. Introduction later is additive.
+- **WorkLocation (P5, D1):** the location entity is `WorkLocation`.
+- **No organization ids (P6, D2):** singleton `organizations` row; no `organization_id` on business tables.
+- **Legal employer (P36):** one seeded Institute of Knowledge Foundation row; no create or deactivate path in Phase 2.
+- **Programs (P38):** optional informational operational dates and optional program–work-location links; neither affects access.
+- **Time zone (P47):** all work locations use America/Toronto.
+- **Position category (P3):** optional free text.
+- **Admin organization management (P12a):** ADMIN holds `organization.read` and `organization.manage` (programs, positions, work locations, operating/display names, ordinary configuration).
+- **Protected legal identity (safeguard on P12a and P36):** legal identity is distinct from display/operating names. The organization's legal name and the legal employer's legal name and status are changed only through an Owner-only, non-delegable permission (`organization.manage_identity`) with a reason, typed confirmation and audit; the time zone and the singleton are changed only by a reviewed migration. Database triggers refuse these changes on any other path. ADMIN can never hold the identity permission (non-delegable permissions belong only to OWNER).
+- **Specification deviations D1–D6** approved and applied to `HRMS-SPEC.md` §3: WorkLocation; no organization ids; assignment + person supervision + program oversight (no access by designation); preserved append-only qualification-verification evidence with derived current eligibility; calendar-date effective periods in America/Toronto; documents with immutable versions and append-only verifications.

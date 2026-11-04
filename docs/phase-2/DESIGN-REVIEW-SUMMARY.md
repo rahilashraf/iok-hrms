@@ -1,6 +1,8 @@
 # Phase 2 Design Review Summary (Revision 2)
 
-Status: **for IOK review. Documentation only; nothing is implemented.**
+Status: **architecture approved by IOK on 2026-11-04 (PR #13 review)**, with the Batch 2.1
+decisions, the D1–D6 deviations and the protected-legal-identity safeguard. Later-batch decisions
+remain open. Documentation only; nothing is implemented.
 
 ## 1. Approved business clarifications (2026-11-04)
 
@@ -34,37 +36,37 @@ These are recorded in `docs/DECISIONS.md`, and the factual correction is applied
 | Eligibility (P27)            | Derived only                                                                 | Qualifications + **append-only verification decisions tied to qualification versions** + effective-dated requirements + derived current state; historical assessments deferred to the first phase that makes decisions                                            |
 | Navigation                   | Mixed                                                                        | Workforce (Directory, People, Engagements & assignments, My team, My record); Administration (Programs, Positions, Work locations, Legal employer, Users and roles, Audit log)                                                                                    |
 | Roadmap                      | 12 batches                                                                   | 13 batches. Supervision (2.7) is split from scope authorization (2.8); merge is optional (2.12)                                                                                                                                                                   |
-| Acceptance                   | 16 scenarios                                                                 | **20 scenarios** matching IOK's list, with positive and negative checks                                                                                                                                                                                           |
+| Acceptance                   | 16 scenarios                                                                 | **21 scenarios** (A21: protected legal identity) matching IOK's list, with positive and negative checks                                                                                                                                                           |
 
 ## 3. Six specification deviations
 
-| ID  | Deviation                       | Disposition                                                                                                                                     | Spec update on approval |
-| --- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| D1  | `Location` → `WorkLocation`     | Recommend approval: a genuine clash with the contracts' validation `location` and the HTTP `Location` header                                    | Yes                     |
-| D2  | No `organizationId` columns     | Recommend approval: the singleton is enforced by CHECK + unique index; no API takes an organization id; the employer is explicit on engagements | Yes                     |
-| D3  | Supervision                     | **Revised:** assignment and person supervision + program oversight; never access                                                                | Yes                     |
-| D4  | Eligibility                     | **Revised:** append-only verification evidence kept separately; current eligibility derived                                                     | Yes                     |
-| D5  | Calendar-date effective periods | Recommend approval: immune to daylight saving; Toronto local-date attribution for later timestamps                                              | Yes                     |
-| D6  | Document + immutable versions   | Recommend approval, subject to the storage decisions (P28, P30, P43)                                                                            | Yes                     |
+| ID  | Deviation                       | Disposition                                                                                                                                                              | Spec update on approval |
+| --- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| D1  | `Location` → `WorkLocation`     | ✅ Approved and applied. Recommend approval: a genuine clash with the contracts' validation `location` and the HTTP `Location` header                                    | Yes                     |
+| D2  | No `organizationId` columns     | ✅ Approved and applied. Recommend approval: the singleton is enforced by CHECK + unique index; no API takes an organization id; the employer is explicit on engagements | Yes                     |
+| D3  | Supervision                     | ✅ Approved and applied. **Revised:** assignment and person supervision + program oversight; never access                                                                | Yes                     |
+| D4  | Eligibility                     | ✅ Approved and applied. **Revised:** append-only verification evidence kept separately; current eligibility derived                                                     | Yes                     |
+| D5  | Calendar-date effective periods | ✅ Approved and applied. Recommend approval: immune to daylight saving; Toronto local-date attribution for later timestamps                                              | Yes                     |
+| D6  | Document + immutable versions   | ✅ Approved and applied. Recommend approval, subject to the storage decisions (P28, P30, P43)                                                                            | Yes                     |
 
-Spec amendments for D1–D6 are applied in **one** commit after approval, so there are never
-competing definitions. Departments are already marked optional (clarification C4).
+The D1–D6 amendments are applied to `HRMS-SPEC.md` §2, §3 and §7 and recorded in `DECISIONS.md`.
+Departments are marked optional and deferred.
 
 ## 4. Remaining unresolved decisions
 
 The full register, with alternatives and consequences, is in
 [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
 
-| Group                        | IDs                                                                                  | Blocks                          |
-| ---------------------------- | ------------------------------------------------------------------------------------ | ------------------------------- |
-| **Before Batch 2.1**         | P34, P35, P5, P6, P36, P38, P47, P3, P12a                                            | 2.1                             |
-| People and privacy           | P7, P39, P8, P9, P13, P31, P32, P12b                                                 | 2.3                             |
-| Self-edits                   | P10                                                                                  | 2.6                             |
-| Engagements and assignments  | P15, P17, P18, P20, D5                                                               | 2.4                             |
-| Supervision and access       | P21, P33, P41, P45 (2.7); P40, P22, P11, P24 (2.8)                                   | 2.7, 2.8                        |
-| Documents and qualifications | P23, P26, D6, P27, P44, P29, P43, P12c                                               | 2.10                            |
-| Production only              | P28 (storage provider and residency), P30 (scanning and encryption), P16 (retention) | Production use, not development |
-| Optional or later            | P14 (merge), P25 (Phase 6 payroll access)                                            | 2.12; Phase 6                   |
+| Group                                          | IDs                                                                                  | Blocks                          |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------- |
+| **Before Batch 2.1** (all approved 2026-11-04) | P34, P35, P5, P6, P36, P38, P47, P3, P12a                                            | 2.1                             |
+| People and privacy                             | P7, P39, P8, P9, P13, P31, P32, P12b                                                 | 2.3                             |
+| Self-edits                                     | P10                                                                                  | 2.6                             |
+| Engagements and assignments                    | P15, P17, P18, P20, D5                                                               | 2.4                             |
+| Supervision and access                         | P21, P33, P41, P45 (2.7); P40, P22, P11, P24 (2.8)                                   | 2.7, 2.8                        |
+| Documents and qualifications                   | P23, P26, D6, P27, P44, P29, P43, P12c                                               | 2.10                            |
+| Production only                                | P28 (storage provider and residency), P30 (scanning and encryption), P16 (retention) | Production use, not development |
+| Optional or later                              | P14 (merge), P25 (Phase 6 payroll access)                                            | 2.12; Phase 6                   |
 
 ## 5. Recommended implementation sequence
 
@@ -118,34 +120,34 @@ Details and the dependency graph are in [`ROADMAP.md`](ROADMAP.md).
 - **Known gap:** Payroll Staff cannot see age-protected employees until P25 is decided in
   Phase 6.
 
-## 7. Decisions required before Batch 2.1
+## 7. Decisions for Batch 2.1: approved 2026-11-04
 
-1. **P34:** approve the 13-batch roadmap.
-2. **P35:** defer departments entirely (recommended).
+1. **P34:** the 13-batch roadmap.
+2. **P35:** departments deferred entirely.
 3. **P5 / D1:** `WorkLocation`.
 4. **P6 / D2:** no organization ids; singleton organization.
-5. **P36:** one seeded legal employer; view and edit only.
+5. **P36:** one seeded legal employer; no create or deactivate path.
 6. **P38:** program operational dates and program–location links.
-7. **P47:** single time zone (America/Toronto) for all locations.
+7. **P47:** single time zone (America/Toronto).
 8. **P3:** free-text position category.
-9. **P12a:** Admin gains `organization.read` and `organization.manage`.
+9. **P12a:** Admin holds `organization.read` and `organization.manage` for ordinary configuration.
 
-No document-storage, payroll or privacy decision is needed for Batch 2.1.
+**Approved safeguard: protected legal identity** (ARCHITECTURE §2.5):
+
+| Item                                  | Rule                                                                                                                                                                                                                               |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Legal names                           | The organization's legal name and the legal employer's legal name change only through `organization.manage_identity`, a **non-delegable, OWNER-only** permission, with a reason, typed confirmation and audit (old and new values) |
+| Employer status, time zone, singleton | Change only by reviewed migration                                                                                                                                                                                                  |
+| Defence in depth                      | Strict contracts reject protected fields on ordinary routes; database triggers refuse protected-column changes on any other path                                                                                                   |
+| Ordinary names                        | ADMIN edits display, short and operating names                                                                                                                                                                                     |
+| Tests                                 | Acceptance scenario A21 and the Batch 2.1 tests cover each rule                                                                                                                                                                    |
 
 ## 8. Recommendation
 
-The design is **ready for approval** as the Phase 2 architecture baseline, provided IOK:
+The design is the **approved Phase 2 baseline**. Batch 2.1 (Organization and program structure
+API) has every decision it needs, and may begin **only when IOK explicitly authorizes it**. It:
 
-- confirms the nine Batch 2.1 decisions above (each has a recommended option);
-- accepts that later-batch decisions are resolved at their own gates, before each batch's PR,
-  as listed;
-- approves the D1–D6 dispositions, after which the specification amendments are applied in one
-  documentation commit.
+- adds new tables, two confirmed seed rows and three new permissions (one Owner-only);
+- changes no Phase 1 behaviour.
 
-With those approvals, **Batch 2.1 (Organization and program structure API)** can be authorized.
-It is self-contained:
-
-- it adds only new tables, two confirmed seed rows and two new permissions;
-- it changes no Phase 1 behaviour.
-
-No implementation has begun.
+Later-batch decisions stay open until their gates (§4). No implementation has begun.
