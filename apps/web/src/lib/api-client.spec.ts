@@ -42,7 +42,7 @@ describe('apiRequest', () => {
   it('calls the same-origin path with cookies and validates the body with the contract schema', async () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ n: 1 }), { status: 200 }));
     const res = await apiRequest('/auth/me', { schema: z.object({ n: z.number() }) });
-    expect(res).toEqual({ status: 200, data: { n: 1 } });
+    expect(res).toEqual({ status: 200, data: { n: 1 }, replayed: false });
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('/api/v1/auth/me');
     expect(init?.credentials).toBe('same-origin');
@@ -57,6 +57,44 @@ describe('apiRequest', () => {
     expect(headers['x-csrf-token']).toBe('csrf-1');
     expect(headers['content-type']).toBe('application/json');
     expect(init.body).toBe('{"a":1}');
+  });
+
+  it('sends PUT with an Idempotency-Key only when asked, and never on GET', async () => {
+    const key = crypto.randomUUID();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await apiRequest('/organization/identity', {
+      method: 'PUT',
+      body: { a: 1 },
+      csrfToken: 'csrf-1',
+      idempotencyKey: key,
+    });
+    const init = fetchMock.mock.calls[0]![1]!;
+    expect(init.method).toBe('PUT');
+    expect((init.headers as Record<string, string>)['idempotency-key']).toBe(key);
+
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    await apiRequest('/x', { schema: z.object({}), idempotencyKey: key });
+    expect(
+      (fetchMock.mock.calls[1]![1]!.headers as Record<string, string>)['idempotency-key'],
+    ).toBeUndefined();
+  });
+
+  it('reports a replayed idempotent response', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ n: 1 }), {
+        status: 201,
+        headers: { 'idempotency-replayed': 'true' },
+      }),
+    );
+    const res = await apiRequest('/organization/programs', {
+      method: 'POST',
+      body: {},
+      csrfToken: 'c',
+      idempotencyKey: crypto.randomUUID(),
+      schema: z.object({ n: z.number() }),
+    });
+    expect(res).toEqual({ status: 201, data: { n: 1 }, replayed: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a success body that does not match the contract', async () => {

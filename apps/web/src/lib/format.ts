@@ -20,3 +20,26 @@ export function formatDateTime(iso: string): string {
     timeStyle: 'short',
   });
 }
+
+/** Today's calendar date (`YYYY-MM-DD`) in IOK's time zone, for effective-date defaults. */
+export function todayInToronto(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+}
+
+/**
+ * A calendar date (`YYYY-MM-DD`, an effective date in IOK's time zone) for display. It has
+ * no time of day, so it is formatted as-is and never shifted by the browser's time zone.
+ */
+export function formatCalendarDate(value: string): string {
+  const [year, month, day] = value.split('-').map(Number);
+  if (!year || !month || !day) return value;
+  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('en-CA', {
+    timeZone: 'UTC',
+    dateStyle: 'medium',
+  });
+}

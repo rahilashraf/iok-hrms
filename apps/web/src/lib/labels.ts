@@ -42,6 +42,7 @@ export const SCOPE_SHORT: Record<ScopeType, string> = {
 /** Functional groups of the permission catalogue, in display order. */
 export const RESOURCE_GROUPS: readonly { label: string; resources: readonly string[] }[] = [
   { label: 'Users and access', resources: ['users', 'roles', 'grants'] },
+  { label: 'Organization', resources: ['organization'] },
   { label: 'Audit and settings', resources: ['audit', 'settings'] },
   { label: 'Workforce', resources: ['workforce', 'assignments'] },
   { label: 'Scheduling', resources: ['schedules'] },
@@ -147,16 +148,48 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   'identity.user.session_revoked': 'Session signed out by an administrator',
   'identity.user.sessions_revoked': 'All sessions signed out by an administrator',
   'identity.user.updated': 'Account details changed',
+  'organization.updated': 'Organization details changed',
+  'organization.identity_changed': 'Organization legal name changed',
+  'organization.legal_employer.updated': 'Legal employer operating name changed',
+  'organization.legal_employer.identity_changed': 'Legal employer legal name changed',
+  'organization.program.created': 'Program created',
+  'organization.program.updated': 'Program changed',
+  'organization.program.deactivated': 'Program deactivated',
+  'organization.program.reactivated': 'Program reactivated',
+  'organization.position.created': 'Position created',
+  'organization.position.updated': 'Position changed',
+  'organization.position.deactivated': 'Position deactivated',
+  'organization.position.reactivated': 'Position reactivated',
+  'organization.work_location.created': 'Work location created',
+  'organization.work_location.updated': 'Work location changed',
+  'organization.work_location.deactivated': 'Work location deactivated',
+  'organization.work_location.reactivated': 'Work location reactivated',
+  'organization.program_location.linked': 'Program linked to a work location',
+  'organization.program_location.ended': 'Program work-location link ended',
 };
 
 export const AUDIT_CATEGORY_LABEL: Readonly<Record<string, string>> = {
   auth: 'Sign-in and sessions',
   access: 'Roles and access',
   identity: 'Accounts',
+  organization: 'Organization',
 };
 
 export const AUDIT_OUTCOME: Record<string, { label: string; tone: Tone }> = {
   SUCCESS: { label: 'Success', tone: 'success' },
   DENIED: { label: 'Denied', tone: 'warning' },
   FAILURE: { label: 'Failed', tone: 'danger' },
+};
+
+/** Programs, positions, work locations and the legal employer (Phase 2, Batch 2.1). */
+export const RECORD_STATUS: Record<string, { label: string; tone: Tone }> = {
+  ACTIVE: { label: 'Active', tone: 'success' },
+  INACTIVE: { label: 'Inactive', tone: 'neutral' },
+};
+
+/** Effective periods (program–work-location links), derived by the API from today's date. */
+export const EFFECTIVE_PHASE: Record<string, { label: string; tone: Tone }> = {
+  UPCOMING: { label: 'Upcoming', tone: 'info' },
+  CURRENT: { label: 'Current', tone: 'success' },
+  ENDED: { label: 'Ended', tone: 'neutral' },
 };

@@ -1,4 +1,4 @@
-# IOK-HRMS — Web App (Phase 1, Batches 7–8)
+# IOK-HRMS — Web App (Phase 1, Batches 7–10; Phase 2, Batch 2.2)
 
 The web app (`apps/web`) is the browser front end of IOK-HRMS: sign-in, multi-factor
 authentication, one-time account links, and the authenticated application shell. It is a
@@ -8,7 +8,9 @@ guard and hidden menu item in the web app exists for usability only.
 
 Batch 7 built the foundation (authentication, shell, design system). Batch 8 adds the
 administration pages: users, invitations, roles and permissions. See
-[Administration](#administration-batch-8). Workforce and later modules are not built.
+[Administration](#administration-batch-8). Phase 2, Batch 2.2 adds the organization and
+program pages; see [Organization and programs](#organization-and-programs-phase-2-batch-22).
+Workforce and later modules are not built.
 
 ## Folder structure
 
@@ -200,9 +202,16 @@ These are listed as Q9 follow-ups.
 
 ### API client (`lib/api-client.ts`)
 
-- Calls `apiRequest(path, { method, body, schema, csrfToken, retry, signal })`.
-  - Supports GET, POST and PATCH, with `credentials: 'same-origin'` and `cache: 'no-store'`.
+- Calls `apiRequest(path, { method, body, schema, csrfToken, idempotencyKey, retry, signal })`.
+  - Supports GET, POST, PATCH and PUT, with `credentials: 'same-origin'` and
+    `cache: 'no-store'`.
   - Optional validation of the response body against a `@iok/contracts` zod schema.
+  - **Idempotency (Phase 2).** `idempotencyKey` sends an `Idempotency-Key` header on a
+    mutation (never on GET). The response's `replayed` flag is `true` when the API answered
+    with `Idempotency-Replayed: true`, so a replay is never mistaken for a new record.
+    `lib/idempotency.ts` (`useIdempotentOperation`) keeps one random UUID per logical create:
+    the same key while the payload is unchanged (a retry after a lost response), a new key
+    when the payload changes or after success. Keys are held in memory only.
 - **Errors.** Failures become `ApiError` with `status`, `code`, `detail`, `fieldErrors`,
   `correlationId` and `retryAfter`. Pages branch only on `code` (for example
   `MFA_CODE_INVALID` or `RATE_LIMITED`), never on message text.
@@ -271,8 +280,12 @@ message.
 
 ## Navigation and routing
 
-- **Sidebar.** Dashboard; an **Administration** group (Users, Invitations, Roles &
-  Permissions, Audit Log); and the modules of later phases.
+- **Sidebar.** Dashboard; an **Administration** group (Organization, Programs, Positions,
+  Work Locations, Legal Employer, Users, Invitations, Roles & Permissions, Audit Log); and the
+  modules of later phases. There is no Departments item and no Person page (Phase 2 design).
+- **Organization items** need `organization.read` organisation-wide (OWNER and ADMIN hold
+  it; Employee and Payroll Staff do not). "Organization" is matched exactly, so it is not
+  highlighted on its sub-pages.
 - **Which items appear.** Each item appears only if the user's effective permissions
   (`GET /access/me`) cover it. Administration items need **organisation-wide** permissions:
   Users needs `users.read`, Invitations needs `users.manage`, Roles & Permissions needs
@@ -283,7 +296,8 @@ message.
 - **Future modules.** Modules that are not built yet are shown **disabled**: they are not
   links, use muted styling and carry an "Arrives in Phase N" label, so they never look
   functional. Settings stays disabled (later phase).
-- **Breadcrumbs.** `crumbsFor()` in `lib/navigation.ts`, e.g. Users › User details. On small
+- **Breadcrumbs.** `crumbsFor()` in `lib/navigation.ts`, e.g. Users › User details or
+  Organization › Programs › Program. On small
   screens only the current page is shown.
 - **Desktop.** The sidebar collapses to an icon rail; the preference is stored in
   localStorage and is not sensitive.
@@ -444,6 +458,32 @@ These tests use **no mocks**.
     - Deactivation: a deactivated multi-role account gets `401` everywhere. Reactivation
       restores no grants (checked in the database).
 
+- **`organization.e2e.ts` (Batch 2.2).** Runs first among the files that create programs,
+  because programs cannot be deleted:
+  - the empty program list (the database is asserted to hold no programs);
+  - Owner and Admin edit the display and short name; the protected fields are not in the
+    form;
+  - Admin has no identity controls and the API refuses `PUT /organization/identity` (`403`);
+  - Owner changes the legal name through the two-step workflow; a mismatched confirmation is
+    stopped in the browser and refused by the API (`400`); nothing lands in the URL or
+    browser storage;
+  - programs: create with validation, search, edit, deactivate and reactivate with a reason,
+    status filter;
+  - positions and work locations: create, edit, deactivate, reactivate;
+  - program locations: two locations at once, an overlapping link refused (`409`), an ended
+    link kept as history with no delete or reopen, deactivation of an in-use program or site
+    refused with the API's explanation and nothing removed;
+  - a stale edit shows a reload notice and keeps what was typed; nothing is overwritten;
+  - Employee and Payroll Staff see no organization navigation, get the no-access page and
+    `403`; a custom read-only role sees the pages without any management controls;
+  - pagination (26 programs) and sorting;
+  - a create whose response is lost keeps the form; the retry reuses the same
+    `Idempotency-Key`, the API replays it, and exactly one record exists; a `503` list error
+    is shown with Try again;
+  - navigation, breadcrumbs and the mobile drawer; Phase 1 pages still work;
+  - axe (WCAG 2.0–2.2 A/AA) on every organization page and dialog at desktop, tablet and
+    mobile, plus 320 px reflow.
+
 Rate limiting (`RATE_LIMITED` with `Retry-After`) is covered by the API's integration tests
 and the API client unit tests. The browser suite raises the API's limits so that it can
 create many sessions.
@@ -544,6 +584,30 @@ was produced by real API calls during the capture.
 | 06  | Access denied (Admin)                       | [desktop](screenshots/phase-1/batch-9/06-audit-access-denied-desktop.png) · [mobile](screenshots/phase-1/batch-9/06-audit-access-denied-mobile.png)                                             |
 | 07  | Navigation with Audit Log                   | [desktop](screenshots/phase-1/batch-9/07-navigation-desktop.png) · [mobile](screenshots/phase-1/batch-9/07-navigation-mobile.png)                                                               |
 | 08  | Expired sign-in step (security notice)      | [desktop](screenshots/phase-1/batch-9/08-challenge-expired-desktop.png) · [mobile](screenshots/phase-1/batch-9/08-challenge-expired-mobile.png)                                                 |
+
+### Phase 2, Batch 2.2: organization and programs
+
+Files are in [`screenshots/phase-2/batch-2.2/`](screenshots/phase-2/batch-2.2/), captured by
+`e2e/organization.screenshots.capture.ts` on a fresh database with synthetic records only
+(`pnpm exec playwright test --project=screenshots organization`).
+
+| Page / state                              | Files                                                                                                                                                                                                                            |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization overview                     | [desktop](screenshots/phase-2/batch-2.2/organization-overview-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/organization-overview-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/organization-overview-mobile.png) |
+| Edit organization details                 | [desktop](screenshots/phase-2/batch-2.2/organization-edit-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/organization-edit-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/organization-edit-mobile.png)             |
+| Identity change (entry)                   | [desktop](screenshots/phase-2/batch-2.2/identity-change-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/identity-change-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/identity-change-mobile.png)                   |
+| Identity confirmation (review)            | [desktop](screenshots/phase-2/batch-2.2/identity-confirmation-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/identity-confirmation-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/identity-confirmation-mobile.png) |
+| Programs (populated)                      | [desktop](screenshots/phase-2/batch-2.2/programs-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/programs-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/programs-mobile.png)                                        |
+| Programs (empty)                          | [desktop](screenshots/phase-2/batch-2.2/programs-empty-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/programs-empty-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/programs-empty-mobile.png)                      |
+| Create program (date-order error)         | [desktop](screenshots/phase-2/batch-2.2/program-create-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/program-create-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/program-create-mobile.png)                      |
+| Program detail                            | [desktop](screenshots/phase-2/batch-2.2/program-detail-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/program-detail-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/program-detail-mobile.png)                      |
+| Associations (current, upcoming, history) | [desktop](screenshots/phase-2/batch-2.2/program-associations-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/program-associations-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/program-associations-mobile.png)    |
+| Add a location                            | [desktop](screenshots/phase-2/batch-2.2/association-add-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/association-add-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/association-add-mobile.png)                   |
+| End a location link                       | [desktop](screenshots/phase-2/batch-2.2/association-end-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/association-end-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/association-end-mobile.png)                   |
+| Positions                                 | [desktop](screenshots/phase-2/batch-2.2/positions-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/positions-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/positions-mobile.png)                                     |
+| Work locations                            | [desktop](screenshots/phase-2/batch-2.2/work-locations-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/work-locations-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/work-locations-mobile.png)                      |
+| Legal employer                            | [desktop](screenshots/phase-2/batch-2.2/legal-employer-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/legal-employer-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/legal-employer-mobile.png)                      |
+| Mobile navigation and form                | [navigation](screenshots/phase-2/batch-2.2/navigation-mobile.png) · [position form](screenshots/phase-2/batch-2.2/position-form-mobile.png)                                                                                      |
 
 ## Administration (Batch 8)
 
@@ -703,6 +767,63 @@ account.`) is shown in the dialog, and the sessions card explains it.
 - **States.** Loading, empty (with or without filters), error with retry, and access denied
   (server guard, and `403` from the API).
 
+## Organization and programs (Phase 2, Batch 2.2)
+
+The pages use the Batch 2.1 API unchanged ([`ORGANIZATION.md`](ORGANIZATION.md)). No
+endpoint, permission or schema was added. **The API is authoritative**: page guards and
+hidden buttons are for usability only.
+
+### Routes
+
+| Route                          | Page guard (UX only)             | Main API calls                                                                                                                                                                             |
+| ------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/organization`                | `organization.read` organisation | `GET /organization`, `GET /organization/legal-employers`, list totals; `PATCH`, `PUT …/identity`                                                                                           |
+| `/organization/programs`       | `organization.read` organisation | `GET /organization/programs` (q, status, sort, order, page; 25 per page); `POST`                                                                                                           |
+| `/organization/programs/[id]`  | `organization.read` + UUID       | `GET …/:id`, `PATCH`, deactivate/reactivate, `GET`/`POST …/:id/work-locations`, `POST /organization/program-work-locations/:linkId/end`, `GET /organization/reference?kinds=workLocations` |
+| `/organization/positions`      | `organization.read` organisation | list, `POST`, `PATCH`, deactivate/reactivate                                                                                                                                               |
+| `/organization/work-locations` | `organization.read` organisation | list, `POST`, `PATCH`, deactivate/reactivate                                                                                                                                               |
+| `/organization/legal-employer` | `organization.read` organisation | `GET /organization/legal-employers`, `PATCH …/:id`, `PUT …/:id/identity`                                                                                                                   |
+
+Management controls appear only with `organization.manage`; the two "Change legal name"
+controls only with `organization.manage_identity` (OWNER; non-delegable).
+
+### Components (`src/components/organization/`)
+
+- `management-list.tsx`: the shared searchable, filterable, sortable, paginated list (URL
+  state, debounced search, loading, empty, filtered-empty, error with retry; table from
+  768 px, cards below).
+- `record-form-dialog.tsx`: the shared create/edit dialog (field rules mirroring the
+  contracts, cross-field checks, API field errors on their fields, values kept on any error,
+  double-submit guard, stale-version notice).
+- `record-admin-view.tsx` with `positions-view.tsx` and `work-locations-view.tsx`: list,
+  create, inline edit, deactivate and reactivate for records without a detail page.
+- `programs-view.tsx`, `program-detail.tsx` (details, usage, lifecycle, location links with
+  add and end dialogs), `organization-overview.tsx`, `legal-employer-view.tsx`.
+- `legal-identity-dialog.tsx`: the Owner-only two-step identity change (new name, the same
+  name typed again, reason; then a From/To/Reason review; then a versioned `PUT`).
+- Reused from Phase 1: `Dialog`, `Field`, `TextArea`, `Select`, `Button`, `Card`, `Alert`,
+  `StatusBadge`, `EmptyState`, `Pagination`, `ReasonDialog`, `ApiErrorAlert`, `NoAccess`.
+  No UI dependency was added.
+
+### Behaviour
+
+- **Nothing is assumed.** Every change is shown as done only after the API confirms it, and
+  the data is then reloaded.
+- **Stale versions.** Edits send the record's `version`. On `409` the dialog re-reads the
+  record: if its version moved on, it says someone else changed it and offers **Load latest
+  details**; otherwise it shows the API's explanation (duplicate name, record in use,
+  overlapping link). The client never branches on message text.
+- **Creates** (programs, positions, work locations, program–location links) send an
+  `Idempotency-Key` and are never retried automatically. A user's retry after a failure
+  reuses the key, so the API replays instead of duplicating.
+- **Dates** are calendar dates (`YYYY-MM-DD`) shown without time-zone conversion; "today"
+  for defaults is computed in America/Toronto. Program operating dates are informational.
+- **Protected inputs** (legal names, reasons) live only in component state: never in the
+  URL, browser storage, logs or analytics.
+- **Program–location links** are listed as current and upcoming, then history. They can be
+  added (location and start date) and ended (last day and reason) but never deleted or
+  reopened; a successor link can be added after an end date.
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo
@@ -724,4 +845,9 @@ account.`) is shown in the dialog, and the sessions card explains it.
 - **Session refresh.** Session state refreshes on navigation and when the tab becomes
   visible. There is no idle-timeout countdown in the UI, because the API's idle and
   absolute timeouts decide.
+- **Organization (Batch 2.2).** There is no detail page for positions or work locations
+  (their usage is reported by the API when a deactivation is refused). Program links are
+  loaded up to 100 per program. Legal employers cannot be added, deactivated or deleted
+  (not in scope). The identity change does not show the audit trail inline; it is in the
+  audit log.
 - **Railway not verified.** The Railway topology is documented but not deployed or verified.

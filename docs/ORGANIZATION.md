@@ -1,8 +1,10 @@
 # IOK-HRMS — Organization and Program Structure
 
-Status: implemented in Phase 2, Batch 2.1 (backend only; the UI is Batch 2.2). The design is in
+Status: backend implemented in Phase 2, Batch 2.1; web pages in Batch 2.2 (see
+[Web pages](#web-pages-batch-22)). The design is in
 [`phase-2/ARCHITECTURE.md`](phase-2/ARCHITECTURE.md) §2, and the batch notes are in
-[`phase-2/BATCH-2.1-NOTES.md`](phase-2/BATCH-2.1-NOTES.md).
+[`phase-2/BATCH-2.1-NOTES.md`](phase-2/BATCH-2.1-NOTES.md) and
+[`phase-2/BATCH-2.2-NOTES.md`](phase-2/BATCH-2.2-NOTES.md).
 
 ## Model
 
@@ -188,3 +190,28 @@ What it does not change:
 
 It is forward-only. Fix forward with a new reviewed migration. Take a backup before deploying
 ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md)).
+
+## Web pages (Batch 2.2)
+
+The web app's Administration group has Organization, Programs, Positions, Work Locations and
+Legal Employer, under `/organization` (details in
+[`FRONTEND.md`](FRONTEND.md#organization-and-programs-phase-2-batch-22)). They call the
+routes above through the same-origin `/api/v1` forwarder; no route, permission or schema was
+added.
+
+- **Who sees what.** The pages need `organization.read`. Create, edit, deactivate,
+  reactivate, link and end controls need `organization.manage`. "Change legal name" (on the
+  overview and the legal employer page) needs `organization.manage_identity`. The API
+  enforces all of this again.
+- **Ordinary edits.** Display and short name (overview), operating name with a reason (legal
+  employer). The legal name and time zone are not in these forms; the time zone is shown
+  read-only.
+- **Identity workflow.** The new name typed twice and a reason (10–500 characters), then a
+  From/To/Reason review, then `PUT …/identity` with the record version. Errors (stale
+  version, validation, refusal) are shown and the old name stays until the API confirms.
+- **Lifecycle.** Deactivation and reactivation ask for a reason. If the API refuses because
+  the record is in use, its explanation is shown; nothing is ended or revoked automatically.
+- **Links.** Shown as current, upcoming and history; added with a start date (default today in
+  America/Toronto) and ended with a last day and reason. No delete, no reopen.
+- **Idempotency.** Creates send an `Idempotency-Key`; a manual retry after a failure reuses
+  it, so the API replays the original response.
