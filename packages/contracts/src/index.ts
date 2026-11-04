@@ -7,3 +7,4 @@ export * from './permissions.js';
 export * from './problem.js';
 export * from './users.js';
 export * from './mfa.js';
+export * from './audit.js';

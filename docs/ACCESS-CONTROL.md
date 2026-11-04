@@ -33,7 +33,7 @@ Database protections (migration `20261103200000_access_control`):
 | `roles.manage`         | Org                                | restricted  | **no (Owner only)** | active   | Access control (Phase 1, Batch 4)                                            |
 | `roles.assign`         | Org                                | restricted  | yes                 | active   | Access control (Phase 1, Batch 4)                                            |
 | `grants.read`          | Org, Self                          | standard    | yes                 | active   | Access control (Phase 1, Batch 4)                                            |
-| `audit.read`           | Org                                | sensitive   | yes                 | reserved | Audit (Phase 1, Batch 6)                                                     |
+| `audit.read`           | Org                                | sensitive   | yes                 | active   | Audit log viewer (Phase 1, Batch 9); see [`AUDIT-LOG.md`](AUDIT-LOG.md)      |
 | `users.read`           | Org, Self                          | standard    | yes                 | active   | User directory (Batch 6)                                                     |
 | `users.manage`         | Org                                | restricted  | yes                 | active   | Invitations and resets (Batch 5); user administration and sessions (Batch 6) |
 | `settings.read`        | Org                                | standard    | yes                 | reserved | System settings (later phase)                                                |
@@ -214,7 +214,6 @@ so they are never lost.
 | Item                                                                                                     | When                       |
 | -------------------------------------------------------------------------------------------------------- | -------------------------- |
 | Department, program and assigned-people scope resolvers, `scope_id` foreign keys, the SELF → Person link | Phase 2                    |
-| Audit-log read API (`audit.read`)                                                                        | Later Phase 1 batch        |
 | Emergency Owner recovery (Owner bootstrap was Batch 5)                                                   | Later, separately designed |
 | Settings                                                                                                 | Later phase                |
 | Business approvals using `assertNotSelfApproval`                                                         | Phases 4–6 and 8           |

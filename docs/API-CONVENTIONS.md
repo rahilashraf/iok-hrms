@@ -87,8 +87,13 @@ Order: correlation → request log → security headers → `Cache-Control: no-s
   `apps/web` forwards `/api/v1/*` to `API_INTERNAL_URL` with header allowlists, relays
   `Set-Cookie` and problem+json unchanged, and marks responses `no-store`
   ([`FRONTEND.md`](FRONTEND.md#same-origin-api-forwarding)).
-- `TRUST_PROXY_HOPS` must equal the number of proxies actually in front of the API. Never trust
-  all hops: clients could then spoof their IP and evade limits.
+- **Client IP trust boundary (Batch 9).** In the deployed topology (browser → edge → web app →
+  API) the web app's forwarder sends at most **one** validated address in `X-Forwarded-For`:
+  the one appended by the edge proxy it trusts (`WEB_TRUSTED_PROXY_HOPS`). It never relays
+  the client's own chain. The API therefore trusts exactly one hop, the forwarder:
+  `TRUST_PROXY_HOPS=1`. **Do not** count the edge proxy as well. With 2, the API would take an
+  address the client wrote and lose per-IP rate limiting and accurate audit IPs. Never trust
+  all hops.
 - The rate limit is a global, in-memory, per-client fixed window. Health endpoints are exempt.
   Running several instances multiplies the effective limit. Sensitive endpoints add their own
   database-backed lockouts in later batches (decision: progressive temporary lockout).

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // `server-only` throws outside a React Server Components build; in unit tests it is stubbed.
 vi.mock('server-only', () => ({}));
-const { apiInternalUrl } = await import('./config');
+const { apiInternalUrl, webTrustedProxyHops } = await import('./config');
 
 describe('apiInternalUrl', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -24,4 +24,20 @@ describe('apiInternalUrl', () => {
       expect(() => apiInternalUrl()).toThrow();
     },
   );
+});
+
+describe('webTrustedProxyHops', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('defaults to 0 and accepts 0-5', () => {
+    vi.stubEnv('WEB_TRUSTED_PROXY_HOPS', undefined);
+    expect(webTrustedProxyHops()).toBe(0);
+    vi.stubEnv('WEB_TRUSTED_PROXY_HOPS', '1');
+    expect(webTrustedProxyHops()).toBe(1);
+  });
+
+  it.each(['-1', '6', 'true', '1.5', ''])('rejects %j', (value) => {
+    vi.stubEnv('WEB_TRUSTED_PROXY_HOPS', value);
+    expect(() => webTrustedProxyHops()).toThrow();
+  });
 });

@@ -97,3 +97,66 @@ export function grantState(
   if (Date.parse(grant.validFrom) > now) return { label: 'Scheduled', tone: 'info', current: true };
   return { label: 'Active', tone: 'success', current: true };
 }
+
+/** Plain-language names for audit actions; unknown actions show their code. */
+export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
+  'access.denied': 'Access refused',
+  'access.escalation_blocked': 'Privilege escalation blocked',
+  'access.grant.created': 'Role assigned',
+  'access.grant.revoked': 'Role revoked',
+  'access.last_owner_blocked': 'Last Owner protected',
+  'access.role.activated': 'Custom role activated',
+  'access.role.created': 'Custom role created',
+  'access.role.deactivated': 'Custom role deactivated',
+  'access.role.updated': 'Custom role changed',
+  'auth.login.blocked': 'Sign-in blocked',
+  'auth.login.failed': 'Sign-in failed',
+  'auth.login.locked': 'Sign-in locked temporarily',
+  'auth.login.succeeded': 'Signed in',
+  'auth.logout.succeeded': 'Signed out',
+  'auth.mfa.challenge_issued': 'Two-step verification requested',
+  'auth.mfa.disabled': 'Two-step verification turned off',
+  'auth.mfa.enrollment_confirmed': 'Google Authenticator set up',
+  'auth.mfa.enrollment_started': 'Google Authenticator setup started',
+  'auth.mfa.recovery_code_used': 'Recovery code used',
+  'auth.mfa.recovery_codes_generated': 'Recovery codes generated',
+  'auth.mfa.step_up_required': 'Two-step verification required',
+  'auth.mfa.verification_failed': 'Verification code rejected',
+  'auth.mfa.verified': 'Two-step verification passed',
+  'auth.password.change_failed': 'Password change failed',
+  'auth.password.changed': 'Password changed',
+  'auth.session.ended': 'Session ended',
+  'auth.session.expired': 'Session expired',
+  'auth.session.replay_rejected': 'Reused session rejected',
+  'auth.session.revoked': 'Session signed out',
+  'auth.session.revoked_others': 'Other sessions signed out',
+  'identity.account.activated': 'Account activated',
+  'identity.bootstrap.owner_invited': 'First Owner invited (setup)',
+  'identity.bootstrap.refused': 'Owner setup refused',
+  'identity.invitation.created': 'Invitation created',
+  'identity.invitation.reissued': 'Invitation reissued',
+  'identity.invitation.rejected': 'Invitation acceptance refused',
+  'identity.invitation.revoked': 'Invitation revoked',
+  'identity.mfa.reset': 'Two-step verification reset',
+  'identity.owner.bootstrapped': 'First Owner activated',
+  'identity.password_reset.completed': 'Password reset completed',
+  'identity.password_reset.issued': 'Password reset issued',
+  'identity.user.created': 'Account created',
+  'identity.user.deactivated': 'Account deactivated',
+  'identity.user.reactivated': 'Account reactivated',
+  'identity.user.session_revoked': 'Session signed out by an administrator',
+  'identity.user.sessions_revoked': 'All sessions signed out by an administrator',
+  'identity.user.updated': 'Account details changed',
+};
+
+export const AUDIT_CATEGORY_LABEL: Readonly<Record<string, string>> = {
+  auth: 'Sign-in and sessions',
+  access: 'Roles and access',
+  identity: 'Accounts',
+};
+
+export const AUDIT_OUTCOME: Record<string, { label: string; tone: Tone }> = {
+  SUCCESS: { label: 'Success', tone: 'success' },
+  DENIED: { label: 'Denied', tone: 'warning' },
+  FAILURE: { label: 'Failed', tone: 'danger' },
+};

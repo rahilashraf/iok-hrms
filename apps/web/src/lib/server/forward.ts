@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 /**
  * Same-origin forwarding of `/api/v1/*` to the private NestJS API (decision Q9).
  *
@@ -21,9 +23,7 @@ const REQUEST_HEADERS = [
   'user-agent',
   'x-correlation-id',
   'x-csrf-token',
-  // Set by the platform's edge proxy (Railway) in front of this app; the API trusts it
-  // only as far as TRUST_PROXY_HOPS allows.
-  'x-forwarded-for',
+  // Not x-forwarded-for: it is client-controlled. See clientAddress().
 ] as const;
 
 /** Response headers relayed to the browser (Set-Cookie handled separately). */
@@ -34,6 +34,34 @@ const RESPONSE_HEADERS = [
   'x-correlation-id',
   'x-content-type-options',
 ] as const;
+
+/**
+ * The browser's address, as the API should see it, or null.
+ *
+ * `X-Forwarded-For` arrives here with whatever the client wrote in it: Next.js keeps a
+ * client-supplied value and only fills it in when absent, and edge proxies append the
+ * address they saw to the right. So only the entry appended by the *nearest trusted proxy*
+ * can be believed: with `trustedHops` proxies in front of this app, that is the
+ * `trustedHops`-th entry from the right. Everything to its left could be forged.
+ *
+ * - 0 trusted hops (no proxy in front, e.g. local): forward nothing. The API then sees this
+ *   server as the client: shared limits, but nothing a client can spoof.
+ * - Fewer entries than trusted hops, or not an IP literal: forward nothing (fail closed).
+ *
+ * The API must then trust exactly one hop (this server): `TRUST_PROXY_HOPS=1`.
+ */
+export function clientAddress(forwardedFor: string | null, trustedHops: number): string | null {
+  if (trustedHops < 1 || !forwardedFor) return null;
+  const entries = forwardedFor.split(',').map((entry) => entry.trim());
+  if (entries.length < trustedHops) return null;
+  const candidate = entries[entries.length - trustedHops] ?? '';
+  return isIP(candidate) ? candidate : null;
+}
+
+export interface ForwardOptions {
+  /** Proxies in front of this app whose X-Forwarded-For entries are trusted (Railway: 1). */
+  readonly trustedProxyHops?: number;
+}
 
 export const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE']);
 export const MAX_BODY_BYTES = 1024 * 1024;
@@ -62,6 +90,7 @@ export async function forward(
   segments: readonly string[],
   apiOrigin: URL,
   fetchImpl: typeof fetch = fetch,
+  options: ForwardOptions = {},
 ): Promise<Response> {
   const method = request.method.toUpperCase();
   if (!ALLOWED_METHODS.has(method)) {
@@ -83,6 +112,11 @@ export async function forward(
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  const client = clientAddress(
+    request.headers.get('x-forwarded-for'),
+    options.trustedProxyHops ?? 0,
+  );
+  if (client) headers.set('x-forwarded-for', client);
 
   let body: ArrayBuffer | undefined;
   if (method !== 'GET' && method !== 'HEAD') {

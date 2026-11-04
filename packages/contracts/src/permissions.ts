@@ -92,8 +92,8 @@ export const PERMISSIONS = [
     allowedScopes: ORG,
     sensitivity: 'SENSITIVE',
     delegable: true,
-    status: 'RESERVED',
-    module: 'Audit (Phase 1, Batch 6)',
+    status: 'ACTIVE',
+    module: 'Audit log viewer (Phase 1, Batch 9)',
   },
 
   // Users and settings: Phase 1 later batches / Phase 9.
