@@ -200,7 +200,9 @@ test('populated pages and dialogs', async ({ browser }) => {
     await page.keyboard.press('Escape');
 
     await page.goto('/organization/positions');
-    await expect(page.getByText('Office Administrator').filter({ visible: true }).first()).toBeVisible();
+    await expect(
+      page.getByText('Office Administrator').filter({ visible: true }).first(),
+    ).toBeVisible();
     await shot(page, 'positions', viewport);
 
     await page.goto('/organization/work-locations');
