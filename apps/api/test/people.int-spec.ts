@@ -460,8 +460,9 @@ describe('people (PostgreSQL)', () => {
     });
 
     it('rejects the filters that arrive with later batches instead of ignoring them', async () => {
-      // programId, positionId, workLocationId and engagementKind arrived with Batch 2.4.
-      for (const query of ['hasAccount=true', 'supervisedByMe=true']) {
+      // programId, positionId, workLocationId and engagementKind arrived with Batch 2.4 and
+      // hasAccount with Batch 2.5 (tested in account-link.int-spec.ts).
+      for (const query of ['supervisedByMe=true', 'hasAccount=yes']) {
         problem(await call(admin, 'get', `/people?${query}`), 400, 'VALIDATION_FAILED');
       }
     });

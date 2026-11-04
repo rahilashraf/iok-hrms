@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { calendarDateSchema } from './organization.js';
+import { userStatusSchema } from './users.js';
 import { engagementKindSchema, engagementSchema, personAssignmentSummarySchema } from './work.js';
 
 /**
@@ -182,6 +183,8 @@ export const personSummarySchema = z
     primaryWorkEmail: z.string().nullable(),
     /** Current and upcoming non-cancelled assignments (Batch 2.4; narrowed from Batch 2.8). */
     assignments: z.array(personAssignmentSummarySchema),
+    /** Whether a User account is linked (Batch 2.5). No account detail in the directory. */
+    hasAccount: z.boolean(),
   })
   .strict();
 export type PersonSummary = z.infer<typeof personSummarySchema>;
@@ -192,8 +195,8 @@ export const PERSON_SORT_FIELDS = ['name', 'createdAt'] as const;
 /**
  * `GET /people`. Available in Batch 2.3: `q` (part of a name, or a work email), `status`
  * (default ACTIVE), `sort`, `order`, `page`, `pageSize`; from Batch 2.4 also `programId`,
- * `positionId`, `workLocationId` and `engagementKind`. `supervisedByMe` (Batch 2.7) and
- * `hasAccount` (Batch 2.5) arrive with the data they filter on; until then they are rejected
+ * `positionId`, `workLocationId` and `engagementKind`; from Batch 2.5 `hasAccount`.
+ * `supervisedByMe` (Batch 2.7) arrives with the data it filters on; until then it is rejected
  * (`400`), never silently ignored.
  */
 export const personListQuerySchema = z
@@ -206,6 +209,8 @@ export const personListQuerySchema = z
     workLocationId: z.uuid().optional(),
     /** Batch 2.4: Persons with a current or upcoming non-cancelled engagement of this kind. */
     engagementKind: engagementKindSchema.optional(),
+    /** Batch 2.5: Persons with (`true`) or without (`false`) a linked account. */
+    hasAccount: z.enum(['true', 'false']).optional(),
     sort: z.enum(PERSON_SORT_FIELDS).default('name'),
     order: z.enum(['asc', 'desc']).default('asc'),
     page: queryInt(1, 10_000, 1),
@@ -222,7 +227,8 @@ export type PersonListResponse = z.infer<typeof personListResponseSchema>;
 /**
  * `GET /people/:id` (tier 1). `ageCategory` and `ageProtected` are present only for callers
  * holding `workforce.read_minors` (organization-wide); otherwise they are omitted.
- * The account summary arrives with Batch 2.5.
+ * `account` (Batch 2.5): `hasAccount` for every reader; `user` only for callers holding
+ * `users.read` organization-wide (omitted otherwise, and when no account is linked).
  */
 export const personDetailSchema = z
   .object({
@@ -237,6 +243,15 @@ export const personDetailSchema = z
     workContacts: z.array(workContactSchema),
     /** Non-cancelled engagements with their non-cancelled assignments (Batch 2.4). */
     engagements: z.array(engagementSchema),
+    account: z
+      .object({
+        hasAccount: z.boolean(),
+        user: z
+          .object({ id: z.uuid(), displayName: z.string(), status: userStatusSchema })
+          .strict()
+          .optional(),
+      })
+      .strict(),
     createdAt: isoDateTime,
     updatedAt: isoDateTime,
     version,
@@ -318,8 +333,8 @@ export const personLifecycleRequestSchema = z.object({ version, reason }).strict
 export type PersonLifecycleRequest = z.infer<typeof personLifecycleRequestSchema>;
 
 /**
- * Lifecycle response. `warnings` is reserved for `linked_account_active` (Batch 2.5, once
- * accounts can be linked); empty until then.
+ * Lifecycle response. `warnings` contains `linked_account_active` when a Person is deactivated
+ * while linked to an account that is not deactivated (Batch 2.5); the account is not changed.
  */
 export const personLifecycleResponseSchema = z
   .object({ person: personDetailSchema, warnings: z.array(z.enum(['linked_account_active'])) })

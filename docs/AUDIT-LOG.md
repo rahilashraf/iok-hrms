@@ -79,6 +79,16 @@ ended, cancelled, duplicate_confirmed}`. Their details hold ids, kinds, categori
 field names and dates; the reason or justification text is the event `reason`. These events are
 not audited reads, and they never contain compensation or contact data.
 
+## Account links (Phase 2, Batch 2.5)
+
+`workforce.account.linked` and `workforce.account.unlinked` (subject: the Person) record the
+actor, the account id, the Person id, the operation, the previous and resulting link state,
+the reason, and (unlink) the revoked grant ids. Each grant revoked by an unlink also records
+`access.grant.revoked` (subject: the account; `revocationReason: ACCOUNT_UNLINKED`). A refused
+self-link is `access.escalation_blocked` with `reason: own_account_link`. No email,
+credential or protected value is recorded. Reading one's own protected details through
+`/me/person/protected-details` is not audited.
+
 ## Deferred
 
 - Auditing of audit reads ("who looked at what"). Not recorded yet, to avoid flooding the

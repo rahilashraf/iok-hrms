@@ -1,16 +1,24 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../access/access.module.js';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module.js';
+import { IdentityModule } from '../identity/identity.module.js';
 import { OrganizationModule } from '../organization/organization.module.js';
+import { AccountLinkController, SelfController } from './account-link.controller.js';
+import { AccountLinkService } from './account-link.service.js';
 import { PeopleController } from './people.controller.js';
 import { PeopleService } from './people.service.js';
 import { WorkController } from './work.controller.js';
+import { SelfService } from './self.service.js';
 import { WorkService } from './work.service.js';
 
-/** Workforce: people (Phase 2, Batch 2.3), engagements and assignments (Batch 2.4). */
+/**
+ * Workforce: people (Phase 2, Batch 2.3), engagements and assignments (Batch 2.4), account
+ * linking and own-record reads (Batch 2.5).
+ */
 @Module({
-  imports: [AccessModule, IdempotencyModule, OrganizationModule],
-  controllers: [PeopleController, WorkController],
-  providers: [PeopleService, WorkService],
+  imports: [AccessModule, IdempotencyModule, IdentityModule, OrganizationModule],
+  controllers: [PeopleController, WorkController, AccountLinkController, SelfController],
+  providers: [PeopleService, WorkService, AccountLinkService, SelfService],
+  exports: [PeopleService],
 })
 export class WorkforceModule {}

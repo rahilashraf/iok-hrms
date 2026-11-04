@@ -6,6 +6,12 @@ export interface AuthenticatedUser {
   readonly id: string;
   readonly email: string;
   readonly displayName: string;
+  /**
+   * The Person this account is explicitly linked to (Phase 2, Batch 2.5), read with the
+   * session on every request; null or absent when unlinked. The ONLY source of SELF identity
+   * for Person records: never an email, name or contact match.
+   */
+  readonly personId?: string | null;
 }
 
 export interface AuthenticatedSession {

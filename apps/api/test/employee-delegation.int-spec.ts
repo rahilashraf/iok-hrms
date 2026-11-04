@@ -225,8 +225,8 @@ describe('EMPLOYEE / SELF delegation exception (PostgreSQL)', () => {
     expect(codeOf(await call(admin, 'get', `/people/${created.id}/protected-details`))).toBe(
       'FORBIDDEN',
     );
-    // The Employee holds read_protected at SELF only, which covers no Person until Batch 2.5:
-    // another Person's protected details and the directory stay closed.
+    // The Employee holds read_protected at SELF only, which covers only their own linked
+    // Person (Batch 2.5): another Person's protected details and the directory stay closed.
     const employee: Actor = { user, session: await signIn(app, user) };
     expect(codeOf(await call(employee, 'get', `/people/${created.id}/protected-details`))).toBe(
       'NOT_FOUND',
@@ -235,7 +235,9 @@ describe('EMPLOYEE / SELF delegation exception (PostgreSQL)', () => {
     expect(
       personListResponseSchema.parse((await call(employee, 'get', '/people')).body).total,
     ).toBe(0);
-    // No self-service Person endpoint exists before Batch 2.5.
-    expect(codeOf(await call(employee, 'get', '/me/person'))).toBe('ROUTE_NOT_FOUND');
+    // Batch 2.5: the self-service Person endpoints exist; this account is not linked to any
+    // Person (nothing is ever matched by email or name), so there is nothing to show.
+    expect(codeOf(await call(employee, 'get', '/me/person'))).toBe('NOT_FOUND');
+    expect(codeOf(await call(employee, 'get', '/me/person/protected-details'))).toBe('NOT_FOUND');
   });
 });

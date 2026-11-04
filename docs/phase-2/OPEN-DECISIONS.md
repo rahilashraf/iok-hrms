@@ -5,8 +5,9 @@ Status: reconciled with IOK's approved organizational clarification and the PR #
 decisions P7, P39, P8, P9, P13, P31, P32 and P12b were **approved on 2026-11-04** with the
 Batch 2.3 authorization. The Batch 2.4 decisions P15 (revised), P17, P18 and P20 (revised) were
 **approved on 2026-11-04** with the Batch 2.4 authorization, and D5 was confirmed for
-implementation. Every other decision (including P10, P14 and P16) remains **open** until its
-batch gate.
+implementation. Batch 2.5 (account linking) needed no new decision; its implementation
+clarifications are listed in `DECISIONS.md` for review. Every other decision (including P10,
+P14 and P16) remains **open** until its batch gate.
 
 - **Nothing is implemented on the strength of a recommendation.**
 - Approved answers are recorded in `docs/DECISIONS.md`.

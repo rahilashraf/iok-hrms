@@ -158,3 +158,21 @@ Approved with the Batch 2.4 authorization (engagements and assignments backend).
 - **Program required (P20, revised):** every assignment names an active program (`program_id` NOT NULL). There is no department model; organization-wide work uses a program IOK defines.
 - **Calendar-date periods (D5, confirmed for implementation):** engagement and assignment periods are calendar dates in America/Toronto with an inclusive end date. Phases (`upcoming`, `current`, `ended`) are derived from today's organization date at read time; no background job changes records when a date passes.
 
+## Phase 2 Batch 2.5 implementation clarifications (2026-11-04, for review)
+
+Batch 2.5 (account linking backend) implements the approved design (ARCHITECTURE §4.6–§4.7,
+API-CONTRACTS §4); it needed no new decision. Clarifications, recorded in
+`docs/phase-2/BATCH-2.5-NOTES.md` and awaiting review with the PR:
+
+- **Decision (IOK, 2026-11-04, PR #18 review): SELF access to Person data is restricted to
+  `/me/*` for Batch 2.5.** A SELF grant covers the caller's own linked Person only through
+  `GET /me/person`, `GET /me/person/protected-details` and `GET /me/assignments`.
+  `/people/:id` (and its sub-routes), `/engagements/:id` and `/assignments/:id` stay
+  organization-scoped, as in Batches 2.3 and 2.4, so own-record history, revision reasons and
+  record ids are not exposed through them. This is narrower than API-CONTRACTS `Cov(person)`.
+  Widening SELF to those routes needs a separate decision; the resolver already supports it,
+  so the change would be additive.
+- **Defence-in-depth trigger** `users_person_link_guard`: a new link needs an ACTIVE Person and
+  a non-deactivated account, and an account is never re-pointed without unlinking first.
+- **`linked_account_active`** is raised when the linked account is not DEACTIVATED.
+- Lists use the `{items}` envelope; link responses carry tier-1 summaries with new versions.

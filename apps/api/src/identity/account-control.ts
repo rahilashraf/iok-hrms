@@ -20,7 +20,10 @@ export type AccountOperation =
   | 'reactivate'
   | 'session_view'
   | 'session_revoke'
-  | 'mfa_reset';
+  | 'mfa_reset'
+  /** Phase 2, Batch 2.5: linking an account to a Person, or unlinking it. */
+  | 'account_link'
+  | 'account_unlink';
 
 type Reader = Prisma.TransactionClient;
 
