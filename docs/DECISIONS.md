@@ -1,19 +1,23 @@
 # IOK-HRMS — Confirmed Design Decisions
+
 Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implementation authorization.
 
 ## Product and implementation
+
 - New standalone IOK-HRMS in a separate repository, not a portfolio-HRMS fork.
 - Simple, elegant SIS-inspired UI; IOK logo on login and application chrome.
 - Nine sequential development phases; backend first, frontend second, integration/test/review third, then explicit user approval before the next phase.
 - Single operational IOK organization with departments and programs; maintain legal employer mappings where necessary for payroll and accounting.
 
 ## Users and permissions
+
 - Default roles: Owner, Admin, Employee, Payroll Staff. Owners can manage custom roles and granular scoped permissions.
 - Securely seeded Owner and Payroll Staff accounts; no static production passwords.
 - Payroll Staff reads employee profiles, prepares payroll, and provisionally proposes salary/compensation changes; approval by independent authorized person.
 - People and accounts are separate: volunteers and some employees need no application login.
 
 ## Workforce, scheduling and coverage
+
 - One Person can hold multiple paid, unpaid, temporary, and volunteer engagements, across departments/programs.
 - Only authorized overlapping assignments; standing, temporary or one-time authorization. Overlap does not mean duties are physically compatible; show warnings.
 - Admin assigns supply coverage; assigned people see shifts in accounts when available.
@@ -21,8 +25,9 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - Scheduling supports recurring occurrences, single exceptions, partial coverage, substitutions, and unscheduled work.
 
 ## Attendance and kiosks
+
 - Registered on-site kiosks only for self-service time punches initially. Admin/supervisor manual correction/entry permitted.
-- One kiosk clock-in automatically covers *eligible authorized timed assignments*, with no double counting of unique physical time.
+- One kiosk clock-in automatically covers _eligible authorized timed assignments_, with no double counting of unique physical time.
 - Unscheduled attendance is recorded and flagged for review.
 - Per-assignment attendance policy with position/department defaults and assignment overrides.
 - TIMED requires clock-in/out, including salaried teachers. PRESENCE requires explicit occurrence-specific confirmation but no clock-out, e.g. an Imam for Salah. NONE is optional.
@@ -31,6 +36,7 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - Support both shared attendance sessions and independent assignment-level records, but preserve one unduplicated physical timeline.
 
 ## Volunteers
+
 - Both scheduled and walk-in volunteers; voluntary web accounts are optional.
 - Volunteers can record attendance at kiosks or via authorized admin/supervisor entry.
 - Designated supervisor approves each service record, with Admin/Owner override. Recording and approval are separate.
@@ -38,6 +44,7 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - Track verified service and candidate Ontario high-school community involvement hours separately from school acceptance. Generate auditable verification documents; do not certify that IOK determines OSSD eligibility.
 
 ## Payroll and QuickBooks
+
 - HRMS prepares/approves compensation, calculates approved payable entries, supports reporting and export; finalized payroll should normally be processed through QuickBooks when usable.
 - **QuickBooks must never be a runtime dependency for core HRMS functionality.** Compensation, drafts, approvals, exports and reconciliation continue when disconnected.
 - Supported bidirectional integration and user-controlled HRMS -> QuickBooks or QuickBooks -> HRMS override **only where the actual API/product permits**. Never assume Canadian payroll mutation APIs are available.
@@ -46,14 +53,16 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - QuickBooks disconnected/failed never signifies successful export, payment, official payslip, statutory deductions, or tax filings.
 
 ## Unresolved operational settings (not blockers for Phase 1)
+
 - Exact program configuration (entered by IOK through the application; example program names are not seeded). The organization, the sole legal employer and the optional status of departments were confirmed on 2026-11-04 (below).
 - Specific staff break durations, overtime policies, late/early matching windows and holiday rules.
 - Leave accrual and employment law implementation details.
 - QuickBooks subscription, supported Canadian APIs, export layouts, and final payroll responsibilities.
 - Brand assets and deployment domains.
-Record new decisions in this file after explicit approval.
+  Record new decisions in this file after explicit approval.
 
 ## Phase 1 decisions (approved 2026-11-03 with the Phase 1 plan)
+
 The Phase 1 architecture and 10-batch sequence were approved, subject to these decisions.
 
 - **Mail (Q1):** pluggable mail service. Initially, authorized one-time activation links are delivered by the inviting administrator; self-service email workflows are enabled when an email provider is configured.
@@ -98,6 +107,7 @@ The Phase 1 architecture and 10-batch sequence were approved, subject to these d
 - **Owner recovery (Batch 10):** no emergency Owner-access bypass is implemented. Prevention (two or more Owners, recovery codes in a safe, MFA key escrow) is the control; a two-person, audited database procedure must be designed and approved by IOK before go-live (`docs/BACKUP-RECOVERY.md`).
 
 ## Phase 2 organizational clarification (approved 2026-11-04)
+
 These were stated by IOK as approved business requirements in the Phase 2 design revision. The rest of the Phase 2 design remains a proposal until approved (`docs/phase-2/`).
 
 - **One organization:** Institute of Knowledge Foundation (IOK). Single-organization system; no multi-tenant infrastructure.
@@ -109,6 +119,7 @@ These were stated by IOK as approved business requirements in the Phase 2 design
 - **Programs do not create separate employment relationships.**
 
 ## Phase 2 design decisions (approved 2026-11-04, PR #13 review)
+
 The overall program-centred Phase 2 architecture (`docs/phase-2/`) is approved, with these decisions. Later-batch decisions remain open until their gates.
 
 - **Roadmap (P34):** the 13-batch Phase 2 sequence (2.12 merge optional); each batch needs its own authorization.
@@ -122,3 +133,17 @@ The overall program-centred Phase 2 architecture (`docs/phase-2/`) is approved, 
 - **Admin organization management (P12a):** ADMIN holds `organization.read` and `organization.manage` (programs, positions, work locations, operating/display names, ordinary configuration).
 - **Protected legal identity (safeguard on P12a and P36):** legal identity is distinct from display/operating names. The organization's legal name and the legal employer's legal name and status are changed only through an Owner-only, non-delegable permission (`organization.manage_identity`) with a reason, typed confirmation and audit; the time zone and the singleton are changed only by a reviewed migration. Database triggers refuse these changes on any other path. ADMIN can never hold the identity permission (non-delegable permissions belong only to OWNER).
 - **Specification deviations D1–D6** approved and applied to `HRMS-SPEC.md` §3: WorkLocation; no organization ids; assignment + person supervision + program oversight (no access by designation); preserved append-only qualification-verification evidence with derived current eligibility; calendar-date effective periods in America/Toronto; documents with immutable versions and append-only verifications.
+
+## Phase 2 Batch 2.3 decisions (approved by IOK 2026-11-04)
+
+Approved with the Batch 2.3 authorization. P10, P14, P16 and every later-batch decision remain open or deferred; nothing here implies their approval. Implementation notes: `docs/phase-2/BATCH-2.3-NOTES.md`.
+
+- **Date of birth (P7):** not required for every Person; collected only for an identifiable legal or operational purpose (including age-specific rules). The age threshold is 18 (Ontario). A missing date of birth never blocks creating a Person, and age protection works without one.
+- **Age classification and protection (P39):** every new Person has an explicit `ageCategory` (`KNOWN_ADULT`, `KNOWN_MINOR`, `UNKNOWN`) with no default. `UNKNOWN` is protected exactly like `KNOWN_MINOR`. Conflicting evidence resolves to the more protective interpretation; nobody uncertain is treated as an adult. Reclassification needs explicit authority (`workforce.manage` + `workforce.read_minors`, organization-wide), a reason, the record version and an audit event.
+- **Emergency contacts (P8):** optional; name, optional relationship, phone and priority only; protected tier-2 data; never required to create a Person.
+- **Excluded information (P9):** no Social Insurance Number, home or residential address, banking details, medical or health information or photographs in Phase 2: not in tables, API schemas, fixtures or frontend code. Genuine payroll needs are revisited in Phase 6 with a separate privacy review.
+- **Duplicate detection (P13):** deterministic rules only (exact normalized legal name, exact work email, exact work phone); no fuzzy, external or `pg_trgm` similarity matching. Possible duplicates go through the confirmation workflow without exposing Persons the caller may not see; confirmations are recorded and audited.
+- **Audited protected reads (P31):** reads of protected personal details and of protected history are audited (document downloads when that module exists); routine directory queries are not. Audit records never contain raw protected values.
+- **Organization-wide Person management (P32):** `workforce.manage` is organization-wide only. Program-scoped managers never create or edit the central Person identity; they will manage authorized assignments through later workflows.
+- **Employee self-access (P12b):** Employees may read their own protected details once their account is securely linked to a Person (Batch 2.5); no self-edits in Phase 2. `documents.read` SELF belongs to Batch 2.10. The built-in EMPLOYEE role (SELF scope only) holds `workforce.read_protected`, added by the protected built-in-role migration `20261106130000_employee_self_protected_details`; ADMIN and PAYROLL_STAFF do not hold it.
+- **P12b implementation clarification: Employee delegation (approved by IOK 2026-11-04):** the Phase 1 rule that an actor may delegate only permissions they hold organization-wide is kept, with exactly one exception: `workforce.read_protected` in the **built-in EMPLOYEE role granted at SELF scope** (`BUILT_IN_SELF_GRANT_EXCEPTIONS` in `apps/api/src/access/delegation.ts`). So an authorized Admin can invite, grant and administer Employees without holding that permission, whose effect is limited to the grantee's own records. It does not apply to custom roles, other built-in roles, other scopes or custom-role definitions, and it changes nothing about self-grants, Owner delegation, session validation, MFA or built-in-role integrity. Batch 2.5 remains the boundary for linking accounts to Persons and for self-service Person endpoints.

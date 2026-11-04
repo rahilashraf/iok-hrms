@@ -138,6 +138,27 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'PATCH /api/v1/organization/work-locations/:id': 'perm:organization.manage',
   'POST /api/v1/organization/work-locations/:id/deactivate': 'perm:organization.manage',
   'POST /api/v1/organization/work-locations/:id/reactivate': 'perm:organization.manage',
+  // Phase 2, Batch 2.3: people. Reads are resource-scoped (coverage and age protection are
+  // decided in SQL, 404 for hidden Persons); every change needs organization-wide
+  // workforce.manage (P32). GET /me/person* is deferred to Batch 2.5 and absent.
+  'GET /api/v1/people': 'resource:workforce.read',
+  'POST /api/v1/people': 'perm:workforce.manage',
+  'GET /api/v1/people/:id': 'resource:workforce.read',
+  'PATCH /api/v1/people/:id': 'perm:workforce.manage',
+  'POST /api/v1/people/:id/age-classification': 'perm:workforce.manage+workforce.read_minors',
+  'POST /api/v1/people/:id/deactivate': 'perm:workforce.manage',
+  'POST /api/v1/people/:id/reactivate': 'perm:workforce.manage',
+  'GET /api/v1/people/:id/protected-details': 'resource:workforce.read_protected',
+  'PUT /api/v1/people/:id/protected-details': 'perm:workforce.manage+workforce.read_protected',
+  'POST /api/v1/people/:id/contacts': 'perm:workforce.manage',
+  'PATCH /api/v1/people/:id/contacts/:contactId': 'perm:workforce.manage',
+  'POST /api/v1/people/:id/contacts/:contactId/archive': 'perm:workforce.manage',
+  'POST /api/v1/people/:id/emergency-contacts': 'perm:workforce.manage+workforce.read_protected',
+  'PATCH /api/v1/people/:id/emergency-contacts/:contactId':
+    'perm:workforce.manage+workforce.read_protected',
+  'POST /api/v1/people/:id/emergency-contacts/:contactId/archive':
+    'perm:workforce.manage+workforce.read_protected',
+  'GET /api/v1/people/:id/history': 'resource:workforce.read',
 };
 
 describe('route protection', () => {

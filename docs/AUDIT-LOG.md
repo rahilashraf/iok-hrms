@@ -22,7 +22,7 @@ document covers reading it.
 | Parameter                  | Rule                                                                    |
 | -------------------------- | ----------------------------------------------------------------------- |
 | `action`                   | One dotted lowercase action (`auth.login.failed`)                       |
-| `category`                 | `auth`, `access`, `identity` or `organization` (action prefix)          |
+| `category`                 | `auth`, `access`, `identity`, `organization` or `workforce` (prefix)    |
 | `outcome`                  | `SUCCESS`, `DENIED`, `FAILURE`                                          |
 | `actorUserId`              | UUID of the acting account                                              |
 | `subjectType`, `subjectId` | Lowercase type (`user`, `role`, …) and record ID; the ID needs the type |
@@ -55,6 +55,23 @@ document covers reading it.
 The known Phase 1 actions are listed in `AUDIT_ACTIONS` (`@iok/contracts`). A unit test fails
 if the API records an action that is not in the list. The viewer is described in
 [`FRONTEND.md`](FRONTEND.md#audit-log-batch-9).
+
+## Audited reads of protected people data (Phase 2, Batch 2.3; decision P31)
+
+Most reads are not audited (directory and profile queries are routine). Two people reads are:
+
+- `GET /people/:id/protected-details` records `workforce.person.protected_viewed` with
+  `details.view = "protected_details"`;
+- `GET /people/:id/history` records the same action with `details.view = "history"` and the
+  number of protected revisions, whenever it returns any protected snapshot.
+
+The audit event is written in the same transaction as the read: if it cannot be recorded, the
+request fails and no protected data is returned. People audit events carry ids, field names,
+categories and decisions only; never names, dates of birth, contact values or third-party
+details. Workforce actions: `workforce.person.{created, updated, age_reclassified,
+deactivated, reactivated, duplicate_confirmed, protected_viewed, protected_updated}`,
+`workforce.contact.{created, updated, archived}`,
+`workforce.emergency_contact.{created, updated, archived}`.
 
 ## Deferred
 

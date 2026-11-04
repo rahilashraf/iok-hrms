@@ -171,17 +171,37 @@ export const PERMISSIONS = [
     allowedScopes: ANY,
     sensitivity: 'SENSITIVE',
     delegable: true,
-    status: 'RESERVED',
-    module: 'Workforce (Phase 2)',
+    status: 'ACTIVE',
+    module: 'Workforce (Phase 2, Batch 2.3; unit scopes from Batch 2.8)',
   },
   {
     key: 'workforce.manage',
-    description: 'Create and change people and engagements',
-    allowedScopes: ORG_UNITS,
+    description: 'Create and change people (organization-wide only)',
+    // Narrowed to the organization (decision P32): program managers never edit identities.
+    allowedScopes: ORG,
     sensitivity: 'SENSITIVE',
     delegable: true,
-    status: 'RESERVED',
-    module: 'Workforce (Phase 2)',
+    status: 'ACTIVE',
+    module: 'Workforce (Phase 2, Batch 2.3)',
+  },
+  {
+    key: 'workforce.read_protected',
+    description:
+      'View protected personal details: date of birth, age verification, personal and emergency contacts (SELF: one’s own)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE', 'SELF'],
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Workforce: tier 2 (Phase 2, Batch 2.3)',
+  },
+  {
+    key: 'workforce.read_minors',
+    description: 'View and manage people who are minors or of unknown age',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Workforce: tier 3, age protection (Phase 2, Batch 2.3)',
   },
   {
     key: 'assignments.manage',
@@ -451,6 +471,10 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'grants.read',
       'users.read',
       'workforce.read',
+      // Decision P12b: one's own protected details (effective from the Batch 2.5 account link).
+      // Admins may still grant this role without holding it: the narrow built-in EMPLOYEE/SELF
+      // delegation exception (apps/api/src/access/delegation.ts; DECISIONS.md, P12b).
+      'workforce.read_protected',
       'schedules.read',
       'attendance.read',
       'volunteers.read',

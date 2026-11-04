@@ -166,6 +166,20 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   'organization.work_location.reactivated': 'Work location reactivated',
   'organization.program_location.linked': 'Program linked to a work location',
   'organization.program_location.ended': 'Program work-location link ended',
+  'workforce.person.created': 'Person created',
+  'workforce.person.updated': 'Person changed',
+  'workforce.person.age_reclassified': 'Person age category changed',
+  'workforce.person.deactivated': 'Person deactivated',
+  'workforce.person.reactivated': 'Person reactivated',
+  'workforce.person.duplicate_confirmed': 'Possible duplicate confirmed as a different person',
+  'workforce.person.protected_viewed': 'Protected personal details viewed',
+  'workforce.person.protected_updated': 'Protected personal details changed',
+  'workforce.contact.created': 'Contact added',
+  'workforce.contact.updated': 'Contact changed',
+  'workforce.contact.archived': 'Contact archived',
+  'workforce.emergency_contact.created': 'Emergency contact added',
+  'workforce.emergency_contact.updated': 'Emergency contact changed',
+  'workforce.emergency_contact.archived': 'Emergency contact archived',
 };
 
 export const AUDIT_CATEGORY_LABEL: Readonly<Record<string, string>> = {
@@ -173,6 +187,7 @@ export const AUDIT_CATEGORY_LABEL: Readonly<Record<string, string>> = {
   access: 'Roles and access',
   identity: 'Accounts',
   organization: 'Organization',
+  workforce: 'People',
 };
 
 export const AUDIT_OUTCOME: Record<string, { label: string; tone: Tone }> = {

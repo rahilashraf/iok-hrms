@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { duplicateCandidateSchema } from './people.js';
 
 /** Media type of every IOK-HRMS error response (RFC 9457). */
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
@@ -26,6 +27,8 @@ export const ERROR_CODES = [
   'ROUTE_NOT_FOUND',
   'METHOD_NOT_ALLOWED',
   'CONFLICT',
+  /** Phase 2: a create resembles existing records; resubmit with the confirmation token. */
+  'POSSIBLE_DUPLICATE',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -62,6 +65,15 @@ export const problemDetailsSchema = z
     instance: z.string().optional(),
     correlationId: z.string(),
     errors: z.array(fieldErrorSchema).optional(),
+    /**
+     * `POSSIBLE_DUPLICATE` extension members (API-CONTRACTS.md §1). `candidates` lists only
+     * records the caller may see; `hiddenCandidates` says that others exist without saying
+     * who. No token is issued while hidden candidates exist and the caller cannot see them.
+     */
+    subject: z.enum(['person']).optional(),
+    candidates: z.array(duplicateCandidateSchema).optional(),
+    hiddenCandidates: z.boolean().optional(),
+    duplicateConfirmationToken: z.string().optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

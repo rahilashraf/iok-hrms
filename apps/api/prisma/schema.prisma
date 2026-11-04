@@ -655,3 +655,209 @@ model IdempotencyKey {
   @@index([expiresAt], map: "idempotency_keys_expires_idx")
   @@map("idempotency_keys")
 }
+
+// ---------------------------------------------------------------------------
+// People (Phase 2, Batch 2.3). One Person per human being, with or without an account
+// (the account link is Batch 2.5). Tiers (ARCHITECTURE §4.3): `persons` and WORK contact
+// points are tier 1; `person_protected_details`, PERSONAL contact points and emergency
+// contacts are tier 2; the effective age status (SQL function `person_age_protected`) decides
+// tier-3 visibility. Not collected in Phase 2 (decision P9): SIN, home address, banking,
+// medical or health information, photographs. Nothing is deleted.
+// ---------------------------------------------------------------------------
+
+enum PersonStatus {
+  ACTIVE
+  INACTIVE
+  MERGED
+
+  @@map("person_status")
+}
+
+/// Required at creation, no default (decision P39). UNKNOWN is protected like KNOWN_MINOR.
+enum AgeCategory {
+  KNOWN_ADULT
+  KNOWN_MINOR
+  UNKNOWN
+
+  @@map("age_category")
+}
+
+enum AgeVerification {
+  UNVERIFIED
+  VERIFIED
+
+  @@map("age_verification_status")
+}
+
+enum AgeVerificationMethod {
+  DOCUMENT_SIGHTED
+  DECLARATION
+  OTHER
+
+  @@map("age_verification_method")
+}
+
+enum ContactKind {
+  EMAIL
+  PHONE
+
+  @@map("contact_kind")
+}
+
+/// WORK is tier 1; PERSONAL is tier 2.
+enum ContactPurpose {
+  WORK
+  PERSONAL
+
+  @@map("contact_purpose")
+}
+
+enum ArchiveStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("archive_status")
+}
+
+model Person {
+  id                 String       @id @default(uuid(7)) @db.Uuid
+  /// One or more given names; supports people with a single name.
+  legalGivenNames    String       @map("legal_given_names") @db.VarChar(200)
+  legalFamilyName    String?      @map("legal_family_name") @db.VarChar(200)
+  preferredName      String?      @map("preferred_name") @db.VarChar(200)
+  /// Normalized legal name (application-computed) for deterministic duplicate checks (P13).
+  nameKey            String       @map("name_key") @db.VarChar(400)
+  /// Required, no default (P39).
+  ageCategory        AgeCategory  @map("age_category")
+  status             PersonStatus @default(ACTIVE)
+  /// Batch 2.12 (optional merge); always null until then.
+  mergedIntoPersonId String?      @map("merged_into_person_id") @db.Uuid
+  mergedAt           DateTime?    @map("merged_at") @db.Timestamptz(3)
+  createdById        String?      @map("created_by_id") @db.Uuid
+  updatedById        String?      @map("updated_by_id") @db.Uuid
+  createdAt          DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version            Int          @default(1)
+
+  mergedInto        Person?                  @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
+  mergedFrom        Person[]                 @relation("PersonMerge")
+  protectedDetails  PersonProtectedDetails?
+  contactPoints     PersonContactPoint[]
+  emergencyContacts PersonEmergencyContact[]
+
+  @@index([nameKey], map: "persons_name_key_idx")
+  @@index([status], map: "persons_status_idx")
+  @@map("persons")
+}
+
+/// Tier 2, 1:1 with the Person (created with it). Date of birth only where needed (P7).
+model PersonProtectedDetails {
+  personId              String                 @id @map("person_id") @db.Uuid
+  dateOfBirth           DateTime?              @map("date_of_birth") @db.Date
+  ageVerificationStatus AgeVerification        @default(UNVERIFIED) @map("age_verification_status")
+  ageVerificationMethod AgeVerificationMethod? @map("age_verification_method")
+  ageVerifiedById       String?                @map("age_verified_by_id") @db.Uuid
+  ageVerifiedAt         DateTime?              @map("age_verified_at") @db.Timestamptz(3)
+  updatedById           String?                @map("updated_by_id") @db.Uuid
+  updatedAt             DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version               Int                    @default(1)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, map: "person_protected_details_person_id_fkey")
+
+  @@map("person_protected_details")
+}
+
+/// Email or phone. `value` is normalized (lower-case email; E.164 phone). Kind and purpose
+/// never change after creation; archive and add instead.
+model PersonContactPoint {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  personId     String         @map("person_id") @db.Uuid
+  kind         ContactKind
+  purpose      ContactPurpose
+  value        String         @db.VarChar(320)
+  isPrimary    Boolean        @default(false) @map("is_primary")
+  status       ArchiveStatus  @default(ACTIVE)
+  createdById  String?        @map("created_by_id") @db.Uuid
+  updatedById  String?        @map("updated_by_id") @db.Uuid
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  archivedById String?        @map("archived_by_id") @db.Uuid
+  archivedAt   DateTime?      @map("archived_at") @db.Timestamptz(3)
+  version      Int            @default(1)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, map: "person_contact_points_person_id_fkey")
+
+  @@index([personId], map: "person_contact_points_person_idx")
+  @@index([kind, value], map: "person_contact_points_value_idx")
+  @@map("person_contact_points")
+}
+
+/// Tier 2 third-party data (decision P8): name, optional relationship, phone, priority only.
+model PersonEmergencyContact {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  personId     String        @map("person_id") @db.Uuid
+  name         String        @db.VarChar(200)
+  relationship String?       @db.VarChar(100)
+  /// E.164.
+  phone        String        @db.VarChar(32)
+  priority     Int           @default(1) @db.SmallInt
+  status       ArchiveStatus @default(ACTIVE)
+  createdById  String?       @map("created_by_id") @db.Uuid
+  updatedById  String?       @map("updated_by_id") @db.Uuid
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  archivedById String?       @map("archived_by_id") @db.Uuid
+  archivedAt   DateTime?     @map("archived_at") @db.Timestamptz(3)
+  version      Int           @default(1)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, map: "person_emergency_contacts_person_id_fkey")
+
+  @@index([personId], map: "person_emergency_contacts_person_idx")
+  @@map("person_emergency_contacts")
+}
+
+/// Append-only evidence of a duplicate decision (P13). Rule identifiers, never values.
+model PersonDuplicateReview {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  personId          String   @map("person_id") @db.Uuid
+  candidatePersonId String   @map("candidate_person_id") @db.Uuid
+  /// e.g. {legal_name, work_email}.
+  matchedRules      String[] @map("matched_rules") @db.VarChar(40)
+  /// CONFIRMED_DISTINCT (Batch 2.3); MERGED arrives with the optional Batch 2.12.
+  decision          String   @db.VarChar(30)
+  decidedById       String   @map("decided_by_id") @db.Uuid
+  decidedAt         DateTime @map("decided_at") @db.Timestamptz(3)
+  /// Redacted.
+  reason            String   @db.VarChar(1000)
+
+  @@index([personId], map: "person_duplicate_reviews_person_idx")
+  @@index([candidatePersonId], map: "person_duplicate_reviews_candidate_idx")
+  @@map("person_duplicate_reviews")
+}
+
+/// Append-only record history of workforce entities, written in the same transaction as the
+/// change. `snapshot` holds tier-1 fields only; `protectedSnapshot` tier-2 fields only.
+/// `subjectAgeProtected` records whether the Person was age-protected before or after the
+/// change, so a revision written while protected stays protected after reclassification.
+model WorkforceRevision {
+  id                  String   @id @default(uuid(7)) @db.Uuid
+  entityType          String   @map("entity_type") @db.VarChar(40)
+  entityId            String   @map("entity_id") @db.Uuid
+  personId            String?  @map("person_id") @db.Uuid
+  /// Assignment-level rows (Batch 2.4); always null in Batch 2.3.
+  programId           String?  @map("program_id") @db.Uuid
+  revision            Int
+  changeKind          String   @map("change_kind") @db.VarChar(40)
+  snapshot            Json     @db.JsonB
+  protectedSnapshot   Json?    @map("protected_snapshot") @db.JsonB
+  subjectAgeProtected Boolean  @map("subject_age_protected")
+  /// Redacted.
+  reason              String?  @db.VarChar(1000)
+  actorUserId         String?  @map("actor_user_id") @db.Uuid
+  correlationId       String?  @map("correlation_id") @db.VarChar(128)
+  recordedAt          DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@unique([entityType, entityId, revision], map: "workforce_revisions_entity_revision_key")
+  @@index([personId, recordedAt(sort: Desc), id(sort: Desc)], map: "workforce_revisions_person_idx")
+  @@map("workforce_revisions")
+}

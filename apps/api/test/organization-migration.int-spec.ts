@@ -9,10 +9,13 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { TEST_ENV } from './helpers.js';
+import { deployMigrationsThrough } from './support/partial-migrations.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 
 const run = promisify(execFile);
 const BATCH_2_1 = '20261105120000_organization_structure';
+/** The last migration released with Batches 2.1 and 2.2. */
+const LAST_BATCH_2_2 = '20261105130000_idempotency_keys';
 
 /**
  * Batch 2.1 migration: fresh install, repeat deploy, and upgrade of a populated Phase 1
@@ -197,10 +200,15 @@ describe('organization structure migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(key || name::text || is_active::text || version::text, ',' ORDER BY key)) FROM roles) AS roles`;
     const before = await fingerprint();
 
-    // 3. Upgrade with the real migrations folder.
-    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+    // 3. Upgrade with the Batch 2.1 and 2.2 migrations (Batch 2.3's intended workforce
+    // catalogue changes are pinned by people-migration.int-spec.ts).
+    cleanups.push(await deployMigrationsThrough(LAST_BATCH_2_2, env));
 
     expect(await fingerprint()).toEqual(before);
+    expect(await seedState(prisma)).toEqual(EXPECTED_SEED);
+
+    // 4. The full, current migrations folder then applies cleanly on top.
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     expect(await seedState(prisma)).toEqual(EXPECTED_SEED);
     const status = await run('pnpm', ['exec', 'prisma', 'migrate', 'status'], {
       env,

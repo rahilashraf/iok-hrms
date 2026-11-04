@@ -1,0 +1,106 @@
+# IOK-HRMS — People (Person Core)
+
+Status: backend implemented in Phase 2, Batch 2.3 (no frontend; the workforce pages are Batch
+2.6). Design: [`phase-2/ARCHITECTURE.md`](phase-2/ARCHITECTURE.md) §4 and §8,
+[`phase-2/API-CONTRACTS.md`](phase-2/API-CONTRACTS.md) §3. Batch notes, staged items and the
+open delegation decision: [`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md).
+
+## Model
+
+One **Person** per human being, with or without an HRMS account (the account link is Batch
+2.5). Work relationships (engagements, assignments) arrive in Batch 2.4; one Person will hold
+them across programs, paid and volunteer alike. Nothing is ever deleted.
+
+| Table                       | Tier                                 | Contents                                                                                                                          |
+| --------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `persons`                   | 1 (+ age category)                   | Legal given names (one or more; single names supported), optional family and preferred names, required `age_category`, status     |
+| `person_protected_details`  | 2                                    | Optional date of birth (P7), age verification (status, method, verifier, time). One row per Person, created with it               |
+| `person_contact_points`     | WORK 1, PERSONAL 2                   | Email or phone, normalized (lower-case email; E.164 phone). One active primary per (Person, kind, purpose). Archived, not deleted |
+| `person_emergency_contacts` | 2 (third-party data)                 | Name, optional relationship, phone, priority 1–9 (P8). Archived, not deleted                                                      |
+| `person_duplicate_reviews`  | Organization only                    | Append-only: candidate id, matched rule identifiers, decision, decider, reason                                                    |
+| `workforce_revisions`       | `snapshot` 1, `protected_snapshot` 2 | Append-only record history, one row per change, in the same transaction                                                           |
+
+Not collected in Phase 2 (P9): SIN, home or residential address, banking details, medical or
+health information, photographs. No column, contract field or fixture holds them.
+
+## Age protection (P7, P39)
+
+`ageCategory` is required at creation, with no default: `KNOWN_ADULT`, `KNOWN_MINOR` or
+`UNKNOWN`. The SQL function `person_age_protected(category, date_of_birth, today)` is the one
+predicate every query uses (`today` = the organization's date in America/Toronto, computed by
+the API):
+
+| Category      | No date of birth | Date of birth 18 or older on `today`                  | Date of birth under 18 on `today` |
+| ------------- | ---------------- | ----------------------------------------------------- | --------------------------------- |
+| `KNOWN_ADULT` | adult            | adult                                                 | **protected** (`ageConflict`)     |
+| `KNOWN_MINOR` | protected        | **protected** (`ageConflict`; needs reclassification) | protected                         |
+| `UNKNOWN`     | protected        | protected                                             | protected                         |
+
+- **Nobody ages out silently.** A `KNOWN_MINOR` stays protected past their 18th birthday until
+  someone with `workforce.read_minors` reclassifies them. A 29 February birth reaches 18 on
+  1 March in a common year (the later, more protective date).
+- **Reclassification** (`POST /people/:id/age-classification`) needs `workforce.manage` and
+  `workforce.read_minors` organization-wide, a reason and the version; it is audited. A database
+  trigger refuses any other change of `age_category`.
+- **Dates of birth** that change (or concern) a protected status need `workforce.read_minors`
+  too, so a date can never hide or reveal a record without that authority.
+- **Visibility:** age-protected Persons are excluded in SQL from lists and totals, and every
+  route answers `404` for them, unless the caller holds `workforce.read_minors`.
+
+## Endpoints (`/api/v1`)
+
+| Method and route                                                                         | Requirement                                                                                                 | Notes                                                                                                        |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `GET /people`                                                                            | `workforce.read` (resource; Org covers Persons in 2.3)                                                      | `q` (name or work email), `status` (default ACTIVE), `sort`, `order`, `page`, `pageSize`; visible rows only  |
+| `POST /people`                                                                           | `workforce.manage` Org                                                                                      | Idempotency-Key; duplicate detection; `person` is null when the new Person is hidden from the creator        |
+| `GET /people/:id`                                                                        | `workforce.read`                                                                                            | Tier 1; `ageCategory`/`ageProtected` only for `read_minors` holders                                          |
+| `PATCH /people/:id`                                                                      | `workforce.manage` Org (+ `read_minors` if protected)                                                       | Names; a legal-name change needs a reason                                                                    |
+| `POST /people/:id/age-classification`                                                    | `workforce.manage` + `workforce.read_minors` Org                                                            | Reason required                                                                                              |
+| `POST /people/:id/deactivate`, `/reactivate`                                             | `workforce.manage` Org (+ `read_minors` if protected)                                                       | Reason required; `warnings: []` until Batch 2.5                                                              |
+| `GET /people/:id/protected-details`                                                      | `workforce.read_protected` (+ visible)                                                                      | Tier 2; audited (`workforce.person.protected_viewed`)                                                        |
+| `PUT /people/:id/protected-details`                                                      | `workforce.manage` + `workforce.read_protected` Org (+ `read_minors` if the status is or becomes protected) | Date of birth, age verification; reason required                                                             |
+| `POST /people/:id/contacts`, `PATCH …/:contactId`, `POST …/:contactId/archive`           | `workforce.manage` Org; PERSONAL also `read_protected`                                                      | Kind and purpose never change (archive and add instead)                                                      |
+| `POST /people/:id/emergency-contacts`, `PATCH …/:contactId`, `POST …/:contactId/archive` | `workforce.manage` + `workforce.read_protected` Org                                                         | Tier 2                                                                                                       |
+| `GET /people/:id/history`                                                                | `workforce.read`                                                                                            | Keyset (`cursor`, `limit` ≤ 100), newest first; tier-2 revisions only for `read_protected` holders (audited) |
+
+Not registered (Batch 2.5): `GET /me/person` and `GET /me/person/protected-details`. They need
+the account link; no Person is ever matched to an account by email or name.
+
+## Duplicate detection (P13)
+
+Deterministic and exact: the normalized legal name (Unicode-normalized, accents, case and
+punctuation removed; given and family names kept apart), an active work email, or an active work
+phone. No fuzzy or similarity matching. Creations sharing any of these keys are serialized with
+advisory locks. A match returns `409 POSSIBLE_DUPLICATE` (see
+[`API-CONVENTIONS.md`](API-CONVENTIONS.md)); hidden (age-protected) candidates are reported only
+as `hiddenCandidates: true`, and no confirmation token is issued until someone who can see them
+reviews the request. `hiddenCandidates` is a deliberate, limited disclosure (existence only);
+the tradeoff and its tests are described in
+[`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md#privacy-tradeoff-hiddencandidates-reviewed-2026-11-04).
+A confirmed creation records one `CONFIRMED_DISTINCT` review per candidate
+and the audit event `workforce.person.duplicate_confirmed`.
+
+## Record history
+
+Every change writes a revision in the same transaction: `snapshot` holds tier-1 fields, and
+`protected_snapshot` tier-2 fields (date of birth, personal contact values, emergency contacts).
+`subject_age_protected` records whether the Person was age-protected before or after the
+change. Readers without `workforce.read_protected` never receive tier-2 revisions; readers
+without `workforce.read_minors` never receive revisions written while the Person was protected,
+even after a later reclassification. Revisions and duplicate reviews are append-only (UPDATE,
+DELETE and TRUNCATE are refused by triggers).
+
+## Concurrency
+
+Every mutation: access-control lock (shared) → session and grants re-read → (create: idempotency
+key → identity keys) → `persons` row `FOR UPDATE` → protected details → contact points →
+emergency contacts. Protected reads and history take the Person row `FOR SHARE`, so a concurrent
+reclassification is either seen or waited for. Optimistic `version` checks give `409` on stale
+updates.
+
+## Audit
+
+`workforce.person.{created, updated, age_reclassified, deactivated, reactivated,
+duplicate_confirmed, protected_viewed, protected_updated}`, `workforce.contact.{created,
+updated, archived}`, `workforce.emergency_contact.{created, updated, archived}`. Details hold ids,
+field names, categories and decisions only. See [`AUDIT-LOG.md`](AUDIT-LOG.md).
