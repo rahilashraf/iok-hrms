@@ -32,6 +32,7 @@ account security, and a read-only, permission-controlled audit-log viewer. Phase
 - Backup and disaster recovery: [`docs/BACKUP-RECOVERY.md`](docs/BACKUP-RECOVERY.md)
 - Security operations: [`docs/SECURITY-OPERATIONS.md`](docs/SECURITY-OPERATIONS.md)
 - Phase 1 acceptance report: [`docs/PHASE-1-ACCEPTANCE.md`](docs/PHASE-1-ACCEPTANCE.md)
+- Phase 2 design package (proposal, not yet approved): [`docs/phase-2/README.md`](docs/phase-2/README.md)
 
 Work proceeds phase by phase through reviewed pull requests; nothing is merged or deployed
 without explicit approval.
