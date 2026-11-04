@@ -280,7 +280,13 @@ test.describe('account administration', () => {
 
     await page.getByRole('button', { name: 'Reset password' }).click();
     const reset = dialog(page, /^Reset the password/);
-    await expect(reset.getByText('they will still need Google Authenticator')).toBeVisible();
+    // Enrolled account: MFA stays; the guidance says so (and never that the old password works).
+    await expect(
+      reset.getByText('Their current password stops working straight away.'),
+    ).toBeVisible();
+    await expect(reset.getByText('They are signed out of every session.')).toBeVisible();
+    await expect(reset.getByText(/Two-step verification stays set up/)).toBeVisible();
+    await expect(reset.getByText(/keeps working/)).toHaveCount(0);
     await reset.getByLabel('Reason').fill('Forgot password (synthetic)');
     await reset.getByRole('button', { name: 'Create reset link' }).click();
     const link = dialog(page, 'Password reset link created');
@@ -303,6 +309,47 @@ test.describe('account administration', () => {
         .filter({ hasText: 'Sign-in security' })
         .getByText('On', { exact: true }),
     ).toBeVisible();
+  });
+
+  test('password reset: the guidance matches what the API does', async ({ page }) => {
+    const owner = await signedInAccount(['OWNER'], { displayName: 'Reset Owner' });
+    const user = await createAccount(['EMPLOYEE'], { displayName: `Forgetful ${tag()}` });
+    const before = await loginViaApi(user);
+    await asAccount(page, owner.cookieValue, `/users/${user.id}`);
+
+    await page.getByRole('button', { name: 'Reset password' }).click();
+    const reset = dialog(page, /^Reset the password/);
+    await expect(reset.getByText('What happens immediately')).toBeVisible();
+    await expect(
+      reset.getByText('Their current password stops working straight away.'),
+    ).toBeVisible();
+    await expect(reset.getByText('They are signed out of every session.')).toBeVisible();
+    await expect(reset.getByText(/Until they use it, they cannot sign in/)).toBeVisible();
+    // Not enrolled: no promise about Google Authenticator.
+    await expect(reset.getByText('Two-step verification is not changed.')).toBeVisible();
+    await expect(reset.getByText(/keeps working/)).toHaveCount(0);
+    await reset.getByLabel('Reason').fill('Forgot password (synthetic)');
+    await reset.getByRole('button', { name: 'Create reset link' }).click();
+    await dialog(page, 'Password reset link created').getByRole('button', { name: 'Done' }).click();
+
+    // What the dialog promised is what happened.
+    await expect(page.getByText('Waiting for the person to set a new password')).toBeVisible();
+    expect((await apiAs(before, 'GET', '/auth/me')).status).toBe(401);
+    await expect(loginViaApi(user)).rejects.toThrow(/Login failed/);
+  });
+
+  test('user details separate active permissions from reserved ones', async ({ page }) => {
+    const owner = await signedInAccount(['OWNER'], { displayName: 'Reserved Owner' });
+    const user = await createAccount(['EMPLOYEE'], { displayName: `Reserved ${tag()}` });
+    await asAccount(page, owner.cookieValue, `/users/${user.id}`);
+    const roles = page.locator('section').filter({ hasText: 'Roles currently granted' });
+    const reserved = roles.locator('div').filter({ hasText: /^Reserved for later modules/ });
+    await expect(roles.getByRole('heading', { name: 'Active now' })).toBeVisible();
+    await expect(reserved.getByText('No access yet')).toBeVisible();
+    // users.read (SELF) is enforced today; leave.request is reserved for Phase 8.
+    await expect(reserved.getByText('View user accounts')).toHaveCount(0);
+    await expect(reserved.getByText('Request leave for oneself')).toBeVisible();
+    await expect(reserved.getByText('Leave (Phase 8)')).toHaveCount(2);
   });
 
   test('a second administrator can reset MFA', async ({ page }) => {

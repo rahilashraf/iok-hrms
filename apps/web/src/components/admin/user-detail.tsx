@@ -40,7 +40,9 @@ import {
   CREDENTIAL_STATE,
   grantState,
   groupOf,
+  isReserved,
   permissionDescription,
+  permissionModule,
   RESOURCE_GROUPS,
   SCOPE_LABEL,
   SCOPE_SHORT,
@@ -323,10 +325,20 @@ export function UserDetailView({ id }: { id: string }) {
           });
         }}
       >
-        <Alert tone="info">
-          Creates a one-time link for the person to choose a new password. Their current password
-          keeps working until they use it. Two-step verification is not removed: they will still
-          need Google Authenticator.
+        <Alert tone="warning" title="What happens immediately">
+          <ul className="list-disc space-y-1 pl-4">
+            <li>Their current password stops working straight away.</li>
+            <li>They are signed out of every session.</li>
+            <li>
+              You get a one-time link for them to choose a new password. Until they use it, they
+              cannot sign in.
+            </li>
+            <li>
+              {user.mfa.enrolled
+                ? 'Two-step verification stays set up: after choosing a new password they still sign in with Google Authenticator.'
+                : 'Two-step verification is not changed.'}
+            </li>
+          </ul>
         </Alert>
       </ReasonDialog>
 
@@ -579,9 +591,15 @@ function RolesCard({
   onRevoke: (grant: Grant) => void;
 }) {
   const current = user.grants ? user.grants.filter((g) => grantState(g, now).current) : null;
+  const active = user.effectivePermissions.filter((p) => !isReserved(p.key));
+  // Reserved permissions in module order (Workforce, Scheduling, Attendance, …).
+  const groupIndex = (key: string) => RESOURCE_GROUPS.findIndex((g) => g.label === groupOf(key));
+  const reserved = user.effectivePermissions
+    .filter((p) => isReserved(p.key))
+    .sort((a, b) => groupIndex(a.key) - groupIndex(b.key) || a.key.localeCompare(b.key));
   const groups = RESOURCE_GROUPS.map((group) => ({
     label: group.label,
-    items: user.effectivePermissions.filter((p) => groupOf(p.key) === group.label),
+    items: active.filter((p) => groupOf(p.key) === group.label),
   })).filter((g) => g.items.length > 0);
 
   return (
@@ -647,10 +665,13 @@ function RolesCard({
         )}
 
         <div>
-          <h3 className="mb-2 text-sm font-semibold text-ink">Effective permissions</h3>
+          <h3 className="text-sm font-semibold text-ink">Active now</h3>
+          <p className="mb-2 text-sm text-ink-muted">What this account can do in IOK HRMS today.</p>
           {groups.length === 0 ? (
             <p className="text-sm text-ink-muted">
-              {user.status === 'ACTIVE' ? 'None.' : 'None while the account is not active.'}
+              {user.status !== 'ACTIVE'
+                ? 'Nothing while the account is not active.'
+                : 'Nothing yet: none of its permissions are used by a built module.'}
             </p>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
@@ -674,6 +695,27 @@ function RolesCard({
             </div>
           )}
         </div>
+
+        {reserved.length > 0 ? (
+          <div className="rounded-control border border-dashed border-line-strong bg-surface-muted px-4 py-3">
+            <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+              Reserved for later modules
+              <StatusBadge tone="info">No access yet</StatusBadge>
+            </h3>
+            <p className="mt-1 mb-2 text-sm text-ink-muted">
+              Included in this account’s roles, but they give no access until the module that uses
+              them is built.
+            </p>
+            <ul className="space-y-1 text-sm">
+              {reserved.map((p) => (
+                <li key={p.key} className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-ink-muted">{permissionDescription(p.key, true)}</span>
+                  <span className="text-xs text-ink-subtle">{permissionModule(p.key)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </CardBody>
     </Card>
   );

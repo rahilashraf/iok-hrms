@@ -459,26 +459,27 @@ separate tablet capture. To regenerate the screenshots, build the API and the we
 Files are in [`screenshots/phase-1/batch-8/`](screenshots/phase-1/batch-8/). Dialogs are
 captured at viewport size; pages are captured full page.
 
-| #   | Page / state                                        | Files                                                                                                                                                       |
-| --- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 01  | User directory                                      | [desktop](screenshots/phase-1/batch-8/01-users-directory-desktop.png) · [mobile](screenshots/phase-1/batch-8/01-users-directory-mobile.png)                 |
-| 02  | Directory — search, status filter, sort             | [desktop](screenshots/phase-1/batch-8/02-users-filtered-desktop.png) · [mobile](screenshots/phase-1/batch-8/02-users-filtered-mobile.png)                   |
-| 03  | User details                                        | [desktop](screenshots/phase-1/batch-8/03-user-details-desktop.png) · [mobile](screenshots/phase-1/batch-8/03-user-details-mobile.png)                       |
-| 04  | Edit user dialog                                    | [desktop](screenshots/phase-1/batch-8/04-edit-user-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/04-edit-user-dialog-mobile.png)               |
-| 05  | Deactivation confirmation                           | [desktop](screenshots/phase-1/batch-8/05-deactivate-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/05-deactivate-confirmation-mobile.png) |
-| 06  | Reactivation result (link masked)                   | [desktop](screenshots/phase-1/batch-8/06-reactivation-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/06-reactivation-result-mobile.png)         |
-| 07  | Invitations (pending, expired, superseded, revoked) | [desktop](screenshots/phase-1/batch-8/07-invitations-desktop.png) · [mobile](screenshots/phase-1/batch-8/07-invitations-mobile.png)                         |
-| 08  | Create invitation                                   | [desktop](screenshots/phase-1/batch-8/08-create-invitation-desktop.png) · [mobile](screenshots/phase-1/batch-8/08-create-invitation-mobile.png)             |
-| 09  | Manual delivery result (link masked)                | [desktop](screenshots/phase-1/batch-8/09-manual-delivery-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/09-manual-delivery-result-mobile.png)   |
-| 10  | Roles list                                          | [desktop](screenshots/phase-1/batch-8/10-roles-desktop.png) · [mobile](screenshots/phase-1/batch-8/10-roles-mobile.png)                                     |
-| 11  | Custom role                                         | [desktop](screenshots/phase-1/batch-8/11-custom-role-desktop.png) · [mobile](screenshots/phase-1/batch-8/11-custom-role-mobile.png)                         |
-| 12  | Permission editor                                   | [desktop](screenshots/phase-1/batch-8/12-permission-editor-desktop.png) · [mobile](screenshots/phase-1/batch-8/12-permission-editor-mobile.png)             |
-| 13  | Role assignment dialog                              | [desktop](screenshots/phase-1/batch-8/13-role-assignment-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/13-role-assignment-dialog-mobile.png)   |
-| 14  | Role-grant history                                  | [desktop](screenshots/phase-1/batch-8/14-role-history-desktop.png) · [mobile](screenshots/phase-1/batch-8/14-role-history-mobile.png)                       |
-| 15  | Session management                                  | [desktop](screenshots/phase-1/batch-8/15-sessions-desktop.png) · [mobile](screenshots/phase-1/batch-8/15-sessions-mobile.png)                               |
-| 16  | MFA reset confirmation                              | [desktop](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-mobile.png)   |
-| 17  | Unauthorized access (Employee)                      | [desktop](screenshots/phase-1/batch-8/17-unauthorized-desktop.png) · [mobile](screenshots/phase-1/batch-8/17-unauthorized-mobile.png)                       |
-| 18  | Administration navigation drawer                    | [tablet](screenshots/phase-1/batch-8/18-admin-navigation-tablet.png) · [mobile](screenshots/phase-1/batch-8/18-admin-navigation-mobile.png)                 |
+| #   | Page / state                                        | Files                                                                                                                                                               |
+| --- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | User directory                                      | [desktop](screenshots/phase-1/batch-8/01-users-directory-desktop.png) · [mobile](screenshots/phase-1/batch-8/01-users-directory-mobile.png)                         |
+| 02  | Directory — search, status filter, sort             | [desktop](screenshots/phase-1/batch-8/02-users-filtered-desktop.png) · [mobile](screenshots/phase-1/batch-8/02-users-filtered-mobile.png)                           |
+| 03  | User details                                        | [desktop](screenshots/phase-1/batch-8/03-user-details-desktop.png) · [mobile](screenshots/phase-1/batch-8/03-user-details-mobile.png)                               |
+| 04  | Edit user dialog                                    | [desktop](screenshots/phase-1/batch-8/04-edit-user-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/04-edit-user-dialog-mobile.png)                       |
+| 05  | Deactivation confirmation                           | [desktop](screenshots/phase-1/batch-8/05-deactivate-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/05-deactivate-confirmation-mobile.png)         |
+| 06  | Reactivation result (link masked)                   | [desktop](screenshots/phase-1/batch-8/06-reactivation-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/06-reactivation-result-mobile.png)                 |
+| 07  | Invitations (pending, expired, superseded, revoked) | [desktop](screenshots/phase-1/batch-8/07-invitations-desktop.png) · [mobile](screenshots/phase-1/batch-8/07-invitations-mobile.png)                                 |
+| 08  | Create invitation                                   | [desktop](screenshots/phase-1/batch-8/08-create-invitation-desktop.png) · [mobile](screenshots/phase-1/batch-8/08-create-invitation-mobile.png)                     |
+| 09  | Manual delivery result (link masked)                | [desktop](screenshots/phase-1/batch-8/09-manual-delivery-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/09-manual-delivery-result-mobile.png)           |
+| 10  | Roles list                                          | [desktop](screenshots/phase-1/batch-8/10-roles-desktop.png) · [mobile](screenshots/phase-1/batch-8/10-roles-mobile.png)                                             |
+| 11  | Custom role                                         | [desktop](screenshots/phase-1/batch-8/11-custom-role-desktop.png) · [mobile](screenshots/phase-1/batch-8/11-custom-role-mobile.png)                                 |
+| 12  | Permission editor                                   | [desktop](screenshots/phase-1/batch-8/12-permission-editor-desktop.png) · [mobile](screenshots/phase-1/batch-8/12-permission-editor-mobile.png)                     |
+| 13  | Role assignment dialog                              | [desktop](screenshots/phase-1/batch-8/13-role-assignment-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/13-role-assignment-dialog-mobile.png)           |
+| 14  | Role-grant history                                  | [desktop](screenshots/phase-1/batch-8/14-role-history-desktop.png) · [mobile](screenshots/phase-1/batch-8/14-role-history-mobile.png)                               |
+| 15  | Session management                                  | [desktop](screenshots/phase-1/batch-8/15-sessions-desktop.png) · [mobile](screenshots/phase-1/batch-8/15-sessions-mobile.png)                                       |
+| 16  | MFA reset confirmation                              | [desktop](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-mobile.png)           |
+| 17  | Unauthorized access (Employee)                      | [desktop](screenshots/phase-1/batch-8/17-unauthorized-desktop.png) · [mobile](screenshots/phase-1/batch-8/17-unauthorized-mobile.png)                               |
+| 18  | Administration navigation drawer                    | [tablet](screenshots/phase-1/batch-8/18-admin-navigation-tablet.png) · [mobile](screenshots/phase-1/batch-8/18-admin-navigation-mobile.png)                         |
+| 19  | Password-reset confirmation                         | [desktop](screenshots/phase-1/batch-8/19-password-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/19-password-reset-confirmation-mobile.png) |
 
 ## Administration (Batch 8)
 
@@ -514,7 +515,9 @@ clearly cannot use, and show the API's refusal in place when it decides otherwis
   - Invite user, when the user may (`users.manage` + `roles.assign`).
 - **User details.**
   - Account facts, sign-in security (two-step verification status and recovery codes
-    left), current roles with their scopes and dates, effective permissions grouped by
+    left), current roles with their scopes and dates, effective permissions split into
+    **Active now** (grouped by area) and **Reserved for later modules** (defined in the
+    catalogue, no access until their module exists; shown muted with the module and phase),
     area, full role history (when the API returns `grants`), and sessions.
   - Pending-invitation information.
   - Nothing secret is ever shown: no password hash, session token, TOTP secret or existing
@@ -542,7 +545,11 @@ clearly cannot use, and show the API's refusal in place when it decides otherwis
   - Recent sessions with a readable device, a coarsened IP address and times.
   - Sign out one session or all sessions (reason required).
 - **Security.**
-  - **Reset password** (reason) shows the one-time link result.
+  - **Reset password** (reason). The dialog states the API's immediate effects: the current
+    password stops working (`RESET_REQUIRED`), every session is signed out, and the person
+    cannot sign in until they use the one-time link. Two-step verification is not removed (an
+    enrolled person still signs in with Google Authenticator). The
+    one-time link result follows.
   - **Reset two-step verification** (reason) warns that it removes the person's Google
     Authenticator setup.
   - Separation of duties: if the same administrator reset the password within 24 hours,

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Permission, Role } from '@iok/contracts';
 import { activeScopes, offerableRoles } from '@/components/admin/invite-dialog';
 import { unavailableReason } from '@/components/admin/role-editor';
-import { grantState, groupOf, permissionDescription } from './labels';
+import { grantState, groupOf, isReserved, permissionDescription, permissionModule } from './labels';
 import { crumbsFor, isActive, NAV_ITEMS, PermissionSet } from './navigation';
 
 // Pure presentation logic used by the administration pages. These decide only what the UI
@@ -161,5 +161,14 @@ describe('labels', () => {
     expect(groupOf('kiosks.manage')).toBe('Attendance');
     expect(permissionDescription('users.read')).toContain('(SELF:');
     expect(permissionDescription('users.read', true)).toBe('View user accounts');
+  });
+
+  it('tells reserved permissions apart from active ones', () => {
+    expect(isReserved('users.read')).toBe(false);
+    expect(isReserved('roles.assign')).toBe(false);
+    expect(isReserved('leave.request')).toBe(true);
+    expect(isReserved('payroll.prepare')).toBe(true);
+    expect(isReserved('not.a.permission')).toBe(true);
+    expect(permissionModule('leave.request')).toBe('Leave (Phase 8)');
   });
 });

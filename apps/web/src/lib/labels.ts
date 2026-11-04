@@ -63,6 +63,19 @@ export function permissionDescription(key: string, short = false): string {
   return short ? text.replace(/\s*\(SELF:[^)]*\)/, '') : text;
 }
 
+/**
+ * Reserved permissions are defined in the catalogue but no endpoint enforces them yet: they
+ * grant nothing until their module is built. Unknown keys count as reserved (inert).
+ */
+export function isReserved(key: string): boolean {
+  return PERMISSION_BY_KEY.get(key)?.status !== 'ACTIVE';
+}
+
+/** The module a permission belongs to, e.g. "Workforce (Phase 2)". */
+export function permissionModule(key: string): string {
+  return PERMISSION_BY_KEY.get(key)?.module ?? 'A later module';
+}
+
 /** Status of a grant at `now`, from its history fields. */
 export function grantState(
   grant: {

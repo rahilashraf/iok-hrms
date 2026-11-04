@@ -177,6 +177,14 @@ test('administration screenshots', async ({ browser }) => {
     await shot(page, '04-edit-user-dialog', viewport, { full: false });
     await page.keyboard.press('Escape');
 
+    await page.getByRole('button', { name: 'Reset password' }).click();
+    await page
+      .getByRole('dialog', { name: /^Reset the password/ })
+      .getByLabel('Reason')
+      .fill('Forgot password; identity confirmed by phone');
+    await shot(page, '19-password-reset-confirmation', viewport, { full: false });
+    await page.keyboard.press('Escape');
+
     await page.getByRole('button', { name: 'Reset two-step verification' }).click();
     await page
       .getByRole('dialog', { name: /^Reset two-step/ })
