@@ -22,7 +22,7 @@ document covers reading it.
 | Parameter                  | Rule                                                                    |
 | -------------------------- | ----------------------------------------------------------------------- |
 | `action`                   | One dotted lowercase action (`auth.login.failed`)                       |
-| `category`                 | `auth`, `access` or `identity` (action prefix)                          |
+| `category`                 | `auth`, `access`, `identity` or `organization` (action prefix)          |
 | `outcome`                  | `SUCCESS`, `DENIED`, `FAILURE`                                          |
 | `actorUserId`              | UUID of the acting account                                              |
 | `subjectType`, `subjectId` | Lowercase type (`user`, `role`, …) and record ID; the ID needs the type |

@@ -27,54 +27,60 @@ Database protections (migration `20261103200000_access_control`):
 
 ## Permission catalogue
 
-| Permission             | Scopes                             | Sensitivity | Delegable           | Status   | Used by                                                                      |
-| ---------------------- | ---------------------------------- | ----------- | ------------------- | -------- | ---------------------------------------------------------------------------- |
-| `roles.read`           | Org                                | standard    | yes                 | active   | Access control (Phase 1, Batch 4)                                            |
-| `roles.manage`         | Org                                | restricted  | **no (Owner only)** | active   | Access control (Phase 1, Batch 4)                                            |
-| `roles.assign`         | Org                                | restricted  | yes                 | active   | Access control (Phase 1, Batch 4)                                            |
-| `grants.read`          | Org, Self                          | standard    | yes                 | active   | Access control (Phase 1, Batch 4)                                            |
-| `audit.read`           | Org                                | sensitive   | yes                 | active   | Audit log viewer (Phase 1, Batch 9); see [`AUDIT-LOG.md`](AUDIT-LOG.md)      |
-| `users.read`           | Org, Self                          | standard    | yes                 | active   | User directory (Batch 6)                                                     |
-| `users.manage`         | Org                                | restricted  | yes                 | active   | Invitations and resets (Batch 5); user administration and sessions (Batch 6) |
-| `settings.read`        | Org                                | standard    | yes                 | reserved | System settings (later phase)                                                |
-| `settings.manage`      | Org                                | restricted  | **no (Owner only)** | reserved | System settings (later phase)                                                |
-| `workforce.read`       | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                          |
-| `workforce.manage`     | Org, Dept, Program                 | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                          |
-| `assignments.manage`   | Org, Dept, Program                 | standard    | yes                 | reserved | Workforce (Phase 2)                                                          |
-| `schedules.read`       | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Scheduling (Phase 3)                                                         |
-| `schedules.manage`     | Org, Dept, Program                 | standard    | yes                 | reserved | Scheduling (Phase 3)                                                         |
-| `attendance.read`      | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Attendance (Phase 4)                                                         |
-| `attendance.manage`    | Org, Dept, Program, Assigned       | standard    | yes                 | reserved | Attendance (Phase 4)                                                         |
-| `attendance.approve`   | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Attendance (Phase 4)                                                         |
-| `kiosks.manage`        | Org                                | restricted  | yes                 | reserved | Attendance (Phase 4)                                                         |
-| `volunteers.read`      | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                         |
-| `volunteers.manage`    | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                         |
-| `volunteers.approve`   | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                         |
-| `compensation.read`    | Org, Self                          | restricted  | yes                 | reserved | Compensation (Phase 6)                                                       |
-| `compensation.propose` | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                                                       |
-| `compensation.approve` | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                                                       |
-| `payroll.prepare`      | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                                                            |
-| `payroll.approve`      | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                                                            |
-| `leave.request`        | Self                               | standard    | yes                 | reserved | Leave (Phase 8)                                                              |
-| `leave.read`           | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Leave (Phase 8)                                                              |
-| `leave.approve`        | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Leave (Phase 8)                                                              |
-| `reports.read`         | Org, Dept, Program                 | sensitive   | yes                 | reserved | Reports (Phase 9)                                                            |
+| Permission                     | Scopes                             | Sensitivity | Delegable           | Status   | Used by                                                                                                                         |
+| ------------------------------ | ---------------------------------- | ----------- | ------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `roles.read`                   | Org                                | standard    | yes                 | active   | Access control (Phase 1, Batch 4)                                                                                               |
+| `roles.manage`                 | Org                                | restricted  | **no (Owner only)** | active   | Access control (Phase 1, Batch 4)                                                                                               |
+| `roles.assign`                 | Org                                | restricted  | yes                 | active   | Access control (Phase 1, Batch 4)                                                                                               |
+| `grants.read`                  | Org, Self                          | standard    | yes                 | active   | Access control (Phase 1, Batch 4)                                                                                               |
+| `audit.read`                   | Org                                | sensitive   | yes                 | active   | Audit log viewer (Phase 1, Batch 9); see [`AUDIT-LOG.md`](AUDIT-LOG.md)                                                         |
+| `users.read`                   | Org, Self                          | standard    | yes                 | active   | User directory (Batch 6)                                                                                                        |
+| `users.manage`                 | Org                                | restricted  | yes                 | active   | Invitations and resets (Batch 5); user administration and sessions (Batch 6)                                                    |
+| `organization.read`            | Org                                | standard    | yes                 | active   | Organization structure (Phase 2, Batch 2.1); see [`ORGANIZATION.md`](ORGANIZATION.md)                                           |
+| `organization.manage`          | Org                                | restricted  | yes                 | active   | Organization structure (Phase 2, Batch 2.1): programs, positions, work locations, display/operating names; never legal identity |
+| `organization.manage_identity` | Org                                | restricted  | **no (Owner only)** | active   | Protected legal names of the organization and legal employer (Phase 2, Batch 2.1)                                               |
+| `settings.read`                | Org                                | standard    | yes                 | reserved | System settings (later phase)                                                                                                   |
+| `settings.manage`              | Org                                | restricted  | **no (Owner only)** | reserved | System settings (later phase)                                                                                                   |
+| `workforce.read`               | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
+| `workforce.manage`             | Org, Dept, Program                 | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
+| `assignments.manage`           | Org, Dept, Program                 | standard    | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
+| `schedules.read`               | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
+| `schedules.manage`             | Org, Dept, Program                 | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
+| `attendance.read`              | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Attendance (Phase 4)                                                                                                            |
+| `attendance.manage`            | Org, Dept, Program, Assigned       | standard    | yes                 | reserved | Attendance (Phase 4)                                                                                                            |
+| `attendance.approve`           | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Attendance (Phase 4)                                                                                                            |
+| `kiosks.manage`                | Org                                | restricted  | yes                 | reserved | Attendance (Phase 4)                                                                                                            |
+| `volunteers.read`              | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                                                                            |
+| `volunteers.manage`            | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                                                                            |
+| `volunteers.approve`           | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Volunteers (Phase 5)                                                                                                            |
+| `compensation.read`            | Org, Self                          | restricted  | yes                 | reserved | Compensation (Phase 6)                                                                                                          |
+| `compensation.propose`         | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                                                                                                          |
+| `compensation.approve`         | Org                                | restricted  | yes                 | reserved | Compensation (Phase 6)                                                                                                          |
+| `payroll.prepare`              | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                                                                                                               |
+| `payroll.approve`              | Org                                | restricted  | yes                 | reserved | Payroll (Phase 6)                                                                                                               |
+| `leave.request`                | Self                               | standard    | yes                 | reserved | Leave (Phase 8)                                                                                                                 |
+| `leave.read`                   | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Leave (Phase 8)                                                                                                                 |
+| `leave.approve`                | Org, Dept, Program, Assigned       | sensitive   | yes                 | reserved | Leave (Phase 8)                                                                                                                 |
+| `reports.read`                 | Org, Dept, Program                 | sensitive   | yes                 | reserved | Reports (Phase 9)                                                                                                               |
 
 ## Built-in roles
 
 Built-in roles are immutable through the API. Owners tailor access with custom roles.
 
-| Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (29)                                                                                                                                                                                                                                                                                                                                                 |
-| **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
-| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                     |
-| **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                         |
+| Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (32), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                 |
+| **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `organization.read`, `organization.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
+| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                                                 |
+| **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                                                                     |
 
 Deliberate exclusions:
 
 - **Administrator** cannot define roles (`roles.manage` is Owner-only and non-delegable), view
   the audit log (decision Q3), change system settings, or see or approve pay.
+- **Administrator** manages ordinary organization structure (`organization.read`,
+  `organization.manage`, decision P12a) but can never change protected legal identity:
+  `organization.manage_identity` is non-delegable, so only OWNER can hold it.
 - **Payroll Staff** has no approval permission (decision Q5, least privilege).
 - **Self-approval:** approvals are additionally protected at run time, so no one approves their
   own work, whatever their roles (see below).
@@ -88,6 +94,10 @@ Deliberate exclusions:
    - `@RequirePermissionsForResource('a')`: the permission held at _some_ evaluable scope.
      The handler **must** then call `authz.assert(auth, 'a', target)` with the concrete
      resource;
+   - `@RequireAnyPermission('a', 'b')` (Phase 2, Batch 2.1): **at least one** listed
+     permission at some evaluable scope (logical OR). Only for minimal reference data that
+     several modules' forms need (`GET /organization/reference`); every listed permission
+     must be ACTIVE (pinned by the route-protection test);
    - `@SelfService()`: any signed-in user, acting on their own account only (sign-out, own
      sessions, own effective access).
 
@@ -185,6 +195,14 @@ Every access mutation also re-checks, under the lock, that the actor's session a
 still active, so a sign-out, session revocation or deactivation that commits after the request
 was authenticated stops it. It also re-checks MFA assurance against the fresh grants (Batch 6b:
 any non-SELF access requires a session that proved the second factor; see [`MFA.md`](MFA.md)).
+
+### Shared mode for organization and workforce changes (Phase 2)
+
+Organization changes (Batch 2.1, and workforce changes from later batches) take the same
+advisory lock in **shared** mode and re-read the actor's authority inside the transaction.
+They do not block one another, but they never interleave with an access-control mutation,
+which takes the lock exclusively: a revocation either commits first (and the change is
+refused) or waits until the change commits.
 
 ### Lock order
 

@@ -14,8 +14,21 @@ import type { EffectiveGrant } from './authorization.types.js';
  */
 export const ACCESS_CONTROL_LOCK_KEY = 7_100_410_400n;
 
-export async function lockAccessControl(tx: Prisma.TransactionClient): Promise<void> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
+/**
+ * `exclusive` (default): access-control mutations (grants, roles, invitations, accounts).
+ * `shared` (Phase 2): organization and workforce mutations. They do not serialise with each
+ * other, but they never interleave with an exclusive access change, so an authority revoked
+ * mid-request is either seen (and the change refused) or waits for the change to commit.
+ */
+export async function lockAccessControl(
+  tx: Prisma.TransactionClient,
+  mode: 'exclusive' | 'shared' = 'exclusive',
+): Promise<void> {
+  if (mode === 'shared') {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
+  } else {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
+  }
 }
 
 export type DelegationRefusalReason =

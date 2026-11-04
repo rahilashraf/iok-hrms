@@ -1,0 +1,7 @@
+# Reviewed gitleaks false positives, one exact fingerprint per line (commit:file:rule:line).
+# Never add a real secret here: rotate it and remove it from history instead.
+#
+# 26c9140: a synthetic UUID used as an Idempotency-Key header value in a forwarder unit test
+# (generic-api-key matched "'idempotency-key': '<uuid>'"). Not a credential; the test now
+# generates the value at run time. Pushed history cannot be rewritten (no force-push).
+26c9140df8040dc1b7736e599640781508c24490:apps/web/src/lib/server/forward.spec.ts:generic-api-key:64

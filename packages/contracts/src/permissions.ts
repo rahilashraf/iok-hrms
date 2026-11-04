@@ -134,6 +134,36 @@ export const PERMISSIONS = [
     module: 'System settings (later phase)',
   },
 
+  // Organization: Phase 2, Batch 2.1.
+  {
+    key: 'organization.read',
+    description: 'View the organization, legal employer, programs, positions and work locations',
+    allowedScopes: ORG,
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Organization (Phase 2, Batch 2.1)',
+  },
+  {
+    key: 'organization.manage',
+    description:
+      'Manage programs, positions, work locations and ordinary organization details (never legal identity)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Organization (Phase 2, Batch 2.1)',
+  },
+  {
+    key: 'organization.manage_identity',
+    description: 'Change the protected legal names of the organization and the legal employer',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: false,
+    status: 'ACTIVE',
+    module: 'Organization: protected legal identity (Phase 2, Batch 2.1)',
+  },
+
   // Workforce: Phase 2.
   {
     key: 'workforce.read',
@@ -392,6 +422,8 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'grants.read',
       'users.read',
       'users.manage',
+      'organization.read',
+      'organization.manage',
       'settings.read',
       'workforce.read',
       'workforce.manage',

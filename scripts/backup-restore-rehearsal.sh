@@ -48,6 +48,12 @@ SELECT 'roles=' || count(*) || ' custom=' || count(*) FILTER (WHERE kind = 'CUST
 SELECT 'audit_events=' || count(*) || ' max_id=' || coalesce(max(id::text), '-') FROM audit_events;
 SELECT 'totp_credentials=' || count(*) FROM totp_credentials;
 SELECT 'recovery_codes=' || count(*) FROM recovery_codes;
+SELECT 'organization=' || count(*) || ' ' || md5(string_agg(legal_name || display_name || coalesce(short_name, '-') || timezone || version, '|')) FROM organizations;
+SELECT 'legal_employers=' || count(*) || ' ' || md5(string_agg(legal_name::text || status || version, '|' ORDER BY id)) FROM legal_employers;
+SELECT 'programs=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') FROM programs;
+SELECT 'positions=' || count(*) FROM positions;
+SELECT 'work_locations=' || count(*) FROM work_locations;
+SELECT 'program_work_locations=' || count(*) || ' open=' || count(*) FILTER (WHERE end_date IS NULL) FROM program_work_locations;
 SELECT 'catalogue_md5=' || md5(string_agg(key || status || delegable || sensitivity || array_to_string(allowed_scopes, ','), '|' ORDER BY key)) FROM permissions;
 SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key, '|' ORDER BY role_id, permission_key)) FROM role_permissions;
 SELECT 'grants_md5=' || md5(string_agg(id::text || coalesce(revoked_at::text, '-'), '|' ORDER BY id)) FROM user_role_grants;
@@ -85,6 +91,14 @@ if psql "$TARGET_URL" -qXc "UPDATE audit_events SET reason = 'x' WHERE id IN (SE
   echo "FAIL: audit_events accepted an UPDATE after restore" >&2; exit 1
 fi
 echo "PASS: audit_events still rejects UPDATE and DELETE"
+# Protected legal identity must still be enforced after a restore (Phase 2, Batch 2.1).
+if psql "$TARGET_URL" -qXc "UPDATE organizations SET legal_name = legal_name || ' x'" >/dev/null 2>&1; then
+  echo "FAIL: organizations accepted a direct legal-name change after restore" >&2; exit 1
+fi
+if psql "$TARGET_URL" -qXc "DELETE FROM legal_employers" >/dev/null 2>&1; then
+  echo "FAIL: legal_employers accepted a DELETE after restore" >&2; exit 1
+fi
+echo "PASS: protected legal identity still enforced"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

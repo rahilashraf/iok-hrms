@@ -30,8 +30,9 @@ export class AccessRefusal extends Error {
 
 /**
  * Runs an access-control mutation the same way everywhere (roles, grants, invitations,
- * password resets):
- * 1. take the access-control advisory lock;
+ * password resets, and from Phase 2 organization changes with a shared lock):
+ * 1. take the access-control advisory lock (exclusive by default; shared for organization
+ *    and workforce changes, which must not interleave with access changes);
  * 2. re-check that the actor's account and session are still active, and re-read the
  *    actor's authority inside the transaction (it may have been revoked since the request
  *    was authorised); require every listed permission organisation-wide;
@@ -52,10 +53,11 @@ export class AccessMutations {
     auth: AuthContext,
     permissions: readonly PermissionKey[],
     work: (tx: Prisma.TransactionClient, actorGrants: EffectiveGrant[]) => Promise<T>,
+    options: { readonly lock?: 'exclusive' | 'shared' } = {},
   ): Promise<T> {
     try {
       return await this.prisma.$transaction(async (tx) => {
-        await lockAccessControl(tx);
+        await lockAccessControl(tx, options.lock ?? 'exclusive');
         // The request was authenticated before the lock: its account or session may have
         // ended since (deactivation, revocation, sign-out). Re-read both now. Deactivation takes
         // this lock too, so it cannot change between this check and the commit.

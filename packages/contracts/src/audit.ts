@@ -9,7 +9,7 @@ const isoDateTime = z.iso.datetime({ offset: true });
 export const AUDIT_ACTION_FORMAT = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,5}$/;
 
 /**
- * Audit actions recorded by Phase 1, for filters and documentation. The API accepts any
+ * Audit actions recorded by the API (Phase 1 and Phase 2 Batch 2.1), for filters and documentation. The API accepts any
  * well-formed action (so older or future actions stay searchable); a test keeps this list in
  * step with what the API records.
  */
@@ -61,10 +61,28 @@ export const AUDIT_ACTIONS = [
   'identity.user.session_revoked',
   'identity.user.sessions_revoked',
   'identity.user.updated',
+  'organization.identity_changed',
+  'organization.legal_employer.identity_changed',
+  'organization.legal_employer.updated',
+  'organization.position.created',
+  'organization.position.deactivated',
+  'organization.position.reactivated',
+  'organization.position.updated',
+  'organization.program.created',
+  'organization.program.deactivated',
+  'organization.program.reactivated',
+  'organization.program.updated',
+  'organization.program_location.ended',
+  'organization.program_location.linked',
+  'organization.updated',
+  'organization.work_location.created',
+  'organization.work_location.deactivated',
+  'organization.work_location.reactivated',
+  'organization.work_location.updated',
 ] as const;
 
 /** Top-level areas, for a coarse filter (`action` starts with `<category>.`). */
-export const AUDIT_CATEGORIES = ['auth', 'access', 'identity'] as const;
+export const AUDIT_CATEGORIES = ['auth', 'access', 'identity', 'organization'] as const;
 
 export const AUDIT_OUTCOMES = ['SUCCESS', 'DENIED', 'FAILURE'] as const;
 export const AUDIT_PAGE_SIZE_MAX = 100;

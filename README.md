@@ -28,6 +28,7 @@ account security, and a read-only, permission-controlled audit-log viewer. Phase
 - Multi-factor authentication: [`docs/MFA.md`](docs/MFA.md)
 - Web app (structure, proxy, flows, tests, screenshots): [`docs/FRONTEND.md`](docs/FRONTEND.md)
 - Audit log (read API and viewer): [`docs/AUDIT-LOG.md`](docs/AUDIT-LOG.md)
+- Organization and program structure (Phase 2, Batch 2.1): [`docs/ORGANIZATION.md`](docs/ORGANIZATION.md)
 - Deployment runbook (not yet deployed): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
 - Backup and disaster recovery: [`docs/BACKUP-RECOVERY.md`](docs/BACKUP-RECOVERY.md)
 - Security operations: [`docs/SECURITY-OPERATIONS.md`](docs/SECURITY-OPERATIONS.md)

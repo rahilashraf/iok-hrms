@@ -21,7 +21,7 @@ interface DiscoveredRoute {
   readonly isChallenge: boolean;
   /** Reachable by a session that has not satisfied a required second factor. */
   readonly allowWithoutMfa: boolean;
-  /** `public`, `self-service`, `perm:a+b` (organisation-wide) or `resource:a+b`, or `NONE`. */
+  /** `public`, `self-service`, `perm:a+b` (organisation-wide), `resource:a+b`, `any:a|b`, or `NONE`. */
   readonly access: string;
 }
 
@@ -29,6 +29,7 @@ function describeAccess(isPublic: boolean, requirement: AccessRequirement | unde
   if (isPublic) return 'public';
   if (!requirement) return 'NONE';
   if (requirement.kind === 'self-service') return 'self-service';
+  if (requirement.mode === 'any') return `any:${requirement.permissions.join('|')}`;
   const keys = requirement.permissions.join('+');
   return requirement.mode === 'organization' ? `perm:${keys}` : `resource:${keys}`;
 }
@@ -108,6 +109,35 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/auth/mfa/recovery-codes': 'self-service',
   'POST /api/v1/auth/mfa/disable': 'self-service',
   'GET /api/v1/audit/events': 'perm:audit.read',
+  // Phase 2, Batch 2.1: organization and program structure.
+  'GET /api/v1/organization': 'perm:organization.read',
+  'PATCH /api/v1/organization': 'perm:organization.manage',
+  'PUT /api/v1/organization/identity': 'perm:organization.manage_identity',
+  'GET /api/v1/organization/legal-employers': 'perm:organization.read',
+  'PATCH /api/v1/organization/legal-employers/:id': 'perm:organization.manage',
+  'PUT /api/v1/organization/legal-employers/:id/identity': 'perm:organization.manage_identity',
+  'GET /api/v1/organization/reference': 'any:organization.read',
+  'GET /api/v1/organization/programs': 'perm:organization.read',
+  'POST /api/v1/organization/programs': 'perm:organization.manage',
+  'GET /api/v1/organization/programs/:id': 'perm:organization.read',
+  'PATCH /api/v1/organization/programs/:id': 'perm:organization.manage',
+  'POST /api/v1/organization/programs/:id/deactivate': 'perm:organization.manage',
+  'POST /api/v1/organization/programs/:id/reactivate': 'perm:organization.manage',
+  'GET /api/v1/organization/programs/:id/work-locations': 'perm:organization.read',
+  'POST /api/v1/organization/programs/:id/work-locations': 'perm:organization.manage',
+  'POST /api/v1/organization/program-work-locations/:linkId/end': 'perm:organization.manage',
+  'GET /api/v1/organization/positions': 'perm:organization.read',
+  'POST /api/v1/organization/positions': 'perm:organization.manage',
+  'GET /api/v1/organization/positions/:id': 'perm:organization.read',
+  'PATCH /api/v1/organization/positions/:id': 'perm:organization.manage',
+  'POST /api/v1/organization/positions/:id/deactivate': 'perm:organization.manage',
+  'POST /api/v1/organization/positions/:id/reactivate': 'perm:organization.manage',
+  'GET /api/v1/organization/work-locations': 'perm:organization.read',
+  'POST /api/v1/organization/work-locations': 'perm:organization.manage',
+  'GET /api/v1/organization/work-locations/:id': 'perm:organization.read',
+  'PATCH /api/v1/organization/work-locations/:id': 'perm:organization.manage',
+  'POST /api/v1/organization/work-locations/:id/deactivate': 'perm:organization.manage',
+  'POST /api/v1/organization/work-locations/:id/reactivate': 'perm:organization.manage',
 };
 
 describe('route protection', () => {
@@ -188,7 +218,7 @@ describe('route protection', () => {
 
     for (const route of protectedRoutes) {
       const url = route.path.replace(/:[A-Za-z]+/g, '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d');
-      const verb = route.method.toLowerCase() as 'get' | 'post' | 'patch' | 'delete';
+      const verb = route.method.toLowerCase() as 'get' | 'post' | 'patch' | 'put' | 'delete';
       const res = await request(httpServer(app))[verb](url);
       expect({ route: `${route.method} ${route.path}`, status: res.status }).toEqual({
         route: `${route.method} ${route.path}`,
@@ -214,8 +244,8 @@ describe('route protection', () => {
     // that reserved (future-module) permissions grant nothing until a migration activates them.
     const required = new Set(
       Object.values(EXPECTED_PROTECTED)
-        .filter((access) => access.startsWith('perm:') || access.startsWith('resource:'))
-        .flatMap((access) => access.slice(access.indexOf(':') + 1).split('+')),
+        .filter((access) => /^(perm|resource|any):/.test(access))
+        .flatMap((access) => access.slice(access.indexOf(':') + 1).split(/[+|]/)),
     );
     const reserved = [...required].filter((key) => PERMISSION_BY_KEY.get(key)?.status !== 'ACTIVE');
     expect(reserved).toEqual([]);

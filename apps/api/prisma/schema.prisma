@@ -485,3 +485,173 @@ model MfaChallenge {
   @@index([userId, consumedAt], map: "mfa_challenges_user_open_idx")
   @@map("mfa_challenges")
 }
+
+// ---------------------------------------------------------------------------
+// Organization and program structure (Phase 2 / Batch 2.1)
+//
+// IOK is one organization (Institute of Knowledge Foundation), which is also its sole legal
+// employer. Programs are the primary operational units; departments are deferred (decision
+// P35). There are no organization ids on business tables (decision P6): the organizations
+// table holds exactly one row. Reference records are deactivated, never deleted.
+//
+// Protected legal identity (docs/phase-2/ARCHITECTURE.md §2.5): organizations.legal_name and
+// legal_employers.legal_name change only through the Owner-only identity routes;
+// organizations.timezone, the singleton and legal_employers.status (and inserting or deleting
+// either table's rows) only by a reviewed migration. Triggers in the migration SQL enforce it.
+// Actor ids have no foreign key, so history survives account changes.
+// ---------------------------------------------------------------------------
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("record_status")
+}
+
+/// The single IOK organization. Exactly one row (singleton guard and triggers in SQL).
+model Organization {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// Always true; with the unique index, a second row is impossible.
+  singleton   Boolean  @unique(map: "organizations_singleton_key") @default(true)
+  /// Protected: Owner-only identity route.
+  legalName   String   @map("legal_name") @db.VarChar(200)
+  displayName String   @map("display_name") @db.VarChar(200)
+  shortName   String?  @map("short_name") @db.VarChar(50)
+  /// Protected: reviewed migration only. Every effective date is interpreted in this zone.
+  timezone    String   @default("America/Toronto") @db.VarChar(64)
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version     Int      @default(1)
+
+  @@map("organizations")
+}
+
+/// The legal entity that employs paid staff. One seeded row (decision P36).
+model LegalEmployer {
+  id            String       @id @default(uuid(7)) @db.Uuid
+  /// Protected: Owner-only identity route.
+  legalName     String       @unique(map: "legal_employers_legal_name_key") @map("legal_name") @db.Citext
+  operatingName String?      @map("operating_name") @db.VarChar(200)
+  /// Protected: reviewed migration only.
+  status        RecordStatus @default(ACTIVE)
+  updatedById   String?      @map("updated_by_id") @db.Uuid
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version       Int          @default(1)
+
+  @@map("legal_employers")
+}
+
+/// A configurable operational unit (IOK Masjid, Weekend School…). Nothing is seeded.
+model Program {
+  id                   String       @id @default(uuid(7)) @db.Uuid
+  name                 String       @unique(map: "programs_name_key") @db.Citext
+  code                 String?      @unique(map: "programs_code_key") @db.Citext
+  description          String?      @db.VarChar(1000)
+  /// Informational only.
+  operationalStartDate DateTime?    @map("operational_start_date") @db.Date
+  operationalEndDate   DateTime?    @map("operational_end_date") @db.Date
+  status               RecordStatus @default(ACTIVE)
+  createdById          String?      @map("created_by_id") @db.Uuid
+  updatedById          String?      @map("updated_by_id") @db.Uuid
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version              Int          @default(1)
+
+  workLocations ProgramWorkLocation[]
+
+  @@index([status], map: "programs_status_idx")
+  @@map("programs")
+}
+
+model Position {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  title       String       @unique(map: "positions_title_key") @db.Citext
+  code        String?      @unique(map: "positions_code_key") @db.Citext
+  /// Optional free text (decision P3).
+  category    String?      @db.VarChar(100)
+  description String?      @db.VarChar(1000)
+  status      RecordStatus @default(ACTIVE)
+  createdById String?      @map("created_by_id") @db.Uuid
+  updatedById String?      @map("updated_by_id") @db.Uuid
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version     Int          @default(1)
+
+  @@index([status], map: "positions_status_idx")
+  @@map("positions")
+}
+
+/// A physical site (spec "Location", renamed: deviation D1). Uses the organization time zone.
+model WorkLocation {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  name         String       @unique(map: "work_locations_name_key") @db.Citext
+  addressLine1 String?      @map("address_line1") @db.VarChar(200)
+  addressLine2 String?      @map("address_line2") @db.VarChar(200)
+  city         String?      @db.VarChar(100)
+  province     String?      @db.VarChar(50)
+  postalCode   String?      @map("postal_code") @db.VarChar(20)
+  status       RecordStatus @default(ACTIVE)
+  createdById  String?      @map("created_by_id") @db.Uuid
+  updatedById  String?      @map("updated_by_id") @db.Uuid
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version      Int          @default(1)
+
+  programs ProgramWorkLocation[]
+
+  @@index([status], map: "work_locations_status_idx")
+  @@map("work_locations")
+}
+
+/// Where a program operates, with effective calendar dates (inclusive end; decision P38).
+/// Informational: never affects access. Ended links are kept.
+model ProgramWorkLocation {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  programId      String    @map("program_id") @db.Uuid
+  workLocationId String    @map("work_location_id") @db.Uuid
+  startDate      DateTime  @map("start_date") @db.Date
+  endDate        DateTime? @map("end_date") @db.Date
+  createdById    String?   @map("created_by_id") @db.Uuid
+  endedById      String?   @map("ended_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version        Int       @default(1)
+
+  program      Program      @relation(fields: [programId], references: [id], onDelete: Restrict, map: "program_work_locations_program_id_fkey")
+  workLocation WorkLocation @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "program_work_locations_work_location_id_fkey")
+
+  @@index([programId, startDate], map: "program_work_locations_program_idx")
+  @@index([workLocationId], map: "program_work_locations_work_location_idx")
+  @@map("program_work_locations")
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent create requests (Phase 2, Batch 2.1; reused by later workforce batches)
+//
+// A client may send `Idempotency-Key: <uuid>` on create routes. The key is scoped to the
+// signed-in actor. The row stores only a SHA-256 of the request (route + validated body),
+// never the request itself, and the successful response, so an identical replay within 24 h
+// returns it unchanged. Create responses must therefore never contain protected-tier fields.
+// Expired rows are purged opportunistically on later writes (no background job).
+// ---------------------------------------------------------------------------
+
+model IdempotencyKey {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  /// The signed-in user who sent the key (no foreign key, like other actor ids).
+  actorUserId    String   @map("actor_user_id") @db.Uuid
+  key            String   @db.Uuid
+  /// Route scope, e.g. `POST /organization/programs`; never request data.
+  scope          String   @db.VarChar(300)
+  /// SHA-256 of the canonical request (scope + validated body).
+  requestHash    Bytes    @map("request_hash") @db.ByteA
+  responseStatus Int      @map("response_status")
+  responseBody   Json     @map("response_body") @db.JsonB
+  createdAt      DateTime @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@unique([actorUserId, key], map: "idempotency_keys_actor_key_key")
+  @@index([expiresAt], map: "idempotency_keys_expires_idx")
+  @@map("idempotency_keys")
+}

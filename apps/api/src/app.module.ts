@@ -10,6 +10,7 @@ import type { AppConfig } from './config/app-config.js';
 import { ConfigModule } from './config/config.module.js';
 import { HealthModule } from './health/health.module.js';
 import { IdentityModule } from './identity/identity.module.js';
+import { OrganizationModule } from './organization/organization.module.js';
 import { UsersModule } from './users/users.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
@@ -50,6 +51,7 @@ export class AppModule {
         AuthModule,
         IdentityModule,
         UsersModule,
+        OrganizationModule,
         HealthModule,
         ...(options.extraModules ?? []),
       ],
