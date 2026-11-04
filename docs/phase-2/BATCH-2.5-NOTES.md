@@ -170,7 +170,8 @@ create inert ASSIGNED_PEOPLE grants with SQL fixtures (custom roles grantable at
   `person_contact_points_person_idx` (no sequential scan of users); hidden Persons excluded
   from totals.
 - Existing suites updated only for intended changes: route pins (6 routes), the `hasAccount`
-  filter now accepted, `/me/person` now answering `404` for an unlinked Employee.
+  filter now accepted, `/me/person` and `/me/assignments` now answering `404` (instead of
+  `ROUTE_NOT_FOUND`) for an unlinked Employee.
 
 ## Not in this batch
 

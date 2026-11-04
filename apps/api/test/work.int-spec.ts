@@ -965,11 +965,12 @@ describe('engagements and assignments (PostgreSQL)', () => {
           'FORBIDDEN',
         );
       }
-      // Payroll reads tier 1; the Employee (no Person link before 2.5) sees nothing.
+      // Payroll reads tier 1; the Employee (an unlinked account) sees nothing. Since Batch 2.5
+      // /me/assignments exists and answers 404 for an account with no linked Person.
       w.ok(await w.call(payroll, 'get', `/engagements/${e.id}`), 200);
       w.problem(await w.call(employee, 'get', `/engagements/${e.id}`), 404, 'NOT_FOUND');
       w.problem(await w.call(employee, 'get', `/assignments/${a.id}`), 404, 'NOT_FOUND');
-      w.problem(await w.call(employee, 'get', '/me/assignments'), 404, 'ROUTE_NOT_FOUND');
+      w.problem(await w.call(employee, 'get', '/me/assignments'), 404, 'NOT_FOUND');
       // No protected contact data in work responses.
       const res = await w.call(hr, 'get', `/people/${person}/engagements`);
       expect(res.text).not.toMatch(/dateOfBirth|personalContacts|emergencyContacts/);
