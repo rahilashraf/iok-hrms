@@ -190,6 +190,9 @@ test.describe('multi-factor authentication', () => {
 
     await page.getByRole('button', { name: /Carla Payroll/ }).click();
     await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    // Wait for sign-out to finish: navigating away first can cancel the logout request,
+    // and /login sends a still-signed-in user back to the dashboard.
+    await expect(page).toHaveURL(/\/login\?reason=signed-out/);
     await fillLogin(page, payroll);
     await page.getByRole('link', { name: 'Use a recovery code' }).click();
     await page.getByLabel('Recovery code').fill(recoveryCodes[0] ?? '');
