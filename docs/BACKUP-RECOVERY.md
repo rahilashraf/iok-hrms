@@ -64,6 +64,7 @@ following, and only accepts a **local `*_test` database**:
      of programs, positions, work locations and program–location links;
    - from Phase 2, Batch 2.3: Persons (count, adults, checksum), protected details (checksum),
      contact points, emergency contacts, duplicate reviews, and record revisions (checksum);
+   - from Phase 2, Batch 2.4: engagements and assignments (count, active, checksum);
    - checksums of the permission catalogue, role-permission links and grants;
    - the constraint count and the trigger names.
 2. **Dump and restore.** `pg_dump --format=custom` to a private (0600) file, then `pg_restore`
@@ -75,6 +76,8 @@ following, and only accepts a **local `*_test` database**:
      deletion are refused; Batch 2.1);
    - person history and duplicate reviews are still append-only, Persons cannot be truncated,
      and the age-protection function is present and protective (Batch 2.3);
+   - engagements and assignments cannot be truncated, and their containment, lifecycle and
+     position-deactivation triggers are present (Batch 2.4);
    - there is no schema drift (`prisma migrate diff`);
    - `prisma migrate status` reports it up to date.
 5. **Clean up.** Drop the restored database and delete the dump.

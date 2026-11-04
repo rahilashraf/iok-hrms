@@ -138,11 +138,13 @@ describe('people contracts: requests', () => {
     expect(
       updatePersonRequestSchema.safeParse({ version: 1, ageCategory: 'KNOWN_ADULT' }).success,
     ).toBe(false);
+    // Batch 2.4 filters are accepted; later-batch filters are still rejected.
     expect(
-      personListQuerySchema.safeParse({ programId: '00000000-0000-0000-0000-000000000000' })
+      personListQuerySchema.safeParse({ programId: '00000000-0000-4000-8000-000000000000' })
         .success,
-    ).toBe(false);
+    ).toBe(true);
     expect(personListQuerySchema.safeParse({ hasAccount: 'true' }).success).toBe(false);
+    expect(personListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(false);
   });
 
   it('normalizes work contacts on creation', () => {

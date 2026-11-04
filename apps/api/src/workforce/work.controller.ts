@@ -1,0 +1,191 @@
+import { Controller, Get, HttpCode, Patch, Post, Res } from '@nestjs/common';
+import {
+  type Assignment,
+  type AssignmentEndResponse,
+  type AssignmentListQuery,
+  assignmentListQuerySchema,
+  type AssignmentListResponse,
+  type CancelRecordRequest,
+  cancelRecordRequestSchema,
+  type CreateAssignmentRequest,
+  createAssignmentRequestSchema,
+  type CreateEngagementRequest,
+  createEngagementRequestSchema,
+  type EndRecordRequest,
+  endRecordRequestSchema,
+  type Engagement,
+  type EngagementEndResponse,
+  type EngagementListQuery,
+  engagementListQuerySchema,
+  type EngagementListResponse,
+  idParamsSchema,
+  type UpdateAssignmentRequest,
+  updateAssignmentRequestSchema,
+  type UpdateEngagementRequest,
+  updateEngagementRequestSchema,
+} from '@iok/contracts';
+import type { Response } from 'express';
+import { RequirePermissions, RequirePermissionsForResource } from '../access/access-decorators.js';
+import { type AuthContext, CurrentAuth } from '../auth/auth-context.js';
+import {
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyKeyHeader,
+} from '../common/idempotency/idempotency.js';
+import type { IdempotentResult } from '../common/idempotency/idempotency.service.js';
+import {
+  ValidatedBody,
+  ValidatedParams,
+  ValidatedQuery,
+} from '../common/validation/zod-validation.pipe.js';
+import { WorkService } from './work.service.js';
+
+type Id = { id: string };
+
+/**
+ * Engagements and assignments (Phase 2, Batch 2.4; API-CONTRACTS.md §5).
+ *
+ * - Reads declare `workforce.read` for a resource; coverage (organization-wide in this batch)
+ *   and age protection are decided in SQL, and hidden Persons' records are `404`.
+ * - Engagement changes need organization-wide `workforce.manage` (P32).
+ * - Assignment changes need `assignments.manage` (organization-wide guard here; the service
+ *   also requires coverage of each program involved, ready for PROGRAM scope in Batch 2.8)
+ *   and a visible Person (`workforce.read`).
+ *
+ * Deferred: `GET /me/assignments` (Batch 2.5, account link) is not registered.
+ */
+@Controller()
+export class WorkController {
+  constructor(private readonly work: WorkService) {}
+
+  @Get('people/:id/engagements')
+  @RequirePermissionsForResource('workforce.read')
+  listEngagements(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedQuery(engagementListQuerySchema) q: EngagementListQuery,
+  ): Promise<EngagementListResponse> {
+    return this.work.listEngagements(auth, p.id, q);
+  }
+
+  @Post('people/:id/engagements')
+  @RequirePermissions('workforce.manage')
+  async createEngagement(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(createEngagementRequestSchema) body: CreateEngagementRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<Engagement> {
+    return respond(res, await this.work.createEngagement(auth, p.id, body, key));
+  }
+
+  @Get('engagements/:id')
+  @RequirePermissionsForResource('workforce.read')
+  engagement(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+  ): Promise<Engagement> {
+    return this.work.getEngagement(auth, p.id);
+  }
+
+  @Patch('engagements/:id')
+  @RequirePermissions('workforce.manage')
+  updateEngagement(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(updateEngagementRequestSchema) body: UpdateEngagementRequest,
+  ): Promise<Engagement> {
+    return this.work.updateEngagement(auth, p.id, body);
+  }
+
+  @Post('engagements/:id/end')
+  @HttpCode(200)
+  @RequirePermissions('workforce.manage')
+  endEngagement(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
+  ): Promise<EngagementEndResponse> {
+    return this.work.endEngagement(auth, p.id, body);
+  }
+
+  @Post('engagements/:id/cancel')
+  @HttpCode(200)
+  @RequirePermissions('workforce.manage')
+  cancelEngagement(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(cancelRecordRequestSchema) body: CancelRecordRequest,
+  ): Promise<Engagement> {
+    return this.work.cancelEngagement(auth, p.id, body);
+  }
+
+  @Get('assignments')
+  @RequirePermissionsForResource('workforce.read')
+  listAssignments(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(assignmentListQuerySchema) q: AssignmentListQuery,
+  ): Promise<AssignmentListResponse> {
+    return this.work.listAssignments(auth, q);
+  }
+
+  @Post('engagements/:id/assignments')
+  @RequirePermissions('assignments.manage')
+  async createAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(createAssignmentRequestSchema) body: CreateAssignmentRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<Assignment> {
+    return respond(res, await this.work.createAssignment(auth, p.id, body, key));
+  }
+
+  @Get('assignments/:id')
+  @RequirePermissionsForResource('workforce.read')
+  assignment(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+  ): Promise<Assignment> {
+    return this.work.getAssignment(auth, p.id);
+  }
+
+  @Patch('assignments/:id')
+  @RequirePermissions('assignments.manage')
+  updateAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(updateAssignmentRequestSchema) body: UpdateAssignmentRequest,
+  ): Promise<Assignment> {
+    return this.work.updateAssignment(auth, p.id, body);
+  }
+
+  @Post('assignments/:id/end')
+  @HttpCode(200)
+  @RequirePermissions('assignments.manage')
+  endAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
+  ): Promise<AssignmentEndResponse> {
+    return this.work.endAssignment(auth, p.id, body);
+  }
+
+  @Post('assignments/:id/cancel')
+  @HttpCode(200)
+  @RequirePermissions('assignments.manage')
+  cancelAssignment(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(cancelRecordRequestSchema) body: CancelRecordRequest,
+  ): Promise<Assignment> {
+    return this.work.cancelAssignment(auth, p.id, body);
+  }
+}
+
+/** Send an idempotent create's status (the original one on replay) and mark replays. */
+function respond<T>(res: Response, result: IdempotentResult<T>): T {
+  res.status(result.status);
+  if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+  return result.body;
+}

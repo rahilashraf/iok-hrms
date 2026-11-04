@@ -77,7 +77,12 @@ described in [`API-CONVENTIONS.md`](API-CONVENTIONS.md#authorization).
   - A work location cannot be deactivated while it has open program links.
   - The API checks this under row locks and reports counts. Triggers refuse the same state
     changes on any path, checking links without an end date and unrevoked PROGRAM grants.
-  - Batch 2.4 extends the guard to assignments.
+  - From Batch 2.4, a program, position or work location cannot be deactivated while any
+    non-cancelled assignment that has not ended refers to it (`currentOrUpcomingAssignments`
+    in the usage counts). The API reports the count; triggers refuse the same change on any
+    path (`positions_deactivation_guard` is new). If the day changes between the two checks
+    (Toronto midnight), the trigger's refusal is answered with `409 CONFLICT`, never `500`
+    (`phase-2/BATCH-2.4-NOTES.md`).
 - **Links only between active records:** checked by the API and by a trigger.
 - **Effective dates** are calendar dates in America/Toronto. "Today" comes from the API clock in
   that zone (`src/common/local-date.ts`), never from the database session.

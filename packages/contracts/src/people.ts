@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { calendarDateSchema } from './organization.js';
+import { engagementKindSchema, engagementSchema, personAssignmentSummarySchema } from './work.js';
 
 /**
  * People (Phase 2, Batch 2.3). Design: `docs/phase-2/ARCHITECTURE.md` §4,
@@ -179,6 +180,8 @@ export const personSummarySchema = z
     displayName: z.string(),
     status: personStatusSchema,
     primaryWorkEmail: z.string().nullable(),
+    /** Current and upcoming non-cancelled assignments (Batch 2.4; narrowed from Batch 2.8). */
+    assignments: z.array(personAssignmentSummarySchema),
   })
   .strict();
 export type PersonSummary = z.infer<typeof personSummarySchema>;
@@ -188,15 +191,21 @@ export const PERSON_SORT_FIELDS = ['name', 'createdAt'] as const;
 
 /**
  * `GET /people`. Available in Batch 2.3: `q` (part of a name, or a work email), `status`
- * (default ACTIVE), `sort`, `order`, `page`, `pageSize`. The contract's `programId`,
- * `positionId`, `workLocationId`, `engagementKind`, `supervisedByMe` and `hasAccount` filters
- * arrive with the data they filter on (Batches 2.4, 2.5, 2.7); until then they are rejected
+ * (default ACTIVE), `sort`, `order`, `page`, `pageSize`; from Batch 2.4 also `programId`,
+ * `positionId`, `workLocationId` and `engagementKind`. `supervisedByMe` (Batch 2.7) and
+ * `hasAccount` (Batch 2.5) arrive with the data they filter on; until then they are rejected
  * (`400`), never silently ignored.
  */
 export const personListQuerySchema = z
   .object({
     q: z.string().trim().min(1).max(100).optional(),
     status: personStatusSchema.default('ACTIVE'),
+    /** Batch 2.4: Persons with a current or upcoming non-cancelled assignment matching these. */
+    programId: z.uuid().optional(),
+    positionId: z.uuid().optional(),
+    workLocationId: z.uuid().optional(),
+    /** Batch 2.4: Persons with a current or upcoming non-cancelled engagement of this kind. */
+    engagementKind: engagementKindSchema.optional(),
     sort: z.enum(PERSON_SORT_FIELDS).default('name'),
     order: z.enum(['asc', 'desc']).default('asc'),
     page: queryInt(1, 10_000, 1),
@@ -213,7 +222,7 @@ export type PersonListResponse = z.infer<typeof personListResponseSchema>;
 /**
  * `GET /people/:id` (tier 1). `ageCategory` and `ageProtected` are present only for callers
  * holding `workforce.read_minors` (organization-wide); otherwise they are omitted.
- * Engagements, assignments and the account summary arrive with Batches 2.4 and 2.5.
+ * The account summary arrives with Batch 2.5.
  */
 export const personDetailSchema = z
   .object({
@@ -226,6 +235,8 @@ export const personDetailSchema = z
     ageCategory: ageCategorySchema.optional(),
     ageProtected: z.boolean().optional(),
     workContacts: z.array(workContactSchema),
+    /** Non-cancelled engagements with their non-cancelled assignments (Batch 2.4). */
+    engagements: z.array(engagementSchema),
     createdAt: isoDateTime,
     updatedAt: isoDateTime,
     version,
@@ -497,6 +508,8 @@ export const REVISION_ENTITY_TYPES = [
   'person_protected_details',
   'person_contact_point',
   'person_emergency_contact',
+  'engagement',
+  'assignment',
 ] as const;
 export type RevisionEntityType = (typeof REVISION_ENTITY_TYPES)[number];
 

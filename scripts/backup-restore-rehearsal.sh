@@ -5,7 +5,7 @@
 #
 # 1. Refuses anything but a local *_test database (source and the restore target).
 # 2. Fingerprints the source: migrations, row counts, permission catalogue, role grants,
-#    audit events, constraints and triggers.
+#    audit events, people, engagements, assignments, constraints and triggers.
 # 3. pg_dump (custom format) to a private temporary file, then pg_restore into a new
 #    *_test database, exactly as a production restore would (but without encryption, which
 #    the production procedure adds around the dump file).
@@ -59,6 +59,8 @@ SELECT 'person_protected_details=' || count(*) || ' ' || coalesce(md5(string_agg
 SELECT 'person_contact_points=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') FROM person_contact_points;
 SELECT 'person_emergency_contacts=' || count(*) FROM person_emergency_contacts;
 SELECT 'person_duplicate_reviews=' || count(*) FROM person_duplicate_reviews;
+SELECT 'engagements=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') || ' ' || coalesce(md5(string_agg(id::text || person_id || kind || start_date || coalesce(end_date::text, '-') || status || version, '|' ORDER BY id)), '-') FROM engagements;
+SELECT 'assignments=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') || ' ' || coalesce(md5(string_agg(id::text || engagement_id || program_id || position_id || kind || start_date || coalesce(end_date::text, '-') || status || version, '|' ORDER BY id)), '-') FROM assignments;
 SELECT 'workforce_revisions=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || revision || change_kind, '|' ORDER BY id)), '-') FROM workforce_revisions;
 SELECT 'catalogue_md5=' || md5(string_agg(key || status || delegable || sensitivity || array_to_string(allowed_scopes, ','), '|' ORDER BY key)) FROM permissions;
 SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key, '|' ORDER BY role_id, permission_key)) FROM role_permissions;
@@ -119,6 +121,19 @@ if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT person_age_protected('UNKNOWN', NULL,
   echo "FAIL: the age-protection function is missing or wrong after restore" >&2; exit 1
 fi
 echo "PASS: person history append-only, people undeletable, age predicate present"
+# Engagements and assignments stay undeletable and contained after a restore (Phase 2, Batch 2.4).
+for table in engagements assignments; do
+  if psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" >/dev/null 2>&1; then
+    echo "FAIL: $table accepted a TRUNCATE after restore" >&2; exit 1
+  fi
+done
+for trigger in assignments_containment_guard engagements_containment_guard \
+  engagements_lifecycle_guard assignments_lifecycle_guard positions_deactivation_guard; do
+  if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
+    echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
+  fi
+done
+echo "PASS: engagements and assignments undeletable; containment and lifecycle guards present"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

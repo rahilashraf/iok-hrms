@@ -540,6 +540,8 @@ model LegalEmployer {
   updatedAt     DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version       Int          @default(1)
 
+  engagements Engagement[]
+
   @@map("legal_employers")
 }
 
@@ -560,6 +562,7 @@ model Program {
   version              Int          @default(1)
 
   workLocations ProgramWorkLocation[]
+  assignments   Assignment[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -578,6 +581,8 @@ model Position {
   createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version     Int          @default(1)
+
+  assignments Assignment[]
 
   @@index([status], map: "positions_status_idx")
   @@map("positions")
@@ -599,7 +604,8 @@ model WorkLocation {
   updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version      Int          @default(1)
 
-  programs ProgramWorkLocation[]
+  programs    ProgramWorkLocation[]
+  assignments Assignment[]
 
   @@index([status], map: "work_locations_status_idx")
   @@map("work_locations")
@@ -744,6 +750,7 @@ model Person {
   protectedDetails  PersonProtectedDetails?
   contactPoints     PersonContactPoint[]
   emergencyContacts PersonEmergencyContact[]
+  engagements       Engagement[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -860,4 +867,123 @@ model WorkforceRevision {
   @@unique([entityType, entityId, revision], map: "workforce_revisions_entity_revision_key")
   @@index([personId, recordedAt(sort: Desc), id(sort: Desc)], map: "workforce_revisions_person_idx")
   @@map("workforce_revisions")
+}
+
+// ---------------------------------------------------------------------------
+// Engagements and assignments (Phase 2, Batch 2.4). An Engagement is the Person's relationship
+// with IOK (paid EMPLOYMENT or TEMPORARY_PAID with the legal employer, or VOLUNTEER without
+// one); an Assignment is the work done within it, always in a program (P20). Effective periods
+// are calendar dates in America/Toronto with an inclusive end (D5); the phase (UPCOMING,
+// CURRENT, ENDED) is derived, never stored. CANCELLED marks a record entered in error; nothing
+// is deleted. No compensation data exists in Phase 2.
+// ---------------------------------------------------------------------------
+
+/// ACTIVE, or CANCELLED (entered in error; kept). The effective phase is derived from dates.
+enum EffectiveStatus {
+  ACTIVE
+  CANCELLED
+
+  @@map("effective_status")
+}
+
+enum EngagementKind {
+  EMPLOYMENT
+  TEMPORARY_PAID
+  VOLUNTEER
+
+  @@map("engagement_kind")
+}
+
+/// Descriptive only (P17): never drives schedules, hours, benefits or pay.
+enum EmploymentCategory {
+  FULL_TIME
+  PART_TIME
+  FIXED_TERM
+  CASUAL
+
+  @@map("employment_category")
+}
+
+/// P18. The explanation itself lives in revisions and the audit log.
+enum EndReasonCategory {
+  COMPLETED
+  RESIGNED
+  ENDED_BY_ORGANIZATION
+  OTHER
+
+  @@map("end_reason_category")
+}
+
+enum AssignmentKind {
+  REGULAR
+  SUPPLY_POOL
+
+  @@map("assignment_kind")
+}
+
+model Engagement {
+  id                      String              @id @default(uuid(7)) @db.Uuid
+  personId                String              @map("person_id") @db.Uuid
+  kind                    EngagementKind
+  /// Required for paid kinds, null for VOLUNTEER (database CHECK).
+  legalEmployerId         String?             @map("legal_employer_id") @db.Uuid
+  employmentCategory      EmploymentCategory? @map("employment_category")
+  startDate               DateTime            @map("start_date") @db.Date
+  /// Inclusive; null while open-ended.
+  endDate                 DateTime?           @map("end_date") @db.Date
+  endReasonCategory       EndReasonCategory?  @map("end_reason_category")
+  /// P15: the redacted justification of a confirmed concurrent same-kind engagement.
+  concurrentJustification String?             @map("concurrent_justification") @db.VarChar(1000)
+  status                  EffectiveStatus     @default(ACTIVE)
+  cancelledAt             DateTime?           @map("cancelled_at") @db.Timestamptz(3)
+  createdById             String?             @map("created_by_id") @db.Uuid
+  updatedById             String?             @map("updated_by_id") @db.Uuid
+  createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime            @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version                 Int                 @default(1)
+
+  person        Person         @relation(fields: [personId], references: [id], onDelete: Restrict, map: "engagements_person_id_fkey")
+  legalEmployer LegalEmployer? @relation(fields: [legalEmployerId], references: [id], onDelete: Restrict, map: "engagements_legal_employer_id_fkey")
+  assignments   Assignment[]
+
+  @@unique([id, personId], map: "engagements_id_person_key")
+  @@index([personId, status, endDate], map: "engagements_person_idx")
+  @@index([legalEmployerId], map: "engagements_legal_employer_idx")
+  @@map("engagements")
+}
+
+model Assignment {
+  id                     String             @id @default(uuid(7)) @db.Uuid
+  engagementId           String             @map("engagement_id") @db.Uuid
+  /// Denormalized; the composite foreign key ties it to the engagement's Person.
+  personId               String             @map("person_id") @db.Uuid
+  kind                   AssignmentKind     @default(REGULAR)
+  positionId             String             @map("position_id") @db.Uuid
+  /// Required (P20).
+  programId              String             @map("program_id") @db.Uuid
+  workLocationId         String?            @map("work_location_id") @db.Uuid
+  startDate              DateTime           @map("start_date") @db.Date
+  endDate                DateTime?          @map("end_date") @db.Date
+  endReasonCategory      EndReasonCategory? @map("end_reason_category")
+  /// The redacted justification of a confirmed exact duplicate.
+  duplicateJustification String?            @map("duplicate_justification") @db.VarChar(1000)
+  status                 EffectiveStatus    @default(ACTIVE)
+  cancelledAt            DateTime?          @map("cancelled_at") @db.Timestamptz(3)
+  createdById            String?            @map("created_by_id") @db.Uuid
+  updatedById            String?            @map("updated_by_id") @db.Uuid
+  createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version                Int                @default(1)
+
+  engagement   Engagement    @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
+  position     Position      @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
+  program      Program       @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
+  workLocation WorkLocation? @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
+
+  @@index([personId, status, endDate], map: "assignments_person_idx")
+  @@index([engagementId], map: "assignments_engagement_idx")
+  @@index([programId, status, endDate], map: "assignments_program_idx")
+  @@index([positionId], map: "assignments_position_idx")
+  @@index([workLocationId], map: "assignments_work_location_idx")
+  @@map("assignments")
 }

@@ -1,4 +1,10 @@
-import type { DuplicateCandidate, ErrorCode, FieldError } from '@iok/contracts';
+import type {
+  AssignmentCandidate,
+  DuplicateCandidate,
+  EngagementCandidate,
+  ErrorCode,
+  FieldError,
+} from '@iok/contracts';
 
 interface ErrorDefinition {
   readonly status: number;
@@ -46,8 +52,8 @@ export interface AppExceptionOptions {
 }
 
 export interface PossibleDuplicateExtension {
-  readonly subject: 'person';
-  readonly candidates: readonly DuplicateCandidate[];
+  readonly subject: 'person' | 'engagement' | 'assignment';
+  readonly candidates: readonly (DuplicateCandidate | EngagementCandidate | AssignmentCandidate)[];
   readonly hiddenCandidates: boolean;
   readonly duplicateConfirmationToken?: string;
 }

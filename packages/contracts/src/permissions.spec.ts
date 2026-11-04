@@ -50,6 +50,7 @@ describe('permission catalogue', () => {
         .map((p) => p.key)
         .sort(),
     ).toEqual([
+      'assignments.manage', // Phase 2 Batch 2.4: assignments (ORGANIZATION; PROGRAM from 2.8)
       'audit.read', // Batch 9: GET /audit/events
       'grants.read',
       'organization.manage', // Phase 2 Batch 2.1: /organization/*
@@ -69,7 +70,8 @@ describe('permission catalogue', () => {
 
   it('keeps workforce.manage organization-wide and leaves later workforce keys reserved', () => {
     expect(PERMISSION_BY_KEY.get('workforce.manage')?.allowedScopes).toEqual(['ORGANIZATION']);
-    expect(PERMISSION_BY_KEY.get('assignments.manage')?.status).toBe('RESERVED');
+    expect(PERMISSION_BY_KEY.get('assignments.manage')?.status).toBe('ACTIVE');
+    expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions).not.toContain('assignments.manage');
     expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain('workforce.read_protected');
     expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain('workforce.read_minors');
     expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions).toEqual(

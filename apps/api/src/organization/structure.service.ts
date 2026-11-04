@@ -38,6 +38,11 @@ import {
   IdempotencyService,
 } from '../common/idempotency/idempotency.service.js';
 import { AppException } from '../common/errors/app-exception.js';
+import {
+  DAY_BOUNDARY_RETRY,
+  OPEN_WORK_GUARDS,
+  withDatabaseGuard,
+} from '../common/errors/database-guard.js';
 import { effectivePhase, fromDbDate, localDate, toDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -257,17 +262,25 @@ export class StructureService {
       this.assertTransition(row, target, input.version, 'program');
       if (target === 'INACTIVE') {
         const usage = await this.programUsage(tx, id);
-        if (usage.openWorkLocationLinks > 0 || usage.unrevokedProgramGrants > 0) {
+        if (
+          usage.openWorkLocationLinks > 0 ||
+          usage.unrevokedProgramGrants > 0 ||
+          usage.currentOrUpcomingAssignments > 0
+        ) {
           throw new AccessRefusal(
             'CONFLICT',
-            `The program is still in use: ${usage.openWorkLocationLinks} open work-location link(s) and ${usage.unrevokedProgramGrants} program-scoped role grant(s). End or revoke them first.`,
+            `The program is still in use: ${usage.openWorkLocationLinks} open work-location link(s), ${usage.unrevokedProgramGrants} program-scoped role grant(s) and ${usage.currentOrUpcomingAssignments} current or upcoming assignment(s). End or revoke them first.`,
           );
         }
       }
-      const updated = await tx.program.update({
-        where: { id },
-        data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-      });
+      const updated = await withDatabaseGuard(
+        tx.program.update({
+          where: { id },
+          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+        }),
+        OPEN_WORK_GUARDS.program,
+        () => new AccessRefusal('CONFLICT', `The program ${DAY_BOUNDARY_RETRY}`),
+      );
       await this.recordStatus(tx, auth, 'program', id, target, input.reason);
       return toProgram(updated);
     });
@@ -377,11 +390,23 @@ export class StructureService {
         tx.position.findUniqueOrThrow({ where: { id } }),
       );
       this.assertTransition(row, target, input.version, 'position');
-      // Batch 2.4 adds the guard for current or upcoming assignments of this position.
-      const updated = await tx.position.update({
-        where: { id },
-        data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-      });
+      if (target === 'INACTIVE') {
+        const n = await this.openAssignmentCount(tx, { positionId: id }, await this.today(tx));
+        if (n > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `The position is still in use: ${n} current or upcoming assignment(s). End them first.`,
+          );
+        }
+      }
+      const updated = await withDatabaseGuard(
+        tx.position.update({
+          where: { id },
+          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+        }),
+        OPEN_WORK_GUARDS.position,
+        () => new AccessRefusal('CONFLICT', `The position ${DAY_BOUNDARY_RETRY}`),
+      );
       await this.recordStatus(tx, auth, 'position', id, target, input.reason);
       return toPosition(updated);
     });
@@ -413,6 +438,11 @@ export class StructureService {
       ...toWorkLocation(row),
       usage: {
         openProgramLinks: await this.openLinkCount(this.prisma, { workLocationId: id }, today),
+        currentOrUpcomingAssignments: await this.openAssignmentCount(
+          this.prisma,
+          { workLocationId: id },
+          today,
+        ),
       },
     };
   }
@@ -493,18 +523,24 @@ export class StructureService {
       );
       this.assertTransition(row, target, input.version, 'work_location');
       if (target === 'INACTIVE') {
-        const open = await this.openLinkCount(tx, { workLocationId: id }, await this.today(tx));
-        if (open > 0) {
+        const today = await this.today(tx);
+        const open = await this.openLinkCount(tx, { workLocationId: id }, today);
+        const assignments = await this.openAssignmentCount(tx, { workLocationId: id }, today);
+        if (open > 0 || assignments > 0) {
           throw new AccessRefusal(
             'CONFLICT',
-            `The work location is still in use: ${open} open program link(s). End them first.`,
+            `The work location is still in use: ${open} open program link(s) and ${assignments} current or upcoming assignment(s). End them first.`,
           );
         }
       }
-      const updated = await tx.workLocation.update({
-        where: { id },
-        data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-      });
+      const updated = await withDatabaseGuard(
+        tx.workLocation.update({
+          where: { id },
+          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+        }),
+        OPEN_WORK_GUARDS.workLocation,
+        () => new AccessRefusal('CONFLICT', `The work location ${DAY_BOUNDARY_RETRY}`),
+      );
       await this.recordStatus(tx, auth, 'work_location', id, target, input.reason);
       return toWorkLocation(updated);
     });
@@ -820,7 +856,28 @@ export class StructureService {
     return {
       openWorkLocationLinks: await this.openLinkCount(reader, { programId }, today),
       unrevokedProgramGrants: Number(grants[0]?.total ?? 0n),
+      currentOrUpcomingAssignments: await this.openAssignmentCount(reader, { programId }, today),
     };
+  }
+
+  /**
+   * Current or upcoming non-cancelled assignments using a program, position or work location
+   * (Batch 2.4). A database trigger refuses the deactivation too; this gives the friendly count.
+   */
+  private async openAssignmentCount(
+    reader: Tx | PrismaService,
+    ref: { programId?: string; positionId?: string; workLocationId?: string },
+    today: string,
+  ): Promise<number> {
+    const column = ref.programId
+      ? Prisma.sql`program_id = ${ref.programId}::uuid`
+      : ref.positionId
+        ? Prisma.sql`position_id = ${ref.positionId}::uuid`
+        : Prisma.sql`work_location_id = ${ref.workLocationId ?? null}::uuid`;
+    const rows = await reader.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM assignments
+      WHERE ${column} AND status = 'ACTIVE' AND (end_date IS NULL OR end_date >= ${today}::date)`;
+    return Number(rows[0]?.n ?? 0n);
   }
 
   /** Links that are current or upcoming (no end, or ending today or later). */

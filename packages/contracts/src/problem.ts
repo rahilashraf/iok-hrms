@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { duplicateCandidateSchema } from './people.js';
+import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
 /** Media type of every IOK-HRMS error response (RFC 9457). */
 export const PROBLEM_CONTENT_TYPE = 'application/problem+json';
@@ -70,8 +71,12 @@ export const problemDetailsSchema = z
      * records the caller may see; `hiddenCandidates` says that others exist without saying
      * who. No token is issued while hidden candidates exist and the caller cannot see them.
      */
-    subject: z.enum(['person']).optional(),
-    candidates: z.array(duplicateCandidateSchema).optional(),
+    subject: z.enum(['person', 'engagement', 'assignment']).optional(),
+    candidates: z
+      .array(
+        z.union([duplicateCandidateSchema, engagementCandidateSchema, assignmentCandidateSchema]),
+      )
+      .optional(),
     hiddenCandidates: z.boolean().optional(),
     duplicateConfirmationToken: z.string().optional(),
   })

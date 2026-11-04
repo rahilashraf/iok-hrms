@@ -101,10 +101,9 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.duplicate
       ? {
           subject: error.duplicate.subject,
-          candidates: error.duplicate.candidates.map((c) => ({
-            ...c,
-            matchedRules: [...c.matchedRules],
-          })),
+          candidates: error.duplicate.candidates.map((c) =>
+            'matchedRules' in c ? { ...c, matchedRules: [...c.matchedRules] } : { ...c },
+          ),
           hiddenCandidates: error.duplicate.hiddenCandidates,
           ...(error.duplicate.duplicateConfirmationToken
             ? { duplicateConfirmationToken: error.duplicate.duplicateConfirmationToken }

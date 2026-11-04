@@ -209,8 +209,8 @@ export const PERMISSIONS = [
     allowedScopes: ORG_UNITS,
     sensitivity: 'STANDARD',
     delegable: true,
-    status: 'RESERVED',
-    module: 'Workforce (Phase 2)',
+    status: 'ACTIVE',
+    module: 'Workforce: assignments (Phase 2, Batch 2.4; PROGRAM scope from 2.8)',
   },
 
   // Scheduling: Phase 3.

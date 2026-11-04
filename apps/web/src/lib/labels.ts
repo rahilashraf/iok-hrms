@@ -180,6 +180,17 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   'workforce.emergency_contact.created': 'Emergency contact added',
   'workforce.emergency_contact.updated': 'Emergency contact changed',
   'workforce.emergency_contact.archived': 'Emergency contact archived',
+  'workforce.engagement.created': 'Engagement created',
+  'workforce.engagement.concurrent_confirmed': 'Concurrent engagement confirmed',
+  'workforce.engagement.corrected': 'Engagement corrected',
+  'workforce.engagement.ended': 'Engagement ended',
+  'workforce.engagement.cancelled': 'Engagement cancelled',
+  'workforce.assignment.created': 'Assignment created',
+  'workforce.assignment.duplicate_confirmed': 'Duplicate assignment confirmed',
+  'workforce.assignment.corrected': 'Assignment corrected',
+  'workforce.assignment.transferred': 'Assignment transferred to another program',
+  'workforce.assignment.ended': 'Assignment ended',
+  'workforce.assignment.cancelled': 'Assignment cancelled',
 };
 
 export const AUDIT_CATEGORY_LABEL: Readonly<Record<string, string>> = {
