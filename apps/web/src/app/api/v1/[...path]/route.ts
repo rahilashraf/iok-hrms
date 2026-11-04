@@ -1,5 +1,5 @@
 import { forward } from '@/lib/server/forward';
-import { apiInternalUrl } from '@/lib/server/config';
+import { apiInternalUrl, webTrustedProxyHops } from '@/lib/server/config';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -8,7 +8,9 @@ type Context = { params: Promise<{ path: string[] }> };
 
 async function handle(request: Request, context: Context): Promise<Response> {
   const { path } = await context.params;
-  return forward(request, path, apiInternalUrl());
+  return forward(request, path, apiInternalUrl(), fetch, {
+    trustedProxyHops: webTrustedProxyHops(),
+  });
 }
 
 export const GET = handle;

@@ -49,6 +49,7 @@ describe('permission catalogue', () => {
         .map((p) => p.key)
         .sort(),
     ).toEqual([
+      'audit.read', // Batch 9: GET /audit/events
       'grants.read',
       'roles.assign',
       'roles.manage',

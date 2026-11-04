@@ -104,7 +104,7 @@ export const envSchema = z
       .max(30_000, 'must be an integer between 100 and 30000')
       .default(2000),
     TRUST_PROXY_HOPS: boundedInt(0, 10, 0).describe(
-      'Number of reverse proxies in front of the API whose X-Forwarded-For entries are trusted.',
+      'Reverse proxies in front of the API whose X-Forwarded-For entries are trusted. Behind the web app forwarder (which sends one validated address) this is 1; never count the edge proxy too.',
     ),
     RATE_LIMIT_ENABLED: booleanFlag.default(true),
     RATE_LIMIT_WINDOW_MS: boundedInt(1000, 3_600_000, 60_000),

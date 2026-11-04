@@ -2,7 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import { RequestMethod } from '@nestjs/common';
 import { METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants.js';
 import { ModulesContainer } from '@nestjs/core';
-import { problemDetailsSchema } from '@iok/contracts';
+import { PERMISSION_BY_KEY, problemDetailsSchema } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCESS_REQUIREMENT, type AccessRequirement } from '../src/access/access-decorators.js';
@@ -107,6 +107,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/auth/mfa/enrollment/confirm': 'self-service',
   'POST /api/v1/auth/mfa/recovery-codes': 'self-service',
   'POST /api/v1/auth/mfa/disable': 'self-service',
+  'GET /api/v1/audit/events': 'perm:audit.read',
 };
 
 describe('route protection', () => {
@@ -206,6 +207,18 @@ describe('route protection', () => {
     // Changing a route's requirement must be a deliberate edit of this table.
     expect(actual).toEqual(EXPECTED_PROTECTED);
     expect(Object.values(actual)).not.toContain('NONE');
+  });
+
+  it('requires only ACTIVE permissions: a reserved permission can never open a route', () => {
+    // The authorization service does not consult permission status, so this is the guarantee
+    // that reserved (future-module) permissions grant nothing until a migration activates them.
+    const required = new Set(
+      Object.values(EXPECTED_PROTECTED)
+        .filter((access) => access.startsWith('perm:') || access.startsWith('resource:'))
+        .flatMap((access) => access.slice(access.indexOf(':') + 1).split('+')),
+    );
+    const reserved = [...required].filter((key) => PERMISSION_BY_KEY.get(key)?.status !== 'ACTIVE');
+    expect(reserved).toEqual([]);
   });
 
   it('keeps health endpoints reachable without a session', async () => {

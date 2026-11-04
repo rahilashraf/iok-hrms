@@ -36,4 +36,7 @@ export const API_ENV: Record<string, string> = {
   LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
   ACCOUNT_TOKEN_RATE_LIMIT_PER_IP: '10000',
   RATE_LIMIT_MAX: '100000',
+  // As in production: the API trusts exactly one hop, the web app's forwarder, which sends at
+  // most one validated address (none here: no edge proxy in front of the test web server).
+  TRUST_PROXY_HOPS: '1',
 };

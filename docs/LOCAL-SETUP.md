@@ -59,7 +59,7 @@ never needed or committed for tests.
 | `DATABASE_URL`                                                                            | — (required)            | `postgresql://` connection URL                                            |
 | `DATABASE_HEALTH_TIMEOUT_MS`                                                              | `2000`                  | Readiness-probe and connection timeout                                    |
 | `DEFAULT_TIMEZONE`                                                                        | `America/Toronto`       | Display time zone until the Organization record (Phase 2)                 |
-| `TRUST_PROXY_HOPS`                                                                        | `0`                     | Trusted reverse proxies for client IP (never trust all)                   |
+| `TRUST_PROXY_HOPS`                                                                        | `0`                     | Behind the web forwarder: `1` (never more; see API-CONVENTIONS)           |
 | `RATE_LIMIT_ENABLED`                                                                      | `true`                  | Global per-client rate limit (`true`/`false`)                             |
 | `RATE_LIMIT_WINDOW_MS`                                                                    | `60000`                 | Rate-limit window                                                         |
 | `RATE_LIMIT_MAX`                                                                          | `300`                   | Requests per client per window                                            |

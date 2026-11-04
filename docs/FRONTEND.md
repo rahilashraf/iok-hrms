@@ -90,6 +90,7 @@ you through Google Authenticator enrollment.
 | Variable                  | Where      | Default                 | Purpose                                                                                                                |
 | ------------------------- | ---------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `API_INTERNAL_URL`        | web server | `http://127.0.0.1:3001` | Private origin of the API (scheme, host and port only; validated). Read only on the server and never sent to browsers. |
+| `WEB_TRUSTED_PROXY_HOPS`  | web server | `0`                     | Proxies in front of the web app whose `X-Forwarded-For` entry is believed (Railway: `1`). See the forwarding section.  |
 | `PORT`                    | web server | `3000`                  | `next start` port (Railway sets it)                                                                                    |
 | `NEXT_TELEMETRY_DISABLED` | web server | —                       | Set to `1` to disable Next.js telemetry                                                                                |
 | `E2E_DATABASE_URL`        | tests      | `DATABASE_URL` or local | Server and credentials for the disposable `iok_hrms_e2e_test` database                                                 |
@@ -110,7 +111,12 @@ see the real web origin.
   - Only GET, HEAD, POST, PATCH, PUT and DELETE are forwarded; anything else gets `405`.
 - **Header allowlists in both directions.**
   - Request headers: `accept`, `accept-language`, `content-type`, `cookie`, `origin`,
-    `sec-fetch-*`, `user-agent`, `x-correlation-id`, `x-csrf-token` and `x-forwarded-for`.
+    `sec-fetch-*`, `user-agent`, `x-correlation-id` and `x-csrf-token`.
+  - `x-forwarded-for` is **not** relayed (Batch 9 fix). Next.js keeps a client-supplied value,
+    so the browser controls that header. The forwarder instead sends one address:
+    `clientAddress()`, the entry appended by the nearest of `WEB_TRUSTED_PROXY_HOPS` trusted
+    proxies, validated as an IP literal. With 0 (local), it sends none, so the API sees the web
+    server and per-IP limits are shared but cannot be spoofed.
   - Response headers: `cache-control`, `content-type`, `retry-after`, `x-correlation-id`
     and `x-content-type-options`. Every `Set-Cookie` header is relayed one by one.
   - Anything else, such as `authorization`, `host` or internal headers, is dropped.
@@ -142,17 +148,20 @@ Run two services in one Railway project:
    - Production variables as in `LOCAL-SETUP.md`, including:
      - `ALLOWED_ORIGINS=https://<web domain>` and `APP_PUBLIC_URL=https://<web domain>`;
      - `SESSION_COOKIE_SECURE=true`;
-     - `TRUST_PROXY_HOPS` set to the number of proxies actually in front of the API.
+     - `TRUST_PROXY_HOPS=1`: only the web app's forwarder, which sends one validated
+       address. Not 2: the edge is the web app's proxy, not the API's.
 2. **web**
    - Build: `pnpm install --frozen-lockfile && pnpm --filter @iok/contracts build && pnpm --filter @iok/web build`.
    - Start: `pnpm --filter @iok/web exec next start --port $PORT`.
-   - Give it the public domain. Set `API_INTERNAL_URL=http://api.railway.internal:<api port>`
-     and `NEXT_TELEMETRY_DISABLED=1`.
+   - Give it the public domain. Set `API_INTERNAL_URL=http://api.railway.internal:<api port>`,
+     `WEB_TRUSTED_PROXY_HOPS=1` (Railway's edge) and `NEXT_TELEMETRY_DISABLED=1`.
 
 Before production use, verify on Railway:
 
 - the `__Host-iok_session` cookie (Secure, HttpOnly, SameSite=Lax);
-- that `x-forwarded-for` reaches the API with the intended hop count;
+- that Railway's edge **appends** the real client address as the last `X-Forwarded-For`
+  entry, and that the web service cannot be reached except through the edge. If either is
+  false, a client could choose its own address; then set `WEB_TRUSTED_PROXY_HOPS=0`;
 - that the API is unreachable from the public internet.
 
 These are listed as Q9 follow-ups.
@@ -251,16 +260,17 @@ message.
 ## Navigation and routing
 
 - **Sidebar.** Dashboard; an **Administration** group (Users, Invitations, Roles &
-  Permissions); and the modules of later phases.
+  Permissions, Audit Log); and the modules of later phases.
 - **Which items appear.** Each item appears only if the user's effective permissions
   (`GET /access/me`) cover it. Administration items need **organisation-wide** permissions:
-  Users needs `users.read`, Invitations needs `users.manage`, and Roles & Permissions needs
-  `roles.read`. The built-in Employee role holds `users.read` for its own account only, so
+  Users needs `users.read`, Invitations needs `users.manage`, Roles & Permissions needs
+  `roles.read`, and Audit Log needs `audit.read` (Owners; not Admins, decision Q3). The
+  built-in Employee role holds `users.read` for its own account only, so
   Employees see no Administration group. They do see the later-phase modules their role
   covers (Workforce, Scheduling, Attendance, Volunteers, Leave).
 - **Future modules.** Modules that are not built yet are shown **disabled**: they are not
   links, use muted styling and carry an "Arrives in Phase N" label, so they never look
-  functional. Settings & Audit stays disabled (later phase).
+  functional. Settings stays disabled (later phase).
 - **Breadcrumbs.** `crumbsFor()` in `lib/navigation.ts`, e.g. Users › User details. On small
   screens only the current page is shown.
 - **Desktop.** The sidebar collapses to an icon rail; the preference is stored in
@@ -399,6 +409,28 @@ These tests use **no mocks**.
     - Mobile administration drawer with no horizontal overflow.
     - Keyboard: dialog opened with Enter, focus stays inside, Escape closes, and focus
       returns to the opener.
+  - `phase1.e2e.ts` (Batch 9). These check database rows and API status codes, not only the
+    page.
+    - Audit log:
+      - An Owner finds a real change just made through the API, opens its details and
+        filters to its request. The row count matches the API.
+      - Paging through 30 events loads them all, with no repeats and no gaps.
+      - `audit.read` is its own permission: an Admin and an Employee get `403` from the API,
+        and the page shows no access. A custom "Auditor" role grants it; revoking that grant
+        removes it again.
+    - Forwarding: a forged `X-Forwarded-For` sent through the web app is not the address the
+      API records (checked in `audit_events.ip_address`).
+    - MFA: a pending challenge gives the browser no session (`401` from the API). A challenge
+      expired in the database sends the user back with the "step expired" notice.
+    - Sessions: an idle-expired session gets `401`, and the app returns to sign in.
+    - Password change: the old password is refused and the new one signs in.
+    - Direct API boundaries:
+      - Admin is refused against an Owner and Payroll Staff; nobody can grant themselves a
+        role; Admin cannot grant Owner.
+      - Built-in roles are immutable.
+      - Reserved modules have no endpoints (`404`).
+    - Deactivation: a deactivated multi-role account gets `401` everywhere. Reactivation
+      restores no grants (checked in the database).
 
 Rate limiting (`RATE_LIMITED` with `Retry-After`) is covered by the API's integration tests
 and the API client unit tests. The browser suite raises the API's limits so that it can
@@ -480,6 +512,22 @@ captured at viewport size; pages are captured full page.
 | 17  | Unauthorized access (Employee)                      | [desktop](screenshots/phase-1/batch-8/17-unauthorized-desktop.png) · [mobile](screenshots/phase-1/batch-8/17-unauthorized-mobile.png)                               |
 | 18  | Administration navigation drawer                    | [tablet](screenshots/phase-1/batch-8/18-admin-navigation-tablet.png) · [mobile](screenshots/phase-1/batch-8/18-admin-navigation-mobile.png)                         |
 | 19  | Password-reset confirmation                         | [desktop](screenshots/phase-1/batch-8/19-password-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/19-password-reset-confirmation-mobile.png) |
+
+### Batch 9: audit log and security states
+
+Files are in [`screenshots/phase-1/batch-9/`](screenshots/phase-1/batch-9/). Every event shown
+was produced by real API calls during the capture.
+
+| #   | Page / state                                | Files                                                                                                                                                                                           |
+| --- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | Audit log                                   | [desktop](screenshots/phase-1/batch-9/01-audit-log-desktop.png) · [tablet](screenshots/phase-1/batch-9/01-audit-log-tablet.png) · [mobile](screenshots/phase-1/batch-9/01-audit-log-mobile.png) |
+| 02  | Filters: sign-in failures                   | [desktop](screenshots/phase-1/batch-9/02-audit-filters-desktop.png) · [mobile](screenshots/phase-1/batch-9/02-audit-filters-mobile.png)                                                         |
+| 03  | Event details: privilege escalation blocked | [desktop](screenshots/phase-1/batch-9/03-audit-event-details-desktop.png) · [mobile](screenshots/phase-1/batch-9/03-audit-event-details-mobile.png)                                             |
+| 04  | Event details with reason                   | [desktop](screenshots/phase-1/batch-9/04-audit-event-reason-desktop.png) · [mobile](screenshots/phase-1/batch-9/04-audit-event-reason-mobile.png)                                               |
+| 05  | No matching events                          | [desktop](screenshots/phase-1/batch-9/05-audit-empty-desktop.png) · [mobile](screenshots/phase-1/batch-9/05-audit-empty-mobile.png)                                                             |
+| 06  | Access denied (Admin)                       | [desktop](screenshots/phase-1/batch-9/06-audit-access-denied-desktop.png) · [mobile](screenshots/phase-1/batch-9/06-audit-access-denied-mobile.png)                                             |
+| 07  | Navigation with Audit Log                   | [desktop](screenshots/phase-1/batch-9/07-navigation-desktop.png) · [mobile](screenshots/phase-1/batch-9/07-navigation-mobile.png)                                                               |
+| 08  | Expired sign-in step (security notice)      | [desktop](screenshots/phase-1/batch-9/08-challenge-expired-desktop.png) · [mobile](screenshots/phase-1/batch-9/08-challenge-expired-mobile.png)                                                 |
 
 ## Administration (Batch 8)
 
@@ -617,6 +665,28 @@ account.`) is shown in the dialog, and the sessions card explains it.
   - A possible follow-up is a narrowly scoped "capabilities" field on `GET /users/:id`, so
     these controls can be hidden in advance. It was not added, because it is not essential.
 
+## Audit log (Batch 9)
+
+- **Route.** `/audit`. The page guard and the sidebar entry need `audit.read`
+  organisation-wide. The API enforces the same rule on `GET /api/v1/audit/events`
+  ([`AUDIT-LOG.md`](AUDIT-LOG.md)).
+- **Read-only.** There are no edit, delete or export controls. The API has no such routes,
+  and the table rejects UPDATE, DELETE and TRUNCATE.
+- **Filters.** Area, event, outcome, date range (days, in the browser's time zone) and request
+  reference. Details also offer "Show their actions", "Show events about this" and "Show
+  this request". Filters live in the URL. On small screens they fold behind a **Filters**
+  toggle, which starts open when a filter is set.
+- **Results.** Newest first, 25 at a time, with **Load older events** (keyset cursor from the
+  API). Times are Toronto time.
+  - **Desktop:** a table with time, event (plain name and code), by, about, outcome and
+    Details.
+  - **Below 1024 px:** stacked cards.
+- **Details dialog.** Outcome, event code, actor, subject, reason, source, approximate network
+  (`203.0.113.x`), request reference, event ID, and the recorded details. Details were
+  redacted when stored and again when read.
+- **States.** Loading, empty (with or without filters), error with retry, and access denied
+  (server guard, and `403` from the API).
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo
@@ -627,8 +697,8 @@ account.`) is shown in the dialog, and the sessions card explains it.
 - **No self-service account page.** People cannot yet manage their own sessions or change
   their password in the UI (the API supports it). Administrators cannot administer their
   own account by design.
-- **No audit-log viewer.** `audit.read` is reserved and the API has no audit-read endpoint
-  yet. Settings & Audit stays disabled.
+- **Audit log scope.** The viewer reads Phase 1 events only. It has no export and no total
+  count, by design. Settings stays disabled.
 - **Account control is not known in advance.** Actions on an account the user does not
   control are refused by the API when attempted (see above).
 - **Grantor names.** Role history says "by you" for the user's own grants. Other grantors

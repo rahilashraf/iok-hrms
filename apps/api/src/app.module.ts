@@ -1,5 +1,6 @@
 import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
+import { AuditLogModule } from './audit-log/audit-log.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { Clock } from './common/clock.js';
@@ -45,6 +46,7 @@ export class AppModule {
         InfrastructureModule.forRoot(options),
         PrismaModule,
         AuditModule,
+        AuditLogModule,
         AuthModule,
         IdentityModule,
         UsersModule,

@@ -17,3 +17,14 @@ export function apiInternalUrl(): URL {
   }
   return url;
 }
+
+/**
+ * How many proxies sit in front of this web app and append to `X-Forwarded-For` (Railway's
+ * edge: 1; local: 0). Decides which forwarded address is believed; see `clientAddress()`.
+ */
+export function webTrustedProxyHops(): number {
+  const raw = process.env.WEB_TRUSTED_PROXY_HOPS ?? '0';
+  if (!/^[0-5]$/.test(raw))
+    throw new Error('WEB_TRUSTED_PROXY_HOPS must be a whole number from 0 to 5');
+  return Number(raw);
+}

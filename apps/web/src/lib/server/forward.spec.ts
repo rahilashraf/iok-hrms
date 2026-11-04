@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { forward, MAX_BODY_BYTES, targetPath } from './forward';
+import { clientAddress, forward, MAX_BODY_BYTES, targetPath } from './forward';
 
 // Unit tests replace the network with a stub `fetch` passed to `forward()`. The real
 // forwarding to a running API is covered end to end by e2e/proxy.e2e.ts.
@@ -158,5 +158,44 @@ describe('forward', () => {
       code: 'SERVICE_UNAVAILABLE',
       correlationId: expect.any(String) as unknown,
     });
+  });
+});
+
+describe('clientAddress (X-Forwarded-For trust boundary)', () => {
+  it('believes only the entry appended by the nearest trusted proxy', () => {
+    // Client forged "1.2.3.4"; Railway's edge appended the real peer 198.51.100.7.
+    expect(clientAddress('1.2.3.4, 198.51.100.7', 1)).toBe('198.51.100.7');
+    expect(clientAddress('198.51.100.7', 1)).toBe('198.51.100.7');
+    expect(clientAddress('1.2.3.4, 198.51.100.7, 10.0.0.2', 2)).toBe('198.51.100.7');
+    expect(clientAddress('2001:db8::1', 1)).toBe('2001:db8::1');
+  });
+
+  it('forwards nothing without a trusted proxy, or when the chain is short or malformed', () => {
+    expect(clientAddress('1.2.3.4', 0)).toBeNull();
+    expect(clientAddress(null, 1)).toBeNull();
+    expect(clientAddress('198.51.100.7', 2)).toBeNull();
+    expect(clientAddress('1.2.3.4, not-an-ip', 1)).toBeNull();
+    expect(clientAddress('1.2.3.4, 198.51.100.7:443', 1)).toBeNull();
+    expect(clientAddress('', 1)).toBeNull();
+  });
+
+  it('never relays a client-supplied X-Forwarded-For chain to the API', async () => {
+    const send = async (hops: number) => {
+      const fetchImpl = stubFetch(new Response('{}'));
+      await forward(
+        new Request('http://localhost:3000/api/v1/auth/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '6.6.6.6, 198.51.100.7' },
+          body: '{}',
+        }),
+        ['auth', 'login'],
+        API,
+        fetchImpl,
+        { trustedProxyHops: hops },
+      );
+      return new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('x-forwarded-for');
+    };
+    expect(await send(0)).toBeNull();
+    expect(await send(1)).toBe('198.51.100.7');
   });
 });

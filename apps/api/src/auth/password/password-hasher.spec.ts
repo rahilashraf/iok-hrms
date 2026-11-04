@@ -58,22 +58,67 @@ describe('PasswordHasher', () => {
     await expect(hasher.verify(weak, PASSWORD)).resolves.toBe(true);
   });
 
-  it('spends real verification effort on the dummy path', async () => {
-    const started = performance.now();
-    await hasher.verifyDummy(PASSWORD); // first call also creates the dummy hash
-    const firstCall = performance.now() - started;
-    const again = performance.now();
-    await hasher.verifyDummy(PASSWORD);
-    const secondCall = performance.now() - again;
+  /*
+   * The dummy path exists so that an unknown, inactive or locked account costs the same as
+   * a wrong password (no account enumeration by timing). This used to be asserted with a
+   * wall-clock ratio between two single runs, which failed intermittently under scheduler
+   * noise (about 1 run in 40). The same guarantee is now proved structurally: the dummy
+   * path performs a real Argon2id verification, through the same code path, against a hash
+   * built with the production parameters. Equal parameters mean equal work by construction.
+   * A fixed lower bound remains as a smoke check that the work was not skipped; it is far
+   * below any real Argon2id(19 MiB) cost and needs no comparison between noisy samples.
+   */
+  describe('dummy verification (timing equalisation)', () => {
+    it('runs a real verification, via verify(), against a production-parameter Argon2id hash', async () => {
+      const dummy = new PasswordHasher();
+      const calls: { hash: string; password: string; result: boolean }[] = [];
+      const real = dummy.verify.bind(dummy);
+      dummy.verify = async (passwordHash: string, password: string) => {
+        const result = await real(passwordHash, password);
+        calls.push({ hash: passwordHash, password, result });
+        return result;
+      };
 
-    const stored = await hasher.hash(PASSWORD);
-    const realStart = performance.now();
-    await hasher.verify(stored, `${PASSWORD}x`);
-    const real = performance.now() - realStart;
+      await dummy.verifyDummy(PASSWORD);
+      await dummy.verifyDummy(`${PASSWORD}-other`);
 
-    expect(firstCall).toBeGreaterThan(0);
-    // Same order of magnitude as a real verification (generous bounds for CI noise).
-    expect(secondCall).toBeGreaterThan(real * 0.3);
-    expect(secondCall).toBeLessThan(real * 3 + 50);
+      expect(calls).toHaveLength(2);
+      for (const call of calls) {
+        // A well-formed hash with exactly the parameters real accounts use…
+        expect(call.hash.startsWith('$argon2id$v=19$')).toBe(true);
+        expect(parseOptions(call.hash)).toMatchObject({
+          algorithm: ARGON2_PARAMETERS.algorithm,
+          memoryCost: ARGON2_PARAMETERS.memoryCost,
+          timeCost: ARGON2_PARAMETERS.timeCost,
+          parallelism: ARGON2_PARAMETERS.parallelism,
+          outputLen: ARGON2_PARAMETERS.outputLen,
+        });
+        // …verified against the submitted password (never succeeding).
+        expect(call.result).toBe(false);
+      }
+      expect(calls.map((c) => c.password)).toEqual([PASSWORD, `${PASSWORD}-other`]);
+      // The dummy hash is created once and reused, so later calls cost one verification.
+      expect(calls[0]?.hash).toBe(calls[1]?.hash);
+      expect(dummy.needsRehash(calls[0]?.hash ?? '')).toBe(false);
+    });
+
+    it('cannot be satisfied by a malformed hash that fails fast', async () => {
+      // verify() fails closed on malformed hashes *without* doing Argon2 work; the dummy hash
+      // must therefore be well-formed (checked above) and genuinely verifiable: the same
+      // structure verifies a matching password, so the comparison really ran.
+      const stored = await hasher.hash(PASSWORD);
+      expect(parseOptions(stored)).toMatchObject({ memoryCost: ARGON2_PARAMETERS.memoryCost });
+      await expect(hasher.verify(stored, PASSWORD)).resolves.toBe(true);
+      await expect(hasher.verify(stored, `${PASSWORD}x`)).resolves.toBe(false);
+    });
+
+    it('smoke: a dummy verification takes real time (fixed floor, no sample comparison)', async () => {
+      const dummy = new PasswordHasher();
+      await dummy.verifyDummy(PASSWORD); // creates the dummy hash
+      const started = performance.now();
+      await dummy.verifyDummy(PASSWORD);
+      // Argon2id with 19 MiB of memory cannot complete in under 1 ms on any real machine.
+      expect(performance.now() - started).toBeGreaterThan(1);
+    });
   });
 });

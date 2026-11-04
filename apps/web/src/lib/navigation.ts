@@ -9,6 +9,7 @@ import {
   UserCog,
   type LucideIcon,
   Palmtree,
+  ScrollText,
   Settings,
   ShieldCheck,
   Users,
@@ -128,11 +129,20 @@ export const NAV_ITEMS: readonly NavItem[] = [
     visible: (p) => p.hasOrg('roles.read'),
   },
   {
+    key: 'audit',
+    label: 'Audit Log',
+    icon: ScrollText,
+    href: '/audit',
+    section: 'admin',
+    // Its own permission (decision Q3): Owners hold it, Admins do not.
+    visible: (p) => p.hasOrg('audit.read'),
+  },
+  {
     key: 'settings',
-    label: 'Settings & Audit',
+    label: 'Settings',
     icon: Settings,
     arrives: 'a later phase',
-    visible: (p) => p.has('settings.read') || p.has('audit.read'),
+    visible: (p) => p.has('settings.read'),
   },
 ];
 
@@ -150,6 +160,7 @@ export function crumbsFor(pathname: string): readonly Crumb[] {
   }
   if (pathname === '/invitations') return [{ label: 'Invitations' }];
   if (pathname === '/roles') return [{ label: 'Roles & Permissions' }];
+  if (pathname === '/audit') return [{ label: 'Audit log' }];
   if (pathname === '/roles/new') {
     return [{ label: 'Roles & Permissions', href: '/roles' }, { label: 'New role' }];
   }

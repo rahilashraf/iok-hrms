@@ -1,0 +1,176 @@
+import { z } from 'zod';
+
+/** Routes are relative to {@link API_BASE_PATH}. */
+export const AUDIT_ROUTES = { events: '/audit/events' } as const;
+
+const isoDateTime = z.iso.datetime({ offset: true });
+
+/** Dotted lowercase action, as recorded (`auth.login.failed`). */
+export const AUDIT_ACTION_FORMAT = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,5}$/;
+
+/**
+ * Audit actions recorded by Phase 1, for filters and documentation. The API accepts any
+ * well-formed action (so older or future actions stay searchable); a test keeps this list in
+ * step with what the API records.
+ */
+export const AUDIT_ACTIONS = [
+  'access.denied',
+  'access.escalation_blocked',
+  'access.grant.created',
+  'access.grant.revoked',
+  'access.last_owner_blocked',
+  'access.role.activated',
+  'access.role.created',
+  'access.role.deactivated',
+  'access.role.updated',
+  'auth.login.blocked',
+  'auth.login.failed',
+  'auth.login.locked',
+  'auth.login.succeeded',
+  'auth.logout.succeeded',
+  'auth.mfa.challenge_issued',
+  'auth.mfa.disabled',
+  'auth.mfa.enrollment_confirmed',
+  'auth.mfa.enrollment_started',
+  'auth.mfa.recovery_code_used',
+  'auth.mfa.recovery_codes_generated',
+  'auth.mfa.step_up_required',
+  'auth.mfa.verification_failed',
+  'auth.mfa.verified',
+  'auth.password.change_failed',
+  'auth.password.changed',
+  'auth.session.ended',
+  'auth.session.expired',
+  'auth.session.replay_rejected',
+  'auth.session.revoked',
+  'auth.session.revoked_others',
+  'identity.account.activated',
+  'identity.bootstrap.owner_invited',
+  'identity.bootstrap.refused',
+  'identity.invitation.created',
+  'identity.invitation.reissued',
+  'identity.invitation.rejected',
+  'identity.invitation.revoked',
+  'identity.mfa.reset',
+  'identity.owner.bootstrapped',
+  'identity.password_reset.completed',
+  'identity.password_reset.issued',
+  'identity.user.created',
+  'identity.user.deactivated',
+  'identity.user.reactivated',
+  'identity.user.session_revoked',
+  'identity.user.sessions_revoked',
+  'identity.user.updated',
+] as const;
+
+/** Top-level areas, for a coarse filter (`action` starts with `<category>.`). */
+export const AUDIT_CATEGORIES = ['auth', 'access', 'identity'] as const;
+
+export const AUDIT_OUTCOMES = ['SUCCESS', 'DENIED', 'FAILURE'] as const;
+export const AUDIT_PAGE_SIZE_MAX = 100;
+
+const auditCursor = z
+  .string()
+  .max(200)
+  .regex(/^[A-Za-z0-9_-]+$/, 'must be a cursor returned by a previous page');
+
+/**
+ * `GET /audit/events`. Newest first (`occurredAt`, then `id`, both descending), with keyset
+ * pagination: pass `nextCursor` from the previous page as `cursor`. Every filter is optional
+ * and they combine with AND. There is no total count and no export: each request reads at
+ * most `pageSize + 1` rows through an index.
+ */
+export const auditEventListQuerySchema = z
+  .object({
+    action: z
+      .string()
+      .max(100)
+      .regex(AUDIT_ACTION_FORMAT, 'must be a dotted lowercase action')
+      .optional(),
+    category: z.enum(AUDIT_CATEGORIES).optional(),
+    outcome: z.enum(AUDIT_OUTCOMES).optional(),
+    actorUserId: z.uuid().optional(),
+    subjectType: z
+      .string()
+      .max(64)
+      .regex(/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/, 'must be a lowercase identifier')
+      .optional(),
+    subjectId: z
+      .string()
+      .max(128)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]*$/, 'must be a record identifier')
+      .optional(),
+    correlationId: z
+      .string()
+      .regex(/^[A-Za-z0-9._:-]{8,128}$/, 'must be a correlation ID')
+      .optional(),
+    from: isoDateTime.optional(),
+    to: isoDateTime.optional(),
+    cursor: auditCursor.optional(),
+    pageSize: z
+      .string()
+      .regex(/^[1-9][0-9]{0,2}$/, 'must be a positive whole number')
+      .transform(Number)
+      .pipe(z.number().int().min(1).max(AUDIT_PAGE_SIZE_MAX))
+      .optional()
+      .transform((value) => value ?? 50),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || Date.parse(q.from) <= Date.parse(q.to), {
+    message: 'must not be after `to`',
+    path: ['from'],
+  })
+  .refine((q) => !q.subjectId || q.subjectType, {
+    message: 'requires `subjectType`',
+    path: ['subjectId'],
+  });
+export type AuditEventListQuery = z.infer<typeof auditEventListQuerySchema>;
+
+/**
+ * One audit event as shown to `audit.read` holders. Never contains credentials, tokens,
+ * request bodies or full IP addresses: `reason` and `details` were redacted when recorded
+ * (and again when read), the IP address is coarsened and the user agent is omitted.
+ */
+export const auditEventSchema = z
+  .object({
+    id: z.uuid(),
+    occurredAt: isoDateTime,
+    action: z.string(),
+    outcome: z.enum(AUDIT_OUTCOMES),
+    source: z.enum(['API', 'CLI', 'SEED', 'SYSTEM']),
+    actor: z
+      .object({
+        type: z.enum(['USER', 'SYSTEM', 'CLI']),
+        userId: z.uuid().nullable(),
+        /** Current display name of the acting user, if the account still exists. */
+        displayName: z.string().nullable(),
+        /** Component or operator label for SYSTEM and CLI actors. */
+        label: z.string().nullable(),
+      })
+      .strict(),
+    subject: z
+      .object({
+        type: z.string(),
+        id: z.string().nullable(),
+        /** Display name when the subject is a user account. */
+        displayName: z.string().nullable(),
+      })
+      .strict()
+      .nullable(),
+    correlationId: z.string().nullable(),
+    reason: z.string().nullable(),
+    details: z.record(z.string(), z.unknown()).nullable(),
+    /** Coarsened, e.g. `203.0.113.x`. */
+    approximateIp: z.string().nullable(),
+  })
+  .strict();
+export type AuditEvent = z.infer<typeof auditEventSchema>;
+
+export const auditEventListResponseSchema = z
+  .object({
+    events: z.array(auditEventSchema),
+    /** Pass as `cursor` for the next (older) page; null when there are no more. */
+    nextCursor: z.string().nullable(),
+  })
+  .strict();
+export type AuditEventListResponse = z.infer<typeof auditEventListResponseSchema>;
