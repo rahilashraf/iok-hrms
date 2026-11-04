@@ -30,3 +30,17 @@ export function approximateIp(ip: string | null): string | null {
     .map((group) => group.replace(/^0+(?=.)/, '').toLowerCase());
   return `${groups.join(':')}::/48`;
 }
+
+/**
+ * The client address for rate limiting, audit and session records: `req.ip` (which honours
+ * TRUST_PROXY_HOPS) when it is a valid IP literal, otherwise the socket peer. A malformed
+ * forwarded value therefore never becomes a rate-limit key or a recorded address; it fails
+ * safe to the nearest real peer (the web app forwarder, behind which all clients share a
+ * bucket rather than choosing their own).
+ */
+export function clientIp(req: {
+  readonly ip?: string | undefined;
+  readonly socket?: { readonly remoteAddress?: string | undefined } | undefined;
+}): string {
+  return normalizeIp(req.ip) ?? normalizeIp(req.socket?.remoteAddress) ?? 'unknown';
+}

@@ -28,3 +28,42 @@ export function webTrustedProxyHops(): number {
     throw new Error('WEB_TRUSTED_PROXY_HOPS must be a whole number from 0 to 5');
   return Number(raw);
 }
+
+/**
+ * Startup check of the web server's own settings (run once from `instrumentation.ts`).
+ * Messages name the variable and the rule, never the value.
+ *
+ * Production builds (`next start`) must state both settings explicitly, so a deployment can
+ * never silently fall back to a local default: the API address, and how many proxies in
+ * front of this app are trusted for the client address.
+ */
+export function serverConfigProblems(env: NodeJS.ProcessEnv = process.env): string[] {
+  const problems: string[] = [];
+  const production = env.NODE_ENV === 'production';
+  const api = env.API_INTERNAL_URL;
+  if (api === undefined || api.trim() === '') {
+    if (production) problems.push('API_INTERNAL_URL is required (the private API origin)');
+  } else {
+    try {
+      const url = new URL(api);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        problems.push('API_INTERNAL_URL must be an http(s) URL');
+      } else if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
+        problems.push('API_INTERNAL_URL must be an origin only (scheme, host and port)');
+      }
+    } catch {
+      problems.push('API_INTERNAL_URL must be a valid URL');
+    }
+  }
+  const hops = env.WEB_TRUSTED_PROXY_HOPS;
+  if (hops === undefined || hops.trim() === '') {
+    if (production) {
+      problems.push(
+        "WEB_TRUSTED_PROXY_HOPS is required: 1 behind Railway's edge, 0 with no proxy in front (see docs/DEPLOYMENT.md)",
+      );
+    }
+  } else if (!/^[0-5]$/.test(hops)) {
+    problems.push('WEB_TRUSTED_PROXY_HOPS must be a whole number from 0 to 5');
+  }
+  return problems;
+}

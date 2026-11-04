@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'log', 'debug', 'verbose'] as const;
@@ -74,6 +75,15 @@ const originList = z
  * Environment variables accepted by the API. Later batches extend this schema.
  * Messages must never echo the received value: some variables contain credentials.
  */
+/**
+ * Synthetic MFA keys used by the test suites (derived from public labels). They are not
+ * secrets, which is exactly why production must never run with them.
+ */
+const SYNTHETIC_MFA_KEYS: readonly string[] = [
+  'iok-hrms synthetic test key - not a secret',
+  'iok-hrms e2e synthetic key',
+].map((label) => createHash('sha256').update(label).digest('base64'));
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -207,6 +217,32 @@ export const envSchema = z
           code: 'custom',
           path: ['INVITATION_DELIVERY'],
           message: 'dev-mailbox is not allowed in production',
+        });
+      }
+      // The approved topology (docs/DEPLOYMENT.md): browser → edge → web app → API. The web
+      // app's forwarder is the API's only proxy and sends one validated address; 0 would make
+      // every client share one rate-limit bucket, more than 1 would trust client-written
+      // X-Forwarded-For entries (spoofing, rate-limit bypass).
+      if (env.TRUST_PROXY_HOPS !== 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TRUST_PROXY_HOPS'],
+          message:
+            'must be 1 in production (the web app forwarder is the only proxy in front of the API; see docs/DEPLOYMENT.md)',
+        });
+      }
+      if (!env.RATE_LIMIT_ENABLED) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['RATE_LIMIT_ENABLED'],
+          message: 'must not be false in production',
+        });
+      }
+      if (SYNTHETIC_MFA_KEYS.includes(env.MFA_ENCRYPTION_KEY)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['MFA_ENCRYPTION_KEY'],
+          message: 'is a published test key; generate a random production key (docs/DEPLOYMENT.md)',
         });
       }
       if (!env.ALLOWED_ORIGINS) {

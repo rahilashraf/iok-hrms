@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Backup/restore rehearsal on DISPOSABLE local databases only (docs/BACKUP-RECOVERY.md).
+#
+#   scripts/backup-restore-rehearsal.sh <source-database-url>
+#
+# 1. Refuses anything but a local *_test database (source and the restore target).
+# 2. Fingerprints the source: migrations, row counts, permission catalogue, role grants,
+#    audit events, constraints and triggers.
+# 3. pg_dump (custom format) to a private temporary file, then pg_restore into a new
+#    *_test database, exactly as a production restore would (but without encryption, which
+#    the production procedure adds around the dump file).
+# 4. Fingerprints the restore and compares; checks the audit log is still append-only and
+#    that the restored schema matches prisma/schema.prisma (no drift).
+# 5. Drops the restored database and deletes the dump.
+set -euo pipefail
+
+SOURCE_URL="${1:?usage: $0 <source-database-url>}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+db_name() { local path="${1#*://}"; path="${path#*/}"; echo "${path%%\?*}"; }
+db_host() { local rest="${1#*://}"; rest="${rest#*@}"; echo "${rest%%[:/]*}"; }
+with_db() { echo "${1%/*}/$2"; }
+
+SOURCE_DB="$(db_name "$SOURCE_URL")"
+HOST="$(db_host "$SOURCE_URL")"
+case "$HOST" in localhost|127.0.0.1|::1) ;; *) echo "Refusing: host $HOST is not local." >&2; exit 2;; esac
+[[ "$SOURCE_DB" == *_test ]] || { echo "Refusing: $SOURCE_DB is not a *_test database." >&2; exit 2; }
+
+TARGET_DB="iok_restore_$(date +%s)_test"
+TARGET_URL="$(with_db "$SOURCE_URL" "$TARGET_DB")"
+ADMIN_URL="$(with_db "$SOURCE_URL" postgres)"
+WORK="$(mktemp -d)"; chmod 700 "$WORK"
+DUMP="$WORK/iok-hrms.dump"
+cleanup() {
+  psql "$ADMIN_URL" -qXc "DROP DATABASE IF EXISTS \"$TARGET_DB\" WITH (FORCE)" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fingerprint() {
+  psql "$1" -qAtX -v ON_ERROR_STOP=1 <<'SQL'
+SELECT 'migrations=' || count(*) || ' last=' || max(migration_name) FROM _prisma_migrations WHERE finished_at IS NOT NULL;
+SELECT 'users=' || count(*) FROM users;
+SELECT 'sessions=' || count(*) FROM sessions;
+SELECT 'invitations=' || count(*) FROM invitations;
+SELECT 'role_grants=' || count(*) || ' active=' || count(*) FILTER (WHERE revoked_at IS NULL) FROM user_role_grants;
+SELECT 'roles=' || count(*) || ' custom=' || count(*) FILTER (WHERE kind = 'CUSTOM') FROM roles;
+SELECT 'audit_events=' || count(*) || ' max_id=' || coalesce(max(id::text), '-') FROM audit_events;
+SELECT 'totp_credentials=' || count(*) FROM totp_credentials;
+SELECT 'recovery_codes=' || count(*) FROM recovery_codes;
+SELECT 'catalogue_md5=' || md5(string_agg(key || status || delegable || sensitivity || array_to_string(allowed_scopes, ','), '|' ORDER BY key)) FROM permissions;
+SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key, '|' ORDER BY role_id, permission_key)) FROM role_permissions;
+SELECT 'grants_md5=' || md5(string_agg(id::text || coalesce(revoked_at::text, '-'), '|' ORDER BY id)) FROM user_role_grants;
+SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
+SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
+SQL
+}
+
+echo "Source:  $SOURCE_DB (local)"
+BEFORE="$(fingerprint "$SOURCE_URL")"
+START=$(date +%s%N)
+pg_dump --format=custom --no-owner --no-privileges --file="$DUMP" "$SOURCE_URL"
+chmod 600 "$DUMP"
+DUMPED=$(date +%s%N)
+psql "$ADMIN_URL" -qXc "CREATE DATABASE \"$TARGET_DB\"" >/dev/null
+pg_restore --no-owner --no-privileges --exit-on-error --dbname="$TARGET_URL" "$DUMP"
+RESTORED=$(date +%s%N)
+AFTER="$(fingerprint "$TARGET_URL")"
+
+echo "Dump:    $(du -h "$DUMP" | cut -f1) in $(( (DUMPED - START) / 1000000 )) ms; restore in $(( (RESTORED - DUMPED) / 1000000 )) ms"
+echo "--- fingerprint (source = restored) ---"
+echo "$BEFORE"
+if [[ "$BEFORE" != "$AFTER" ]]; then
+  echo "FAIL: the restored database differs from the source:" >&2
+  diff <(echo "$BEFORE") <(echo "$AFTER") >&2 || true
+  exit 1
+fi
+echo "PASS: fingerprints match"
+
+# The audit trail must still be append-only after a restore.
+if psql "$TARGET_URL" -qXc "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events LIMIT 1)" >/dev/null 2>&1; then
+  echo "FAIL: audit_events accepted a DELETE after restore" >&2; exit 1
+fi
+if psql "$TARGET_URL" -qXc "UPDATE audit_events SET reason = 'x' WHERE id IN (SELECT id FROM audit_events LIMIT 1)" >/dev/null 2>&1; then
+  echo "FAIL: audit_events accepted an UPDATE after restore" >&2; exit 1
+fi
+echo "PASS: audit_events still rejects UPDATE and DELETE"
+
+# The restored schema matches the Prisma schema (no drift).
+(cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \
+  --from-config-datasource --to-schema prisma/schema.prisma --exit-code >/dev/null)
+echo "PASS: no schema drift on the restored database"
+(cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate status >/dev/null)
+echo "PASS: prisma migrate status reports the restored database up to date"
+echo "Rehearsal complete; the restored database and the dump file are being removed."

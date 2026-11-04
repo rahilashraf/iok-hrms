@@ -14,7 +14,8 @@ Next.js web app foundation: sign-in, MFA verification and enrollment, recovery c
 account activation, password-reset completion, the authenticated application shell, and the
 administration pages for users, invitations, roles, permissions, role grants, sessions and
 account security, and a read-only, permission-controlled audit-log viewer. Phase 1 readiness:
-[`docs/PHASE-1-READINESS.md`](docs/PHASE-1-READINESS.md).
+[`docs/PHASE-1-READINESS.md`](docs/PHASE-1-READINESS.md); release candidate acceptance report
+(not deployed): [`docs/PHASE-1-ACCEPTANCE.md`](docs/PHASE-1-ACCEPTANCE.md).
 
 - Design baseline: [`docs/HRMS-SPEC.md`](docs/HRMS-SPEC.md),
   [`docs/IMPLEMENTATION-PLAN.md`](docs/IMPLEMENTATION-PLAN.md),
@@ -27,6 +28,10 @@ account security, and a read-only, permission-controlled audit-log viewer. Phase
 - Multi-factor authentication: [`docs/MFA.md`](docs/MFA.md)
 - Web app (structure, proxy, flows, tests, screenshots): [`docs/FRONTEND.md`](docs/FRONTEND.md)
 - Audit log (read API and viewer): [`docs/AUDIT-LOG.md`](docs/AUDIT-LOG.md)
+- Deployment runbook (not yet deployed): [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)
+- Backup and disaster recovery: [`docs/BACKUP-RECOVERY.md`](docs/BACKUP-RECOVERY.md)
+- Security operations: [`docs/SECURITY-OPERATIONS.md`](docs/SECURITY-OPERATIONS.md)
+- Phase 1 acceptance report: [`docs/PHASE-1-ACCEPTANCE.md`](docs/PHASE-1-ACCEPTANCE.md)
 
 Work proceeds phase by phase through reviewed pull requests; nothing is merged or deployed
 without explicit approval.

@@ -1,0 +1,172 @@
+# IOK-HRMS — Deployment Runbook (Phase 1)
+
+Status: **prepared for approval; nothing has been deployed.** Phase 1, Batch 10.
+
+This runbook covers the approved topology (decision Q9). Every step marked **[operator]** is
+done by an authorized IOK operator after explicit approval. No Railway service, domain, DNS
+record or database has been created by the development work.
+
+## 1. Topology
+
+```
+Browser ──https──► Railway edge (TLS) ──► web: Next.js (public domain)
+                                             │  same-origin /api/v1/* forwarder
+                                             ▼  private network only
+                                          api: NestJS ──► PostgreSQL (managed, private)
+```
+
+- **One public service:** `web`. Browsers only talk to it, and only same-origin `/api/v1/*` for
+  data. There is no CORS.
+- **One private service:** `api`. It has no public domain, binds to Railway's private network
+  (`HOST=::`) and is reached as `http://<api>.railway.internal:<port>`.
+- **One PostgreSQL database:** managed, private, with backups enabled
+  ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md)).
+- **Single API instance** (in-memory rate limits; see
+  [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#rate-limiting)). There is no Redis, queue or
+  extra service.
+
+### Client-IP trust boundary (must be configured exactly)
+
+| Hop            | Who appends to `X-Forwarded-For`                                                                                                           | Setting                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| Browser → edge | The browser may send anything; the edge **appends** the peer address (assumption to verify, D-4)                                           | —                                             |
+| Edge → web     | The web app trusts **one** hop: it takes the last entry (the edge's), validates it as an IP literal and forwards **only that one address** | `WEB_TRUSTED_PROXY_HOPS=1`                    |
+| Web → API      | The API trusts **one** hop: the web forwarder                                                                                              | `TRUST_PROXY_HOPS=1` (enforced in production) |
+
+**The edge behaviour is an assumption until checklist D-4 confirms it.** If the edge does not
+append, or the web service can be reached without going through it, set
+`WEB_TRUSTED_PROXY_HOPS=0`. Then no client address is forwarded: clients share rate-limit
+buckets, but none can choose its own address. Report the discrepancy for a decision.
+
+## 2. Configuration
+
+Templates with placeholders only:
+[`deploy/api.production.env.example`](../deploy/api.production.env.example) and
+[`deploy/web.production.env.example`](../deploy/web.production.env.example). Real values live
+only in Railway variables (see [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#secrets)).
+
+Both services validate their configuration **at startup** and refuse to start on an unsafe
+setting. The messages name the variable, never its value.
+
+**API** (`apps/api/src/config/env.schema.ts`). In production:
+
+- `ALLOWED_ORIGINS` and `APP_PUBLIC_URL` must be https;
+- `SESSION_COOKIE_SECURE` cannot be false (the cookie is `__Host-iok_session`);
+- the `dev-mailbox` delivery is refused;
+- `TRUST_PROXY_HOPS` must be exactly `1`;
+- `RATE_LIMIT_ENABLED` cannot be false;
+- `MFA_ENCRYPTION_KEY` must be 32 random bytes and not a published test key;
+- previous MFA keys must not contain the current one;
+- session and lockout bounds are checked.
+
+**Web** (`apps/web/src/instrumentation.ts`). In production, `API_INTERNAL_URL` (origin only)
+and `WEB_TRUSTED_PROXY_HOPS` (0–5) must be set **explicitly**.
+
+## 3. Build, start and health
+
+| Service | Build                                                                                                  | Start                                                 | Health check                                                                                  |
+| ------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| api     | `pnpm install --frozen-lockfile && pnpm --filter @iok/contracts build && pnpm --filter @iok/api build` | `pnpm --filter @iok/api start`                        | `GET /api/v1/health/ready` (DB reachable) on the private network; `/health/live` for liveness |
+| web     | `pnpm install --frozen-lockfile && pnpm --filter @iok/contracts build && pnpm --filter @iok/web build` | `pnpm --filter @iok/web exec next start --port $PORT` | `GET /login` returns 200                                                                      |
+
+Node.js 24 LTS (`.nvmrc`), pnpm 10.
+
+## 4. Migrations
+
+- **Production uses `prisma migrate deploy` only:** `pnpm --filter @iok/api db:migrate:deploy`.
+  Never `migrate dev` and never `db push` against a shared or production database.
+- **Each migration is applied once, in order, inside a transaction.** CI checks that the
+  migrations equal the schema (`db:drift`). A fresh database and a restored backup are both
+  checked by the rehearsal script.
+- **Run migrations as a release step before the new API starts.** The Railway pre-deploy
+  command for `api` is `pnpm --filter @iok/api db:migrate:deploy`.
+- **Existing data.** The Phase 1 migrations only create objects. One updates a catalogue row
+  (`audit.read` → ACTIVE). None deletes data.
+
+## 5. Deployment order
+
+1. **[operator]** Create the PostgreSQL service with automated backups; note the private URL.
+2. **[operator]** Generate the MFA key (`openssl rand -base64 32`). Store it in Railway
+   variables **and** in the offline key escrow ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md#4-mfa-encryption-key)).
+3. **[operator]** Create the `api` service: variables from the template, pre-deploy migrations,
+   private networking, **no public domain**, health check `/api/v1/health/ready`.
+4. **[operator]** Deploy `api`; confirm migrations ran and the health check passes (private).
+5. **[operator]** Create the `web` service: variables from the template, the public domain, and
+   health check `/login`. Start with `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
+6. **[operator]** Run checklist §8 (D-1 to D-12). Only then set `WEB_TRUSTED_PROXY_HOPS=1`, if
+   D-4 passes.
+7. **[operator]** First run (§7).
+
+## 6. DNS and TLS
+
+- **DNS.** One hostname for the web service (for example `hrms.<iok domain>`): a CNAME to the
+  Railway-provided target. The API has **no** DNS record.
+- **TLS.**
+  - The edge terminates TLS with a managed certificate. Plain http must redirect to https.
+  - The web app sends `Strict-Transport-Security: max-age=31536000`. `includeSubDomains` and
+    `preload` are **not** set, because they affect every IOK subdomain and need IOK's decision.
+  - Cookies are `__Host-` prefixed and Secure, so they only travel over https.
+- **Allowed origins.** `ALLOWED_ORIGINS` and `APP_PUBLIC_URL` equal that one https origin.
+
+## 7. First run (synthetic rehearsal: `apps/api/test/first-run.int-spec.ts`)
+
+The same procedure runs in CI on a fresh database. Use real but non-test names only on the
+real deployment.
+
+1. **Database.** Created empty (§5.1).
+2. **Migrations.** Applied with `migrate deploy` (§4); the built-in roles and the permission
+   catalogue now exist.
+3. **Bootstrap the first Owner [operator]**, in a Railway shell on the `api` service:
+   `node dist/cli/iok-cli.js bootstrap-owner --email <owner email> --name "<name>" --operator "<operator name>"`.
+   - The one-time link is printed only to an interactive terminal. With `--output <new file>`
+     it is written to a 0600 file instead. It never goes to logs.
+   - Deliver the link to the Owner privately.
+4. **Activate.** The Owner opens the link and chooses a password. The account is not signed in
+   automatically.
+5. **Sign in.** The Owner signs in. Because Owners require MFA, no session exists yet; the
+   enrollment step starts.
+6. **Google Authenticator.** Scan the QR code (or enter the key), then confirm a code.
+7. **Recovery codes.** They are shown once. Store them offline (printed, in a safe), separately
+   from the phone.
+8. **Second Owner.** The Owner opens **Invitations → Invite user**, chooses **Owner**, and
+   delivers the shown link privately. (Decision Q4: at least two Owners.)
+9. **Second Owner signs in.** They activate, sign in and enroll their own Google Authenticator.
+   Confirm they can open Users and the Audit log.
+10. **Last-Owner protection.** Nobody can deactivate themselves or revoke their own Owner role.
+    The database refuses to remove the last active Owner by any path.
+11. **First Employee.** Invite them with the **Employee** role. They sign in with a password
+    only.
+12. **Employee restrictions.** The Employee sees only their own account; Users, Invitations,
+    Roles and the Audit log are refused (`403`).
+
+## 8. Deployment verification checklist (run on the authorized deployment)
+
+Status in this release: **NOT YET VERIFIED**, because no deployment exists. Record the result,
+date and operator for each item.
+
+| ID   | Check                               | How (commands are examples)                                                                                                                                                                                                                                                                     | Expected                                                                                                                                                                   |
+| ---- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-1  | Startup validation                  | Deploy once with `TRUST_PROXY_HOPS=2`, then fix it                                                                                                                                                                                                                                              | API refuses to start, naming `TRUST_PROXY_HOPS`                                                                                                                            |
+| D-2  | Session cookie                      | Sign in at `https://<web>`; inspect `Set-Cookie` in devtools                                                                                                                                                                                                                                    | `__Host-iok_session=…; Path=/; Secure; HttpOnly; SameSite=Lax`, no `Domain`                                                                                                |
+| D-3  | Headers                             | `curl -sI https://<web>/login` and `curl -sI https://<web>/api/v1/health/live`                                                                                                                                                                                                                  | HSTS, CSP with nonce, `X-Frame-Options: DENY`, `Cache-Control: no-store`                                                                                                   |
+| D-4  | **Edge appends the client IP**      | From a known public IP: `curl -s -X POST https://<web>/api/v1/auth/login -H 'content-type: application/json' -H 'origin: https://<web>' -H 'x-forwarded-for: 203.0.113.7' -d '{"email":"nobody@example.test","password":"x"}'`, then open the newest `auth.login.failed` event in the Audit log | "Network (approximate)" shows **your** public IP's /24, not `203.0.113.x`. If it shows `203.0.113.x`, the edge does not append: keep `WEB_TRUSTED_PROXY_HOPS=0` and report |
+| D-5  | Web reachable only through the edge | Try the service's internal or any non-edge address from outside                                                                                                                                                                                                                                 | Not reachable                                                                                                                                                              |
+| D-6  | API is private                      | `curl https://<api>.railway.internal…` from the internet; check the API has no public domain                                                                                                                                                                                                    | Unreachable; no public domain                                                                                                                                              |
+| D-7  | CSRF and Origin                     | In devtools on the deployed app: `fetch('/api/v1/auth/sessions/revoke-others', {method:'POST'})`; from a terminal: the same with `-H 'origin: https://evil.example'`                                                                                                                            | `403 CSRF_REJECTED` both times                                                                                                                                             |
+| D-8  | Rate limit identity                 | Repeat D-4 eleven times with different `x-forwarded-for` values                                                                                                                                                                                                                                 | All recorded under the same real address; a `429` appears once the per-IP limit is reached                                                                                 |
+| D-9  | Migrations                          | Pre-deploy log; `prisma migrate status` in a Railway shell                                                                                                                                                                                                                                      | All applied; up to date                                                                                                                                                    |
+| D-10 | Backup and restore drill            | [`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md#restore-drill-implemented-rehearsed) on a **separate** restore database                                                                                                                                                                               | Fingerprint matches; append-only holds                                                                                                                                     |
+| D-11 | First run                           | §7 steps 3–12 with real Owners                                                                                                                                                                                                                                                                  | As described                                                                                                                                                               |
+| D-12 | Accessibility on devices            | Screen-reader pass ([`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#manual-accessibility-checks))                                                                                                                                                                                               | No blocking issue                                                                                                                                                          |
+
+## 9. Rollback
+
+- **Code.** Redeploy the previous Railway deployment of the affected service. `web` and `api`
+  can roll back independently while the database schema is unchanged.
+- **Migrations are forward-only.**
+  - There are no down-migrations. A schema change is rolled back with a new reviewed migration,
+    or by restoring the pre-release backup.
+  - Restoring a backup **loses every change made since the backup**, including audit events.
+  - Take a manual backup immediately before any release that includes a migration.
+- **Never** delete or edit an applied migration or audit rows to "undo" a release.
+- **Configuration.** Revert the variable and redeploy. Startup validation stops unsafe values.

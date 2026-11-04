@@ -62,6 +62,8 @@ Run all commands from the repository root unless stated otherwise.
 | `pnpm --filter @iok/web typecheck`   | TypeScript                                                                           |
 | `pnpm test:e2e`                      | Builds API and web, then runs the Playwright suite against the real API              |
 | `pnpm --filter @iok/web screenshots` | Re-captures `docs/screenshots/phase-1/batch-7/` (needs both built)                   |
+| `pnpm test:a11y`                     | axe-core WCAG 2.2 A/AA audit of every Phase 1 page and dialog (`e2e/a11y.e2e.ts`)    |
+| `pnpm ops:perf`                      | Bounded performance smoke test (`ops` project); writes `docs/perf/`                  |
 | `pnpm verify`                        | Format, lint, typecheck, unit tests and build for the whole workspace                |
 
 ### Starting the API and web app together (local)
@@ -94,6 +96,13 @@ you through Google Authenticator enrollment.
 | `PORT`                    | web server | `3000`                  | `next start` port (Railway sets it)                                                                                    |
 | `NEXT_TELEMETRY_DISABLED` | web server | —                       | Set to `1` to disable Next.js telemetry                                                                                |
 | `E2E_DATABASE_URL`        | tests      | `DATABASE_URL` or local | Server and credentials for the disposable `iok_hrms_e2e_test` database                                                 |
+
+In production (`next start`), `API_INTERNAL_URL` and `WEB_TRUSTED_PROXY_HOPS` must be set
+**explicitly**: `src/instrumentation.ts` refuses to start otherwise and names the variable,
+never its value (Batch 10). Locally, `next start` therefore needs both, for example
+`API_INTERNAL_URL=http://127.0.0.1:3001 WEB_TRUSTED_PROXY_HOPS=0`. In production the web app
+also sends `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains`, pending IOK's
+decision).
 
 The web app has **no `NEXT_PUBLIC_*` variables** and no secrets. The API keeps its own
 environment ([`LOCAL-SETUP.md`](LOCAL-SETUP.md)).
@@ -154,7 +163,10 @@ Run two services in one Railway project:
    - Build: `pnpm install --frozen-lockfile && pnpm --filter @iok/contracts build && pnpm --filter @iok/web build`.
    - Start: `pnpm --filter @iok/web exec next start --port $PORT`.
    - Give it the public domain. Set `API_INTERNAL_URL=http://api.railway.internal:<api port>`,
-     `WEB_TRUSTED_PROXY_HOPS=1` (Railway's edge) and `NEXT_TELEMETRY_DISABLED=1`.
+     `WEB_TRUSTED_PROXY_HOPS=0` until deployment check D-4 confirms the edge appends the
+     client address, then `1` (Railway's edge); and `NEXT_TELEMETRY_DISABLED=1`.
+
+The complete runbook and checklist are in [`DEPLOYMENT.md`](DEPLOYMENT.md).
 
 Before production use, verify on Railway:
 
@@ -450,7 +462,11 @@ In CI the `e2e` job does the same. Playwright starts the API and web servers its
 ### Batch 7: authentication and shell
 
 Captured from the real running app and API by `e2e/screenshots.capture.ts` (Batch 7) and
-`e2e/admin.screenshots.capture.ts` (Batch 8).
+`e2e/admin.screenshots.capture.ts` (Batch 8). Batch 10 recaptured only the screens changed by
+the accessibility fixes (darker secondary text, brand mark) with
+`e2e/release.screenshots.capture.ts`, into
+[`screenshots/phase-1/batch-10/`](screenshots/phase-1/batch-10/): sign in, recovery codes
+(masked), dashboard, user details and audit log, desktop and mobile.
 
 - Desktop is 1440 px wide, tablet is 768 px wide where the layout differs, and mobile is
   390 px wide. Captures are full page, at 2× pixel density.

@@ -13,7 +13,13 @@ export function BrandMark({
   className?: string;
 }) {
   return (
-    <span className={cx('inline-flex items-center gap-2.5', className)} aria-label="IOK HRMS">
+    // role="img" makes the accessible name valid on this element (aria-label is not allowed
+    // on a plain span) and announces the brand once, not letter by letter.
+    <span
+      role="img"
+      aria-label="IOK HRMS, Institute of Knowledge"
+      className={cx('inline-flex items-center gap-2.5', className)}
+    >
       <span
         aria-hidden
         className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg bg-brand-700 text-[13px] font-bold tracking-wide text-white"

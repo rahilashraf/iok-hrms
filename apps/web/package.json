@@ -26,6 +26,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
     "@node-rs/argon2": "2.2.2",
     "@playwright/test": "1.63.0",
     "@tailwindcss/postcss": "4.3.3",

@@ -15,6 +15,7 @@ const productionEnv = {
   NODE_ENV: 'production',
   ALLOWED_ORIGINS: 'https://hrms.example.org',
   APP_PUBLIC_URL: 'https://hrms.example.org',
+  TRUST_PROXY_HOPS: '1',
 };
 
 function captureError(env: NodeJS.ProcessEnv): ConfigValidationError {
@@ -142,6 +143,11 @@ describe('loadConfig', () => {
       [{ SESSION_COOKIE_SECURE: 'false' }, 'SESSION_COOKIE_SECURE must not be false in production'],
       [{ ALLOWED_ORIGINS: undefined }, 'ALLOWED_ORIGINS is required in production'],
       [{ ALLOWED_ORIGINS: 'http://hrms.example.org' }, 'ALLOWED_ORIGINS must use https://'],
+      // Batch 10: configurations known to undermine the client-IP trust boundary.
+      [{ TRUST_PROXY_HOPS: undefined }, 'TRUST_PROXY_HOPS must be 1 in production'],
+      [{ TRUST_PROXY_HOPS: '0' }, 'TRUST_PROXY_HOPS must be 1 in production'],
+      [{ TRUST_PROXY_HOPS: '2' }, 'TRUST_PROXY_HOPS must be 1 in production'],
+      [{ RATE_LIMIT_ENABLED: 'false' }, 'RATE_LIMIT_ENABLED must not be false in production'],
     ])('rejects unsafe production settings %o', (overrides, message) => {
       const error = captureError({ ...productionEnv, ...overrides });
       expect(error.problems.join('\n')).toContain(message);
@@ -316,5 +322,20 @@ describe('loadConfig', () => {
         challengeMaxAttempts: 5,
       });
     });
+  });
+
+  describe('production secrets (Batch 10)', () => {
+    it.each([['iok-hrms synthetic test key - not a secret'], ['iok-hrms e2e synthetic key']])(
+      'refuses the published synthetic MFA key %j',
+      (label) => {
+        const key = createHash('sha256').update(label).digest('base64');
+        const error = captureError({ ...productionEnv, MFA_ENCRYPTION_KEY: key });
+        expect(error.problems.join('\n')).toContain('MFA_ENCRYPTION_KEY is a published test key');
+        // The message never echoes the key itself.
+        expect(error.message).not.toContain(key);
+        // Outside production the same key is fine (the test suites use it).
+        expect(() => loadConfig({ ...validEnv, MFA_ENCRYPTION_KEY: key })).not.toThrow();
+      },
+    );
   });
 });
