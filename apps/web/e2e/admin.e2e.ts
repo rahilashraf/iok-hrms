@@ -377,7 +377,7 @@ test.describe('invitations', () => {
     await expect(invite.getByText('Enter a valid email address.')).toBeVisible();
     await expect(invite.getByText('Choose at least one role.')).toBeVisible();
     await invite.getByLabel('Email address').fill(email);
-    await invite.getByLabel('Name').fill(`Invitee ${t}`);
+    await invite.getByLabel('Name', { exact: true }).fill(`Invitee ${t}`);
     await invite.getByLabel(/^Employee/).check();
     await invite.getByRole('button', { name: 'Create invitation' }).click();
 
@@ -393,7 +393,7 @@ test.describe('invitations', () => {
     // Duplicate: the API refuses and says what to do instead.
     await page.getByRole('button', { name: 'Invite user' }).click();
     await invite.getByLabel('Email address').fill(email);
-    await invite.getByLabel('Name').fill(`Invitee ${t}`);
+    await invite.getByLabel('Name', { exact: true }).fill(`Invitee ${t}`);
     await invite.getByLabel(/^Employee/).check();
     await invite.getByRole('button', { name: 'Create invitation' }).click();
     await expect(appAlert(page)).toContainText('already pending');
@@ -428,7 +428,7 @@ test.describe('invitations', () => {
     const existing = await createAccount(['EMPLOYEE'], { displayName: 'Existing Person' });
     await page.getByRole('button', { name: 'Invite user' }).click();
     await invite.getByLabel('Email address').fill(existing.email);
-    await invite.getByLabel('Name').fill('Existing Person');
+    await invite.getByLabel('Name', { exact: true }).fill('Existing Person');
     await invite.getByLabel(/^Employee/).check();
     await invite.getByRole('button', { name: 'Create invitation' }).click();
     await expect(appAlert(page)).toContainText('An account with this email already exists.');
@@ -462,7 +462,7 @@ test.describe('roles and permissions', () => {
     await page.getByRole('button', { name: 'Create role' }).click();
     await expect(page.getByText('Use 2 to 80 characters.')).toBeVisible();
     await expect(page.getByText('Choose at least one permission.')).toBeVisible();
-    await page.getByLabel('Name').fill(name);
+    await page.getByLabel('Name', { exact: true }).fill(name);
     // Owner-only and unusable permissions cannot be chosen.
     await expect(
       page.getByLabel('Create, change, deactivate and reactivate custom roles'),
