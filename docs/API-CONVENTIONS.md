@@ -60,7 +60,9 @@ already see, so nothing is hidden (`hiddenCandidates: false`).
 The caller confirms by resubmitting with a justification: `concurrentJustification` for an
 overlapping engagement of the same kind (decision P15), `duplicateJustification` for an exact
 duplicate assignment. The justification is stored and audited; it is ignored when there is no
-candidate. Only these field names are accepted (see `docs/phase-2/BATCH-2.4-NOTES.md`).
+candidate. A stored justification is never reused: a correction that changes a matching field
+and still overlaps needs a fresh justification in that request. Only these field names are
+accepted (see `docs/phase-2/BATCH-2.4-NOTES.md`).
 
 ### Hidden records: `404` versus `403` (Phase 2)
 

@@ -38,6 +38,11 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
+import {
+  DAY_BOUNDARY_RETRY,
+  OPEN_WORK_GUARDS,
+  withDatabaseGuard,
+} from '../common/errors/database-guard.js';
 import { getRequestContext } from '../common/context/request-context.js';
 import {
   type IdempotentResult,
@@ -673,10 +678,14 @@ export class PeopleService {
           );
         }
       }
-      await tx.person.update({
-        where: { id },
-        data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-      });
+      await withDatabaseGuard(
+        tx.person.update({
+          where: { id },
+          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+        }),
+        OPEN_WORK_GUARDS.person,
+        () => new AccessRefusal('CONFLICT', `The person ${DAY_BOUNDARY_RETRY}`),
+      );
       const updated = await this.reload(tx, id);
       await this.revise(tx, auth, {
         entityType: 'person',

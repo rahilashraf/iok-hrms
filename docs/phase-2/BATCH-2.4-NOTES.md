@@ -58,16 +58,38 @@ Only one name is accepted for each field; the alternative is rejected as an unkn
   When none is given, the sole active employer is used; an explicit employer must exist and be
   active (unknown or inactive → `422 VALIDATION_FAILED`; no active employer at all → `409`). `VOLUNTEER` takes no employer and no category.
 - **Concurrent engagements (P15).** Overlap is never prohibited. Same kind and overlapping
-  dates → `409 POSSIBLE_DUPLICATE` (`subject: "engagement"`, visible candidates only) until
-  resubmitted with `concurrentJustification`. The justification is stored only when a candidate
-  exists (otherwise ignored), written to the revision and to the audit event
-  `workforce.engagement.concurrent_confirmed` as its `reason`, and never returned in engagement
-  responses. A correction (`PATCH`) that creates a new same-kind overlap needs the same
-  justification.
+  dates → `409 POSSIBLE_DUPLICATE` (`subject: "engagement"`, the Person's own visible
+  engagements only) until resubmitted with `concurrentJustification`. The justification is
+  stored only when a candidate exists (otherwise ignored), written to the audit event
+  `workforce.engagement.concurrent_confirmed` as its `reason` with the candidate ids (and, on a
+  create, to the first revision), and never returned in engagement responses.
 - **Duplicate assignments.** Same engagement, position, program and kind with overlapping
   dates → `409 POSSIBLE_DUPLICATE` (`subject: "assignment"`) until resubmitted with
   `duplicateJustification`. Other overlaps (another program, position or kind) are allowed
   silently.
+- **Re-confirmation on corrections (review correction, 2026-11-04).** A stored justification is
+  **never** a standing approval. The row keeps only the latest justification text, not which
+  overlap it confirmed, so the earlier confirmed situation cannot be reconstructed reliably
+  (audit details are not used as business data). The safe rule therefore applies:
+  - a correction that changes a matching field re-evaluates the candidates from scratch:
+    `startDate`/`endDate` for engagements (kind and employer never change);
+    `kind`, `positionId`, `programId`, `startDate`, `endDate` for assignments;
+  - if any same-kind overlap or exact duplicate remains after the correction, a **fresh**
+    justification is required in that request, even when the record already had one, when
+    the candidates are the same, and when the correction only shortens the record;
+  - corrections of other fields (employment category, work location) are not re-evaluated;
+    a correction that leaves no overlap needs no justification (any sent is ignored);
+  - `POST …/end` and `…/cancel` can only shorten or remove a record, so they never create an
+    overlap and are not re-evaluated;
+  - a fresh confirmation writes the new text to the row, `concurrentConfirmed`/
+    `duplicateConfirmed: true` on the correction's audit event, and a `…_confirmed` event with
+    the candidate ids and `confirmedBy: "correction"`. Earlier justifications stay in their
+    own audit events (append-only).
+    Candidates are the corrected Person's own records (the caller can already see that Person;
+    nothing about other or protected Persons is returned). Corrections are serialized by the
+    Person row lock, so two corrections that would only overlap together are evaluated one after
+    the other: the second sees the first and must be confirmed. Tests:
+    `test/work-justification.int-spec.ts`.
 - **Idempotency.** Both creates require `Idempotency-Key`; a replay returns the original
   response and creates nothing (the Batch 2.3 idempotency table is reused).
 - **Ending.** `POST …/end` takes `{version, endDate, endReasonCategory, reason}`. It can shorten
@@ -86,9 +108,39 @@ Only one name is accepted for each field; the alternative is rejected as an unkn
   created or changed to them; they are locked `FOR SHARE`, so a concurrent deactivation waits
   and then fails. Program–work-location links are informational (P38) and are not required.
 - **Dates (D5).** Calendar dates in America/Toronto with an inclusive end; "today" comes from
-  the API clock. Phases are derived at read time. The database guards use their own
-  `organization_today()` (database time in America/Toronto); both agree outside the instant of
-  midnight.
+  the API clock. Phases are derived at read time.
+
+## API clock versus database clock (reviewed 2026-11-04)
+
+The reference deactivation guards (program, position, work location: "current or upcoming
+assignments"; Person: "current or upcoming engagements") check `end_date >= today` twice:
+
+- the API, with "today" from its injected clock, read **inside** the transaction;
+- the database trigger, with `organization_today()` = `now()` in the organization's time zone,
+  where `now()` is the **transaction start** time on the database server.
+
+Only the end date matters (an upcoming record is open on either date). The two dates differ
+only when the clocks straddle Toronto midnight: for a transaction that starts just before
+midnight and reads the API clock just after (milliseconds), widened by any clock skew between
+the API host and the database host. Implications, for a record ending on day D:
+
+| API date | Database date | API check | Trigger     | Outcome                                                           |
+| -------- | ------------- | --------- | ----------- | ----------------------------------------------------------------- |
+| D        | D             | open: 409 | not run     | Refused (correct)                                                 |
+| D + 1    | D + 1         | ended     | allows      | Deactivated (correct)                                             |
+| D        | D + 1         | open: 409 | not run     | Refused for one more instant (conservative; a retry succeeds)     |
+| D + 1    | D             | ended     | **refuses** | Rolled back; nothing committed. Before this fix: `500`. Now `409` |
+
+So a record still open by **either** clock can never be deactivated: the outcome is always the
+stricter of the two, and the database guard remains the final authority. The only defect was
+the error surfaced in the last row. **Narrow fix (applied):** the status updates of programs,
+positions, work locations and Persons recognize exactly these four guard refusals (SQLSTATE
+`23514` and the trigger's own message; `src/common/errors/database-guard.ts`) and answer
+`409 CONFLICT` ("… the day changed while it was processed. Try again."). Every other database
+error is unchanged. The guards are not replaced or weakened. Tested with an API clock a day
+ahead of the database (`test/work-justification.int-spec.ts`) and unit-tested for exact
+matching. **Before production:** keep the API and database hosts NTP-synchronized (operators'
+checklist); no other change is needed.
 
 ## Staged items (not fabricated)
 

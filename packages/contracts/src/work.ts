@@ -242,8 +242,9 @@ export type CreateEngagementRequest = z.infer<typeof createEngagementRequestSche
 
 /**
  * `PATCH /engagements/:id`: a correction, with a reason. `null` clears an optional field.
- * Kind and employer never change. `concurrentJustification` is needed only if the correction
- * makes the engagement overlap another of its kind that was not confirmed before.
+ * Kind and employer never change. When the dates change and the corrected engagement still
+ * overlaps another of its kind, a fresh `concurrentJustification` is required in this request;
+ * a justification stored by an earlier create or correction is never reused.
  */
 export const updateEngagementRequestSchema = z
   .object({
@@ -301,8 +302,9 @@ export type CreateAssignmentRequest = z.infer<typeof createAssignmentRequestSche
 
 /**
  * `PATCH /assignments/:id`: a correction, with a reason. A program change is a transfer and
- * needs `assignments.manage` covering both programs. `duplicateJustification` is needed only
- * if the correction turns it into an unconfirmed exact duplicate.
+ * needs `assignments.manage` covering both programs. When the kind, position, program or dates
+ * change and the result is an exact duplicate of another assignment, a fresh
+ * `duplicateJustification` is required in this request; an earlier one is never reused.
  */
 export const updateAssignmentRequestSchema = z
   .object({

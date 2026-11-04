@@ -367,9 +367,13 @@ export class WorkService {
       ];
       if (fields.length === 0) return this.reloadEngagement(tx, id, today);
       await this.assertContains(tx, id, start, end);
+      // A date correction re-evaluates same-kind overlaps from scratch. A justification stored
+      // earlier is never reused: which overlap it confirmed is not recorded reliably on the row,
+      // so any overlap after the correction needs a fresh justification in this request (P15).
       let justification: string | null = null;
+      let candidates: EngagementCandidate[] = [];
       if (fields.includes('startDate') || fields.includes('endDate')) {
-        const candidates = await this.engagementCandidates(
+        candidates = await this.engagementCandidates(
           tx,
           person.id,
           e.kind,
@@ -379,7 +383,7 @@ export class WorkService {
           today,
           id,
         );
-        if (candidates.length > 0 && e.concurrent_justification === null) {
+        if (candidates.length > 0) {
           justification = input.concurrentJustification ?? null;
           if (justification === null) {
             throw possibleDuplicate(
@@ -417,6 +421,7 @@ export class WorkService {
         {
           personId: person.id,
           fields,
+          concurrentConfirmed: justification !== null,
         },
       );
       if (justification !== null) {
@@ -429,6 +434,8 @@ export class WorkService {
           justification,
           {
             personId: person.id,
+            candidates: candidates.map((c) => c.id),
+            confirmedBy: 'correction',
           },
         );
       }
@@ -789,9 +796,13 @@ export class WorkService {
         workLocationId: fields.includes('workLocationId') ? next.workLocationId : null,
       });
       this.assertWithin(e, next.startDate, next.endDate);
+      // A change to any matching field (kind, position, program, dates) re-evaluates exact
+      // duplicates from scratch. A justification stored earlier is never reused: any duplicate
+      // after the correction needs a fresh justification in this request.
       let justification: string | null = null;
-      if (fields.some((f) => f !== 'workLocationId') && a.duplicate_justification === null) {
-        const candidates = await this.assignmentCandidates(
+      let candidates: AssignmentCandidate[] = [];
+      if (fields.some((f) => f !== 'workLocationId')) {
+        candidates = await this.assignmentCandidates(
           tx,
           e.id,
           next.positionId,
@@ -850,6 +861,7 @@ export class WorkService {
           personId: person.id,
           fields,
           ...(transferred ? { fromProgramId: a.program_id, toProgramId: next.programId } : {}),
+          duplicateConfirmed: justification !== null,
         },
       );
       if (justification !== null) {
@@ -862,6 +874,8 @@ export class WorkService {
           justification,
           {
             personId: person.id,
+            candidates: candidates.map((c) => c.id),
+            confirmedBy: 'correction',
           },
         );
       }
