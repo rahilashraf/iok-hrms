@@ -9,11 +9,14 @@ export const ACCESS_REQUIREMENT = 'iok:accessRequirement';
  * - `resource`: the guard only checks that each permission is held at *some* evaluable
  *   scope; the handler MUST then call `AuthorizationService.assert()` with the concrete
  *   resource target (e.g. a user id for SELF).
+ * - `any`: at least ONE of the listed permissions must be held at some evaluable scope
+ *   (logical OR). For minimal reference data that several modules' forms need (pickers);
+ *   never for records or changes. Phase 2, Batch 2.1.
  */
 export type AccessRequirement =
   | {
       readonly kind: 'permissions';
-      readonly mode: 'organization' | 'resource';
+      readonly mode: 'organization' | 'resource' | 'any';
       readonly permissions: readonly PermissionKey[];
     }
   | { readonly kind: 'self-service' };
@@ -36,6 +39,19 @@ export const RequirePermissionsForResource = (
   SetMetadata(ACCESS_REQUIREMENT, {
     kind: 'permissions',
     mode: 'resource',
+    permissions,
+  } satisfies AccessRequirement);
+
+/**
+ * Require AT LEAST ONE of the listed permissions, held at any evaluable scope (logical OR).
+ * Only for minimal, non-sensitive reference data (e.g. `GET /organization/reference`). Every
+ * listed permission must be ACTIVE (the route-protection test enforces it), so a reserved
+ * permission never opens such a route.
+ */
+export const RequireAnyPermission = (...permissions: [PermissionKey, ...PermissionKey[]]) =>
+  SetMetadata(ACCESS_REQUIREMENT, {
+    kind: 'permissions',
+    mode: 'any',
     permissions,
   } satisfies AccessRequirement);
 

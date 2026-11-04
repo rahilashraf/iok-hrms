@@ -304,26 +304,38 @@ Status: established in Phase 1 / Batch 4. Full model, catalogue and rules:
 
 - **Deny by default.** Every authenticated route declares `@RequirePermissions(...)`
   (organisation-wide, all listed), `@RequirePermissionsForResource(...)` (with
-  `authz.assert(auth, permission, target)` in the handler), or `@SelfService()`. Anything else
-  gets `403 FORBIDDEN`.
+  `authz.assert(auth, permission, target)` in the handler), `@RequireAnyPermission(...)`
+  (Phase 2, Batch 2.1: at least one listed ACTIVE permission at any evaluable scope; minimal
+  reference data only), or `@SelfService()`. Anything else gets `403 FORBIDDEN`.
+- **Organization and workforce changes (Phase 2).** Run them through
+  `AccessMutations.run(auth, permissions, work, { lock: 'shared' })`. It takes the
+  access-control advisory lock in shared mode and re-checks the session, MFA and the
+  permissions inside the transaction, so a concurrent revocation (exclusive lock) is never
+  interleaved. Lock rows `FOR UPDATE`, compare `version`, and record the audit event with `tx`.
+- **Protected columns.** Never set `iok.allow_legal_identity_change` or
+  `iok.allow_organization_settings_change` outside the designated handler or migration
+  ([`ORGANIZATION.md`](ORGANIZATION.md#protected-legal-identity)).
+- **Effective dates.** Calendar dates in the organization time zone. Compute "today" with
+  `localDate(clock.now(), timezone)` (`src/common/local-date.ts`), never with `current_date`.
 - **Freshness.** Permissions are evaluated from the database on every request, so changes
   apply from the next request.
 - **Scopes.** Only `ORGANIZATION` and `SELF` are evaluated in Phase 1. Other scopes cover
   nothing until their resolvers exist.
 - **Self-approval.** Approvals must also call `assertNotSelfApproval`.
 
-| Method and path                                      | Requirement                                                       | Purpose                                                                                  |
-| ---------------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET /access/me`                                     | self-service                                                      | The caller's roles and effective permissions with scopes                                 |
-| `GET /access/permissions`                            | `roles.read`                                                      | The permission catalogue                                                                 |
-| `GET /access/roles`, `GET /access/roles/:id`         | `roles.read`                                                      | Roles with their permissions                                                             |
-| `POST /access/roles`                                 | `roles.manage`                                                    | Create a custom role `{name, description?, permissionKeys, grantableScopes}`             |
-| `PATCH /access/roles/:id`                            | `roles.manage`                                                    | Change a custom role `{version, name?, description?, permissionKeys?, grantableScopes?}` |
-| `POST /access/roles/:id/deactivate` / `activate`     | `roles.manage`                                                    | `{reason}`                                                                               |
-| `GET /access/users/:userId/grants`                   | `grants.read` for that user (organisation, or SELF for one's own) | Grant history                                                                            |
-| `POST /access/grants`                                | `roles.assign`                                                    | `{userId, roleId, scopeType, validUntil?, reason?}`                                      |
-| `POST /access/grants/:id/revoke`                     | `roles.assign`                                                    | `{reason}`                                                                               |
-| `GET /invitations`                                   | `users.manage`                                                    | Invitation summaries (never tokens or links)                                             |
-| `POST /invitations`, `POST /invitations/:id/reissue` | `users.manage` + `roles.assign`                                   | Issue or replace a one-time activation link ([`ACCOUNTS.md`](ACCOUNTS.md))               |
-| `POST /invitations/:id/revoke`                       | `users.manage`                                                    | `{reason}`                                                                               |
-| `POST /password-resets`                              | `users.manage`                                                    | `{userId, reason}`; administrator-initiated reset                                        |
+| Method and path                                      | Requirement                                                                          | Purpose                                                                                                  |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `GET /access/me`                                     | self-service                                                                         | The caller's roles and effective permissions with scopes                                                 |
+| `GET /access/permissions`                            | `roles.read`                                                                         | The permission catalogue                                                                                 |
+| `GET /access/roles`, `GET /access/roles/:id`         | `roles.read`                                                                         | Roles with their permissions                                                                             |
+| `POST /access/roles`                                 | `roles.manage`                                                                       | Create a custom role `{name, description?, permissionKeys, grantableScopes}`                             |
+| `PATCH /access/roles/:id`                            | `roles.manage`                                                                       | Change a custom role `{version, name?, description?, permissionKeys?, grantableScopes?}`                 |
+| `POST /access/roles/:id/deactivate` / `activate`     | `roles.manage`                                                                       | `{reason}`                                                                                               |
+| `GET /access/users/:userId/grants`                   | `grants.read` for that user (organisation, or SELF for one's own)                    | Grant history                                                                                            |
+| `POST /access/grants`                                | `roles.assign`                                                                       | `{userId, roleId, scopeType, validUntil?, reason?}`                                                      |
+| `POST /access/grants/:id/revoke`                     | `roles.assign`                                                                       | `{reason}`                                                                                               |
+| `GET /invitations`                                   | `users.manage`                                                                       | Invitation summaries (never tokens or links)                                                             |
+| `POST /invitations`, `POST /invitations/:id/reissue` | `users.manage` + `roles.assign`                                                      | Issue or replace a one-time activation link ([`ACCOUNTS.md`](ACCOUNTS.md))                               |
+| `POST /invitations/:id/revoke`                       | `users.manage`                                                                       | `{reason}`                                                                                               |
+| `POST /password-resets`                              | `users.manage`                                                                       | `{userId, reason}`; administrator-initiated reset                                                        |
+| `/organization/*` (Phase 2, Batch 2.1)               | `organization.read` / `organization.manage` / `organization.manage_identity` (Owner) | Organization, legal employer, programs, positions, work locations ([`ORGANIZATION.md`](ORGANIZATION.md)) |

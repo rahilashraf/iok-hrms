@@ -60,6 +60,8 @@ following, and only accepts a **local `*_test` database**:
    - migrations (count and last name);
    - row counts of users, sessions, invitations, grants, roles, audit events, TOTP credentials
      and recovery codes;
+   - from Phase 2, Batch 2.1: the organization and legal employer (with checksums), and counts
+     of programs, positions, work locations and program–location links;
    - checksums of the permission catalogue, role-permission links and grants;
    - the constraint count and the trigger names.
 2. **Dump and restore.** `pg_dump --format=custom` to a private (0600) file, then `pg_restore`
@@ -67,6 +69,8 @@ following, and only accepts a **local `*_test` database**:
 3. **Compare.** Fingerprint the restore and compare it with the source.
 4. **Check the restored database:**
    - the audit log still rejects UPDATE and DELETE;
+   - protected legal identity is still enforced (a direct legal-name change and an employer
+     deletion are refused; Batch 2.1);
    - there is no schema drift (`prisma migrate diff`);
    - `prisma migrate status` reports it up to date.
 5. **Clean up.** Drop the restored database and delete the dump.
@@ -78,6 +82,13 @@ Batch 10 rehearsal result (synthetic data in the e2e database after the performa
 - **Checks:** fingerprints matched, append-only held, and drift and status were clean.
 
 Details are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#9-backup-and-restore).
+
+Phase 2, Batch 2.1 rehearsal (local test database, synthetic data; 2026-11-04): fingerprints
+matched, including the new tables and every new trigger. Append-only and identity protection
+held, and drift and status were clean.
+
+Restores work with the guard triggers, because `pg_restore` loads data before it creates
+triggers. Never disable triggers to "fix" a restore.
 
 ### Production restore [operator]
 

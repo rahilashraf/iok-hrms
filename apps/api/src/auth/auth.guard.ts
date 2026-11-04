@@ -159,6 +159,18 @@ export class AuthGuard implements CanActivate {
       throw forbidden();
     }
 
+    if (requirement.mode === 'any') {
+      for (const permission of requirement.permissions) {
+        if (await this.authz.holdsAnywhere(auth, permission)) return;
+      }
+      await this.authz.recordDenied(
+        auth,
+        requirement.permissions,
+        `${req.method} ${routePath(req)}`,
+      );
+      throw forbidden();
+    }
+
     for (const permission of requirement.permissions) {
       const allowed =
         requirement.mode === 'organization'

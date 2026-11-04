@@ -27,6 +27,7 @@ describe('permission catalogue', () => {
     for (const resource of [
       'users',
       'roles',
+      'organization',
       'audit',
       'workforce',
       'assignments',
@@ -51,6 +52,9 @@ describe('permission catalogue', () => {
     ).toEqual([
       'audit.read', // Batch 9: GET /audit/events
       'grants.read',
+      'organization.manage', // Phase 2 Batch 2.1: /organization/*
+      'organization.manage_identity', // Phase 2 Batch 2.1: protected legal identity (Owner only)
+      'organization.read', // Phase 2 Batch 2.1
       'roles.assign',
       'roles.manage',
       'roles.read',
@@ -99,6 +103,7 @@ describe('built-in roles', () => {
       'roles.manage',
       'audit.read',
       'settings.manage',
+      'organization.manage_identity',
       'compensation.read',
       'compensation.propose',
       'compensation.approve',
@@ -116,6 +121,35 @@ describe('built-in roles', () => {
       'payroll.prepare',
       'workforce.read',
     ]);
+  });
+
+  it('makes protected legal identity non-delegable and Owner-only (Batch 2.1)', () => {
+    expect(PERMISSION_BY_KEY.get('organization.manage_identity')).toMatchObject({
+      allowedScopes: ['ORGANIZATION'],
+      delegable: false,
+      sensitivity: 'RESTRICTED',
+      status: 'ACTIVE',
+    });
+    const holders = Object.values(SYSTEM_ROLES)
+      .filter((role) =>
+        (role.permissions as readonly string[]).includes('organization.manage_identity'),
+      )
+      .map((role) => role.key);
+    expect(holders).toEqual(['OWNER']);
+  });
+
+  it('gives ADMIN ordinary organization management but not legal identity (decision P12a)', () => {
+    const admin = new Set<string>(SYSTEM_ROLES.ADMIN.permissions);
+    expect(admin.has('organization.read')).toBe(true);
+    expect(admin.has('organization.manage')).toBe(true);
+    expect(admin.has('organization.manage_identity')).toBe(false);
+    for (const role of ['EMPLOYEE', 'PAYROLL_STAFF'] as const) {
+      const keys = SYSTEM_ROLES[role].permissions as readonly string[];
+      expect(
+        keys.some((key) => key.startsWith('organization.')),
+        role,
+      ).toBe(false);
+    }
   });
 
   it('limits EMPLOYEE to SELF scope', () => {
