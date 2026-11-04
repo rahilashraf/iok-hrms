@@ -1,4 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import {
+  positionSchema,
+  programSchema,
+  programWorkLocationSchema,
+  workLocationSchema,
+} from '@iok/contracts';
 import type {
   CreatePositionRequest,
   CreateProgramRequest,
@@ -27,6 +33,10 @@ import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
+import {
+  type IdempotentResult,
+  IdempotencyService,
+} from '../common/idempotency/idempotency.service.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { effectivePhase, fromDbDate, localDate, toDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
@@ -105,6 +115,7 @@ export class StructureService {
     private readonly audit: AuditService,
     private readonly organization: OrganizationService,
     private readonly clock: Clock,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -131,23 +142,37 @@ export class StructureService {
     return { ...toProgram(row), usage: await this.programUsage(this.prisma, id) };
   }
 
-  async createProgram(auth: AuthContext, input: CreateProgramRequest): Promise<Program> {
-    return this.write(auth, async (tx) => {
-      await this.assertUnique(tx, 'program', input.name, input.code ?? null);
-      const row = await tx.program.create({
-        data: {
-          name: input.name,
-          code: input.code ?? null,
-          description: input.description ?? null,
-          operationalStartDate: optionalDate(input.operationalStartDate),
-          operationalEndDate: optionalDate(input.operationalEndDate),
-          createdById: auth.user.id,
-          updatedById: auth.user.id,
-        },
-      });
-      await this.record(tx, auth, 'program', 'created', row.id, { name: row.name, code: row.code });
-      return toProgram(row);
-    });
+  async createProgram(
+    auth: AuthContext,
+    input: CreateProgramRequest,
+    key: string | null = null,
+  ): Promise<IdempotentResult<Program>> {
+    return this.created(
+      auth,
+      key,
+      'POST /organization/programs',
+      input,
+      (b) => programSchema.parse(b),
+      async (tx) => {
+        await this.assertUnique(tx, 'program', input.name, input.code ?? null);
+        const row = await tx.program.create({
+          data: {
+            name: input.name,
+            code: input.code ?? null,
+            description: input.description ?? null,
+            operationalStartDate: optionalDate(input.operationalStartDate),
+            operationalEndDate: optionalDate(input.operationalEndDate),
+            createdById: auth.user.id,
+            updatedById: auth.user.id,
+          },
+        });
+        await this.record(tx, auth, 'program', 'created', row.id, {
+          name: row.name,
+          code: row.code,
+        });
+        return toProgram(row);
+      },
+    );
   }
 
   async updateProgram(
@@ -273,25 +298,36 @@ export class StructureService {
     return toPosition(row);
   }
 
-  async createPosition(auth: AuthContext, input: CreatePositionRequest): Promise<Position> {
-    return this.write(auth, async (tx) => {
-      await this.assertUnique(tx, 'position', input.title, input.code ?? null);
-      const row = await tx.position.create({
-        data: {
-          title: input.title,
-          code: input.code ?? null,
-          category: input.category ?? null,
-          description: input.description ?? null,
-          createdById: auth.user.id,
-          updatedById: auth.user.id,
-        },
-      });
-      await this.record(tx, auth, 'position', 'created', row.id, {
-        title: row.title,
-        code: row.code,
-      });
-      return toPosition(row);
-    });
+  async createPosition(
+    auth: AuthContext,
+    input: CreatePositionRequest,
+    key: string | null = null,
+  ): Promise<IdempotentResult<Position>> {
+    return this.created(
+      auth,
+      key,
+      'POST /organization/positions',
+      input,
+      (b) => positionSchema.parse(b),
+      async (tx) => {
+        await this.assertUnique(tx, 'position', input.title, input.code ?? null);
+        const row = await tx.position.create({
+          data: {
+            title: input.title,
+            code: input.code ?? null,
+            category: input.category ?? null,
+            description: input.description ?? null,
+            createdById: auth.user.id,
+            updatedById: auth.user.id,
+          },
+        });
+        await this.record(tx, auth, 'position', 'created', row.id, {
+          title: row.title,
+          code: row.code,
+        });
+        return toPosition(row);
+      },
+    );
   }
 
   async updatePosition(
@@ -384,24 +420,32 @@ export class StructureService {
   async createWorkLocation(
     auth: AuthContext,
     input: CreateWorkLocationRequest,
-  ): Promise<WorkLocation> {
-    return this.write(auth, async (tx) => {
-      await this.assertUnique(tx, 'work_location', input.name, null);
-      const row = await tx.workLocation.create({
-        data: {
-          name: input.name,
-          addressLine1: input.addressLine1 ?? null,
-          addressLine2: input.addressLine2 ?? null,
-          city: input.city ?? null,
-          province: input.province ?? null,
-          postalCode: input.postalCode ?? null,
-          createdById: auth.user.id,
-          updatedById: auth.user.id,
-        },
-      });
-      await this.record(tx, auth, 'work_location', 'created', row.id, { name: row.name });
-      return toWorkLocation(row);
-    });
+    key: string | null = null,
+  ): Promise<IdempotentResult<WorkLocation>> {
+    return this.created(
+      auth,
+      key,
+      'POST /organization/work-locations',
+      input,
+      (b) => workLocationSchema.parse(b),
+      async (tx) => {
+        await this.assertUnique(tx, 'work_location', input.name, null);
+        const row = await tx.workLocation.create({
+          data: {
+            name: input.name,
+            addressLine1: input.addressLine1 ?? null,
+            addressLine2: input.addressLine2 ?? null,
+            city: input.city ?? null,
+            province: input.province ?? null,
+            postalCode: input.postalCode ?? null,
+            createdById: auth.user.id,
+            updatedById: auth.user.id,
+          },
+        });
+        await this.record(tx, auth, 'work_location', 'created', row.id, { name: row.name });
+        return toWorkLocation(row);
+      },
+    );
   }
 
   async updateWorkLocation(
@@ -502,57 +546,69 @@ export class StructureService {
     auth: AuthContext,
     programId: string,
     input: LinkWorkLocationRequest,
-  ): Promise<ProgramWorkLocation> {
-    return this.write(auth, async (tx) => {
-      const program = await this.lockRow(tx, 'program', programId, () =>
-        tx.program.findUniqueOrThrow({ where: { id: programId }, select: { status: true } }),
-      );
-      const locations = await tx.$queryRaw<{ status: RecordStatus }[]>`
+    key: string | null = null,
+  ): Promise<IdempotentResult<ProgramWorkLocation>> {
+    return this.created(
+      auth,
+      key,
+      `POST /organization/programs/${programId}/work-locations`,
+      input,
+      (b) => programWorkLocationSchema.parse(b),
+      async (tx) => {
+        const program = await this.lockRow(tx, 'program', programId, () =>
+          tx.program.findUniqueOrThrow({ where: { id: programId }, select: { status: true } }),
+        );
+        const locations = await tx.$queryRaw<{ status: RecordStatus }[]>`
         SELECT status::text AS status FROM work_locations WHERE id = ${input.workLocationId}::uuid FOR SHARE`;
-      const location = locations[0];
-      if (!location) throw new AccessRefusal('NOT_FOUND', 'No work location with this ID.');
-      if (program.status !== 'ACTIVE' || location.status !== 'ACTIVE') {
-        throw new AccessRefusal(
-          'CONFLICT',
-          'Only an active program and an active work location can be linked.',
+        const location = locations[0];
+        if (!location) throw new AccessRefusal('NOT_FOUND', 'No work location with this ID.');
+        if (program.status !== 'ACTIVE' || location.status !== 'ACTIVE') {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'Only an active program and an active work location can be linked.',
+          );
+        }
+        // A new link is open-ended, so it overlaps any link of the same pair that has not
+        // ended before its start.
+        const overlapping = await tx.programWorkLocation.count({
+          where: {
+            programId,
+            workLocationId: input.workLocationId,
+            OR: [{ endDate: null }, { endDate: { gte: toDbDate(input.startDate) } }],
+          },
+        });
+        if (overlapping > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'This program is already linked to this work location for an overlapping period.',
+          );
+        }
+        const row = await tx.programWorkLocation.create({
+          data: {
+            programId,
+            workLocationId: input.workLocationId,
+            startDate: toDbDate(input.startDate),
+            createdById: auth.user.id,
+          },
+          include: { workLocation: { select: { id: true, name: true, status: true } } },
+        });
+        await this.audit.record(
+          {
+            action: 'organization.program_location.linked',
+            outcome: 'SUCCESS',
+            actor: { type: 'USER', userId: auth.user.id },
+            subject: { type: 'program_work_location', id: row.id },
+            details: {
+              programId,
+              workLocationId: input.workLocationId,
+              startDate: input.startDate,
+            },
+          },
+          tx,
         );
-      }
-      // A new link is open-ended, so it overlaps any link of the same pair that has not
-      // ended before its start.
-      const overlapping = await tx.programWorkLocation.count({
-        where: {
-          programId,
-          workLocationId: input.workLocationId,
-          OR: [{ endDate: null }, { endDate: { gte: toDbDate(input.startDate) } }],
-        },
-      });
-      if (overlapping > 0) {
-        throw new AccessRefusal(
-          'CONFLICT',
-          'This program is already linked to this work location for an overlapping period.',
-        );
-      }
-      const row = await tx.programWorkLocation.create({
-        data: {
-          programId,
-          workLocationId: input.workLocationId,
-          startDate: toDbDate(input.startDate),
-          createdById: auth.user.id,
-        },
-        include: { workLocation: { select: { id: true, name: true, status: true } } },
-      });
-      await this.audit.record(
-        {
-          action: 'organization.program_location.linked',
-          outcome: 'SUCCESS',
-          actor: { type: 'USER', userId: auth.user.id },
-          subject: { type: 'program_work_location', id: row.id },
-          details: { programId, workLocationId: input.workLocationId, startDate: input.startDate },
-        },
-        tx,
-      );
-      return toLink(row, await this.today(tx));
-    });
+        return toLink(row, await this.today(tx));
+      },
+    );
   }
 
   async endProgramWorkLocation(
@@ -617,6 +673,32 @@ export class StructureService {
   // -------------------------------------------------------------------------
   // Shared internals
   // -------------------------------------------------------------------------
+
+  /**
+   * A create: `organization.manage` under the shared access lock, made idempotent by the
+   * optional `Idempotency-Key` (the stored response is the created reference record, which
+   * holds no personal data).
+   */
+  private created<T>(
+    auth: AuthContext,
+    key: string | null,
+    scope: string,
+    body: unknown,
+    parseStored: (stored: unknown) => T,
+    work: (tx: Tx) => Promise<T>,
+  ): Promise<IdempotentResult<T>> {
+    return this.write(auth, (tx) =>
+      this.idempotency.run(
+        tx,
+        { actorUserId: auth.user.id, key, scope, body },
+        parseStored,
+        async () => ({
+          status: 201,
+          body: await work(tx),
+        }),
+      ),
+    );
+  }
 
   /** `organization.manage`, re-checked in the transaction under the SHARED access lock. */
   private async write<T>(auth: AuthContext, work: (tx: Tx) => Promise<T>): Promise<T> {

@@ -1,4 +1,5 @@
-import { Controller, Get, HttpCode, Patch, Post } from '@nestjs/common';
+import { Controller, Get, HttpCode, Patch, Post, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   type CreatePositionRequest,
   createPositionRequestSchema,
@@ -38,6 +39,11 @@ import {
 import { RequirePermissions } from '../access/access-decorators.js';
 import { type AuthContext, CurrentAuth } from '../auth/auth-context.js';
 import {
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyKeyHeader,
+} from '../common/idempotency/idempotency.js';
+import type { IdempotentResult } from '../common/idempotency/idempotency.service.js';
+import {
   ValidatedBody,
   ValidatedParams,
   ValidatedQuery,
@@ -67,11 +73,13 @@ export class StructureController {
 
   @Post('programs')
   @RequirePermissions('organization.manage')
-  createProgram(
+  async createProgram(
     @CurrentAuth() auth: AuthContext,
     @ValidatedBody(createProgramRequestSchema) body: CreateProgramRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Program> {
-    return this.structure.createProgram(auth, body);
+    return respond(res, await this.structure.createProgram(auth, body, key));
   }
 
   @Get('programs/:id')
@@ -123,12 +131,14 @@ export class StructureController {
 
   @Post('programs/:id/work-locations')
   @RequirePermissions('organization.manage')
-  linkWorkLocation(
+  async linkWorkLocation(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(linkWorkLocationRequestSchema) body: LinkWorkLocationRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<ProgramWorkLocation> {
-    return this.structure.linkWorkLocation(auth, p.id, body);
+    return respond(res, await this.structure.linkWorkLocation(auth, p.id, body, key));
   }
 
   @Post('program-work-locations/:linkId/end')
@@ -154,11 +164,13 @@ export class StructureController {
 
   @Post('positions')
   @RequirePermissions('organization.manage')
-  createPosition(
+  async createPosition(
     @CurrentAuth() auth: AuthContext,
     @ValidatedBody(createPositionRequestSchema) body: CreatePositionRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Position> {
-    return this.structure.createPosition(auth, body);
+    return respond(res, await this.structure.createPosition(auth, body, key));
   }
 
   @Get('positions/:id')
@@ -211,11 +223,13 @@ export class StructureController {
 
   @Post('work-locations')
   @RequirePermissions('organization.manage')
-  createWorkLocation(
+  async createWorkLocation(
     @CurrentAuth() auth: AuthContext,
     @ValidatedBody(createWorkLocationRequestSchema) body: CreateWorkLocationRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<WorkLocation> {
-    return this.structure.createWorkLocation(auth, body);
+    return respond(res, await this.structure.createWorkLocation(auth, body, key));
   }
 
   @Get('work-locations/:id')
@@ -255,4 +269,11 @@ export class StructureController {
   ): Promise<WorkLocation> {
     return this.structure.setWorkLocationStatus(auth, p.id, 'ACTIVE', body);
   }
+}
+
+/** Send an idempotent create's status (the original one on replay) and mark replays. */
+function respond<T>(res: Response, result: IdempotentResult<T>): T {
+  res.status(result.status);
+  if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+  return result.body;
 }

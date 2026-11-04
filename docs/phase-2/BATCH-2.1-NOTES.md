@@ -14,6 +14,9 @@ reference is [`../ORGANIZATION.md`](../ORGANIZATION.md).
   - `organization.read` and `organization.manage` (OWNER, ADMIN);
   - `organization.manage_identity` (non-delegable; OWNER only).
 - **API:** the `organization` module, with 28 routes (see `ORGANIZATION.md`).
+- **Idempotent creates:** an optional `Idempotency-Key` header (UUID) on the four create
+  routes, through a reusable `IdempotencyService` and the `idempotency_keys` table; the web
+  forwarder relays the header.
 - **Access-control facilities:**
   - `@RequireAnyPermission` (an OR requirement for reference data);
   - a **shared** mode of the access-control advisory lock (`lockAccessControl(tx, 'shared')`,
@@ -74,11 +77,13 @@ reference is [`../ORGANIZATION.md`](../ORGANIZATION.md).
    - Ordinary reasons are 1–500 characters, matching the existing Phase 1 contracts, not the
      1–1,000 range in `API-CONTRACTS.md` §1.
    - Identity-change reasons need at least 10 characters (a "meaningful reason").
-5. **Not in Batch 2.1:**
-   - **`Idempotency-Key`:** the contract lists it for create routes, and it is planned with the
-     `idempotency_keys` table in Batch 2.3. Duplicate creates are already refused here by the
-     unique name and code checks.
-   - **The `409 POSSIBLE_DUPLICATE` code:** Batch 2.3.
+5. **`Idempotency-Key` (implemented in Batch 2.1 after review).**
+   - An earlier revision deferred it to Batch 2.3. Review asked for it here, so it is now
+     implemented on all four create routes, as a reusable mechanism that the workforce
+     batches will use (see `API-CONVENTIONS.md`).
+   - Migration: `20261105130000_idempotency_keys`.
+6. **Not in Batch 2.1:** the `409 POSSIBLE_DUPLICATE` code, which arrives with the
+   duplicate-person rules in Batch 2.3.
 
 ## Known limitations
 

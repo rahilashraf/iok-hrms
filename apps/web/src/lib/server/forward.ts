@@ -16,6 +16,8 @@ const REQUEST_HEADERS = [
   'accept-language',
   'content-type',
   'cookie',
+  // Optional UUID on create routes; the API validates it (Phase 2, Batch 2.1).
+  'idempotency-key',
   'origin',
   'sec-fetch-dest',
   'sec-fetch-mode',
@@ -30,6 +32,7 @@ const REQUEST_HEADERS = [
 const RESPONSE_HEADERS = [
   'cache-control',
   'content-type',
+  'idempotency-replayed',
   'retry-after',
   'x-correlation-id',
   'x-content-type-options',

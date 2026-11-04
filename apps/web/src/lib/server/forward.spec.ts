@@ -53,6 +53,25 @@ describe('forward', () => {
     expect(init?.redirect).toBe('manual');
   });
 
+  it('relays the Idempotency-Key request header and the replay marker (Batch 2.1)', async () => {
+    const fetchImpl = stubFetch(
+      new Response('{}', { status: 201, headers: { 'idempotency-replayed': 'true' } }),
+    );
+    const request = new Request('http://localhost:3000/api/v1/organization/programs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d',
+      },
+      body: '{"name":"Synthetic"}',
+    });
+    const res = await forward(request, ['organization', 'programs'], API, fetchImpl);
+    const sent = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(sent.get('idempotency-key')).toBe('0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d');
+    expect(res.status).toBe(201);
+    expect(res.headers.get('idempotency-replayed')).toBe('true');
+  });
+
   it('passes method, body and status through and relays every Set-Cookie', async () => {
     const upstreamHeaders = new Headers({
       'content-type': 'application/json',

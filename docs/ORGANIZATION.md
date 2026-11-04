@@ -57,6 +57,10 @@ They are pinned by `route-protection.int-spec.ts`.
 | `POST /organization/programs/:id/work-locations`          | `organization.manage`                           | `{workLocationId, startDate}`. Both must be ACTIVE; a link overlapping another of the same pair: `409`                                                                 |
 | `POST /organization/program-work-locations/:linkId/end`   | `organization.manage`                           | `{version, endDate (≥ start), reason}`. A link is ended once and never reopened                                                                                        |
 
+The four `POST` create routes (programs, positions, work locations, program–location links)
+accept an optional `Idempotency-Key` header (UUID; 24-hour replay window). The behaviour is
+described in [`API-CONVENTIONS.md`](API-CONVENTIONS.md#authorization).
+
 **There is no route** to:
 
 - create, delete or deactivate the organization or a legal employer;
@@ -154,6 +158,16 @@ Audit writes commit atomically with each change. The audit viewer lists these ac
 **organization** category.
 
 ## Migration
+
+`20261105130000_idempotency_keys` adds the `idempotency_keys` table:
+
+- **Columns:** actor, key, route scope, SHA-256 request hash, response status and body, and
+  timestamps.
+- **Constraints:**
+  - one row per actor and key;
+  - only 2xx responses;
+  - a body of at most 64 KiB;
+  - a window of at most 24 hours.
 
 `20261105120000_organization_structure`:
 

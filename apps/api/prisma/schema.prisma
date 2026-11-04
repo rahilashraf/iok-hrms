@@ -626,3 +626,32 @@ model ProgramWorkLocation {
   @@index([workLocationId], map: "program_work_locations_work_location_idx")
   @@map("program_work_locations")
 }
+
+// ---------------------------------------------------------------------------
+// Idempotent create requests (Phase 2, Batch 2.1; reused by later workforce batches)
+//
+// A client may send `Idempotency-Key: <uuid>` on create routes. The key is scoped to the
+// signed-in actor. The row stores only a SHA-256 of the request (route + validated body),
+// never the request itself, and the successful response, so an identical replay within 24 h
+// returns it unchanged. Create responses must therefore never contain protected-tier fields.
+// Expired rows are purged opportunistically on later writes (no background job).
+// ---------------------------------------------------------------------------
+
+model IdempotencyKey {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  /// The signed-in user who sent the key (no foreign key, like other actor ids).
+  actorUserId    String   @map("actor_user_id") @db.Uuid
+  key            String   @db.Uuid
+  /// Route scope, e.g. `POST /organization/programs`; never request data.
+  scope          String   @db.VarChar(300)
+  /// SHA-256 of the canonical request (scope + validated body).
+  requestHash    Bytes    @map("request_hash") @db.ByteA
+  responseStatus Int      @map("response_status")
+  responseBody   Json     @map("response_body") @db.JsonB
+  createdAt      DateTime @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@unique([actorUserId, key], map: "idempotency_keys_actor_key_key")
+  @@index([expiresAt], map: "idempotency_keys_expires_idx")
+  @@map("idempotency_keys")
+}

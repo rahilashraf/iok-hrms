@@ -1,0 +1,101 @@
+import { Injectable } from '@nestjs/common';
+import { AccessRefusal } from '../../access/access-mutation.js';
+import type { Prisma } from '../../generated/prisma/client.js';
+import { Clock } from '../clock.js';
+import { IDEMPOTENCY_WINDOW_MS, requestHash } from './idempotency.js';
+
+/** Advisory-lock class for idempotency keys (two-key form: class, hash of actor and key). */
+const IDEMPOTENCY_LOCK_CLASS = 7_101;
+/** Expired rows deleted per write (bounded, so a write never does unbounded clean-up). */
+const PURGE_BATCH = 100;
+
+export interface IdempotentRequest {
+  readonly actorUserId: string;
+  /** From {@link IdempotencyKeyHeader}; null runs the work without idempotency. */
+  readonly key: string | null;
+  /** Route scope, e.g. `POST /organization/programs` (include path ids, never body data). */
+  readonly scope: string;
+  /** The validated request body. Only its SHA-256 is stored. */
+  readonly body: unknown;
+}
+
+export interface IdempotentResult<T> {
+  readonly status: number;
+  readonly body: T;
+  /** True when the stored response of an earlier identical request was returned. */
+  readonly replayed: boolean;
+}
+
+/**
+ * Idempotent create requests (API-CONTRACTS.md §1). Call {@link run} INSIDE the mutation's
+ * transaction, after authorization, so the stored response commits or rolls back with the
+ * change it describes:
+ *
+ * - the (actor, key) pair is locked with a transaction-scoped advisory lock, so concurrent
+ *   requests with the same key are serialised: the second waits, then replays the first;
+ * - a live record with the same request hash returns the stored status and body (no new
+ *   change, no new audit event); a different hash is a `409 CONFLICT`;
+ * - otherwise `work` runs and its successful result is stored for 24 hours. Failures throw
+ *   and roll back, so they are never stored or replayed;
+ * - keys are scoped to the signed-in actor and replay still requires the actor's current
+ *   authority (checked before this runs);
+ * - only a hash of the request is stored. The response body IS stored, so routes may use
+ *   this only when their response contains no protected-tier data.
+ *
+ * Lock order: access-control lock → idempotency key lock → the change's own rows.
+ */
+@Injectable()
+export class IdempotencyService {
+  constructor(private readonly clock: Clock) {}
+
+  async run<T>(
+    tx: Prisma.TransactionClient,
+    request: IdempotentRequest,
+    parseStored: (stored: unknown) => T,
+    work: () => Promise<{ status: number; body: T }>,
+  ): Promise<IdempotentResult<T>> {
+    if (request.key === null) return { ...(await work()), replayed: false };
+
+    const hash = requestHash(request.scope, request.body);
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(${IDEMPOTENCY_LOCK_CLASS}::int,
+                                   hashtext(${`${request.actorUserId}:${request.key}`}))`;
+    const now = this.clock.now();
+    const existing = await tx.idempotencyKey.findUnique({
+      where: { actorUserId_key: { actorUserId: request.actorUserId, key: request.key } },
+    });
+    if (existing && existing.expiresAt > now) {
+      if (!Buffer.from(existing.requestHash).equals(hash)) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This Idempotency-Key was already used for a different request. Use a new key.',
+        );
+      }
+      return {
+        status: existing.responseStatus,
+        body: parseStored(existing.responseBody),
+        replayed: true,
+      };
+    }
+
+    const result = await work();
+    await tx.$executeRaw`
+      DELETE FROM idempotency_keys WHERE id IN (
+        SELECT id FROM idempotency_keys WHERE expires_at <= ${now}::timestamptz
+        ORDER BY expires_at LIMIT ${PURGE_BATCH})`;
+    if (existing) await tx.idempotencyKey.deleteMany({ where: { id: existing.id } });
+    await tx.idempotencyKey.create({
+      data: {
+        actorUserId: request.actorUserId,
+        key: request.key,
+        scope: request.scope,
+        requestHash: new Uint8Array(hash),
+        responseStatus: result.status,
+        responseBody: result.body as Prisma.InputJsonValue,
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + IDEMPOTENCY_WINDOW_MS),
+      },
+    });
+    return { ...result, replayed: false };
+  }
+}

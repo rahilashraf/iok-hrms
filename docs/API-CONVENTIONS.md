@@ -312,6 +312,28 @@ Status: established in Phase 1 / Batch 4. Full model, catalogue and rules:
   access-control advisory lock in shared mode and re-checks the session, MFA and the
   permissions inside the transaction, so a concurrent revocation (exclusive lock) is never
   interleaved. Lock rows `FOR UPDATE`, compare `version`, and record the audit event with `tx`.
+- **Idempotent creates (Phase 2, Batch 2.1).** Create routes accept an optional
+  `Idempotency-Key: <uuid>` header. Read it with `@IdempotencyKeyHeader()` and call
+  `IdempotencyService.run(tx, { actorUserId, key, scope, body }, parseStored, work)` **inside**
+  the mutation transaction, after authorization (`src/common/idempotency/`). How it behaves:
+  - **Scope:** keys are per actor.
+  - **Identical replay:** the same key and the same canonical request (the route scope,
+    including path ids, and the validated body with keys sorted) within **24 hours** returns
+    the stored status and body, with `Idempotency-Replayed: true`. Nothing is written and
+    nothing new is audited.
+  - **Different request:** the same key with a different payload or route gets
+    `409 CONFLICT`.
+  - **Concurrency:** requests with the same key are serialised by a transaction-scoped
+    advisory lock (lock order: access-control lock → idempotency lock → rows), so they create
+    one record.
+  - **Failures** roll back and are never stored, so a corrected request may reuse the key.
+  - **Replay authorization:** replays still require the actor's current authority.
+  - **Malformed keys:** a key that is not a UUID gets `400 VALIDATION_FAILED`.
+  - **What is stored:** only a SHA-256 of the request; the request body is never stored. The
+    successful response _is_ stored for the window, so use this only on routes whose response
+    contains no protected-tier data.
+  - **Expiry:** expired rows are purged on later writes (bounded; no background job).
+  - **Browsers:** the web forwarder relays `Idempotency-Key` and `Idempotency-Replayed`.
 - **Protected columns.** Never set `iok.allow_legal_identity_change` or
   `iok.allow_organization_settings_change` outside the designated handler or migration
   ([`ORGANIZATION.md`](ORGANIZATION.md#protected-legal-identity)).
