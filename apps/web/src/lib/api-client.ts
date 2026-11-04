@@ -38,7 +38,7 @@ export class ApiError extends Error {
 export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
 
 export interface RequestOptions<S extends z.ZodType> {
-  readonly method?: 'GET' | 'POST' | 'PATCH';
+  readonly method?: 'GET' | 'POST' | 'PATCH' | 'PUT';
   readonly body?: unknown;
   /** Validate the success body with a shared contract schema. */
   readonly schema?: S;
@@ -47,11 +47,18 @@ export interface RequestOptions<S extends z.ZodType> {
   /** GETs are retried once on network failure or 503; mutations never are. */
   readonly retry?: boolean;
   readonly signal?: AbortSignal;
+  /**
+   * Optional `Idempotency-Key` (UUID) for create requests. Generate one per logical
+   * operation and reuse it only to retry that same operation (see `useIdempotencyKey`).
+   */
+  readonly idempotencyKey?: string;
 }
 
 export interface ApiResponse<T> {
   readonly status: number;
   readonly data: T;
+  /** The API returned the stored response of an earlier identical request (idempotency). */
+  readonly replayed: boolean;
 }
 
 async function toError(res: Response): Promise<ApiError> {
@@ -92,6 +99,8 @@ export async function apiRequest<S extends z.ZodType = z.ZodUnknown>(
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
   if (method !== 'GET' && options.csrfToken) headers[CSRF_HEADER] = options.csrfToken;
+  if (method !== 'GET' && options.idempotencyKey)
+    headers['idempotency-key'] = options.idempotencyKey;
   const attempts = method === 'GET' && options.retry !== false ? 2 : 1;
 
   for (let attempt = 1; ; attempt += 1) {
@@ -123,6 +132,7 @@ export async function apiRequest<S extends z.ZodType = z.ZodUnknown>(
     return {
       status: res.status,
       data: (options.schema ? options.schema.parse(data) : data) as z.output<S>,
+      replayed: res.headers.get('idempotency-replayed') === 'true',
     };
   }
 }

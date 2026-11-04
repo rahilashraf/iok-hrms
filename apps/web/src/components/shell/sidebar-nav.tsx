@@ -20,7 +20,7 @@ export function SidebarNav({
   const main = items.filter((i) => i.href && !i.section);
   const admin = items.filter((i) => i.href && i.section === 'admin');
   const link = (item: NavItem) => {
-    const active = isActive(item.href ?? '/', pathname);
+    const active = isActive(item.href ?? '/', pathname, item.exact);
     const Icon = item.icon;
     return (
       <li key={item.key}>

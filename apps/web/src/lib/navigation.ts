@@ -1,11 +1,16 @@
 import type { EffectiveAccessResponse } from '@iok/contracts';
 import {
   BarChart3,
+  Briefcase,
+  Building2,
   CalendarDays,
   Clock,
   HandHeart,
+  Landmark,
   LayoutDashboard,
+  Layers,
   MailPlus,
+  MapPin,
   UserCog,
   type LucideIcon,
   Palmtree,
@@ -48,6 +53,8 @@ export interface NavItem {
   readonly arrives?: string;
   /** `admin`: listed under "Administration". */
   readonly section?: 'admin';
+  /** Active only on exactly `href` (an overview whose sub-pages have their own items). */
+  readonly exact?: boolean;
   /** Shown only to people whose permissions cover the module (the API still decides). */
   readonly visible: (perms: PermissionSet) => boolean;
 }
@@ -102,6 +109,48 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: BarChart3,
     arrives: 'Phase 9',
     visible: (p) => p.has('reports.read'),
+  },
+  // Organization (Phase 2, Batch 2.1/2.2): organisation-wide `organization.read`.
+  {
+    key: 'organization',
+    label: 'Organization',
+    icon: Building2,
+    href: '/organization',
+    section: 'admin',
+    exact: true,
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'programs',
+    label: 'Programs',
+    icon: Layers,
+    href: '/organization/programs',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'positions',
+    label: 'Positions',
+    icon: Briefcase,
+    href: '/organization/positions',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'work-locations',
+    label: 'Work Locations',
+    icon: MapPin,
+    href: '/organization/work-locations',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'legal-employer',
+    label: 'Legal Employer',
+    icon: Landmark,
+    href: '/organization/legal-employer',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
   },
   {
     key: 'users',
@@ -161,6 +210,26 @@ export function crumbsFor(pathname: string): readonly Crumb[] {
   if (pathname === '/invitations') return [{ label: 'Invitations' }];
   if (pathname === '/roles') return [{ label: 'Roles & Permissions' }];
   if (pathname === '/audit') return [{ label: 'Audit log' }];
+  if (pathname === '/organization') return [{ label: 'Organization' }];
+  if (pathname === '/organization/programs') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Programs' }];
+  }
+  if (pathname.startsWith('/organization/programs/')) {
+    return [
+      { label: 'Organization', href: '/organization' },
+      { label: 'Programs', href: '/organization/programs' },
+      { label: 'Program' },
+    ];
+  }
+  if (pathname === '/organization/positions') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Positions' }];
+  }
+  if (pathname === '/organization/work-locations') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Work locations' }];
+  }
+  if (pathname === '/organization/legal-employer') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Legal employer' }];
+  }
   if (pathname === '/roles/new') {
     return [{ label: 'Roles & Permissions', href: '/roles' }, { label: 'New role' }];
   }
@@ -170,7 +239,11 @@ export function crumbsFor(pathname: string): readonly Crumb[] {
   return [{ label: 'IOK HRMS' }];
 }
 
-/** Whether a nav item is the current section (exact for the dashboard, prefix otherwise). */
-export function isActive(href: string, pathname: string): boolean {
-  return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+/**
+ * Whether a nav item is the current section: exact for the dashboard and for items marked
+ * `exact` (an overview whose sub-pages have their own items), by prefix otherwise.
+ */
+export function isActive(href: string, pathname: string, exact = false): boolean {
+  if (href === '/' || exact) return pathname === href;
+  return pathname === href || pathname.startsWith(`${href}/`);
 }
