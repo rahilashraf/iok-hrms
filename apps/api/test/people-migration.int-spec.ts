@@ -11,6 +11,8 @@ import { createScratchDatabase, type ScratchDatabase } from './support/scratch-d
 
 const run = promisify(execFile);
 const LAST_BATCH_2_2 = '20261105130000_idempotency_keys';
+/** The last migration released with Batch 2.3. */
+const LAST_BATCH_2_3 = '20261106130000_employee_self_protected_details';
 const PEOPLE_TABLES = [
   'person_contact_points',
   'person_duplicate_reviews',
@@ -179,7 +181,9 @@ describe('person core migration (PostgreSQL)', () => {
       'workforce.read:RESERVED',
     ]);
 
-    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+    // Upgrade with the Batch 2.3 migrations (Batch 2.4's own catalogue change is pinned by
+    // work-migration.int-spec.ts); the full folder is applied on top afterwards.
+    cleanups.push(await deployMigrationsThrough(LAST_BATCH_2_3, env));
 
     expect(await fingerprint()).toEqual(before);
     const after = await workforceCatalogue(prisma);
@@ -201,6 +205,7 @@ describe('person core migration (PostgreSQL)', () => {
     expect(after.memberships.filter((m) => m.startsWith('CUSTOM:'))).toEqual([
       'CUSTOM:workforce.read',
     ]);
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     const status = await run('pnpm', ['exec', 'prisma', 'migrate', 'status'], {
       env,
       cwd: process.cwd(),
@@ -300,7 +305,7 @@ describe('person core migration (PostgreSQL)', () => {
       ).rejects.toThrow(/person_duplicate_reviews_check/);
       await expect(
         db.$executeRaw`INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, revision, change_kind, snapshot, subject_age_protected)
-                       VALUES (gen_random_uuid(), 'engagement', ${id}::uuid, ${id}::uuid, 1, 'created', '{}', false)`,
+                       VALUES (gen_random_uuid(), 'document', ${id}::uuid, ${id}::uuid, 1, 'created', '{}', false)`,
       ).rejects.toThrow(/workforce_revisions_check/);
       const revision = randomUUID();
       await db.$executeRaw`INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, revision, change_kind, snapshot, subject_age_protected)

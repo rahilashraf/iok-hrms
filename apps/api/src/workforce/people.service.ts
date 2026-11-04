@@ -52,6 +52,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ageProtectedSql, hasAgeConflict } from './age-protection.js';
 import { DUPLICATE_TOKEN_TTL_MS, DuplicateTokens, sha256Hex } from './duplicate-token.js';
 import { personNameKey } from './person-name.js';
+import { assignmentSummaries, loadEngagements, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
@@ -64,7 +65,7 @@ export interface PersonAccess {
   readonly manage: boolean;
 }
 
-interface PersonRow {
+export interface PersonRow {
   id: string;
   legal_given_names: string;
   legal_family_name: string | null;
@@ -183,7 +184,8 @@ export class PeopleService {
     return Prisma.sql`NOT ${ageProtectedSql(Prisma.raw('p'), Prisma.raw('d'), today)}`;
   }
 
-  private async today(reader: Reader): Promise<string> {
+  /** The organization's date today (America/Toronto), from the injected clock. */
+  async today(reader: Reader): Promise<string> {
     return localDate(this.clock.now(), await this.organization.timezone(reader));
   }
 
@@ -206,6 +208,21 @@ export class PeopleService {
         OR EXISTS (SELECT 1 FROM person_contact_points c
                    WHERE c.person_id = p.id AND c.kind = 'EMAIL' AND c.purpose = 'WORK'
                      AND c.status = 'ACTIVE' AND c.value LIKE ${pattern}))`);
+    }
+    // Batch 2.4: work filters match a current or upcoming non-cancelled record (EXISTS, so a
+    // Person with several matching assignments is still listed once).
+    const work: Prisma.Sql[] = [];
+    if (query.programId) work.push(Prisma.sql`a.program_id = ${query.programId}::uuid`);
+    if (query.positionId) work.push(Prisma.sql`a.position_id = ${query.positionId}::uuid`);
+    if (query.workLocationId)
+      work.push(Prisma.sql`a.work_location_id = ${query.workLocationId}::uuid`);
+    if (work.length > 0) {
+      conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM assignments a WHERE a.person_id = p.id
+        AND ${openOnSql(Prisma.raw('a'), today)} AND ${Prisma.join(work, ' AND ')})`);
+    }
+    if (query.engagementKind) {
+      conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM engagements e WHERE e.person_id = p.id
+        AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind)`);
     }
     const where = Prisma.join(conditions, ' AND ');
     // Column and direction come from validated enums, never from raw input.
@@ -239,6 +256,11 @@ export class PeopleService {
         { total: bigint }[]
       >`SELECT count(*) AS total FROM ${from} WHERE ${where}`,
     ]);
+    const summaries = await assignmentSummaries(
+      this.prisma,
+      rows.map((r) => r.id),
+      today,
+    );
     return {
       items: rows.map((r) => ({
         id: r.id,
@@ -249,6 +271,7 @@ export class PeopleService {
         }),
         status: r.status,
         primaryWorkEmail: r.primary_work_email,
+        assignments: summaries.get(r.id) ?? [],
       })),
       page: query.page,
       pageSize: query.pageSize,
@@ -628,7 +651,7 @@ export class PeopleService {
     target: 'ACTIVE' | 'INACTIVE',
     input: PersonLifecycleRequest,
   ): Promise<PersonLifecycleResponse> {
-    return this.mutate(auth, ['workforce.manage'], id, async (tx, access, person) => {
+    return this.mutate(auth, ['workforce.manage'], id, async (tx, access, person, today) => {
       if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       if (person.status === target) {
         throw new AccessRefusal(
@@ -636,8 +659,20 @@ export class PeopleService {
           `The person is already ${target === 'ACTIVE' ? 'active' : 'inactive'}.`,
         );
       }
-      // Batch 2.4 adds the deactivation guard for current or upcoming engagements (409), and
-      // Batch 2.5 the `linked_account_active` warning. Neither exists yet.
+      // A Person with current or upcoming work cannot be deactivated (a database trigger
+      // enforces it too). Batch 2.5 adds the `linked_account_active` warning.
+      if (target === 'INACTIVE') {
+        const open = await tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM engagements e
+          WHERE e.person_id = ${id}::uuid AND ${openOnSql(Prisma.raw('e'), today)}`;
+        const n = Number(open[0]?.n ?? 0n);
+        if (n > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `The person has ${n} current or upcoming engagement(s). End or cancel them first.`,
+          );
+        }
+      }
       await tx.person.update({
         where: { id },
         data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
@@ -1197,11 +1232,13 @@ export class PeopleService {
     );
   }
 
-  private canSee(access: PersonAccess, person: PersonRow): boolean {
+  /** Read visibility: `workforce.read` and, if age-protected, `workforce.read_minors`. */
+  canSee(access: PersonAccess, person: PersonRow): boolean {
     return access.read && (!person.age_protected || access.readMinors);
   }
 
-  private async loadPerson(
+  /** One Person with its effective age protection (optionally row-locked). */
+  async loadPerson(
     reader: Reader,
     id: string,
     today: string,
@@ -1271,6 +1308,12 @@ export class PeopleService {
         isPrimary: c.is_primary,
         version: c.version,
       })),
+      engagements: await loadEngagements(
+        reader,
+        Prisma.sql`e.person_id = ${person.id}::uuid`,
+        await this.today(reader),
+        false,
+      ),
       createdAt: person.created_at.toISOString(),
       updatedAt: person.updated_at.toISOString(),
       version: person.version,
@@ -1392,13 +1435,16 @@ export class PeopleService {
     for (const row of rows) await this.reviseContact(tx, auth, row, 'updated', subjectAgeProtected);
   }
 
-  private async revise(
+  /** Append one revision (shared with the engagement and assignment service). */
+  async revise(
     tx: Tx,
     auth: AuthContext,
     entry: {
       entityType: RevisionEntityType;
       entityId: string;
       personId: string;
+      /** Assignment-level rows only. */
+      programId?: string;
       changeKind: string;
       snapshot: Record<string, unknown>;
       protectedSnapshot?: Record<string, unknown>;
@@ -1414,6 +1460,7 @@ export class PeopleService {
         entityType: entry.entityType,
         entityId: entry.entityId,
         personId: entry.personId,
+        programId: entry.programId ?? null,
         revision: Number(next[0]?.revision ?? 1),
         changeKind: entry.changeKind,
         snapshot: entry.snapshot as Prisma.InputJsonValue,
@@ -1586,12 +1633,34 @@ const SNAPSHOT_KEYS: Record<RevisionEntityType, readonly string[]> = {
   person_contact_point: ['kind', 'purpose', 'value', 'isPrimary', 'status'],
   person_protected_details: [],
   person_emergency_contact: [],
+  engagement: [
+    'kind',
+    'legalEmployerId',
+    'employmentCategory',
+    'startDate',
+    'endDate',
+    'endReasonCategory',
+    'status',
+  ],
+  assignment: [
+    'engagementId',
+    'kind',
+    'programId',
+    'positionId',
+    'workLocationId',
+    'startDate',
+    'endDate',
+    'endReasonCategory',
+    'status',
+  ],
 };
 const PROTECTED_KEYS: Record<RevisionEntityType, readonly string[]> = {
   person: [],
   person_contact_point: ['kind', 'purpose', 'value', 'isPrimary', 'status'],
   person_protected_details: ['dateOfBirth', 'ageVerificationStatus', 'ageVerificationMethod'],
   person_emergency_contact: ['name', 'relationship', 'phone', 'priority', 'status'],
+  engagement: [],
+  assignment: [],
 };
 
 function pick(

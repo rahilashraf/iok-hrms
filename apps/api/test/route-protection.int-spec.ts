@@ -159,6 +159,21 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/people/:id/emergency-contacts/:contactId/archive':
     'perm:workforce.manage+workforce.read_protected',
   'GET /api/v1/people/:id/history': 'resource:workforce.read',
+  // Phase 2, Batch 2.4: engagements (organization-wide workforce.manage) and assignments
+  // (assignments.manage; the service also requires coverage of each program involved).
+  // GET /me/assignments is deferred to Batch 2.5 and absent.
+  'GET /api/v1/people/:id/engagements': 'resource:workforce.read',
+  'POST /api/v1/people/:id/engagements': 'perm:workforce.manage',
+  'GET /api/v1/engagements/:id': 'resource:workforce.read',
+  'PATCH /api/v1/engagements/:id': 'perm:workforce.manage',
+  'POST /api/v1/engagements/:id/end': 'perm:workforce.manage',
+  'POST /api/v1/engagements/:id/cancel': 'perm:workforce.manage',
+  'POST /api/v1/engagements/:id/assignments': 'perm:assignments.manage',
+  'GET /api/v1/assignments': 'resource:workforce.read',
+  'GET /api/v1/assignments/:id': 'resource:workforce.read',
+  'PATCH /api/v1/assignments/:id': 'perm:assignments.manage',
+  'POST /api/v1/assignments/:id/end': 'perm:assignments.manage',
+  'POST /api/v1/assignments/:id/cancel': 'perm:assignments.manage',
 };
 
 describe('route protection', () => {

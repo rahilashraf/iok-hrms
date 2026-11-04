@@ -460,13 +460,8 @@ describe('people (PostgreSQL)', () => {
     });
 
     it('rejects the filters that arrive with later batches instead of ignoring them', async () => {
-      for (const query of [
-        `programId=${randomUUID()}`,
-        `positionId=${randomUUID()}`,
-        'engagementKind=EMPLOYMENT',
-        'hasAccount=true',
-        'supervisedByMe=true',
-      ]) {
+      // programId, positionId, workLocationId and engagementKind arrived with Batch 2.4.
+      for (const query of ['hasAccount=true', 'supervisedByMe=true']) {
         problem(await call(admin, 'get', `/people?${query}`), 400, 'VALIDATION_FAILED');
       }
     });

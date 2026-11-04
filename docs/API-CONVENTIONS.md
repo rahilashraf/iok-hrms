@@ -39,10 +39,10 @@ RFC 9457 problem details:
 
 ### `409 POSSIBLE_DUPLICATE` (Phase 2)
 
-A create that resembles existing records (Batch 2.3: Persons) returns `409` with code
-`POSSIBLE_DUPLICATE` and extension members:
+A create that resembles existing records (Batch 2.3: Persons; Batch 2.4: engagements and
+assignments) returns `409` with code `POSSIBLE_DUPLICATE` and extension members:
 
-- `subject` (`"person"`);
+- `subject` (`"person"`, `"engagement"` or `"assignment"`);
 - `candidates`: only records the caller may see, as `{id, displayName, status, matchedRules}`.
   Rules are identifiers (`legal_name`, `work_email`, `work_phone`), never the matched values;
 - `hiddenCandidates`: a boolean, `true` when other matches exist that the caller may not see.
@@ -52,6 +52,15 @@ A create that resembles existing records (Batch 2.3: Persons) returns `409` with
   request with `duplicateConfirmationToken` and `duplicateConfirmationReason` to confirm it is a
   different record. The token is single use, valid for 10 minutes, and bound to the actor, the
   exact request and the exact candidate set; any change gives a new `409`.
+
+Engagements and assignments (Batch 2.4) do not use tokens. Engagement candidates are
+`{id, kind, startDate, endDate, phase, identical}`; assignment candidates are
+`{id, startDate, endDate, phase}`. They belong to the Person being changed, which the caller can
+already see, so nothing is hidden (`hiddenCandidates: false`).
+The caller confirms by resubmitting with a justification: `concurrentJustification` for an
+overlapping engagement of the same kind (decision P15), `duplicateJustification` for an exact
+duplicate assignment. The justification is stored and audited; it is ignored when there is no
+candidate. Only these field names are accepted (see `docs/phase-2/BATCH-2.4-NOTES.md`).
 
 ### Hidden records: `404` versus `403` (Phase 2)
 

@@ -498,7 +498,11 @@ describe('organization and program structure (PostgreSQL)', () => {
       const detail = programDetailSchema.parse(
         (await call(owner, 'get', `/organization/programs/${program.id}`).expect(200)).body,
       );
-      expect(detail.usage).toEqual({ openWorkLocationLinks: 0, unrevokedProgramGrants: 0 });
+      expect(detail.usage).toEqual({
+        openWorkLocationLinks: 0,
+        unrevokedProgramGrants: 0,
+        currentOrUpcomingAssignments: 0,
+      });
 
       const list = programListResponseSchema.parse(
         (await call(admin, 'get', `/organization/programs?q=${code.toLowerCase()}`).expect(200))
@@ -718,7 +722,11 @@ describe('organization and program structure (PostgreSQL)', () => {
       const detail = programDetailSchema.parse(
         (await call(admin, 'get', `/organization/programs/${program.id}`).expect(200)).body,
       );
-      expect(detail.usage).toEqual({ openWorkLocationLinks: 0, unrevokedProgramGrants: 1 });
+      expect(detail.usage).toEqual({
+        openWorkLocationLinks: 0,
+        unrevokedProgramGrants: 1,
+        currentOrUpcomingAssignments: 0,
+      });
       expect(
         problem(
           await call(admin, 'post', `/organization/programs/${program.id}/deactivate`, {
@@ -959,7 +967,7 @@ describe('organization and program structure (PostgreSQL)', () => {
       const detail = workLocationDetailSchema.parse(
         (await call(admin, 'get', `/organization/work-locations/${location.id}`).expect(200)).body,
       );
-      expect(detail.usage).toEqual({ openProgramLinks: 0 });
+      expect(detail.usage).toEqual({ openProgramLinks: 0, currentOrUpcomingAssignments: 0 });
       const updated = workLocationSchema.parse(
         (
           await call(admin, 'patch', `/organization/work-locations/${location.id}`, {

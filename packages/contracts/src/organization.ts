@@ -216,6 +216,8 @@ export const programUsageSchema = z
     openWorkLocationLinks: z.number().int().min(0),
     /** Unrevoked PROGRAM-scoped role grants (grantable from Batch 2.8). */
     unrevokedProgramGrants: z.number().int().min(0),
+    /** Current or upcoming non-cancelled assignments in the program (Batch 2.4). */
+    currentOrUpcomingAssignments: z.number().int().min(0),
   })
   .strict();
 
@@ -341,7 +343,13 @@ export type WorkLocation = z.infer<typeof workLocationSchema>;
 
 export const workLocationDetailSchema = workLocationSchema
   .extend({
-    usage: z.object({ openProgramLinks: z.number().int().min(0) }).strict(),
+    usage: z
+      .object({
+        openProgramLinks: z.number().int().min(0),
+        /** Current or upcoming non-cancelled assignments at the location (Batch 2.4). */
+        currentOrUpcomingAssignments: z.number().int().min(0),
+      })
+      .strict(),
   })
   .strict();
 export type WorkLocationDetail = z.infer<typeof workLocationDetailSchema>;

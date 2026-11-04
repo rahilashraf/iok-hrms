@@ -73,6 +73,12 @@ deactivated, reactivated, duplicate_confirmed, protected_viewed, protected_updat
 `workforce.contact.{created, updated, archived}`,
 `workforce.emergency_contact.{created, updated, archived}`.
 
+Engagements and assignments (Batch 2.4) add `workforce.engagement.{created, corrected, ended,
+cancelled, concurrent_confirmed}` and `workforce.assignment.{created, corrected, transferred,
+ended, cancelled, duplicate_confirmed}`. Their details hold ids, kinds, categories, changed
+field names and dates; the reason or justification text is the event `reason`. These events are
+not audited reads, and they never contain compensation or contact data.
+
 ## Deferred
 
 - Auditing of audit reads ("who looked at what"). Not recorded yet, to avoid flooding the
