@@ -289,6 +289,9 @@ so they are never lost.
   account is linked to: `users.person_id`, read with the session on every request and
   re-read inside own-record transactions. Never an email, name or contact match. A link
   grants nothing by itself; the account's SELF (or wider) grants decide what it can read.
+  **Decided for Batch 2.5:** SELF reaches the own Person only through `/me/*`; the
+  `/people…`, `/engagements…` and `/assignments…` routes stay organization-scoped
+  (`DECISIONS.md`).
 - Unlinking revokes identity-dependent grants (ASSIGNED_PEOPLE, from Batch 2.8) with the
   revocation reason `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched.
 - The P12b exception (built-in EMPLOYEE at SELF may carry `workforce.read_protected`) is
