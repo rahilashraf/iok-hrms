@@ -81,7 +81,8 @@ test.describe('sign-in', () => {
     );
     await expect(nav.getByText(/^Leave/)).toBeVisible();
     // Not exposed to an Employee.
-    await expect(nav.getByText('Users & Roles')).toHaveCount(0);
+    await expect(nav.getByRole('link', { name: 'Users' })).toHaveCount(0);
+    await expect(nav.getByText('Administration')).toHaveCount(0);
     await expect(nav.getByText('Compensation & Payroll')).toHaveCount(0);
     // Later-phase modules are not links.
     await expect(nav.getByRole('link', { name: /Leave/ })).toHaveCount(0);
@@ -143,7 +144,7 @@ test.describe('multi-factor authentication', () => {
     await expect(page.getByText('On', { exact: true })).toBeVisible();
     await expect(page.getByText('10 of 10')).toBeVisible();
     await expect(
-      page.getByRole('navigation', { name: 'Main' }).first().getByText('Users & Roles'),
+      page.getByRole('navigation', { name: 'Main' }).first().getByRole('link', { name: 'Users' }),
     ).toBeVisible();
 
     // Codes are not kept anywhere: going back to the page shows nothing.

@@ -23,6 +23,16 @@ export interface Account {
   readonly displayName: string;
 }
 
+/** `Amina Rahman 2` → `amina.rahman.2` (a valid email local part). */
+function localPart(label: string): string {
+  return (
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '.')
+      .replace(/^\.+|\.+$/g, '') || 'person'
+  );
+}
+
 let pool: pg.Pool | undefined;
 export function db(): pg.Pool {
   pool ??= new pg.Pool({ connectionString: E2E_DATABASE_URL, max: 2 });
@@ -41,9 +51,7 @@ export async function createAccount(
 ): Promise<Account> {
   const id = randomUUID();
   const label = options.displayName ?? 'Synthetic Person';
-  const email =
-    options.email ??
-    `${label.toLowerCase().replace(/[^a-z]+/g, '.')}.${id.slice(0, 8)}@example.test`;
+  const email = options.email ?? `${localPart(label)}.${id.slice(0, 8)}@example.test`;
   const passwordHash = await hash(PASSWORD, {
     algorithm: 2,
     memoryCost: 19_456,
@@ -113,10 +121,17 @@ interface ApiSession {
   readonly csrf: string;
 }
 
+export const DESKTOP_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36';
+export const PHONE_AGENT =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+
 async function call(path: string, init: RequestInit & { session?: ApiSession } = {}) {
   const headers = new Headers(init.headers);
   headers.set('content-type', 'application/json');
   headers.set('origin', WEB_ORIGIN);
+  // Synthetic desktop browser, so session lists read like real devices.
+  if (!headers.has('user-agent')) headers.set('user-agent', DESKTOP_AGENT);
   if (init.session) {
     headers.set('cookie', init.session.cookie);
     headers.set('x-csrf-token', init.session.csrf);
@@ -173,7 +188,7 @@ export async function invitationLink(
   role: RoleKey = 'EMPLOYEE',
 ) {
   const roleRow = await db().query<{ id: string }>('SELECT id FROM roles WHERE key = $1', [role]);
-  const email = `${displayName.toLowerCase().replace(/[^a-z]+/g, '.')}.${randomUUID().slice(0, 8)}@example.test`;
+  const email = `${localPart(displayName)}.${randomUUID().slice(0, 8)}@example.test`;
   const res = await call('/invitations', {
     method: 'POST',
     session: owner,
@@ -228,4 +243,61 @@ export class TestAuthenticator {
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
+}
+
+/**
+ * A privileged account (any built-in roles) signed in through the real MFA enrollment flow,
+ * with its authenticator for later codes. `cookie` can be placed in a browser context.
+ */
+export async function signedInAccount(
+  roles: readonly RoleKey[],
+  options: { displayName?: string; email?: string } = {},
+) {
+  const account = await createAccount(roles, options);
+  const enrolled = await enrollViaApi(account);
+  return {
+    account,
+    session: enrolled.session,
+    phone: new TestAuthenticator(enrolled.secret),
+    /** `iok_session` value only (no attributes). */
+    cookieValue: enrolled.session.cookie.replace(/^iok_session=/, ''),
+  };
+}
+
+/** Call the API directly as a signed-in account (a second device). */
+export async function apiAs(
+  session: ApiSession,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<Response> {
+  return call(path, {
+    method,
+    session,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+export async function roleId(key: RoleKey): Promise<string> {
+  const row = await db().query<{ id: string }>('SELECT id FROM roles WHERE key = $1', [key]);
+  const id = row.rows[0]?.id;
+  if (!id) throw new Error(`No role ${key}`);
+  return id;
+}
+
+/** Password sign-in through the API (accounts without MFA), e.g. a second device. */
+export async function loginViaApi(account: Account, userAgent?: string): Promise<ApiSession> {
+  const res = await call('/auth/login', {
+    method: 'POST',
+    ...(userAgent ? { headers: { 'user-agent': userAgent } } : {}),
+    body: JSON.stringify({ email: account.email, password: account.password }),
+  });
+  if (res.status !== 200) throw new Error(`Login failed: ${res.status}`);
+  const body = (await res.json()) as { csrfToken: string };
+  return { cookie: cookieOf(res), csrf: body.csrfToken };
+}
+
+/** A short random tag to keep synthetic names unique within one run. */
+export function tag(): string {
+  return randomUUID().slice(0, 6);
 }

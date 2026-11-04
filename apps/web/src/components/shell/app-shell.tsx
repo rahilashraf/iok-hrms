@@ -7,7 +7,9 @@ import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalSt
 import { BrandMark } from '@/components/brand';
 import { apiRequest, authRedirectFor } from '@/lib/api-client';
 import { cx } from '@/lib/cx';
-import { NAV_ITEMS, PAGE_TITLES, PermissionSet } from '@/lib/navigation';
+import Link from 'next/link';
+import { crumbsFor, NAV_ITEMS, PermissionSet } from '@/lib/navigation';
+import { SessionProvider } from '@/lib/session-context';
 import { AccountMenu } from './account-menu';
 import { SidebarNav } from './sidebar-nav';
 
@@ -49,7 +51,7 @@ export function AppShell({
   access,
   children,
 }: {
-  user: { displayName: string; email: string };
+  user: { id: string; displayName: string; email: string };
   csrfToken: string;
   access: EffectiveAccessResponse | null;
   children: ReactNode;
@@ -64,7 +66,7 @@ export function AppShell({
     const perms = new PermissionSet(access);
     return NAV_ITEMS.filter((item) => item.visible(perms));
   }, [access]);
-  const title = PAGE_TITLES[pathname] ?? 'IOK HRMS';
+  const crumbs = crumbsFor(pathname);
 
   function toggleCollapsed() {
     writeCollapsed(!collapsed);
@@ -117,7 +119,15 @@ export function AppShell({
   }, [drawerOpen]);
 
   return (
-    <div className="min-h-dvh">
+    <div className="relative min-h-dvh">
+      {/* The sidebar's column, full document height (the sidebar itself is fixed). */}
+      <div
+        aria-hidden
+        className={cx(
+          'pointer-events-none absolute inset-y-0 left-0 hidden border-r border-line bg-surface lg:block',
+          collapsed ? 'w-[4.5rem]' : 'w-64',
+        )}
+      />
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-control focus:bg-surface focus:px-4 focus:py-2 focus:shadow-popover"
@@ -222,9 +232,35 @@ export function AppShell({
               <li aria-hidden className="hidden text-ink-subtle sm:block">
                 <ChevronRight className="size-4" />
               </li>
-              <li aria-current="page" className="truncate font-medium text-ink">
-                {title}
-              </li>
+              {crumbs.map((crumb, index) => (
+                <li
+                  key={crumb.label}
+                  // Small screens show only the current page; the drawer handles navigation.
+                  className={cx(
+                    'min-w-0 items-center gap-1.5',
+                    index < crumbs.length - 1 ? 'hidden sm:flex' : 'flex',
+                  )}
+                >
+                  {index > 0 ? (
+                    <ChevronRight
+                      aria-hidden
+                      className="hidden size-4 shrink-0 text-ink-subtle sm:block"
+                    />
+                  ) : null}
+                  {crumb.href ? (
+                    <Link
+                      href={crumb.href}
+                      className="truncate text-ink-muted hover:text-ink hover:underline"
+                    >
+                      {crumb.label}
+                    </Link>
+                  ) : (
+                    <span aria-current="page" className="truncate font-medium text-ink">
+                      {crumb.label}
+                    </span>
+                  )}
+                </li>
+              ))}
             </ol>
           </nav>
           <AccountMenu displayName={user.displayName} email={user.email} csrfToken={csrfToken} />
@@ -233,7 +269,9 @@ export function AppShell({
           id="main"
           className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
         >
-          {children}
+          <SessionProvider userId={user.id} csrfToken={csrfToken} access={access}>
+            {children}
+          </SessionProvider>
         </main>
       </div>
     </div>

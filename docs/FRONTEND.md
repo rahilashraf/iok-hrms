@@ -1,4 +1,4 @@
-# IOK-HRMS — Web App (Phase 1, Batch 7)
+# IOK-HRMS — Web App (Phase 1, Batches 7–8)
 
 The web app (`apps/web`) is the browser front end of IOK-HRMS: sign-in, multi-factor
 authentication, one-time account links, and the authenticated application shell. It is a
@@ -6,8 +6,9 @@ Next.js 16 App Router app in TypeScript with Tailwind CSS 4. It talks to the Nes
 through a same-origin `/api/v1/*` forwarder. **The API is always authoritative.** Every page
 guard and hidden menu item in the web app exists for usability only.
 
-Batch 7 contains no user, role, audit or workforce screens. See
-[Batch 8 integration points](#batch-8-integration-points).
+Batch 7 built the foundation (authentication, shell, design system). Batch 8 adds the
+administration pages: users, invitations, roles and permissions. See
+[Administration](#administration-batch-8). Workforce and later modules are not built.
 
 ## Folder structure
 
@@ -19,23 +20,30 @@ apps/web
 │   │   ├── layout.tsx            Root layout (font, tokens, metadata; all pages dynamic)
 │   │   ├── (auth)/               Public pages: login, login/verify, login/recover,
 │   │   │                         login/enroll, login/recovery-codes, activate, reset-password
-│   │   ├── (app)/                Authenticated shell (layout guard) + dashboard
+│   │   ├── (app)/                Authenticated shell (layout guard), dashboard, and
+│   │   │                         users/, users/[id]/, invitations/, roles/, roles/new/,
+│   │   │                         roles/[id]/ (Batch 8)
 │   │   ├── api/v1/[...path]/     Same-origin forwarder to the private API
 │   │   ├── error.tsx, not-found.tsx
 │   │   └── globals.css           Design tokens (@theme)
 │   ├── components/
-│   │   ├── ui/                   Button, Field/PasswordField, Card, Alert, Spinner,
-│   │   │                         EmptyState, StatusBadge, PageHeading
+│   │   ├── ui/                   Button, Field/PasswordField, Select, TextArea, Dialog,
+│   │   │                         Pagination, Card, Alert, Spinner, EmptyState,
+│   │   │                         StatusBadge, PageHeading
 │   │   ├── auth/                 Sign-in, MFA, enrollment, recovery codes, one-time links
+│   │   ├── admin/                Users, invitations, roles, permission editor, dialogs
 │   │   ├── shell/                AppShell, SidebarNav, AccountMenu
 │   │   └── brand.tsx             Text placeholder brand (no logo yet)
 │   └── lib/
 │       ├── api-client.ts         Typed browser client (errors by code, CSRF, retry)
 │       ├── challenge-store.tsx   In-memory sign-in state (React context only)
 │       ├── fragment-token.ts     Reads and strips `#token=` from one-time links
-│       ├── navigation.ts         Sidebar items + permission checks (UX only)
+│       ├── navigation.ts         Sidebar items, breadcrumbs, permission checks (UX only)
+│       ├── session-context.tsx   Signed-in user id, CSRF token and permissions (memory)
+│       ├── use-api.ts            GET hook with loading, error and retry states
+│       ├── labels.ts             Status, scope and permission display helpers
 │       ├── format.ts             Time formatting (America/Toronto, en-CA)
-│       └── server/               Server-only: config, forwarder, session lookup
+│       └── server/               Server-only: config, forwarder, session lookup, page guard
 ├── e2e/                          Playwright: harness, fixtures, specs, screenshot capture
 ├── playwright.config.ts
 └── vitest.config.ts
@@ -242,16 +250,19 @@ message.
 
 ## Navigation and routing
 
-- **Sidebar items.** Dashboard, Workforce, Scheduling, Attendance, Volunteers,
-  Compensation & Payroll, Leave, Reports, Users & Roles, and Settings & Audit.
-- **Which items appear.** An item appears only if the user's effective permissions
-  (`GET /access/me`) cover that module. For example, the built-in Employee role (own
-  records only) sees Workforce, Scheduling, Attendance, Volunteers and Leave, but not
-  Compensation & Payroll, Reports, Users & Roles or Settings & Audit. An Administrator sees
-  everything except Compensation & Payroll.
+- **Sidebar.** Dashboard; an **Administration** group (Users, Invitations, Roles &
+  Permissions); and the modules of later phases.
+- **Which items appear.** Each item appears only if the user's effective permissions
+  (`GET /access/me`) cover it. Administration items need **organisation-wide** permissions:
+  Users needs `users.read`, Invitations needs `users.manage`, and Roles & Permissions needs
+  `roles.read`. The built-in Employee role holds `users.read` for its own account only, so
+  Employees see no Administration group. They do see the later-phase modules their role
+  covers (Workforce, Scheduling, Attendance, Volunteers, Leave).
 - **Future modules.** Modules that are not built yet are shown **disabled**: they are not
   links, use muted styling and carry an "Arrives in Phase N" label, so they never look
-  functional. Only Dashboard is a link in Batch 7.
+  functional. Settings & Audit stays disabled (later phase).
+- **Breadcrumbs.** `crumbsFor()` in `lib/navigation.ts`, e.g. Users › User details. On small
+  screens only the current page is shown.
 - **Desktop.** The sidebar collapses to an icon rail; the preference is stored in
   localStorage and is not sensitive.
 - **Below 1024 px.** The sidebar becomes a modal drawer:
@@ -261,8 +272,7 @@ message.
 - **Shell extras.** A skip link and an account menu (keyboard accessible, Escape to close).
   Signing out calls `POST /auth/logout` with CSRF.
 - **Dashboard.** It shows only real data: the user's name, roles, MFA status and session
-  time from the API. There are no invented counts or charts. An empty state explains that
-  modules arrive in later phases.
+  time from the API. There are no invented counts or charts.
 
 ## Design tokens and components
 
@@ -297,6 +307,13 @@ utilities, never raw hex values.
   - a `503` that does not leak the internal address.
 - `lib/server/config.spec.ts`: validation of `API_INTERNAL_URL`.
 - `lib/fragment-token.spec.ts`: token shape validation.
+- `lib/admin-logic.spec.ts` (Batch 8)
+  - administration navigation per permission set (SELF-only access sees none);
+  - breadcrumbs and active section;
+  - roles offered for granting (never Owner to a non-Owner, no inactive roles, only
+    today's scopes);
+  - permission-editor availability (Owner-only, unusable scope, not held, reserved);
+  - grant states and label helpers.
 - `lib/api-client.spec.ts`
   - same-origin calls with credentials;
   - the CSRF header;
@@ -354,6 +371,34 @@ These tests use **no mocks**.
     - Collapsible sidebar that persists.
     - Mobile drawer with focus trap, Escape and no horizontal overflow at 390 px.
     - Keyboard-accessible account menu.
+  - `admin.e2e.ts` (Batch 8). Privileged accounts are signed in through the real MFA
+    enrollment flow; their session cookie is then placed in the browser.
+    - Directory: Owner search, role and status filters, sorting, and pagination over 27
+      accounts.
+    - Access: Admin sees the directory, but has no role creation. Employee sees no
+      administration; the directory, invitations and roles pages and another person's
+      account are refused, and `GET /users` returns `403`.
+    - Editing: name validation, and a stale-version conflict (`409`) when another Owner
+      edits first, followed by reload and successful save.
+    - Lifecycle: deactivation (reason required, sessions ended, `401` for the user) and
+      reactivation. The one-time link is not in storage or the URL, and no roles are
+      restored.
+    - Own account: no controls, and the API refuses self-revocation and self-deactivation
+      (last-Owner protection).
+    - Delegation: Admin is refused administering Payroll Staff (`403` shown), is not
+      offered Owner, and the API refuses granting Owner.
+    - Roles: assign (validation, scope, reason), revoke (reason required), and history.
+    - Sessions: revoke one session (the user gets `401`).
+    - Resets: password reset with a manual link. MFA reset by the same administrator is
+      refused (separation of duties); a second administrator succeeds.
+    - Invitations: validation, manual delivery result, duplicate `409`, reissue
+      (Superseded), revoke, and refusal for an existing account. A pending invitation is
+      shown on the user page.
+    - Custom roles: built-in roles are read-only. Create (validation; Owner-only and
+      unusable permissions disabled), edit permissions, and deactivate.
+    - Mobile administration drawer with no horizontal overflow.
+    - Keyboard: dialog opened with Enter, focus stays inside, Escape closes, and focus
+      returns to the opener.
 
 Rate limiting (`RATE_LIMITED` with `Retry-After`) is covered by the API's integration tests
 and the API client unit tests. The browser suite raises the API's limits so that it can
@@ -370,12 +415,15 @@ In CI the `e2e` job does the same. Playwright starts the API and web servers its
 
 ## Screenshots
 
-Captured from the real running app and API by `e2e/screenshots.capture.ts` (Playwright).
+### Batch 7: authentication and shell
+
+Captured from the real running app and API by `e2e/screenshots.capture.ts` (Batch 7) and
+`e2e/admin.screenshots.capture.ts` (Batch 8).
 
 - Desktop is 1440 px wide, tablet is 768 px wide where the layout differs, and mobile is
   390 px wide. Captures are full page, at 2× pixel density.
 - Data is synthetic only (`*.example.test` accounts).
-- The QR code, setup key and recovery codes are **masked** (grey blocks).
+- The QR code, setup key, recovery codes and one-time links are **masked** (grey blocks).
 
 Files are in [`screenshots/phase-1/batch-7/`](screenshots/phase-1/batch-7/).
 
@@ -406,39 +454,188 @@ The auth pages use a single centered card, so their tablet layout matches mobile
 separate tablet capture. To regenerate the screenshots, build the API and the web app
 (`pnpm build`), then run `pnpm --filter @iok/web screenshots`.
 
+### Batch 8: administration
+
+Files are in [`screenshots/phase-1/batch-8/`](screenshots/phase-1/batch-8/). Dialogs are
+captured at viewport size; pages are captured full page.
+
+| #   | Page / state                                        | Files                                                                                                                                                               |
+| --- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | User directory                                      | [desktop](screenshots/phase-1/batch-8/01-users-directory-desktop.png) · [mobile](screenshots/phase-1/batch-8/01-users-directory-mobile.png)                         |
+| 02  | Directory — search, status filter, sort             | [desktop](screenshots/phase-1/batch-8/02-users-filtered-desktop.png) · [mobile](screenshots/phase-1/batch-8/02-users-filtered-mobile.png)                           |
+| 03  | User details                                        | [desktop](screenshots/phase-1/batch-8/03-user-details-desktop.png) · [mobile](screenshots/phase-1/batch-8/03-user-details-mobile.png)                               |
+| 04  | Edit user dialog                                    | [desktop](screenshots/phase-1/batch-8/04-edit-user-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/04-edit-user-dialog-mobile.png)                       |
+| 05  | Deactivation confirmation                           | [desktop](screenshots/phase-1/batch-8/05-deactivate-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/05-deactivate-confirmation-mobile.png)         |
+| 06  | Reactivation result (link masked)                   | [desktop](screenshots/phase-1/batch-8/06-reactivation-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/06-reactivation-result-mobile.png)                 |
+| 07  | Invitations (pending, expired, superseded, revoked) | [desktop](screenshots/phase-1/batch-8/07-invitations-desktop.png) · [mobile](screenshots/phase-1/batch-8/07-invitations-mobile.png)                                 |
+| 08  | Create invitation                                   | [desktop](screenshots/phase-1/batch-8/08-create-invitation-desktop.png) · [mobile](screenshots/phase-1/batch-8/08-create-invitation-mobile.png)                     |
+| 09  | Manual delivery result (link masked)                | [desktop](screenshots/phase-1/batch-8/09-manual-delivery-result-desktop.png) · [mobile](screenshots/phase-1/batch-8/09-manual-delivery-result-mobile.png)           |
+| 10  | Roles list                                          | [desktop](screenshots/phase-1/batch-8/10-roles-desktop.png) · [mobile](screenshots/phase-1/batch-8/10-roles-mobile.png)                                             |
+| 11  | Custom role                                         | [desktop](screenshots/phase-1/batch-8/11-custom-role-desktop.png) · [mobile](screenshots/phase-1/batch-8/11-custom-role-mobile.png)                                 |
+| 12  | Permission editor                                   | [desktop](screenshots/phase-1/batch-8/12-permission-editor-desktop.png) · [mobile](screenshots/phase-1/batch-8/12-permission-editor-mobile.png)                     |
+| 13  | Role assignment dialog                              | [desktop](screenshots/phase-1/batch-8/13-role-assignment-dialog-desktop.png) · [mobile](screenshots/phase-1/batch-8/13-role-assignment-dialog-mobile.png)           |
+| 14  | Role-grant history                                  | [desktop](screenshots/phase-1/batch-8/14-role-history-desktop.png) · [mobile](screenshots/phase-1/batch-8/14-role-history-mobile.png)                               |
+| 15  | Session management                                  | [desktop](screenshots/phase-1/batch-8/15-sessions-desktop.png) · [mobile](screenshots/phase-1/batch-8/15-sessions-mobile.png)                                       |
+| 16  | MFA reset confirmation                              | [desktop](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/16-mfa-reset-confirmation-mobile.png)           |
+| 17  | Unauthorized access (Employee)                      | [desktop](screenshots/phase-1/batch-8/17-unauthorized-desktop.png) · [mobile](screenshots/phase-1/batch-8/17-unauthorized-mobile.png)                               |
+| 18  | Administration navigation drawer                    | [tablet](screenshots/phase-1/batch-8/18-admin-navigation-tablet.png) · [mobile](screenshots/phase-1/batch-8/18-admin-navigation-mobile.png)                         |
+| 19  | Password-reset confirmation                         | [desktop](screenshots/phase-1/batch-8/19-password-reset-confirmation-desktop.png) · [mobile](screenshots/phase-1/batch-8/19-password-reset-confirmation-mobile.png) |
+
+## Administration (Batch 8)
+
+The pages use the existing Batch 4–6b APIs unchanged; no endpoint, permission or schema was
+added for them. **Every rule is enforced by the API.** The pages hide controls the user
+clearly cannot use, and show the API's refusal in place when it decides otherwise.
+
+### Routes
+
+| Route          | Page guard (UX only)        | API used                                                              |
+| -------------- | --------------------------- | --------------------------------------------------------------------- |
+| `/users`       | `users.read` organisation   | `GET /users` (search, status, role, sort, page; 25 per page, max 100) |
+| `/users/[id]`  | `users.read` (any scope)    | `GET /users/:id`, plus the actions below                              |
+| `/invitations` | `users.manage` organisation | `GET /invitations?status=`, create, reissue, revoke                   |
+| `/roles`       | `roles.read` organisation   | `GET /access/roles`                                                   |
+| `/roles/[id]`  | `roles.read` organisation   | `GET /access/roles/:id`, `GET /access/permissions`, update, activate  |
+| `/roles/new`   | `roles.manage` organisation | `POST /access/roles`                                                  |
+
+- **Page guard.** A server component checks the user's effective permissions
+  (`lib/server/guard.ts`) and renders a neutral "You don't have access to this page" state
+  instead of the page. It does not reveal what the page contains.
+- **Account guard.** On `/users/[id]`, a `403`/`404` from the API shows "This account is not
+  available", whichever it was, so it reveals neither the account's existence nor its
+  details. SELF-scoped users can open their own account only.
+
+### What each page does
+
+- **Users.**
+  - Search by name or email (debounced), with filters by status and by role, and sorting by
+    the backend fields (name, email, newest, most recent sign-in).
+  - Pagination. The view is kept in the URL, so it can be bookmarked and Back works.
+  - Shown as a table from 768 px, and as stacked cards below that.
+  - Invite user, when the user may (`users.manage` + `roles.assign`).
+- **User details.**
+  - Account facts, sign-in security (two-step verification status and recovery codes
+    left), current roles with their scopes and dates, effective permissions split into
+    **Active now** (grouped by area) and **Reserved for later modules** (defined in the
+    catalogue, no access until their module exists; shown muted with the module and phase),
+    area, full role history (when the API returns `grants`), and sessions.
+  - Pending-invitation information.
+  - Nothing secret is ever shown: no password hash, session token, TOTP secret or existing
+    recovery code. The API never returns them.
+- **Editing.**
+  - Only the display name can be changed (`PATCH /users/:id` with `version`). Email is shown
+    read-only.
+  - On `409`, the dialog says someone else changed the account and offers **Load latest
+    details**, which reloads the form with the current values.
+- **Deactivate and reactivate.**
+  - Both require a reason and explain what happens.
+  - Deactivation confirms what was ended: sessions, grants, invitations and reset links.
+  - Reactivation explains that the person must set a new password, that no roles are
+    restored, and that roles must be assigned again explicitly. It then shows the one-time
+    reset link.
+- **Roles.**
+  - **Assign role** offers active roles with a usable scope. The Owner role is offered only
+    to Owners.
+  - The scope is limited to the role's grantable scopes that exist today (organisation or
+    own records). An optional end date is available, except for Owner. An optional reason
+    is recorded.
+  - **Revoke** requires a reason. The API protects the last active Owner and refuses
+    self-revocation.
+- **Sessions.**
+  - Recent sessions with a readable device, a coarsened IP address and times.
+  - Sign out one session or all sessions (reason required).
+- **Security.**
+  - **Reset password** (reason). The dialog states the API's immediate effects: the current
+    password stops working (`RESET_REQUIRED`), every session is signed out, and the person
+    cannot sign in until they use the one-time link. Two-step verification is not removed (an
+    enrolled person still signs in with Google Authenticator). The
+    one-time link result follows.
+  - **Reset two-step verification** (reason) warns that it removes the person's Google
+    Authenticator setup.
+  - Separation of duties: if the same administrator reset the password within 24 hours,
+    the API refuses, and its message is shown.
+  - There is no MFA bypass.
+- **Invitations.**
+  - List with a status filter, and an explanation of Pending, Expired, Superseded, Revoked
+    and Accepted.
+  - Invite: email, name, roles with scope, optional note. Duplicates and existing accounts
+    show the API's `409` message.
+  - Reissue: the old link stops working. Revoke requires a reason.
+- **Roles & Permissions.**
+  - Built-in roles are marked **Built-in** and offer no editing controls.
+  - Owners create and edit custom roles, and activate or deactivate them (reason required).
+- **Permission editor.**
+  - The catalogue (`GET /access/permissions`) is grouped by area. Each permission shows
+    badges for **Reserved** (defined now, no effect until its module), **Sensitive**,
+    **Restricted** and **Owner only**.
+  - Permissions that cannot be chosen are disabled, with the reason: non-delegable, not
+    usable at the chosen scopes, or not held organisation-wide by the editor.
+  - Only the organisation and own-records scopes are offered; department, program and
+    assigned-people scopes arrive in Phase 2.
+  - The footer counts the selection and the reserved permissions in it. `409` (stale
+    version) and validation errors are explained.
+
+### One-time links (invitations, resets, reactivation)
+
+`OneTimeLinkResult` shows how the API reports delivery:
+
+- **`MANUAL`.**
+  - States "No email has been sent", shows the link, and offers **Copy link** (clipboard
+    only).
+  - Asks the administrator to share it privately, gives the expiry time, and says the link
+    is not shown again.
+- **`DEV_MAILBOX`.** States that the link was written to the local development mailbox; no
+  link is fabricated.
+- **`EMAIL`.** Claims an email was sent only if the API says it was delivered (not
+  implemented yet).
+
+The link exists only in the dialog's state from that one response. It is never put in
+storage, the URL or logs, and the element carries `data-secret` so screenshots mask it.
+
+### Mutations and state
+
+- **Who can change things.** All mutations use `apiRequest` with the session's CSRF token
+  (`SessionProvider` in the shell, from `/auth/me`).
+- **No early success.** The UI reports success only after the API confirms it.
+- **Refresh.** After a change, the page reloads its data and calls `router.refresh()`, so
+  the shell and navigation reflect new permissions.
+- **Errors.** They are shown with `ApiErrorAlert`, using the API's own safe message and a
+  support reference. Field errors are mapped to their fields.
+
+### Permission-based UI decisions
+
+- Controls appear when the user holds the endpoint's permission organisation-wide:
+  - Edit, sessions and resets need `users.manage`.
+  - Deactivate needs `users.manage` + `roles.assign`.
+  - Assigning and revoking roles needs `roles.assign`.
+  - Role editing needs `roles.manage`.
+- **Never on one's own account.** The API refuses self-administration, and the page says so.
+- **Control of another account** is decided by the API. Examples: an Admin and an Owner's
+  account, or an Admin and Payroll Staff. The page cannot know it in advance without
+  duplicating the delegation rules, so a refusal (`403 You cannot administer this
+account.`) is shown in the dialog, and the sessions card explains it.
+  - A possible follow-up is a narrowly scoped "capabilities" field on `GET /users/:id`, so
+    these controls can be hidden in advance. It was not added, because it is not essential.
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo
   and palette.
 - **No self-service email flows.** There is no "forgot password" flow, because Phase 1 uses
-  administrator-assisted reset and has no email provider.
-- **Dashboard content.** The dashboard shows account and session information only;
-  module content arrives with each phase.
-- **No Users & Roles or audit screens.** Users & Roles and Settings & Audit are disabled
-  placeholders; their screens are Batch 8 and later.
+  administrator-assisted reset and has no email provider. Invitation and reset links are
+  delivered manually.
+- **No self-service account page.** People cannot yet manage their own sessions or change
+  their password in the UI (the API supports it). Administrators cannot administer their
+  own account by design.
+- **No audit-log viewer.** `audit.read` is reserved and the API has no audit-read endpoint
+  yet. Settings & Audit stays disabled.
+- **Account control is not known in advance.** Actions on an account the user does not
+  control are refused by the API when attempted (see above).
+- **Grantor names.** Role history says "by you" for the user's own grants. Other grantors
+  are not named, because the API returns only their IDs.
 - **English only (Q13).** Text is kept in components and is not yet extracted for
   localization.
 - **Session refresh.** Session state refreshes on navigation and when the tab becomes
   visible. There is no idle-timeout countdown in the UI, because the API's idle and
   absolute timeouts decide.
 - **Railway not verified.** The Railway topology is documented but not deployed or verified.
-
-## Batch 8 integration points
-
-- **Navigation.** Set `href` on the `users` and `settings` items in `lib/navigation.ts` and
-  remove `arrives`. Visibility already uses `users.read`, `roles.read`, `settings.read` and
-  `audit.read`.
-- **New pages.** Add them under `src/app/(app)/…`. The `(app)` layout already guarantees a
-  signed-in session that satisfies MFA, and passes `session` (with `csrfToken`) and
-  `access` to the shell.
-- **Data loading.** Server components can call `sessionState()` and `effectiveAccess()`
-  from `lib/server/session.ts`. Client components call `apiRequest()` with the shared
-  contract schemas and the CSRF token prop.
-- **Page titles.** Add new paths to `PAGE_TITLES` in `lib/navigation.ts`.
-- **Shared UI.** Reuse `ui/*` (Field, Button, Alert, EmptyState, StatusBadge, PageHeading)
-  and `ApiErrorAlert` for problem+json errors. A data table component is still needed for
-  the directory and audit log.
-- **Endpoints.** These API endpoints already exist: `/users`, `/invitations`,
-  `/password-resets`, `/access/roles` and `/access/grants`, plus the MFA administrative
-  reset. There is no HTTP endpoint for reading the audit log yet; it is part of Batch 8's
-  scope.

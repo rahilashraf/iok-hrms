@@ -5,6 +5,8 @@ import {
   Clock,
   HandHeart,
   LayoutDashboard,
+  MailPlus,
+  UserCog,
   type LucideIcon,
   Palmtree,
   Settings,
@@ -43,6 +45,8 @@ export interface NavItem {
   readonly href?: string;
   /** For modules not built yet: when they arrive. Shown disabled, never as a link. */
   readonly arrives?: string;
+  /** `admin`: listed under "Administration". */
+  readonly section?: 'admin';
   /** Shown only to people whose permissions cover the module (the API still decides). */
   readonly visible: (perms: PermissionSet) => boolean;
 }
@@ -100,18 +104,62 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     key: 'users',
-    label: 'Users & Roles',
+    label: 'Users',
+    icon: UserCog,
+    href: '/users',
+    section: 'admin',
+    // Organisation-wide only: SELF-scoped users.read (Employees) reads one's own account.
+    visible: (p) => p.hasOrg('users.read'),
+  },
+  {
+    key: 'invitations',
+    label: 'Invitations',
+    icon: MailPlus,
+    href: '/invitations',
+    section: 'admin',
+    visible: (p) => p.hasOrg('users.manage'),
+  },
+  {
+    key: 'roles',
+    label: 'Roles & Permissions',
     icon: ShieldCheck,
-    arrives: 'Phase 1, Batch 8',
-    visible: (p) => p.hasOrg('users.read') || p.has('roles.read'),
+    href: '/roles',
+    section: 'admin',
+    visible: (p) => p.hasOrg('roles.read'),
   },
   {
     key: 'settings',
     label: 'Settings & Audit',
     icon: Settings,
-    arrives: 'a later Phase 1 batch',
+    arrives: 'a later phase',
     visible: (p) => p.has('settings.read') || p.has('audit.read'),
   },
 ];
 
-export const PAGE_TITLES: Readonly<Record<string, string>> = { '/': 'Dashboard' };
+export interface Crumb {
+  readonly label: string;
+  readonly href?: string;
+}
+
+/** Breadcrumb trail for the header (the last item is the current page). */
+export function crumbsFor(pathname: string): readonly Crumb[] {
+  if (pathname === '/') return [{ label: 'Dashboard' }];
+  if (pathname === '/users') return [{ label: 'Users' }];
+  if (pathname.startsWith('/users/')) {
+    return [{ label: 'Users', href: '/users' }, { label: 'User details' }];
+  }
+  if (pathname === '/invitations') return [{ label: 'Invitations' }];
+  if (pathname === '/roles') return [{ label: 'Roles & Permissions' }];
+  if (pathname === '/roles/new') {
+    return [{ label: 'Roles & Permissions', href: '/roles' }, { label: 'New role' }];
+  }
+  if (pathname.startsWith('/roles/')) {
+    return [{ label: 'Roles & Permissions', href: '/roles' }, { label: 'Role' }];
+  }
+  return [{ label: 'IOK HRMS' }];
+}
+
+/** Whether a nav item is the current section (exact for the dashboard, prefix otherwise). */
+export function isActive(href: string, pathname: string): boolean {
+  return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+}

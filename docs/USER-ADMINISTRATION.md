@@ -1,6 +1,7 @@
 # IOK-HRMS — User Administration
 
-Status: established in Phase 1 / Batch 6 (backend only). Related documents:
+Status: established in Phase 1 / Batch 6 (backend). The web pages (`/users`, `/users/[id]`)
+arrived in Batch 8: see [`FRONTEND.md`](FRONTEND.md#administration-batch-8). Related documents:
 
 - [`ACCOUNTS.md`](ACCOUNTS.md): invitations, activation, password resets and the Owner bootstrap.
 - [`ACCESS-CONTROL.md`](ACCESS-CONTROL.md): roles, grants and delegation rules.
