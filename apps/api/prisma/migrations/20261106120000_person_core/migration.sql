@@ -399,11 +399,8 @@ ON CONFLICT ("key") DO NOTHING;
 
 -- OWNER holds every organisation-level permission (both new keys). ADMIN and PAYROLL_STAFF
 -- are unchanged: neither gains protected details or minors (decision P12).
---
--- EMPLOYEE + workforce.read_protected (decision P12b) is NOT added here: with the unchanged
--- Phase 1 delegation rule it would stop Admins (who must not hold read_protected) from granting
--- or inviting the Employee role. It has no effect before Batch 2.5 (SELF covers no Person until
--- accounts are linked), so it waits for a decision on that contradiction (BATCH-2.3-NOTES.md).
+-- EMPLOYEE + workforce.read_protected (decision P12b) is added by the next migration,
+-- 20261106130000_employee_self_protected_details, with its delegation clarification.
 DO $$
 BEGIN
   PERFORM set_config('iok.allow_system_role_change', 'on', true);

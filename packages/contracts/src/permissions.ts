@@ -471,8 +471,10 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'grants.read',
       'users.read',
       'workforce.read',
-      // Decision P12b (workforce.read_protected, own) is pending a delegation decision: see
-      // docs/phase-2/BATCH-2.3-NOTES.md. It has no effect before the Batch 2.5 account link.
+      // Decision P12b: one's own protected details (effective from the Batch 2.5 account link).
+      // Admins may still grant this role without holding it: the narrow built-in EMPLOYEE/SELF
+      // delegation exception (apps/api/src/access/delegation.ts; DECISIONS.md, P12b).
+      'workforce.read_protected',
       'schedules.read',
       'attendance.read',
       'volunteers.read',

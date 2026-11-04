@@ -551,11 +551,12 @@ describe('people (PostgreSQL)', () => {
           'FORBIDDEN',
         );
       }
-      // Employee: no read_protected yet (P12b awaits a decision; SELF covers no Person anyway).
+      // Employee: holds read_protected at SELF (P12b), which covers no Person until the
+      // Batch 2.5 account link, so another Person's details stay hidden.
       problem(
         await call(employee, 'get', `/people/${created.id}/protected-details`),
-        403,
-        'FORBIDDEN',
+        404,
+        'NOT_FOUND',
       );
       const before = await auditCount('workforce.person.protected_viewed', created.id);
       const details = protectedDetailsSchema.parse(

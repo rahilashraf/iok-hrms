@@ -103,6 +103,7 @@ describe('person core migration (PostgreSQL)', () => {
         'ADMIN:workforce.manage',
         'ADMIN:workforce.read',
         'EMPLOYEE:workforce.read',
+        'EMPLOYEE:workforce.read_protected',
         'OWNER:workforce.manage',
         'OWNER:workforce.read',
         'OWNER:workforce.read_minors',
@@ -167,7 +168,7 @@ describe('person core migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(legal_name::text || display_name, ',')) FROM organizations) AS organization,
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-           WHERE NOT (r.key = 'OWNER' AND rp.permission_key LIKE 'workforce.read_%')) AS role_permissions,
+           WHERE NOT (r.key IN ('OWNER', 'EMPLOYEE') AND rp.permission_key LIKE 'workforce.read_%')) AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
            FROM permissions WHERE key NOT LIKE 'workforce.%') AS other_permissions,
         (SELECT md5(string_agg(coalesce(key, '') || name::text || is_active::text || version::text, ',' ORDER BY id)) FROM roles) AS roles`;
@@ -190,9 +191,10 @@ describe('person core migration (PostgreSQL)', () => {
       'workforce.read_minors:ACTIVE:ORGANIZATION|PROGRAM|ASSIGNED_PEOPLE',
       'workforce.read_protected:ACTIVE:ORGANIZATION|PROGRAM|ASSIGNED_PEOPLE|SELF',
     ]);
-    // Exactly two memberships were added, both to OWNER. The custom role kept its own
-    // permission and gained nothing. (EMPLOYEE + read_protected awaits a decision.)
+    // Exactly three memberships were added: OWNER (2) and EMPLOYEE (1, decision P12b). The
+    // custom role kept its own permission and gained nothing.
     expect(after.memberships.filter((m) => !catalogueBefore.memberships.includes(m))).toEqual([
+      'EMPLOYEE:workforce.read_protected',
       'OWNER:workforce.read_minors',
       'OWNER:workforce.read_protected',
     ]);

@@ -79,8 +79,9 @@ describe('permission catalogue', () => {
         'workforce.manage',
       ]),
     );
-    // P12b (EMPLOYEE read_protected at SELF) awaits the delegation decision (BATCH-2.3-NOTES).
-    expect(SYSTEM_ROLES.EMPLOYEE.permissions).not.toContain('workforce.read_protected');
+    // P12b: EMPLOYEE (SELF only) holds read_protected for its own data.
+    expect(SYSTEM_ROLES.EMPLOYEE.permissions).toContain('workforce.read_protected');
+    expect(SYSTEM_ROLES.EMPLOYEE.grantableScopes).toEqual(['SELF']);
     expect(SYSTEM_ROLES.EMPLOYEE.permissions).not.toContain('workforce.read_minors');
     expect(SYSTEM_ROLES.OWNER.permissions).toEqual(
       expect.arrayContaining(['workforce.read_protected', 'workforce.read_minors']),

@@ -1,4 +1,4 @@
-import { PERMISSION_BY_KEY, type ScopeType } from '@iok/contracts';
+import { PERMISSION_BY_KEY, type ScopeType, SYSTEM_ROLES } from '@iok/contracts';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { EffectiveGrant } from './authorization.types.js';
 
@@ -39,6 +39,37 @@ export interface DelegationRefusal {
   readonly missingPermissions?: readonly string[];
 }
 
+/**
+ * The ONE delegation exception beyond SELF-only permissions (decision P12b implementation
+ * clarification, approved 2026-11-04): the built-in EMPLOYEE role, granted at SELF scope, may
+ * be given by an actor who does not hold these permissions, because at SELF scope they reach
+ * only the grantee's own records. It is keyed on the built-in role key (the database ties a
+ * non-null key to `kind = SYSTEM`, keys are unique, and built-in roles change only by a reviewed
+ * migration), so no custom role, other scope or other built-in role can use it.
+ */
+export const BUILT_IN_SELF_GRANT_EXCEPTIONS: Readonly<Record<string, readonly string[]>> = {
+  EMPLOYEE: ['workforce.read_protected'],
+};
+
+/**
+ * Whether `key` is covered by {@link BUILT_IN_SELF_GRANT_EXCEPTIONS} for this role and scope:
+ * the built-in EMPLOYEE role, at SELF scope, for a permission the code-defined EMPLOYEE role
+ * really contains.
+ */
+export function isBuiltInSelfGrantException(
+  role: { readonly key: string | null },
+  scope: ScopeType,
+  key: string,
+): boolean {
+  if (scope !== 'SELF' || role.key !== 'EMPLOYEE') return false;
+  const builtIn = SYSTEM_ROLES.EMPLOYEE;
+  return (
+    (builtIn.grantableScopes as readonly string[]).includes('SELF') &&
+    (builtIn.permissions as readonly string[]).includes(key) &&
+    (BUILT_IN_SELF_GRANT_EXCEPTIONS.EMPLOYEE ?? []).includes(key)
+  );
+}
+
 /** SELF-only permissions reach only the holder's own data (see {@link checkDelegation}). */
 export function isSelfOnly(key: string): boolean {
   const scopes = PERMISSION_BY_KEY.get(key)?.allowedScopes ?? [];
@@ -52,7 +83,8 @@ export function isSelfOnly(key: string): boolean {
  * - the OWNER role only by an Owner;
  * - otherwise only roles whose every permission (effective at the grant scope) the actor
  *   holds organisation-wide, so combining roles never yields more than the actor has.
- *   SELF-only permissions are the exception: they only ever reach the grantee's own data.
+ *   SELF-only permissions are the exception: they only ever reach the grantee's own data;
+ *   so is {@link BUILT_IN_SELF_GRANT_EXCEPTIONS} (the built-in EMPLOYEE role at SELF scope).
  *
  * Returns null when allowed. Pure: the caller supplies fresh grants read under the lock.
  */
@@ -77,7 +109,12 @@ export function checkDelegation(input: {
 
   const missing = input.role.permissions
     .filter((key) => PERMISSION_BY_KEY.get(key)?.allowedScopes.includes(input.scope))
-    .filter((key) => !actorOrgPermissions.has(key) && !isSelfOnly(key));
+    .filter(
+      (key) =>
+        !actorOrgPermissions.has(key) &&
+        !isSelfOnly(key) &&
+        !isBuiltInSelfGrantException(input.role, input.scope, key),
+    );
   return missing.length > 0
     ? { reason: 'exceeds_actor_permissions', missingPermissions: missing.sort() }
     : null;

@@ -73,7 +73,7 @@ Built-in roles are immutable through the API. Owners tailor access with custom r
 | ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (34), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                 |
 | **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `organization.read`, `organization.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
-| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                                                 |
+| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `workforce.read_protected`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                     |
 | **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                                                                     |
 
 Deliberate exclusions:
@@ -88,10 +88,10 @@ Deliberate exclusions:
   tier-1 data of adult Persons only. Protected details and age-protected Persons need a custom
   role (for example the documented HR Officer or Safeguarding Officer roles), granted by an
   Owner.
-- **Employee** and `workforce.read_protected` (own, decision P12b): approved, but not yet added
-  to the built-in role, because the unchanged delegation rule would then stop Admins from
-  granting or inviting Employees. It has no effect before the Batch 2.5 account link. See
-  [`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md).
+- **Employee** holds `workforce.read_protected` at SELF (decision P12b): one's own protected
+  details, effective from the Batch 2.5 account link. An Admin may still grant or invite the
+  Employee role without holding that permission: the single, approved delegation exception
+  below.
 - **Payroll Staff** has no approval permission (decision Q5, least privilege).
 - **Self-approval:** approvals are additionally protected at run time, so no one approves their
   own work, whatever their roles (see below).
@@ -177,6 +177,17 @@ async get(@CurrentAuth() auth: AuthContext, @ValidatedParams(schema) p: Params) 
   the actor's authority inside the transaction, so an actor whose access was just revoked
   cannot complete a change.
 
+### The built-in Employee delegation exception (P12b clarification, approved 2026-11-04)
+
+Delegation (granting, revoking, inviting and account control) requires the actor to hold every
+permission of the role organization-wide, except SELF-only permissions. There is exactly one
+further exception: **`workforce.read_protected` in the built-in EMPLOYEE role at SELF scope**
+(`BUILT_IN_SELF_GRANT_EXCEPTIONS`, `apps/api/src/access/delegation.ts`). It is keyed on the
+built-in role key (the database ties a role key to `kind = SYSTEM`; built-in roles change only by
+migration), so it never applies to a custom role, another built-in role, another scope or a
+custom-role definition, and an Admin granting Employees gains no protected access. Self-grants,
+Owner delegation, session re-checks and MFA are unchanged.
+
 ### Last active Owner
 
 1. **Rules:** only an Owner can remove an Owner, and nobody can remove themselves, so the API
@@ -261,7 +272,6 @@ so they are never lost.
 | -------------------------------------------------------------------------------- | -------------------------- |
 | Department, program and assigned-people scope resolvers, `scope_id` foreign keys | Phase 2 (Batch 2.8)        |
 | The SELF → Person link (`users.person_id`) and `GET /me/person*`                 | Phase 2 (Batch 2.5)        |
-| EMPLOYEE + `workforce.read_protected` (P12b), pending the delegation decision    | Decision, then Batch 2.5   |
 | Emergency Owner recovery (Owner bootstrap was Batch 5)                           | Later, separately designed |
 | Settings                                                                         | Later phase                |
 | Business approvals using `assertNotSelfApproval`                                 | Phases 4–6 and 8           |

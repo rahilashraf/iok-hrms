@@ -20,7 +20,8 @@ integration tests and documentation. No frontend pages. The module reference is
     `person_display_name(…)` with a sort index;
   - catalogue: `workforce.read` and `workforce.manage` ACTIVE (`manage` narrowed to
     ORGANIZATION, P32); new `workforce.read_protected` and `workforce.read_minors` (ACTIVE);
-    OWNER gains both new keys. ADMIN and PAYROLL_STAFF are unchanged.
+    OWNER gains both new keys; EMPLOYEE gains `workforce.read_protected` (SELF) in
+    `20261106130000_employee_self_protected_details`. ADMIN and PAYROLL_STAFF are unchanged.
 - **Contracts** (`@iok/contracts` `people.ts`): strict tiered request and response schemas,
   normalization (email, E.164 phone), tier-2 and excluded field lists, `POSSIBLE_DUPLICATE`
   problem extension.
@@ -52,28 +53,38 @@ Refinement of the data model: `workforce_revisions.subject_age_protected` (not i
 keeps revisions written while a Person was age-protected hidden from readers without
 `workforce.read_minors` after a later reclassification (acceptance criterion F).
 
-## Decision needed: P12b and the delegation rule
+## P12b and the delegation rule (resolved: approved clarification, 2026-11-04)
 
-**Conflict.** Three approved rules cannot all hold:
+**Conflict found.** P12b (EMPLOYEE gains `workforce.read_protected` at SELF), P12 (ADMIN must not
+hold it) and the Phase 1 delegation rule (the actor must hold every non-SELF-only permission of a
+role organization-wide) together stopped Admins from granting or inviting Employees: 11 Phase 1
+tests failed when the membership was first added.
 
-1. P12b: the built-in EMPLOYEE role gains `workforce.read_protected` (SELF, own data).
-2. P12: ADMIN must not hold `workforce.read_protected`.
-3. The unchanged Phase 1 delegation rule: granting (or inviting into) a role needs every one of
-   its permissions organization-wide, except permissions that are SELF-only by definition.
-   `workforce.read_protected` is not SELF-only (it is also allowed at ORG, PROGRAM, ASSIGNED).
+**Resolution approved by IOK:** a narrowly scoped exception, implemented as
+`BUILT_IN_SELF_GRANT_EXCEPTIONS = { EMPLOYEE: ['workforce.read_protected'] }` in
+`apps/api/src/access/delegation.ts`, used by the shared `checkDelegation` (direct grants and
+revocations, invitation creation and acceptance, account control):
 
-With all three, Admins could no longer grant or invite the Employee role (11 Phase 1 tests
-failed when the membership was added). **Action taken:** the EMPLOYEE membership was not added.
-Nothing is lost now: SELF covers no Person until the Batch 2.5 account link.
+- only the **built-in** EMPLOYEE role (by its key; the database ties a key to `kind = SYSTEM`, and
+  built-in roles change only by a reviewed migration), only at **SELF** scope, only for a
+  permission the code-defined EMPLOYEE role contains and that is listed in the exception;
+- custom roles (including copies of the Employee role), other built-in roles, other scopes and
+  custom-role definitions (`assertCanDefine`) are unaffected;
+- self-grants, Owner-only delegation, session and MFA re-checks and built-in-role integrity are
+  unchanged.
 
-**Proposal (recommended):** refine the delegation rule so that, **for a grant at SELF scope**, a
-permission is exempt from the "actor must hold it organization-wide" check when its effect at
-that scope is limited to the grantee's own data (every SELF-scoped permission is, by
-definition). Admins could then keep granting Employees, and nobody gains access to anyone
-else's data. This changes an approved Phase 1 access rule, so it needs your approval; it would
-be implemented with the EMPLOYEE membership in Batch 2.5 (or earlier if you prefer).
+The membership is added by its own migration, `20261106130000_employee_self_protected_details`,
+through the protected built-in-role mechanism (`iok.allow_system_role_change`). ADMIN and
+PAYROLL_STAFF do not hold the permission. It has no effect until Batch 2.5 links accounts to
+Persons; no linking or `/me/person*` endpoint exists in this batch.
 
-Alternatives: give ADMIN `workforce.read_protected` (rejected by P12), or keep P12b unimplemented.
+**Regression tests:** `src/access/delegation.spec.ts` (unit: the exact exception, other scopes,
+custom roles, other built-in roles, an altered Employee role, organization-wide rules, self-grant,
+Owner) and `test/employee-delegation.int-spec.ts` (API: Admin grants, invites and administers
+Employees; no wider scope or PROGRAM scope; custom SELF and organization roles refused for
+grants and invitations; Admins cannot define roles; the built-in role cannot be altered; Admin
+gains no protected access; the Employee cannot reach another Person's protected data; no
+`/me/person`). The Phase 1 delegation suites pass unchanged.
 
 ## Security acceptance (Batch 2.3)
 
