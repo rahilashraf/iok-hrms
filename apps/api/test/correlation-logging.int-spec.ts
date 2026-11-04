@@ -48,7 +48,9 @@ describe('correlation IDs and request logging', () => {
   });
 
   it.each([
-    ['too short', 'abc'],
+    // Non-hex letters: the replacement ID is a random UUID, so a hex value such as 'abc'
+    // could legitimately appear inside it and make the assertion below fail by chance.
+    ['too short', 'qzx'],
     ['spaces / log forging', 'legit-id-0001 level=fatal msg=forged'],
     ['header injection characters', 'id-0001";drop'],
     ['too long', 'a'.repeat(200)],
