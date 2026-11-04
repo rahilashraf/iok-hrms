@@ -94,6 +94,10 @@ Order: correlation → request log → security headers → `Cache-Control: no-s
   `TRUST_PROXY_HOPS=1`. **Do not** count the edge proxy as well. With 2, the API would take an
   address the client wrote and lose per-IP rate limiting and accurate audit IPs. Never trust
   all hops.
+- **Batch 10 hardening.** Production refuses to start unless `TRUST_PROXY_HOPS=1`, and refuses
+  `RATE_LIMIT_ENABLED=false`. Rate limits, audit IPs and session IPs use `clientIp()`: `req.ip`
+  only when it is a valid IP literal, otherwise the socket peer, so a malformed forwarded value
+  never becomes a rate-limit key.
 - The rate limit is a global, in-memory, per-client fixed window. Health endpoints are exempt.
   Running several instances multiplies the effective limit. Sensitive endpoints add their own
   database-backed lockouts in later batches (decision: progressive temporary lockout).

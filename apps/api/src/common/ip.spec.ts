@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approximateIp, normalizeIp } from './ip.js';
+import { approximateIp, clientIp, normalizeIp } from './ip.js';
 
 describe('normalizeIp', () => {
   it.each([
@@ -24,5 +24,21 @@ describe('approximateIp', () => {
     ['garbage', null],
   ])('%s -> %s', (input, expected) => {
     expect(approximateIp(input)).toBe(expected);
+  });
+});
+
+describe('clientIp', () => {
+  it('uses req.ip when it is a valid address', () => {
+    expect(clientIp({ ip: '203.0.113.9', socket: { remoteAddress: '10.0.0.2' } })).toBe(
+      '203.0.113.9',
+    );
+    expect(clientIp({ ip: '::ffff:203.0.113.9' })).toBe('203.0.113.9');
+  });
+
+  it('falls back to the socket peer for malformed or missing values', () => {
+    for (const ip of ['not-an-ip', '203.0.113.5:443', '999.1.1.1', '', undefined]) {
+      expect(clientIp({ ip, socket: { remoteAddress: '10.0.0.2' } })).toBe('10.0.0.2');
+    }
+    expect(clientIp({ ip: 'garbage' })).toBe('unknown');
   });
 });

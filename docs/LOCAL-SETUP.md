@@ -40,7 +40,9 @@ cp apps/api/.env.example apps/api/.env
 ```
 
 `apps/api/.env` is git-ignored. The API validates every variable at startup and exits with a
-list of invalid variable **names** (values are never printed). Set your own
+list of invalid variable **names** (values are never printed). In production it also requires
+`TRUST_PROXY_HOPS=1`, an enabled rate limiter, and an MFA key that is not one of the published
+synthetic test keys ([`DEPLOYMENT.md`](DEPLOYMENT.md#2-configuration)). Set your own
 `MFA_ENCRYPTION_KEY` in `apps/api/.env` (the API will not start without it):
 
 ```bash

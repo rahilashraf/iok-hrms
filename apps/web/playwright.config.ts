@@ -26,6 +26,12 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
     },
     {
+      // Operational rehearsals (performance smoke test). Not part of the regular e2e run.
+      name: 'ops',
+      testMatch: /.*\.ops\.ts/,
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
+    },
+    {
       name: 'screenshots',
       testMatch: /screenshots\.capture\.ts/,
       use: { ...devices['Desktop Chrome'] },
@@ -44,7 +50,12 @@ export default defineConfig({
     {
       command: `pnpm exec next start --port ${WEB_PORT} --hostname localhost`,
       url: `http://localhost:${WEB_PORT}/login`,
-      env: { API_INTERNAL_URL: `http://127.0.0.1:${API_PORT}`, NEXT_TELEMETRY_DISABLED: '1' },
+      env: {
+        API_INTERNAL_URL: `http://127.0.0.1:${API_PORT}`,
+        // No proxy in front of the test web server: forward no client address.
+        WEB_TRUSTED_PROXY_HOPS: '0',
+        NEXT_TELEMETRY_DISABLED: '1',
+      },
       reuseExistingServer: !process.env.CI,
       timeout: 120_000,
     },

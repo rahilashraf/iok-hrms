@@ -31,7 +31,8 @@
   --color-line-strong: #c9ced6;
   --color-ink: #18212b;
   --color-ink-muted: #556170;
-  --color-ink-subtle: #6b7684;
+  /* Batch 10: darkened from #6b7684 (4.4:1 on surface-muted) to meet WCAG AA 4.5:1. */
+  --color-ink-subtle: #5d6876;
 
   /* Feedback (all ≥ 4.5:1 on their tinted backgrounds). */
   --color-success-50: #ecf7f0;

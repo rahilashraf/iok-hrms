@@ -1,6 +1,10 @@
 # IOK-HRMS — Phase 1 Readiness Report
 
-Status: prepared in Phase 1 / Batch 9 (2026-11-04), for review before Batch 10.
+Status: prepared in Phase 1 / Batch 9 (2026-11-04); updated in Batch 10 (final hardening and
+release readiness). The Batch 10 results, with PASS / NOT YET VERIFIED status for every item,
+are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md). The runbooks are
+[`DEPLOYMENT.md`](DEPLOYMENT.md), [`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md) and
+[`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md).
 
 **Verdict.** Phase 1 functionality is implemented and tested end to end, but it is **not yet
 production-ready**. The remaining work is deployment verification (Batch 10). The checks
@@ -247,8 +251,10 @@ No Critical or High defect remains open.
    - `INVITATION_DELIVERY=manual`.
 3. **Web environment.**
    - `API_INTERNAL_URL=http://api.railway.internal:<port>`;
-   - `WEB_TRUSTED_PROXY_HOPS=1`;
+   - `WEB_TRUSTED_PROXY_HOPS=0` at first, then `1` only after deployment check D-4 confirms the
+     edge appends the client address ([`DEPLOYMENT.md`](DEPLOYMENT.md#8-deployment-verification-checklist-run-on-the-authorized-deployment));
    - `NEXT_TELEMETRY_DISABLED=1`.
+   - Batch 10: both services now refuse to start on unsafe or missing production settings.
 4. **Migrations.** `prisma migrate deploy` on release. Never `migrate dev` against production.
 5. **First Owner.** `bootstrap-owner` CLI. The link goes to a private terminal or file. Then
    enroll Google Authenticator. Create a **second Owner** as soon as possible (Q4).
@@ -278,4 +284,21 @@ No Critical or High defect remains open.
     NVDA) of sign-in, MFA, users and the audit log.
 11. **Load:** a smoke test of sign-in and audit-log paging under realistic volume.
 
-These are verification tasks. None should be done before Batch 10 is authorized.
+### Batch 10 classification
+
+Every item above, classified as Batch 10 required. None is omitted. Status details:
+[`PHASE-1-ACCEPTANCE.md` §13](PHASE-1-ACCEPTANCE.md#13-items-requiring-live-infrastructure).
+
+| #   | Item                        | Local                  | Automated tests                                   | Staging | Production                  | Deferred | Batch 10 status                             |
+| --- | --------------------------- | ---------------------- | ------------------------------------------------- | ------- | --------------------------- | -------- | ------------------------------------------- |
+| 1   | Cookies                     | —                      | Yes (`auth-login.int-spec.ts`, production config) | —       | Yes (D-2)                   | —        | Automated PASS; production NOT YET VERIFIED |
+| 2   | Edge header                 | —                      | —                                                 | Yes     | Yes (D-4)                   | —        | NOT YET VERIFIED                            |
+| 3   | Rate limits / forged header | Yes                    | Yes (`client-ip.int-spec.ts`, `phase1.e2e.ts`)    | —       | Yes (D-8)                   | —        | Automated PASS; production NOT YET VERIFIED |
+| 4   | Web exposure                | —                      | —                                                 | —       | Yes (D-5)                   | —        | NOT YET VERIFIED                            |
+| 5   | Private API                 | —                      | —                                                 | —       | Yes (D-6)                   | —        | NOT YET VERIFIED                            |
+| 6   | Headers                     | Yes (production build) | Yes (`proxy.e2e.ts`)                              | —       | Yes (D-3)                   | —        | Local PASS; production NOT YET VERIFIED     |
+| 7   | CSRF and origin             | —                      | Yes (`proxy.e2e.ts`, int-specs)                   | —       | Yes (D-7)                   | —        | Automated PASS; production NOT YET VERIFIED |
+| 8   | Database operations         | Yes (backup rehearsal) | Yes (`migrations.int-spec.ts`, drift)             | —       | Yes (D-9, D-10)             | —        | Local PASS; production NOT YET VERIFIED     |
+| 9   | Bootstrap                   | —                      | Yes (`first-run.int-spec.ts`)                     | —       | Yes (D-11)                  | —        | Automated PASS; production NOT YET VERIFIED |
+| 10  | Accessibility               | —                      | Yes (`a11y.e2e.ts`, axe)                          | —       | Manual screen reader (D-12) | —        | Axe PASS; screen reader NOT YET VERIFIED    |
+| 11  | Load                        | Yes (`perf.ops.ts`)    | —                                                 | Yes     | —                           | —        | Local smoke PASS; staging NOT YET VERIFIED  |

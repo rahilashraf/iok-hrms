@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import { authSessionResponseSchema, problemDetailsSchema } from '@iok/contracts';
@@ -273,6 +274,9 @@ describe('session cookie in production mode', () => {
         NODE_ENV: 'production',
         ALLOWED_ORIGINS: 'https://hrms.example.org',
         APP_PUBLIC_URL: 'https://hrms.example.org',
+        TRUST_PROXY_HOPS: '1',
+        // Production refuses the published synthetic test key.
+        MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
       }),
     );
     try {

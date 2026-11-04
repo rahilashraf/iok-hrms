@@ -1,3 +1,4 @@
+import { clientIp } from '../ip.js';
 import { randomUUID } from 'node:crypto';
 import { CORRELATION_ID_HEADER } from '@iok/contracts';
 import type { NextFunction, Request, Response } from 'express';
@@ -40,7 +41,7 @@ export function correlationMiddleware(req: Request, res: Response, next: NextFun
       correlationId,
       method: req.method,
       path: pathOf(req),
-      ipAddress: req.ip,
+      ipAddress: clientIp(req),
       userAgent: userAgent ? userAgent.slice(0, MAX_USER_AGENT_LENGTH) : undefined,
     },
     next,

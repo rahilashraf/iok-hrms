@@ -1,3 +1,4 @@
+import { clientIp } from '../ip.js';
 import type { NextFunction, Request, Response } from 'express';
 import type { Clock } from '../clock.js';
 import { AppException } from '../errors/app-exception.js';
@@ -77,7 +78,8 @@ export interface RateLimitMiddlewareOptions {
 
 /**
  * Global per-client limit. Runs for every request, including unknown routes, so probing
- * for endpoints is limited too. The client key is `req.ip`, which honours TRUST_PROXY_HOPS.
+ * for endpoints is limited too. The client key is `clientIp(req)`: `req.ip` (honouring
+ * TRUST_PROXY_HOPS) when it is a valid IP literal, otherwise the socket peer.
  */
 export function rateLimitMiddleware(
   limiter: FixedWindowRateLimiter,
@@ -91,7 +93,7 @@ export function rateLimitMiddleware(
       return;
     }
 
-    const decision = limiter.hit(req.ip ?? 'unknown');
+    const decision = limiter.hit(clientIp(req));
     res.setHeader('RateLimit-Limit', String(decision.limit));
     res.setHeader('RateLimit-Remaining', String(decision.remaining));
     res.setHeader('RateLimit-Reset', String(decision.resetSeconds));
