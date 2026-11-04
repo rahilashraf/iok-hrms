@@ -54,6 +54,9 @@ describe('forward', () => {
   });
 
   it('relays the Idempotency-Key request header and the replay marker (Batch 2.1)', async () => {
+    // Generated at run time: a literal UUID next to a "...-key" header name reads as a
+    // credential to secret scanners. It is a request id, not a secret.
+    const requestId = crypto.randomUUID();
     const fetchImpl = stubFetch(
       new Response('{}', { status: 201, headers: { 'idempotency-replayed': 'true' } }),
     );
@@ -61,13 +64,13 @@ describe('forward', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'idempotency-key': '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d',
+        'idempotency-key': requestId,
       },
       body: '{"name":"Synthetic"}',
     });
     const res = await forward(request, ['organization', 'programs'], API, fetchImpl);
     const sent = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
-    expect(sent.get('idempotency-key')).toBe('0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d');
+    expect(sent.get('idempotency-key')).toBe(requestId);
     expect(res.status).toBe(201);
     expect(res.headers.get('idempotency-replayed')).toBe('true');
   });
