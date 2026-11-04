@@ -11,15 +11,21 @@ export class OrganizationScopeResolver implements ScopeResolver {
 }
 
 /**
- * A self-scoped grant covers only the actor's own resources. In Phase 1 that is the
- * actor's user account. Phase 2 extends it to the actor's own Person record (via
- * `users.person_id`); until then a person target is not covered.
+ * A self-scoped grant covers only the actor's own resources: the actor's user account
+ * (Phase 1) and, from Phase 2 Batch 2.5, the Person the account is explicitly linked to
+ * (`users.person_id`, carried as `actor.user.personId`). Nothing else identifies the actor's
+ * Person: no email, name or contact match. An unlinked account covers no Person.
  */
 export class SelfScopeResolver implements ScopeResolver {
   readonly scope = 'SELF' as const;
 
   covers(_grant: EffectiveGrant, target: ResourceTarget, actor: AuthContext): Promise<boolean> {
-    return Promise.resolve(target.type === 'user' && target.userId === actor.user.id);
+    if (target.type === 'user') return Promise.resolve(target.userId === actor.user.id);
+    if (target.type === 'person') {
+      const own = actor.user.personId;
+      return Promise.resolve(typeof own === 'string' && own === target.personId);
+    }
+    return Promise.resolve(false);
   }
 }
 

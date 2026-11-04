@@ -140,7 +140,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/organization/work-locations/:id/reactivate': 'perm:organization.manage',
   // Phase 2, Batch 2.3: people. Reads are resource-scoped (coverage and age protection are
   // decided in SQL, 404 for hidden Persons); every change needs organization-wide
-  // workforce.manage (P32). GET /me/person* is deferred to Batch 2.5 and absent.
+  // workforce.manage (P32).
   'GET /api/v1/people': 'resource:workforce.read',
   'POST /api/v1/people': 'perm:workforce.manage',
   'GET /api/v1/people/:id': 'resource:workforce.read',
@@ -174,6 +174,15 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'PATCH /api/v1/assignments/:id': 'perm:assignments.manage',
   'POST /api/v1/assignments/:id/end': 'perm:assignments.manage',
   'POST /api/v1/assignments/:id/cancel': 'perm:assignments.manage',
+  // Phase 2, Batch 2.5: account linking (organization-wide; the service adds account control,
+  // the self-link ban and Person visibility) and the caller's own Person (resource-scoped:
+  // the service requires the permission to cover the linked Person; 404 when unlinked).
+  'GET /api/v1/people/:id/account-link/suggestions': 'perm:workforce.manage+users.read',
+  'POST /api/v1/people/:id/account-link': 'perm:workforce.manage+users.manage',
+  'POST /api/v1/people/:id/account-link/remove': 'perm:workforce.manage+users.manage',
+  'GET /api/v1/me/person': 'resource:workforce.read',
+  'GET /api/v1/me/person/protected-details': 'resource:workforce.read_protected',
+  'GET /api/v1/me/assignments': 'resource:workforce.read',
 };
 
 describe('route protection', () => {

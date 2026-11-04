@@ -24,6 +24,7 @@ import {
   type PersonListResponse,
   type PersonRevision,
   type PersonStatus,
+  USER_STATUSES,
   type ProtectedDetails,
   type RevisionEntityType,
   type UpdateContactRequest,
@@ -62,12 +63,14 @@ import { assignmentSummaries, loadEngagements, openOnSql } from './work-projecti
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
 
-/** What the caller holds ORGANIZATION-wide (the only person-covering scope in Batch 2.3). */
+/** What the caller holds ORGANIZATION-wide (the scope these routes evaluate). */
 export interface PersonAccess {
   readonly read: boolean;
   readonly readProtected: boolean;
   readonly readMinors: boolean;
   readonly manage: boolean;
+  /** `users.read` organization-wide: may see which account a Person is linked to (2.5). */
+  readonly readUsers: boolean;
 }
 
 export interface PersonRow {
@@ -124,9 +127,9 @@ const IDENTITY_LOCK_CLASS = 7_100_430;
  * emergency contacts, age classification, duplicate detection and record history.
  *
  * Authorization (ARCHITECTURE §4.3, §4.4, §8):
- * - In Batch 2.3 only ORGANIZATION grants cover Persons (SELF needs the Batch 2.5 account
- *   link; PROGRAM and ASSIGNED_PEOPLE arrive with Batch 2.8), so access is evaluated
- *   organization-wide and fails closed for every other scope.
+ * - These routes evaluate ORGANIZATION grants only and fail closed for every other scope.
+ *   SELF reaches the caller's own linked Person through `/me/*` (Batch 2.5, `SelfService`);
+ *   PROGRAM and ASSIGNED_PEOPLE arrive with Batch 2.8.
  * - Visibility is decided IN SQL by {@link visibleSql}, which applies the one shared
  *   age-protection predicate; lists are filtered before counting and paging, so hidden
  *   Persons never appear in results or totals. Hidden targets give `404 NOT_FOUND`
@@ -166,13 +169,14 @@ export class PeopleService {
   async accessFrom(auth: AuthContext, grants: readonly EffectiveGrant[]): Promise<PersonAccess> {
     const has = (permission: PermissionKey) =>
       this.authz.grantsCover(grants, auth, permission, ORGANIZATION_TARGET);
-    const [read, readProtected, readMinors, manage] = await Promise.all([
+    const [read, readProtected, readMinors, manage, readUsers] = await Promise.all([
       has('workforce.read'),
       has('workforce.read_protected'),
       has('workforce.read_minors'),
       has('workforce.manage'),
+      has('users.read'),
     ]);
-    return { read, readProtected, readMinors, manage };
+    return { read, readProtected, readMinors, manage, readUsers };
   }
 
   private async requestAccess(auth: AuthContext): Promise<PersonAccess> {
@@ -229,6 +233,14 @@ export class PeopleService {
       conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM engagements e WHERE e.person_id = p.id
         AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind)`);
     }
+    // Batch 2.5: whether an account is linked (users.person_id is unique and indexed).
+    if (query.hasAccount) {
+      conditions.push(
+        query.hasAccount === 'true'
+          ? Prisma.sql`EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id)`
+          : Prisma.sql`NOT EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id)`,
+      );
+    }
     const where = Prisma.join(conditions, ' AND ');
     // Column and direction come from validated enums, never from raw input.
     const column =
@@ -248,9 +260,11 @@ export class PeopleService {
           preferred_name: string | null;
           status: PersonStatus;
           primary_work_email: string | null;
+          has_account: boolean;
         }[]
       >`
         SELECT p.id, p.legal_given_names, p.legal_family_name, p.preferred_name, p.status,
+          EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id) AS has_account,
           (SELECT c.value FROM person_contact_points c
            WHERE c.person_id = p.id AND c.kind = 'EMAIL' AND c.purpose = 'WORK' AND c.status = 'ACTIVE'
            ORDER BY c.is_primary DESC, c.created_at, c.id LIMIT 1) AS primary_work_email
@@ -277,6 +291,7 @@ export class PeopleService {
         status: r.status,
         primaryWorkEmail: r.primary_work_email,
         assignments: summaries.get(r.id) ?? [],
+        hasAccount: r.has_account,
       })),
       page: query.page,
       pageSize: query.pageSize,
@@ -704,7 +719,13 @@ export class PeopleService {
         input.reason,
         {},
       );
-      return { person: await this.toDetail(tx, updated, access), warnings: [] };
+      // Batch 2.5: deactivating a linked Person leaves the account untouched (it keeps
+      // signing in with its own roles); the administrator is told about it.
+      const linked = await tx.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM users WHERE person_id = ${id}::uuid AND status <> 'DEACTIVATED'`;
+      const warnings: 'linked_account_active'[] =
+        target === 'INACTIVE' && Number(linked[0]?.n ?? 0n) > 0 ? ['linked_account_active'] : [];
+      return { person: await this.toDetail(tx, updated, access), warnings };
     });
   }
 
@@ -1241,6 +1262,76 @@ export class PeopleService {
     );
   }
 
+  /**
+   * The Person summary shown on `GET /users/:id` (Batch 2.5): only when the caller holds
+   * `workforce.read` covering that Person (organization-wide, or SELF for their own linked
+   * Person) and, for an age-protected Person, `workforce.read_minors` covering it or the
+   * Person is their own. Otherwise null, indistinguishable from an unlinked account.
+   */
+  async personSummaryFor(
+    auth: AuthContext,
+    personId: string | null,
+  ): Promise<{ id: string; displayName: string } | null> {
+    if (personId === null) return null;
+    const target = { type: 'person', personId } as const;
+    if (!(await this.authz.can(auth, 'workforce.read', target))) return null;
+    const person = await this.loadPerson(this.prisma, personId, await this.today(this.prisma));
+    if (!person) return null;
+    if (
+      person.age_protected &&
+      auth.user.personId !== personId &&
+      !(await this.authz.can(auth, 'workforce.read_minors', target))
+    ) {
+      return null;
+    }
+    return { id: person.id, displayName: displayNameOf(person) };
+  }
+
+  /**
+   * Bump a Person's version for an account link change and record a tier-1 revision
+   * (Batch 2.5). The revision carries the usual Person snapshot only: never the account id,
+   * email or any protected value. The caller holds the Person row lock.
+   */
+  async reviseAccountLink(
+    tx: Tx,
+    auth: AuthContext,
+    personId: string,
+    changeKind: 'account_linked' | 'account_unlinked',
+    reason: string,
+  ): Promise<PersonRow> {
+    await tx.person.update({
+      where: { id: personId },
+      data: { updatedById: auth.user.id, version: { increment: 1 } },
+    });
+    const updated = await this.reload(tx, personId);
+    await this.revise(tx, auth, {
+      entityType: 'person',
+      entityId: personId,
+      personId,
+      changeKind,
+      snapshot: personSnapshot(updated),
+      subjectAgeProtected: updated.age_protected,
+      reason,
+    });
+    return updated;
+  }
+
+  /** The caller's own profile (`GET /me/person`, Batch 2.5): tier 1, no age fields. */
+  selfDetail(reader: Reader, person: PersonRow, readUsers: boolean): Promise<PersonDetail> {
+    return this.toDetail(reader, person, {
+      read: true,
+      readProtected: false,
+      readMinors: false,
+      manage: false,
+      readUsers,
+    });
+  }
+
+  /** The caller's own protected details (`GET /me/person/protected-details`): not audited. */
+  selfProtected(tx: Tx, person: PersonRow, today: string): Promise<ProtectedDetails> {
+    return this.toProtected(tx, person, today);
+  }
+
   /** Read visibility: `workforce.read` and, if age-protected, `workforce.read_minors`. */
   canSee(access: PersonAccess, person: PersonRow): boolean {
     return access.read && (!person.age_protected || access.readMinors);
@@ -1286,6 +1377,30 @@ export class PeopleService {
     return rows[0]?.protected !== false;
   }
 
+  /**
+   * The Person's account link (Batch 2.5): whether one exists for every reader; which account
+   * (id, display name, status) only for `users.read` organization-wide holders. Never an
+   * email, credential or MFA state.
+   */
+  private async accountSummary(
+    reader: Reader,
+    personId: string,
+    access: PersonAccess,
+  ): Promise<PersonDetail['account']> {
+    const rows = await reader.$queryRaw<
+      { id: string; display_name: string; status: (typeof USER_STATUSES)[number] }[]
+    >`
+      SELECT id, display_name, status::text AS status FROM users WHERE person_id = ${personId}::uuid`;
+    const user = rows[0];
+    if (!user) return { hasAccount: false };
+    return {
+      hasAccount: true,
+      ...(access.readUsers
+        ? { user: { id: user.id, displayName: user.display_name, status: user.status } }
+        : {}),
+    };
+  }
+
   private async toDetail(
     reader: Reader,
     person: PersonRow,
@@ -1323,6 +1438,7 @@ export class PeopleService {
         await this.today(reader),
         false,
       ),
+      account: await this.accountSummary(reader, person.id, access),
       createdAt: person.created_at.toISOString(),
       updatedAt: person.updated_at.toISOString(),
       version: person.version,
@@ -1616,6 +1732,15 @@ export class PeopleService {
 
 function notFound() {
   return new AppException('NOT_FOUND', { detail: NOT_FOUND });
+}
+
+/** The Person's display name (the shared rule in `@iok/contracts`). */
+function displayNameOf(person: PersonRow): string {
+  return personDisplayName({
+    legalGivenNames: person.legal_given_names,
+    legalFamilyName: person.legal_family_name,
+    preferredName: person.preferred_name,
+  });
 }
 
 function personSnapshot(person: PersonRow): Record<string, unknown> {

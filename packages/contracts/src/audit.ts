@@ -85,6 +85,8 @@ export const AUDIT_ACTIONS = [
   'workforce.emergency_contact.archived',
   'workforce.emergency_contact.created',
   'workforce.emergency_contact.updated',
+  'workforce.account.linked',
+  'workforce.account.unlinked',
   'workforce.assignment.cancelled',
   'workforce.assignment.corrected',
   'workforce.assignment.created',

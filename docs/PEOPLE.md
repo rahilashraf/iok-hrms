@@ -7,8 +7,8 @@ open delegation decision: [`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES
 
 ## Model
 
-One **Person** per human being, with or without an HRMS account (the account link is Batch
-2.5). Work relationships (engagements and assignments, Batch 2.4) hang off that one Person
+One **Person** per human being, with or without an HRMS account (an optional, explicit
+one-to-one link, Batch 2.5). Work relationships (engagements and assignments, Batch 2.4) hang off that one Person
 across programs, paid and volunteer alike. Nothing is ever deleted.
 
 | Table                       | Tier                                 | Contents                                                                                                                          |
@@ -56,15 +56,16 @@ the API):
 | `GET /people/:id`                                                                        | `workforce.read`                                                                                            | Tier 1; `ageCategory`/`ageProtected` only for `read_minors` holders                                                                                                                                                                       |
 | `PATCH /people/:id`                                                                      | `workforce.manage` Org (+ `read_minors` if protected)                                                       | Names; a legal-name change needs a reason                                                                                                                                                                                                 |
 | `POST /people/:id/age-classification`                                                    | `workforce.manage` + `workforce.read_minors` Org                                                            | Reason required                                                                                                                                                                                                                           |
-| `POST /people/:id/deactivate`, `/reactivate`                                             | `workforce.manage` Org (+ `read_minors` if protected)                                                       | Reason required; `409` while current or upcoming engagements exist (2.4); `warnings: []` until Batch 2.5                                                                                                                                  |
+| `POST /people/:id/deactivate`, `/reactivate`                                             | `workforce.manage` Org (+ `read_minors` if protected)                                                       | Reason required; `409` while current or upcoming engagements exist (2.4); `warnings: ['linked_account_active']` when a linked account is not deactivated (2.5)                                                                            |
 | `GET /people/:id/protected-details`                                                      | `workforce.read_protected` (+ visible)                                                                      | Tier 2; audited (`workforce.person.protected_viewed`)                                                                                                                                                                                     |
 | `PUT /people/:id/protected-details`                                                      | `workforce.manage` + `workforce.read_protected` Org (+ `read_minors` if the status is or becomes protected) | Date of birth, age verification; reason required                                                                                                                                                                                          |
 | `POST /people/:id/contacts`, `PATCH …/:contactId`, `POST …/:contactId/archive`           | `workforce.manage` Org; PERSONAL also `read_protected`                                                      | Kind and purpose never change (archive and add instead)                                                                                                                                                                                   |
 | `POST /people/:id/emergency-contacts`, `PATCH …/:contactId`, `POST …/:contactId/archive` | `workforce.manage` + `workforce.read_protected` Org                                                         | Tier 2                                                                                                                                                                                                                                    |
 | `GET /people/:id/history`                                                                | `workforce.read`                                                                                            | Keyset (`cursor`, `limit` ≤ 100), newest first; tier-2 revisions only for `read_protected` holders (audited)                                                                                                                              |
 
-Not registered (Batch 2.5): `GET /me/person` and `GET /me/person/protected-details`. They need
-the account link; no Person is ever matched to an account by email or name.
+The caller's own Person is read through `GET /me/person`, `/me/person/protected-details` and
+`/me/assignments` (Batch 2.5, below); no Person is ever matched to an account by email or
+name.
 
 ## Duplicate detection (P13)
 
@@ -131,3 +132,23 @@ engagement and assignment revisions (tier 1). Age-protected Persons' work stays 
 `workforce.read_minors` (`404`, excluded from lists before counting). Every mutation follows
 the lock order access lock → session and grants → Person → engagement → assignments, and the
 database enforces containment, immutability and no deletion on any path.
+
+## Account links (Batch 2.5)
+
+An account (`users`) and a Person are linked explicitly, at most one to one
+(`users.person_id`, unique). Details, rules and tests:
+[`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md).
+
+| Method and route                           | Requirement                                                             | Notes                                                                                           |
+| ------------------------------------------ | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `GET /people/:id/account-link/suggestions` | `workforce.manage` + `users.read` Org; Person visible                   | Exact email matches only (personal emails need `read_protected` Org); unlinked, not deactivated |
+| `POST /people/:id/account-link`            | `workforce.manage` + `users.manage` Org; account control; not one's own | `{userId, personVersion, userVersion, reason}`; exclusive access lock; both versions bumped     |
+| `POST /people/:id/account-link/remove`     | Same                                                                    | `{personVersion, userVersion, reason}`; revokes identity-dependent grants (`ACCOUNT_UNLINKED`)  |
+| `GET /me/person`                           | `workforce.read` covering the caller's linked Person (SELF or wider)    | Own tier-1 profile, engagements and assignments; `404` if unlinked                              |
+| `GET /me/person/protected-details`         | `workforce.read_protected` covering it                                  | Own tier-2 data; not audited                                                                    |
+| `GET /me/assignments`                      | `workforce.read` covering it                                            | Own current and upcoming assignments with their engagement                                      |
+
+The profile (`GET /people/:id`) reports `account: {hasAccount}` to every reader and the
+account's id, display name and status only to `users.read` organization-wide holders; the
+directory reports `hasAccount` and filters on it. Age protection never hides a Person's own
+record from themselves, and nothing else.

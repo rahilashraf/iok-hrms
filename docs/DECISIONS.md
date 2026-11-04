@@ -158,3 +158,16 @@ Approved with the Batch 2.4 authorization (engagements and assignments backend).
 - **Program required (P20, revised):** every assignment names an active program (`program_id` NOT NULL). There is no department model; organization-wide work uses a program IOK defines.
 - **Calendar-date periods (D5, confirmed for implementation):** engagement and assignment periods are calendar dates in America/Toronto with an inclusive end date. Phases (`upcoming`, `current`, `ended`) are derived from today's organization date at read time; no background job changes records when a date passes.
 
+## Phase 2 Batch 2.5 implementation clarifications (2026-11-04, for review)
+
+Batch 2.5 (account linking backend) implements the approved design (ARCHITECTURE §4.6–§4.7,
+API-CONTRACTS §4); it needed no new decision. Clarifications, recorded in
+`docs/phase-2/BATCH-2.5-NOTES.md` and awaiting review with the PR:
+
+- **SELF reaches the own Person through `/me/*` only in this batch.** `/people/:id` and the
+  engagement and assignment routes stay organization-scoped; widening them to SELF is
+  additive if wanted.
+- **Defence-in-depth trigger** `users_person_link_guard`: a new link needs an ACTIVE Person and
+  a non-deactivated account, and an account is never re-pointed without unlinking first.
+- **`linked_account_active`** is raised when the linked account is not DEACTIVATED.
+- Lists use the `{items}` envelope; link responses carry tier-1 summaries with new versions.

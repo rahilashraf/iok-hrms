@@ -88,9 +88,13 @@ export function grantState(
   now: number,
 ): { label: string; tone: Tone; current: boolean } {
   if (grant.revokedAt) {
-    return grant.revocationReason === 'ACCOUNT_DEACTIVATED'
-      ? { label: 'Ended by deactivation', tone: 'neutral', current: false }
-      : { label: 'Revoked', tone: 'neutral', current: false };
+    if (grant.revocationReason === 'ACCOUNT_DEACTIVATED') {
+      return { label: 'Ended by deactivation', tone: 'neutral', current: false };
+    }
+    if (grant.revocationReason === 'ACCOUNT_UNLINKED') {
+      return { label: 'Ended by unlinking', tone: 'neutral', current: false };
+    }
+    return { label: 'Revoked', tone: 'neutral', current: false };
   }
   if (grant.validUntil && Date.parse(grant.validUntil) <= now) {
     return { label: 'Expired', tone: 'neutral', current: false };
@@ -190,6 +194,8 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   'workforce.assignment.corrected': 'Assignment corrected',
   'workforce.assignment.transferred': 'Assignment transferred to another program',
   'workforce.assignment.ended': 'Assignment ended',
+  'workforce.account.linked': 'Account linked to person',
+  'workforce.account.unlinked': 'Account unlinked from person',
   'workforce.assignment.cancelled': 'Assignment cancelled',
 };
 

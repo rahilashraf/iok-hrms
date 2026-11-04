@@ -275,3 +275,21 @@ so they are never lost.
 | Emergency Owner recovery (Owner bootstrap was Batch 5)                           | Later, separately designed |
 | Settings                                                                         | Later phase                |
 | Business approvals using `assertNotSelfApproval`                                 | Phases 4–6 and 8           |
+
+## Account links and SELF (Phase 2, Batch 2.5)
+
+- `users.person_id` links an account to at most one Person (and a Person to at most one
+  account). It is set and cleared only by `POST /people/:id/account-link` and
+  `…/account-link/remove`: organization-wide `workforce.manage` and `users.manage`, **account
+  control** (the same rule as every other account operation: the actor must be able to grant
+  every role the account holds), never on one's own account or own Person (audited
+  `access.escalation_blocked`, `own_account_link`), under the access-control lock held
+  **exclusively**. See [`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md).
+- **SELF** covers the actor's own account (Phase 1) and, from Batch 2.5, the Person their
+  account is linked to: `users.person_id`, read with the session on every request and
+  re-read inside own-record transactions. Never an email, name or contact match. A link
+  grants nothing by itself; the account's SELF (or wider) grants decide what it can read.
+- Unlinking revokes identity-dependent grants (ASSIGNED_PEOPLE, from Batch 2.8) with the
+  revocation reason `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched.
+- The P12b exception (built-in EMPLOYEE at SELF may carry `workforce.read_protected`) is
+  unchanged; it is what lets an Admin link and unlink Employee accounts.

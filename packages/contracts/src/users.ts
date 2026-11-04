@@ -120,6 +120,12 @@ export const userDetailSchema = userSummarySchema
       .object({ id: z.uuid(), expiresAt: isoDateTime, expired: z.boolean() })
       .strict()
       .nullable(),
+    /**
+     * The linked Person (Phase 2, Batch 2.5): present only when the caller may read that
+     * Person (`workforce.read` covering it, including age protection); otherwise null, which
+     * is indistinguishable from an unlinked account.
+     */
+    person: z.object({ id: z.uuid(), displayName: z.string() }).strict().nullable(),
     /** Multi-factor state (Batch 6b). Never contains secrets or codes. */
     mfa: z
       .object({

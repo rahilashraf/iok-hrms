@@ -31,6 +31,7 @@ import {
 } from '../identity/password-reset.service.js';
 import { mfaRequiredByGrants } from '../auth/mfa/mfa-policy.js';
 import { MfaService } from '../auth/mfa/mfa.service.js';
+import { PeopleService } from '../workforce/people.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const MAX_GRANTS_IN_DETAIL = 100;
@@ -58,6 +59,7 @@ export class UsersService {
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly clock: Clock,
+    private readonly people: PeopleService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -131,6 +133,7 @@ export class UsersService {
         version: true,
         updatedAt: true,
         lockedUntil: true,
+        personId: true,
         invitations: {
           where: { status: { in: ['PENDING', 'ACCEPTED'] } },
           orderBy: { createdAt: 'desc' },
@@ -168,6 +171,8 @@ export class UsersService {
             expired: pending.expiresAt <= now,
           }
         : null,
+      // Batch 2.5: the linked Person, only if the caller may read it (else null).
+      person: await this.people.personSummaryFor(auth, row.personId),
       mfa: {
         enrolled: enrolledCredential !== null,
         required: enrolledCredential !== null || mfaRequiredByGrants(effective),

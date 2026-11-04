@@ -395,3 +395,13 @@ Status: established in Phase 1 / Batch 4. Full model, catalogue and rules:
 | `POST /invitations/:id/revoke`                       | `users.manage`                                                                       | `{reason}`                                                                                               |
 | `POST /password-resets`                              | `users.manage`                                                                       | `{userId, reason}`; administrator-initiated reset                                                        |
 | `/organization/*` (Phase 2, Batch 2.1)               | `organization.read` / `organization.manage` / `organization.manage_identity` (Owner) | Organization, legal employer, programs, positions, work locations ([`ORGANIZATION.md`](ORGANIZATION.md)) |
+
+## Own-record routes (`/me/*`, Phase 2 Batch 2.5)
+
+`GET /me/person`, `/me/person/protected-details` and `/me/assignments` take no identifier:
+the caller's account link decides the Person. The route guard requires the permission at some
+scope; the service requires it to cover the linked Person (`403` otherwise) and answers
+`404 NOT_FOUND` when the account is not linked. They run under the access-control lock
+(shared) so an unlink in progress is either seen or waited for. Link and unlink return
+`409 CONFLICT` for state, uniqueness and stale-version conflicts, `403` for the self-link ban
+and account control, and `404` for hidden or missing Persons (checked first).

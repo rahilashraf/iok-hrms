@@ -37,6 +37,7 @@ interface LoadedSessionRow {
   display_name: string;
   status: UserStatus;
   credential_state: CredentialState;
+  person_id: string | null;
 }
 
 interface LoadedSession extends AuthenticatedSession {
@@ -50,6 +51,7 @@ interface LoadedSession extends AuthenticatedSession {
     readonly displayName: string;
     readonly status: UserStatus;
     readonly credentialState: CredentialState;
+    readonly personId: string | null;
   };
 }
 
@@ -200,7 +202,12 @@ export class SessionService {
       ok: true,
       context: {
         token,
-        user: { id: user.id, email: user.email, displayName: user.displayName },
+        user: {
+          id: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          personId: user.personId,
+        },
         session: {
           id: session.id,
           createdAt: session.createdAt,
@@ -226,7 +233,8 @@ export class SessionService {
              EXISTS (SELECT 1 FROM totp_credentials t
                      WHERE t.user_id = u.id AND t.status = 'ACTIVE') AS mfa_enrolled,
              u.id AS user_id, u.email::text AS email, u.display_name,
-             u.status::text AS status, u.credential_state::text AS credential_state
+             u.status::text AS status, u.credential_state::text AS credential_state,
+             u.person_id
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ${tokenHash}`;
@@ -248,6 +256,7 @@ export class SessionService {
         displayName: row.display_name,
         status: row.status,
         credentialState: row.credential_state,
+        personId: row.person_id,
       },
     };
   }

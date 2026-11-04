@@ -65,6 +65,8 @@ SELECT 'workforce_revisions=' || count(*) || ' ' || coalesce(md5(string_agg(id::
 SELECT 'catalogue_md5=' || md5(string_agg(key || status || delegable || sensitivity || array_to_string(allowed_scopes, ','), '|' ORDER BY key)) FROM permissions;
 SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key, '|' ORDER BY role_id, permission_key)) FROM role_permissions;
 SELECT 'grants_md5=' || md5(string_agg(id::text || coalesce(revoked_at::text, '-'), '|' ORDER BY id)) FROM user_role_grants;
+SELECT 'grant_revocations=' || coalesce(md5(string_agg(id::text || coalesce(revocation_reason::text, '-') || coalesce(scope_id::text, '-'), '|' ORDER BY id)), '-') FROM user_role_grants;
+SELECT 'account_links=' || count(*) FILTER (WHERE person_id IS NOT NULL) || ' ' || coalesce(md5(string_agg(id::text || coalesce(person_id::text, '-') || version, '|' ORDER BY id)), '-') FROM users;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
 SQL
@@ -134,6 +136,17 @@ for trigger in assignments_containment_guard engagements_containment_guard \
   fi
 done
 echo "PASS: engagements and assignments undeletable; containment and lifecycle guards present"
+# Account links stay one-to-one and guarded after a restore (Phase 2, Batch 2.5).
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = 'users_person_link_guard' AND NOT tgisinternal")" != "1" ]]; then
+  echo "FAIL: trigger users_person_link_guard is missing after restore" >&2; exit 1
+fi
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_indexes WHERE indexname = 'users_person_id_key' AND indexdef LIKE 'CREATE UNIQUE INDEX%'")" != "1" ]]; then
+  echo "FAIL: the unique account-link index is missing after restore" >&2; exit 1
+fi
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_enum WHERE enumtypid = 'grant_revocation_reason'::regtype AND enumlabel = 'ACCOUNT_UNLINKED'")" != "1" ]]; then
+  echo "FAIL: the ACCOUNT_UNLINKED revocation reason is missing after restore" >&2; exit 1
+fi
+echo "PASS: account links unique and guarded; ACCOUNT_UNLINKED present"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

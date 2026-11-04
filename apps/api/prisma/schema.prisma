@@ -138,6 +138,10 @@ model User {
   updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   /// Optimistic concurrency for account changes (not bumped by sign-in bookkeeping).
   version          Int             @default(1)
+  /// The Person this account is explicitly linked to (Phase 2, Batch 2.5): at most one in
+  /// each direction, never matched automatically, null for every existing account.
+  personId         String?         @unique(map: "users_person_id_key") @map("person_id") @db.Uuid
+  person           Person?         @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "users_person_id_fkey")
 
   passwordCredential PasswordCredential?
   sessions           Session[]
@@ -283,6 +287,7 @@ model RolePermission {
 enum GrantRevocationReason {
   REVOKED
   ACCOUNT_DEACTIVATED
+  ACCOUNT_UNLINKED
 
   @@map("grant_revocation_reason")
 }
@@ -751,6 +756,7 @@ model Person {
   contactPoints     PersonContactPoint[]
   emergencyContacts PersonEmergencyContact[]
   engagements       Engagement[]
+  account           User?
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")

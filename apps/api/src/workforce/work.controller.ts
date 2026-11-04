@@ -51,7 +51,7 @@ type Id = { id: string };
  *   also requires coverage of each program involved, ready for PROGRAM scope in Batch 2.8)
  *   and a visible Person (`workforce.read`).
  *
- * Deferred: `GET /me/assignments` (Batch 2.5, account link) is not registered.
+ * The caller's own assignments are `GET /me/assignments` (Batch 2.5, `SelfController`).
  */
 @Controller()
 export class WorkController {

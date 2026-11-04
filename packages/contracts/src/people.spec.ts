@@ -138,12 +138,13 @@ describe('people contracts: requests', () => {
     expect(
       updatePersonRequestSchema.safeParse({ version: 1, ageCategory: 'KNOWN_ADULT' }).success,
     ).toBe(false);
-    // Batch 2.4 filters are accepted; later-batch filters are still rejected.
+    // Batch 2.4 and 2.5 filters are accepted; later-batch filters are still rejected.
     expect(
       personListQuerySchema.safeParse({ programId: '00000000-0000-4000-8000-000000000000' })
         .success,
     ).toBe(true);
-    expect(personListQuerySchema.safeParse({ hasAccount: 'true' }).success).toBe(false);
+    expect(personListQuerySchema.safeParse({ hasAccount: 'true' }).success).toBe(true);
+    expect(personListQuerySchema.safeParse({ hasAccount: 'yes' }).success).toBe(false);
     expect(personListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(false);
   });
 
