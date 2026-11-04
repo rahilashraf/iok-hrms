@@ -1,4 +1,4 @@
-import type { ErrorCode, FieldError } from '@iok/contracts';
+import type { DuplicateCandidate, ErrorCode, FieldError } from '@iok/contracts';
 
 interface ErrorDefinition {
   readonly status: number;
@@ -22,6 +22,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   ROUTE_NOT_FOUND: { status: 404, title: 'Route not found' },
   METHOD_NOT_ALLOWED: { status: 405, title: 'Method not allowed' },
   CONFLICT: { status: 409, title: 'Conflict' },
+  POSSIBLE_DUPLICATE: { status: 409, title: 'Possible duplicate' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -35,8 +36,20 @@ export interface AppExceptionOptions {
   readonly errors?: readonly FieldError[];
   /** Extra response headers (e.g. `Retry-After`). */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * `POSSIBLE_DUPLICATE` extension members (rendered at the top level of the problem). Only
+   * candidates the caller may see; never matched values.
+   */
+  readonly duplicate?: PossibleDuplicateExtension;
   /** Internal cause for server-side logs only; never sent to clients. */
   readonly cause?: unknown;
+}
+
+export interface PossibleDuplicateExtension {
+  readonly subject: 'person';
+  readonly candidates: readonly DuplicateCandidate[];
+  readonly hiddenCandidates: boolean;
+  readonly duplicateConfirmationToken?: string;
 }
 
 /**
@@ -49,6 +62,7 @@ export class AppException extends Error {
   readonly detail: string | undefined;
   readonly errors: readonly FieldError[] | undefined;
   readonly headers: Readonly<Record<string, string>>;
+  readonly duplicate: PossibleDuplicateExtension | undefined;
 
   constructor(code: ErrorCode, options: AppExceptionOptions = {}) {
     super(options.detail ?? ERROR_DEFINITIONS[code].title, { cause: options.cause });
@@ -58,5 +72,6 @@ export class AppException extends Error {
     this.detail = options.detail;
     this.errors = options.errors;
     this.headers = options.headers ?? {};
+    this.duplicate = options.duplicate;
   }
 }

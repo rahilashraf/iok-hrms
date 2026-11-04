@@ -60,7 +60,31 @@ describe('permission catalogue', () => {
       'roles.read',
       'users.manage',
       'users.read',
+      'workforce.manage', // Phase 2 Batch 2.3: /people (organization-wide only, P32)
+      'workforce.read', // Phase 2 Batch 2.3: /people (ORGANIZATION; SELF from 2.5)
+      'workforce.read_minors', // Phase 2 Batch 2.3: age-protected Persons (P39)
+      'workforce.read_protected', // Phase 2 Batch 2.3: tier 2 (P12b adds EMPLOYEE SELF)
     ]);
+  });
+
+  it('keeps workforce.manage organization-wide and leaves later workforce keys reserved', () => {
+    expect(PERMISSION_BY_KEY.get('workforce.manage')?.allowedScopes).toEqual(['ORGANIZATION']);
+    expect(PERMISSION_BY_KEY.get('assignments.manage')?.status).toBe('RESERVED');
+    expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain('workforce.read_protected');
+    expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain('workforce.read_minors');
+    expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions).toEqual(
+      expect.not.arrayContaining([
+        'workforce.read_protected',
+        'workforce.read_minors',
+        'workforce.manage',
+      ]),
+    );
+    // P12b (EMPLOYEE read_protected at SELF) awaits the delegation decision (BATCH-2.3-NOTES).
+    expect(SYSTEM_ROLES.EMPLOYEE.permissions).not.toContain('workforce.read_protected');
+    expect(SYSTEM_ROLES.EMPLOYEE.permissions).not.toContain('workforce.read_minors');
+    expect(SYSTEM_ROLES.OWNER.permissions).toEqual(
+      expect.arrayContaining(['workforce.read_protected', 'workforce.read_minors']),
+    );
   });
 });
 

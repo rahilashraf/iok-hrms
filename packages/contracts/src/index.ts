@@ -9,3 +9,4 @@ export * from './users.js';
 export * from './mfa.js';
 export * from './audit.js';
 export * from './organization.js';
+export * from './people.js';

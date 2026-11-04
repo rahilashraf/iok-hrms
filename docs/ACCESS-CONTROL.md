@@ -41,8 +41,10 @@ Database protections (migration `20261103200000_access_control`):
 | `organization.manage_identity` | Org                                | restricted  | **no (Owner only)** | active   | Protected legal names of the organization and legal employer (Phase 2, Batch 2.1)                                               |
 | `settings.read`                | Org                                | standard    | yes                 | reserved | System settings (later phase)                                                                                                   |
 | `settings.manage`              | Org                                | restricted  | **no (Owner only)** | reserved | System settings (later phase)                                                                                                   |
-| `workforce.read`               | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
-| `workforce.manage`             | Org, Dept, Program                 | sensitive   | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
+| `workforce.read`               | Org, Dept, Program, Assigned, Self | sensitive   | yes                 | active   | People directory, profiles, history (Phase 2, Batch 2.3); only Org covers Persons until 2.5 (Self) and 2.8 (Program, Assigned)  |
+| `workforce.manage`             | **Org only** (P32)                 | sensitive   | yes                 | active   | Create and change people (Phase 2, Batch 2.3); see [`PEOPLE.md`](PEOPLE.md)                                                     |
+| `workforce.read_protected`     | Org, Program, Assigned, Self       | restricted  | yes                 | active   | Tier 2: date of birth, age verification, personal and emergency contacts (Phase 2, Batch 2.3); reads audited                    |
+| `workforce.read_minors`        | Org, Program, Assigned             | sensitive   | yes                 | active   | Tier 3: Persons who are minors or of unknown age (Phase 2, Batch 2.3); also needed to reclassify age                            |
 | `assignments.manage`           | Org, Dept, Program                 | standard    | yes                 | reserved | Workforce (Phase 2)                                                                                                             |
 | `schedules.read`               | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
 | `schedules.manage`             | Org, Dept, Program                 | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
@@ -69,7 +71,7 @@ Built-in roles are immutable through the API. Owners tailor access with custom r
 
 | Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (32), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                 |
+| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (34), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                 |
 | **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `organization.read`, `organization.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
 | **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                                                 |
 | **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                                                                     |
@@ -81,6 +83,15 @@ Deliberate exclusions:
 - **Administrator** manages ordinary organization structure (`organization.read`,
   `organization.manage`, decision P12a) but can never change protected legal identity:
   `organization.manage_identity` is non-delegable, so only OWNER can hold it.
+- **Administrator** and **Payroll Staff** hold `workforce.read` (and Admin `workforce.manage`)
+  but neither `workforce.read_protected` nor `workforce.read_minors` (decision P12): they see
+  tier-1 data of adult Persons only. Protected details and age-protected Persons need a custom
+  role (for example the documented HR Officer or Safeguarding Officer roles), granted by an
+  Owner.
+- **Employee** and `workforce.read_protected` (own, decision P12b): approved, but not yet added
+  to the built-in role, because the unchanged delegation rule would then stop Admins from
+  granting or inviting Employees. It has no effect before the Batch 2.5 account link. See
+  [`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md).
 - **Payroll Staff** has no approval permission (decision Q5, least privilege).
 - **Self-approval:** approvals are additionally protected at run time, so no one approves their
   own work, whatever their roles (see below).
@@ -204,6 +215,23 @@ They do not block one another, but they never interleave with an access-control 
 which takes the lock exclusively: a revocation either commits first (and the change is
 refused) or waits until the change commits.
 
+### People: coverage and age protection (Phase 2, Batch 2.3)
+
+- **Coverage.** In Batch 2.3 only ORGANIZATION grants cover Persons. SELF covers one's own
+  Person from Batch 2.5 (account link); PROGRAM and ASSIGNED_PEOPLE from Batch 2.8. Until then
+  those grants cover no Person (fail closed): an Employee's directory is empty.
+- **Age protection.** One SQL function, `person_age_protected(category, date_of_birth, today)`,
+  decides whether a Person is age-protected; `today` is the organization's date
+  (America/Toronto) computed by the API. Every list, detail, history and mutation uses it,
+  through a single visibility predicate applied in SQL before counting and paging.
+- **Hidden targets.** A Person the caller may not see (age-protected without
+  `workforce.read_minors`) is `404 NOT_FOUND` on every route, exactly like a missing one, and
+  never counted. `403` is returned only when the Person is visible but the operation is not
+  allowed, or when the route's permission is not held at all (whatever the target).
+- **Mutations.** Every Person change runs with the access-control lock in shared mode, re-reads
+  the actor's session and grants in the transaction, locks the Person row and re-evaluates
+  visibility under that lock. Details: [`PEOPLE.md`](PEOPLE.md).
+
 ### Lock order
 
 access-control advisory lock → `users` → `invitations` / `password_reset_tokens` /
@@ -229,9 +257,11 @@ so they are never lost.
 
 ## Deferred
 
-| Item                                                                                                     | When                       |
-| -------------------------------------------------------------------------------------------------------- | -------------------------- |
-| Department, program and assigned-people scope resolvers, `scope_id` foreign keys, the SELF → Person link | Phase 2                    |
-| Emergency Owner recovery (Owner bootstrap was Batch 5)                                                   | Later, separately designed |
-| Settings                                                                                                 | Later phase                |
-| Business approvals using `assertNotSelfApproval`                                                         | Phases 4–6 and 8           |
+| Item                                                                             | When                       |
+| -------------------------------------------------------------------------------- | -------------------------- |
+| Department, program and assigned-people scope resolvers, `scope_id` foreign keys | Phase 2 (Batch 2.8)        |
+| The SELF → Person link (`users.person_id`) and `GET /me/person*`                 | Phase 2 (Batch 2.5)        |
+| EMPLOYEE + `workforce.read_protected` (P12b), pending the delegation decision    | Decision, then Batch 2.5   |
+| Emergency Owner recovery (Owner bootstrap was Batch 5)                           | Later, separately designed |
+| Settings                                                                         | Later phase                |
+| Business approvals using `assertNotSelfApproval`                                 | Phases 4–6 and 8           |

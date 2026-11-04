@@ -9,7 +9,11 @@ import {
 import type { Response } from 'express';
 import { correlationIdOf } from '../context/correlation.middleware.js';
 import { getRequestContext } from '../context/request-context.js';
-import { AppException, ERROR_DEFINITIONS } from './app-exception.js';
+import {
+  AppException,
+  ERROR_DEFINITIONS,
+  type PossibleDuplicateExtension,
+} from './app-exception.js';
 
 /**
  * Map an HTTP status from a framework exception to our closest error code.
@@ -35,6 +39,7 @@ export interface NormalizedError {
   readonly detail: string | undefined;
   readonly errors: AppException['errors'];
   readonly headers: Readonly<Record<string, string>>;
+  readonly duplicate?: PossibleDuplicateExtension;
   /** True when the error was unexpected and must be logged as a server fault. */
   readonly unexpected: boolean;
 }
@@ -54,6 +59,7 @@ export function normalizeError(error: unknown): NormalizedError {
       detail: error.detail,
       errors: error.errors,
       headers: error.headers,
+      ...(error.duplicate ? { duplicate: error.duplicate } : {}),
       unexpected: false,
     };
   }
@@ -92,6 +98,19 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.detail ? { detail: error.detail } : {}),
     ...(instance ? { instance } : {}),
     ...(error.errors && error.errors.length > 0 ? { errors: [...error.errors] } : {}),
+    ...(error.duplicate
+      ? {
+          subject: error.duplicate.subject,
+          candidates: error.duplicate.candidates.map((c) => ({
+            ...c,
+            matchedRules: [...c.matchedRules],
+          })),
+          hiddenCandidates: error.duplicate.hiddenCandidates,
+          ...(error.duplicate.duplicateConfirmationToken
+            ? { duplicateConfirmationToken: error.duplicate.duplicateConfirmationToken }
+            : {}),
+        }
+      : {}),
   };
   return problem;
 }

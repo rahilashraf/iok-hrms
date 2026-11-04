@@ -57,3 +57,28 @@ export async function roleId(app: INestApplication, key: SystemRoleKey): Promise
   const prisma = app.get(PrismaService);
   return (await prisma.role.findUniqueOrThrow({ where: { key }, select: { id: true } })).id;
 }
+
+/**
+ * A signed-in synthetic user holding one custom ORGANIZATION role with exactly these
+ * permissions (fixture only: inserted directly, like {@link grantRole}). Used for the
+ * documented recommended roles (HR Officer, Safeguarding Officer…), which are not seeded.
+ */
+export async function actorWithPermissions(
+  app: INestApplication,
+  permissions: readonly string[],
+  displayName = 'Synthetic Custom Actor',
+): Promise<Actor> {
+  const prisma = app.get(PrismaService);
+  const role = await prisma.role.create({
+    data: {
+      name: `Fixture role ${Math.random().toString(36).slice(2, 10)}`,
+      kind: 'CUSTOM',
+      grantableScopes: ['ORGANIZATION'],
+      permissions: { create: permissions.map((permissionKey) => ({ permissionKey })) },
+    },
+    select: { id: true },
+  });
+  const user = await createTestUser(app, { displayName });
+  await grantRole(app, user.id, { id: role.id }, 'ORGANIZATION');
+  return { user, session: await signIn(app, user) };
+}

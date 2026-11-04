@@ -37,6 +37,27 @@ RFC 9457 problem details:
 - Unknown routes, inside or outside `/api/v1`, return `404 ROUTE_NOT_FOUND`. For a missing
   record, throw `AppException('NOT_FOUND')`.
 
+### `409 POSSIBLE_DUPLICATE` (Phase 2)
+
+A create that resembles existing records (Batch 2.3: Persons) returns `409` with code
+`POSSIBLE_DUPLICATE` and extension members:
+
+- `subject` (`"person"`);
+- `candidates`: only records the caller may see, as `{id, displayName, status, matchedRules}`.
+  Rules are identifiers (`legal_name`, `work_email`, `work_phone`), never the matched values;
+- `hiddenCandidates`: `true` when other matches exist that the caller may not see (no detail);
+- `duplicateConfirmationToken`: present only when no candidate is hidden. Resubmit the same
+  request with `duplicateConfirmationToken` and `duplicateConfirmationReason` to confirm it is a
+  different record. The token is single use, valid for 10 minutes, and bound to the actor, the
+  exact request and the exact candidate set; any change gives a new `409`.
+
+### Hidden records: `404` versus `403` (Phase 2)
+
+Records the caller may not see (age-protected Persons without `workforce.read_minors`, and from
+Batch 2.8 out-of-scope Persons) give `404 NOT_FOUND`, indistinguishable from a missing record.
+`403 FORBIDDEN` means the record is visible but the operation is not permitted, or the route's
+permission is not held at all (the same answer for every target, so it reveals nothing).
+
 ## Request validation
 
 Validate every request input with zod before business logic runs:

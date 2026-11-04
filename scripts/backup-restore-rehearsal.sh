@@ -54,6 +54,12 @@ SELECT 'programs=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 
 SELECT 'positions=' || count(*) FROM positions;
 SELECT 'work_locations=' || count(*) FROM work_locations;
 SELECT 'program_work_locations=' || count(*) || ' open=' || count(*) FILTER (WHERE end_date IS NULL) FROM program_work_locations;
+SELECT 'persons=' || count(*) || ' adults=' || count(*) FILTER (WHERE age_category = 'KNOWN_ADULT') || ' ' || coalesce(md5(string_agg(id::text || age_category || status || version, '|' ORDER BY id)), '-') FROM persons;
+SELECT 'person_protected_details=' || count(*) || ' ' || coalesce(md5(string_agg(person_id::text || coalesce(date_of_birth::text, '-') || age_verification_status || version, '|' ORDER BY person_id)), '-') FROM person_protected_details;
+SELECT 'person_contact_points=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') FROM person_contact_points;
+SELECT 'person_emergency_contacts=' || count(*) FROM person_emergency_contacts;
+SELECT 'person_duplicate_reviews=' || count(*) FROM person_duplicate_reviews;
+SELECT 'workforce_revisions=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || revision || change_kind, '|' ORDER BY id)), '-') FROM workforce_revisions;
 SELECT 'catalogue_md5=' || md5(string_agg(key || status || delegable || sensitivity || array_to_string(allowed_scopes, ','), '|' ORDER BY key)) FROM permissions;
 SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key, '|' ORDER BY role_id, permission_key)) FROM role_permissions;
 SELECT 'grants_md5=' || md5(string_agg(id::text || coalesce(revoked_at::text, '-'), '|' ORDER BY id)) FROM user_role_grants;
@@ -99,6 +105,20 @@ if psql "$TARGET_URL" -qXc "DELETE FROM legal_employers" >/dev/null 2>&1; then
   echo "FAIL: legal_employers accepted a DELETE after restore" >&2; exit 1
 fi
 echo "PASS: protected legal identity still enforced"
+# Person history and people records stay protected after a restore (Phase 2, Batch 2.3).
+if psql "$TARGET_URL" -qXc "TRUNCATE workforce_revisions" >/dev/null 2>&1; then
+  echo "FAIL: workforce_revisions accepted a TRUNCATE after restore" >&2; exit 1
+fi
+if psql "$TARGET_URL" -qXc "TRUNCATE person_duplicate_reviews" >/dev/null 2>&1; then
+  echo "FAIL: person_duplicate_reviews accepted a TRUNCATE after restore" >&2; exit 1
+fi
+if psql "$TARGET_URL" -qXc "TRUNCATE persons CASCADE" >/dev/null 2>&1; then
+  echo "FAIL: persons accepted a TRUNCATE after restore" >&2; exit 1
+fi
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT person_age_protected('UNKNOWN', NULL, DATE '2026-01-01')")" != "t" ]]; then
+  echo "FAIL: the age-protection function is missing or wrong after restore" >&2; exit 1
+fi
+echo "PASS: person history append-only, people undeletable, age predicate present"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \
