@@ -46,7 +46,7 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - QuickBooks disconnected/failed never signifies successful export, payment, official payslip, statutory deductions, or tax filings.
 
 ## Unresolved operational settings (not blockers for Phase 1)
-- Exact department/program seeds and employer entity mappings.
+- Exact program configuration (entered by IOK through the application; example program names are not seeded). The organization, the sole legal employer and the optional status of departments were confirmed on 2026-11-04 (below).
 - Specific staff break durations, overtime policies, late/early matching windows and holiday rules.
 - Leave accrual and employment law implementation details.
 - QuickBooks subscription, supported Canadian APIs, export layouts, and final payroll responsibilities.
@@ -96,3 +96,29 @@ The Phase 1 architecture and 10-batch sequence were approved, subject to these d
 - **HSTS (Batch 10, pending IOK's domain decision):** the public web app sends `Strict-Transport-Security: max-age=31536000` in production. `includeSubDomains` and `preload` are not set, because they affect every IOK subdomain; IOK decides.
 - **Rate-limit store (Batch 10, confirms the single-instance assumption):** request and sign-in rate limits stay in memory per API instance; the progressive account lockout is in the database. Phase 1 runs one API instance. A shared store (PostgreSQL or Redis) is a future decision, not added for hypothetical scale.
 - **Owner recovery (Batch 10):** no emergency Owner-access bypass is implemented. Prevention (two or more Owners, recovery codes in a safe, MFA key escrow) is the control; a two-person, audited database procedure must be designed and approved by IOK before go-live (`docs/BACKUP-RECOVERY.md`).
+
+## Phase 2 organizational clarification (approved 2026-11-04)
+These were stated by IOK as approved business requirements in the Phase 2 design revision. The rest of the Phase 2 design remains a proposal until approved (`docs/phase-2/`).
+
+- **One organization:** Institute of Knowledge Foundation (IOK). Single-organization system; no multi-tenant infrastructure.
+- **One legal employer:** Institute of Knowledge Foundation is the sole current legal employer of IOK's paid personnel. IOK Islamic School, IOK Masjid, Weekend School and Full-Time Hifdh are not separate legal employers. A legal-employer abstraction is kept for future flexibility without multi-employer workflow complexity.
+- **Programs are the primary operational units:** configurable records (for example IOK Masjid, IOK Islamic School, Weekend School, Full-Time Hifdh, future programs); example names are not hardcoded.
+- **Departments are optional:** IOK has no formal departments; people, engagements, assignments, supervision and scoped access must work without any department record.
+- **Staff may work across multiple programs** with one Person identity.
+- **One employment engagement may contain assignments in multiple programs.**
+- **Programs do not create separate employment relationships.**
+
+## Phase 2 design decisions (approved 2026-11-04, PR #13 review)
+The overall program-centred Phase 2 architecture (`docs/phase-2/`) is approved, with these decisions. Later-batch decisions remain open until their gates.
+
+- **Roadmap (P34):** the 13-batch Phase 2 sequence (2.12 merge optional); each batch needs its own authorization.
+- **Departments (P35):** deferred entirely (no table, API, UI or `assignments.department_id`); the DEPARTMENT scope stays inert. Introduction later is additive.
+- **WorkLocation (P5, D1):** the location entity is `WorkLocation`.
+- **No organization ids (P6, D2):** singleton `organizations` row; no `organization_id` on business tables.
+- **Legal employer (P36):** one seeded Institute of Knowledge Foundation row; no create or deactivate path in Phase 2.
+- **Programs (P38):** optional informational operational dates and optional program–work-location links; neither affects access.
+- **Time zone (P47):** all work locations use America/Toronto.
+- **Position category (P3):** optional free text.
+- **Admin organization management (P12a):** ADMIN holds `organization.read` and `organization.manage` (programs, positions, work locations, operating/display names, ordinary configuration).
+- **Protected legal identity (safeguard on P12a and P36):** legal identity is distinct from display/operating names. The organization's legal name and the legal employer's legal name and status are changed only through an Owner-only, non-delegable permission (`organization.manage_identity`) with a reason, typed confirmation and audit; the time zone and the singleton are changed only by a reviewed migration. Database triggers refuse these changes on any other path. ADMIN can never hold the identity permission (non-delegable permissions belong only to OWNER).
+- **Specification deviations D1–D6** approved and applied to `HRMS-SPEC.md` §3: WorkLocation; no organization ids; assignment + person supervision + program oversight (no access by designation); preserved append-only qualification-verification evidence with derived current eligibility; calendar-date effective periods in America/Toronto; documents with immutable versions and append-only verifications.
