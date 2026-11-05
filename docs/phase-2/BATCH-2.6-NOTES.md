@@ -81,10 +81,14 @@ A **Workforce** section in the sidebar (between the dashboard and Administration
 - **Idempotency.** Person, engagement and assignment creates send an `Idempotency-Key` reused
   only for a retry of the same payload.
 - **Protected details.** Never prefetched. "Show protected details" calls the audited
-  endpoint; values live only in component memory and are cleared on hide, on another Person
-  (keyed remount) and on leaving the page. Not in titles, URLs, storage or logs. Editing (date
-  of birth and verification, personal and emergency contacts) appears only with
-  organization-wide `workforce.manage` + `workforce.read_protected`.
+  endpoint; values live only in component memory. Hiding clears them and cancels any request in
+  flight (`use-protected-reveal.ts`: the request is aborted and its generation invalidated, so a
+  late response or error is discarded and can never re-display hidden data). The same applies
+  when another Person is opened (keyed remount) and when the page is left or the session ends
+  (unmount). The Hide control is offered while a request is in flight. Not in titles, URLs,
+  storage or logs. Editing (date of birth and verification, personal and emergency contacts)
+  appears only with organization-wide `workforce.manage` + `workforce.read_protected`. My record
+  uses the same mechanism for its own details.
 - **Account links.** Suggestions are labelled as suggestions, not proof of identity. The
   administrator selects an account (from suggestions or a search of the user directory),
   gives a reason and confirms; the account's current version is read just before linking.
@@ -123,7 +127,8 @@ No role names are checked; only effective permissions.
   record); duplicate confirmation (visible candidate, token + reason, hidden match blocks
   confirmation); A1–A3 + A20; A4–A6; A7 (minus supervision, Batch 2.7); end, cancel and
   transfer with API refusals; stale edit; protected reveal (audited), concealment, no storage
-  or URL leak, Admin refused; A12; A8 (link via suggestion, My record, SELF limited to
+  or URL leak, Admin refused; hiding during an in-flight reveal or post-edit re-read, and
+  opening another Person mid-request, never re-display data (also for My record); A12; A8 (link via suggestion, My record, SELF limited to
   `/me/*`, unlink); deactivation warning and reactivation; assignment list filters and 503
   retry; axe on every page and the main dialogs at 1440, 820, 390 and 320 px with no horizontal
   overflow; keyboard dialog focus.

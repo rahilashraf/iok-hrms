@@ -781,3 +781,137 @@ test('keyboard: open a dialog with the keyboard, focus stays inside, Escape retu
   await expect(d).toHaveCount(0);
   await expect(opener).toBeFocused();
 });
+
+// ---------------------------------------------------------------------------------------
+// Protected details: a response still in flight can never re-display hidden data.
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Hold the next matching request in the browser until released, so a test can act while it is
+ * in flight. `delivered` settles once the held request has been passed on (or was aborted).
+ */
+async function holdNext(page: Page, pattern: string) {
+  let release!: () => void;
+  let started!: () => void;
+  let delivered!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const inFlight = new Promise<void>((resolve) => (started = resolve));
+  const done = new Promise<void>((resolve) => (delivered = resolve));
+  await page.route(
+    pattern,
+    async (route) => {
+      started();
+      await gate;
+      // The page may have aborted the request meanwhile; passing it on then fails harmlessly.
+      await route.continue().catch(() => undefined);
+      delivered();
+    },
+    { times: 1 },
+  );
+  return { inFlight, release, done };
+}
+
+/** Let any late response settle before asserting that nothing re-appeared. */
+async function settle(page: Page, held: { release: () => void; done: Promise<void> }) {
+  held.release();
+  await held.done;
+  await page.waitForTimeout(500);
+}
+
+test('protected details: hiding during a request discards the late response (profile)', async ({
+  page,
+}) => {
+  const subject = await person(owner);
+  await api(owner, 'POST', `/people/${subject.id}/emergency-contacts`, {
+    name: 'Late Response Contact',
+    phone: '+16135550133',
+  });
+  await open(page, hr, `/workforce/people/${subject.id}`);
+  const section = page.getByRole('region', { name: 'Protected personal details' });
+
+  // 1. Hidden while the first reveal is still in flight.
+  let held = await holdNext(page, '**/api/v1/people/*/protected-details');
+  await section.getByRole('button', { name: 'Show protected details' }).click();
+  await held.inFlight;
+  await section.getByRole('button', { name: 'Hide protected details' }).click();
+  await settle(page, held);
+  await expect(section.getByText('Late Response Contact')).toHaveCount(0);
+  await expect(section.getByText('Hidden. Show them only when you need them.')).toBeVisible();
+
+  // 2. Hidden while the re-read after an edit is in flight.
+  await section.getByRole('button', { name: 'Show protected details' }).click();
+  await expect(section.getByText('Late Response Contact')).toBeVisible();
+  await section.getByRole('button', { name: 'Add emergency contact' }).click();
+  const d = dialog(page, 'Add an emergency contact');
+  await d.getByLabel('Name (required)').fill('Second Synthetic Contact');
+  await d.getByLabel('Phone (required)').fill('+16135550134');
+  held = await holdNext(page, '**/api/v1/people/*/protected-details');
+  await d.getByRole('button', { name: 'Add contact' }).click();
+  await held.inFlight;
+  await section.getByRole('button', { name: 'Hide protected details' }).click();
+  await expect(section.getByText('Late Response Contact')).toHaveCount(0);
+  await settle(page, held);
+  for (const text of ['Late Response Contact', 'Second Synthetic Contact']) {
+    await expect(section.getByText(text)).toHaveCount(0);
+  }
+  await expect(section.getByText('Hidden. Show them only when you need them.')).toBeVisible();
+
+  // 3. Another Person opened (client-side navigation) while a reveal is in flight.
+  const other = await person(owner);
+  held = await holdNext(page, '**/api/v1/people/*/protected-details');
+  await section.getByRole('button', { name: 'Show protected details' }).click();
+  await held.inFlight;
+  await page.getByRole('link', { name: 'Workforce directory' }).first().click();
+  await page.getByLabel('Search').fill(other.name.split(' ')[1] ?? '');
+  await page.getByRole('link', { name: other.name }).click();
+  await expect(page.getByRole('heading', { level: 1, name: other.name })).toBeVisible();
+  await settle(page, held);
+  const otherSection = page.getByRole('region', { name: 'Protected personal details' });
+  await expect(otherSection.getByText('Late Response Contact')).toHaveCount(0);
+  await expect(otherSection.getByText('Hidden. Show them only when you need them.')).toBeVisible();
+});
+
+test('protected details: My record hides reliably, including during a request', async ({
+  page,
+}) => {
+  const email = `self.${letters()}@example.test`;
+  const employee = await createAccount(['EMPLOYEE'], {
+    displayName: 'Synthetic Self Viewer',
+    email,
+  });
+  const subject = await person(owner);
+  await api(owner, 'POST', `/people/${subject.id}/emergency-contacts`, {
+    name: 'Own Emergency Contact',
+    phone: '+16135550135',
+  });
+  const user = await api<{ version: number }>(owner, 'GET', `/users/${employee.id}`);
+  await api(owner, 'POST', `/people/${subject.id}/account-link`, {
+    userId: employee.id,
+    personVersion: 1,
+    userVersion: user.version,
+    reason: 'Fixture link (synthetic)',
+  });
+  const session = await loginViaApi(employee);
+  await useSession(page, session.cookie.replace(/^iok_session=/, ''));
+  await page.goto('/my-record');
+  const section = page.getByRole('region', { name: 'My personal details' });
+
+  // Shown, then hidden: the values are gone from the page.
+  await section.getByRole('button', { name: 'Show personal details' }).click();
+  await expect(section.getByText('Own Emergency Contact', { exact: false })).toBeVisible();
+  await section.getByRole('button', { name: 'Hide personal details' }).click();
+  await expect(section.getByText('Own Emergency Contact', { exact: false })).toHaveCount(0);
+
+  // Hidden while the request is in flight: the late response is discarded.
+  const held = await holdNext(page, '**/api/v1/me/person/protected-details');
+  await section.getByRole('button', { name: 'Show personal details' }).click();
+  await held.inFlight;
+  await section.getByRole('button', { name: 'Hide personal details' }).click();
+  await settle(page, held);
+  await expect(section.getByText('Own Emergency Contact', { exact: false })).toHaveCount(0);
+  await expect(section.getByText('Hidden.')).toBeVisible();
+  const storage = await page.evaluate(
+    () => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }),
+  );
+  expect(storage).not.toContain('Own Emergency Contact');
+});

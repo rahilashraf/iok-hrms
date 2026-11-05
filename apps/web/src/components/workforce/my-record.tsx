@@ -1,24 +1,18 @@
 'use client';
 
-import {
-  myAssignmentsResponseSchema,
-  personDetailSchema,
-  type ProtectedDetails,
-  protectedDetailsSchema,
-} from '@iok/contracts';
+import { myAssignmentsResponseSchema, personDetailSchema } from '@iok/contracts';
 import { EyeOff, IdCard, Lock } from 'lucide-react';
-import { useState } from 'react';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { EmptyState, PageHeading, Spinner, StatusBadge } from '@/components/ui/feedback';
-import { apiRequest } from '@/lib/api-client';
 import { formatCalendarDate } from '@/lib/format';
 import { ASSIGNMENT_KIND, EMPLOYMENT_CATEGORY, ENGAGEMENT_KIND } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { formatPeriod } from '@/lib/workforce';
-import { Detail, ErrorWithReload, PersonStatusBadge, PhaseBadge, useAction } from './ui';
+import { Detail, ErrorWithReload, PersonStatusBadge, PhaseBadge } from './ui';
+import { useProtectedReveal } from './use-protected-reveal';
 
 /**
  * My record: the signed-in person's own record, read-only (decision P10 is still open; Phase 2
@@ -187,14 +181,8 @@ export function MyRecord() {
 
 /** Own protected details, shown on request and cleared when hidden. Not audited (own data). */
 function MyProtectedDetails() {
-  const [details, setDetails] = useState<ProtectedDetails | null>(null);
-  const { busy, error, run } = useAction();
-  async function load() {
-    const res = await run(() =>
-      apiRequest('/me/person/protected-details', { schema: protectedDetailsSchema }),
-    );
-    if (res) setDetails(res.data);
-  }
+  const reveal = useProtectedReveal('/me/person/protected-details');
+  const { details, busy, error } = reveal;
   return (
     <Card aria-labelledby="my-protected">
       <CardHeader
@@ -206,16 +194,17 @@ function MyProtectedDetails() {
         }
         description="Date of birth, personal and emergency contacts."
         action={
-          details ? (
+          reveal.open ? (
+            // Offered while a request is in flight too: hiding cancels it.
             <Button
               variant="secondary"
-              onClick={() => setDetails(null)}
+              onClick={reveal.hide}
               icon={<EyeOff aria-hidden className="size-4" />}
             >
               Hide personal details
             </Button>
           ) : (
-            <Button variant="secondary" loading={busy} onClick={() => void load()}>
+            <Button variant="secondary" onClick={() => void reveal.show()}>
               Show personal details
             </Button>
           )
@@ -224,7 +213,7 @@ function MyProtectedDetails() {
       <CardBody className="space-y-4">
         {error ? <ErrorWithReload error={error} /> : null}
         {!details ? (
-          <p className="text-sm text-ink-muted">Hidden.</p>
+          <p className="text-sm text-ink-muted">{busy ? 'Loading your details…' : 'Hidden.'}</p>
         ) : (
           <dl className="grid gap-x-6 gap-y-4 text-sm sm:grid-cols-2">
             <Detail term="Date of birth">

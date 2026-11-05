@@ -24,6 +24,7 @@ import { AGE_CATEGORY, AGE_VERIFICATION_METHOD } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { fieldErrorsOf, isCalendarDate } from '@/lib/workforce';
 import { Detail, ErrorWithReload, FormDialog, useAction } from './ui';
+import { useProtectedReveal } from './use-protected-reveal';
 
 /**
  * Protected personal details (tier 2): collapsed by default and never prefetched. "Show
@@ -35,8 +36,8 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
   const { perms, csrfToken } = useSession();
   const canRead = perms.hasOrg('workforce.read_protected');
   const canEdit = canRead && perms.hasOrg('workforce.manage') && person.status === 'ACTIVE';
-  const [details, setDetails] = useState<ProtectedDetails | null>(null);
-  const { busy, error, run } = useAction();
+  const reveal = useProtectedReveal(`/people/${person.id}/protected-details`);
+  const { details, busy, error } = reveal;
   const [editing, setEditing] = useState<'dob' | 'personal' | 'emergency' | null>(null);
   const [archiving, setArchiving] = useState<{
     kind: 'personal' | 'emergency';
@@ -48,17 +49,12 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
 
   if (!canRead) return null;
 
-  async function load() {
-    const res = await run(() =>
-      apiRequest(`/people/${person.id}/protected-details`, { schema: protectedDetailsSchema }),
-    );
-    if (res) setDetails(res.data);
-  }
   const changed = (message: string) => {
     setEditing(null);
     setArchiving(null);
     setNotice(message);
-    void load();
+    // Re-read the saved values; hiding meanwhile cancels this and discards its response.
+    void reveal.refresh();
   };
 
   return (
@@ -72,11 +68,12 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
         }
         description="Date of birth, age verification, personal and emergency contacts. Each view is recorded in the audit log."
         action={
-          details ? (
+          reveal.open ? (
+            // Offered while a request is in flight too: hiding cancels it.
             <Button
               variant="secondary"
               onClick={() => {
-                setDetails(null);
+                reveal.hide();
                 setNotice(null);
               }}
               icon={<EyeOff aria-hidden className="size-4" />}
@@ -84,7 +81,7 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
               Hide protected details
             </Button>
           ) : (
-            <Button variant="secondary" loading={busy} onClick={() => void load()}>
+            <Button variant="secondary" onClick={() => void reveal.show()}>
               Show protected details
             </Button>
           )
@@ -93,7 +90,9 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
       <CardBody className="space-y-4">
         {error ? <ErrorWithReload error={error} /> : null}
         {!details ? (
-          <p className="text-sm text-ink-muted">Hidden. Show them only when you need them.</p>
+          <p className="text-sm text-ink-muted">
+            {busy ? 'Loading protected details…' : 'Hidden. Show them only when you need them.'}
+          </p>
         ) : (
           <div className="space-y-5" aria-live="polite">
             {notice ? <Alert tone="success">{notice}</Alert> : null}
