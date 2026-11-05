@@ -1,4 +1,9 @@
-import { CORRELATION_ID_HEADER, CSRF_HEADER, problemDetailsSchema } from '@iok/contracts';
+import {
+  CORRELATION_ID_HEADER,
+  CSRF_HEADER,
+  type ProblemDetails,
+  problemDetailsSchema,
+} from '@iok/contracts';
 import type { z } from 'zod';
 
 /**
@@ -19,6 +24,11 @@ export class ApiError extends Error {
     readonly correlationId: string | null,
     /** Seconds, from Retry-After on 429. */
     readonly retryAfter: number | null,
+    /**
+     * `409 POSSIBLE_DUPLICATE` extension members (Phase 2): only records the caller may see,
+     * whether others exist, and (Persons only) the single-use confirmation token.
+     */
+    readonly duplicate: DuplicateProblem | null = null,
   ) {
     super(detail);
     this.name = 'ApiError';
@@ -33,6 +43,13 @@ export class ApiError extends Error {
   get mfaRequired(): boolean {
     return this.code === 'MFA_REQUIRED';
   }
+}
+
+export interface DuplicateProblem {
+  readonly subject: NonNullable<ProblemDetails['subject']>;
+  readonly candidates: NonNullable<ProblemDetails['candidates']>;
+  readonly hiddenCandidates: boolean;
+  readonly duplicateConfirmationToken: string | null;
 }
 
 export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
@@ -79,6 +96,14 @@ async function toError(res: Response): Promise<ApiError> {
       (parsed.data.errors ?? []).map((e) => ({ path: e.path, message: e.message, code: e.code })),
       parsed.data.correlationId ?? correlationId,
       retryAfter,
+      parsed.data.code === 'POSSIBLE_DUPLICATE' && parsed.data.subject
+        ? {
+            subject: parsed.data.subject,
+            candidates: parsed.data.candidates ?? [],
+            hiddenCandidates: parsed.data.hiddenCandidates ?? false,
+            duplicateConfirmationToken: parsed.data.duplicateConfirmationToken ?? null,
+          }
+        : null,
     );
   }
   return new ApiError(

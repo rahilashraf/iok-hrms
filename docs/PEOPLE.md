@@ -1,7 +1,7 @@
 # IOK-HRMS — People (Person Core)
 
-Status: backend implemented in Phase 2, Batch 2.3 (no frontend; the workforce pages are Batch
-2.6). Design: [`phase-2/ARCHITECTURE.md`](phase-2/ARCHITECTURE.md) §4 and §8,
+Status: backend implemented in Phase 2, Batch 2.3; workforce pages in Batch 2.6
+([`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATCH-2.6-NOTES.md)). Design: [`phase-2/ARCHITECTURE.md`](phase-2/ARCHITECTURE.md) §4 and §8,
 [`phase-2/API-CONTRACTS.md`](phase-2/API-CONTRACTS.md) §3. Batch notes, staged items and the
 open delegation decision: [`phase-2/BATCH-2.3-NOTES.md`](phase-2/BATCH-2.3-NOTES.md).
 

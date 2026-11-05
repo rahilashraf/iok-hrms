@@ -28,15 +28,30 @@ export function Dialog({
   size?: 'md' | 'lg';
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const descriptionId = useId();
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      opener.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialog.showModal();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
+
+  // A dialog removed while open (rendered only when needed) never gets the browser's own focus
+  // restoration from close(): return focus to the control that opened it.
+  useEffect(
+    () => () => {
+      const element = opener.current;
+      if (element?.isConnected) element.focus();
+    },
+    [],
+  );
 
   return (
     <dialog

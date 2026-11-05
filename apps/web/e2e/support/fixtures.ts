@@ -301,3 +301,29 @@ export async function loginViaApi(account: Account, userAgent?: string): Promise
 export function tag(): string {
   return randomUUID().slice(0, 6);
 }
+
+/**
+ * Grant a user a fixture custom role with exactly these permissions, organization-wide (the
+ * documented recommended roles such as a Safeguarding or HR officer are not seeded).
+ */
+export async function grantCustomPermissions(
+  userId: string,
+  permissions: readonly string[],
+): Promise<void> {
+  const roleId = randomUUID();
+  await db().query(
+    `INSERT INTO roles (id, name, kind, grantable_scopes) VALUES ($1, $2, 'CUSTOM', '{ORGANIZATION}')`,
+    [roleId, `Fixture role ${roleId.slice(0, 8)}`],
+  );
+  for (const permission of permissions) {
+    await db().query(`INSERT INTO role_permissions (role_id, permission_key) VALUES ($1, $2)`, [
+      roleId,
+      permission,
+    ]);
+  }
+  await db().query(
+    `INSERT INTO user_role_grants (id, user_id, role_id, scope_type, valid_from, granted_at)
+     VALUES ($1, $2, $3, 'ORGANIZATION', now() - interval '1 day', now() - interval '1 day')`,
+    [randomUUID(), userId, roleId],
+  );
+}

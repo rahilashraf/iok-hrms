@@ -18,6 +18,7 @@ export function SidebarNav({
   const pathname = usePathname();
   const later = items.filter((i) => !i.href);
   const main = items.filter((i) => i.href && !i.section);
+  const workforce = items.filter((i) => i.href && i.section === 'workforce');
   const admin = items.filter((i) => i.href && i.section === 'admin');
   const link = (item: NavItem) => {
     const active = isActive(item.href ?? '/', pathname, item.exact);
@@ -54,6 +55,12 @@ export function SidebarNav({
   return (
     <nav aria-label="Main" className="flex flex-col gap-6">
       <ul className="space-y-1">{main.map(link)}</ul>
+      {workforce.length > 0 ? (
+        <div>
+          {heading('Workforce')}
+          <ul className="space-y-1">{workforce.map(link)}</ul>
+        </div>
+      ) : null}
       {admin.length > 0 ? (
         <div>
           {heading('Administration')}

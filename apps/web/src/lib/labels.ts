@@ -225,3 +225,108 @@ export const EFFECTIVE_PHASE: Record<string, { label: string; tone: Tone }> = {
   CURRENT: { label: 'Current', tone: 'success' },
   ENDED: { label: 'Ended', tone: 'neutral' },
 };
+
+// ---------------------------------------------------------------------------
+// Workforce (Phase 2, Batch 2.6)
+// ---------------------------------------------------------------------------
+
+/** Person record status. */
+export const PERSON_STATUS: Record<string, { label: string; tone: Tone }> = {
+  ACTIVE: { label: 'Active', tone: 'success' },
+  INACTIVE: { label: 'Inactive', tone: 'neutral' },
+  MERGED: { label: 'Merged', tone: 'neutral' },
+};
+
+/**
+ * Age categories (P39). Shown only to holders of `workforce.read_minors`; the API omits the
+ * category for everyone else. UNKNOWN is protected exactly like KNOWN_MINOR.
+ */
+export const AGE_CATEGORY: Record<string, { label: string; description: string }> = {
+  KNOWN_ADULT: { label: 'Known adult', description: 'Confirmed to be 18 or older.' },
+  KNOWN_MINOR: {
+    label: 'Known minor',
+    description: 'Under 18. The record is protected and visible only to authorized staff.',
+  },
+  UNKNOWN: {
+    label: 'Unknown',
+    description:
+      'Age not confirmed. Receives the same safeguarding protection as a known minor until classified.',
+  },
+};
+
+export const ENGAGEMENT_KIND: Record<string, { label: string; description: string }> = {
+  EMPLOYMENT: { label: 'Employment', description: 'Paid employment with the legal employer.' },
+  TEMPORARY_PAID: {
+    label: 'Temporary paid',
+    description: 'Paid temporary work (for example supply cover) with the legal employer.',
+  },
+  VOLUNTEER: { label: 'Volunteer', description: 'Unpaid volunteering. No legal employer.' },
+};
+
+export const EMPLOYMENT_CATEGORY: Record<string, string> = {
+  FULL_TIME: 'Full time',
+  PART_TIME: 'Part time',
+  FIXED_TERM: 'Fixed term',
+  CASUAL: 'Casual',
+};
+
+export const END_REASON_CATEGORY: Record<string, string> = {
+  COMPLETED: 'Completed',
+  RESIGNED: 'Resigned',
+  ENDED_BY_ORGANIZATION: 'Ended by the organization',
+  OTHER: 'Other',
+};
+
+export const ASSIGNMENT_KIND: Record<string, { label: string; description: string }> = {
+  REGULAR: { label: 'Regular', description: 'An ordinary assignment to a position.' },
+  SUPPLY_POOL: {
+    label: 'Supply pool',
+    description: 'Available for supply or cover work in this program and position.',
+  },
+};
+
+/** Cancelled records have no phase; they are shown as cancelled. */
+export const CANCELLED = { label: 'Cancelled', tone: 'neutral' as Tone };
+
+export const DUPLICATE_RULE: Record<string, string> = {
+  legal_name: 'Same legal name',
+  work_email: 'Same work email',
+  work_phone: 'Same work phone',
+};
+
+export const ACCOUNT_MATCH: Record<string, string> = {
+  work_email: 'Work email matches',
+  personal_email: 'Personal email matches',
+};
+
+export const AGE_VERIFICATION_METHOD: Record<string, string> = {
+  DOCUMENT_SIGHTED: 'Document sighted',
+  DECLARATION: 'Declaration',
+  OTHER: 'Other',
+};
+
+/** Workforce revision change kinds, for the history timeline. */
+export const CHANGE_KIND: Record<string, string> = {
+  created: 'Created',
+  updated: 'Updated',
+  corrected: 'Corrected',
+  transferred: 'Transferred to another program',
+  ended: 'Ended',
+  cancelled: 'Cancelled',
+  deactivated: 'Deactivated',
+  reactivated: 'Reactivated',
+  age_reclassified: 'Age category changed',
+  archived: 'Archived',
+  account_linked: 'Account linked',
+  account_unlinked: 'Account unlinked',
+  protected_updated: 'Protected details updated',
+};
+
+export const REVISION_ENTITY: Record<string, string> = {
+  person: 'Person',
+  person_protected_details: 'Protected details',
+  person_contact_point: 'Contact',
+  person_emergency_contact: 'Emergency contact',
+  engagement: 'Engagement',
+  assignment: 'Assignment',
+};

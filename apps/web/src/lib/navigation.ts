@@ -4,8 +4,10 @@ import {
   Briefcase,
   Building2,
   CalendarDays,
+  ClipboardList,
   Clock,
   HandHeart,
+  IdCard,
   Landmark,
   LayoutDashboard,
   Layers,
@@ -51,8 +53,8 @@ export interface NavItem {
   readonly href?: string;
   /** For modules not built yet: when they arrive. Shown disabled, never as a link. */
   readonly arrives?: string;
-  /** `admin`: listed under "Administration". */
-  readonly section?: 'admin';
+  /** `admin`: listed under "Administration"; `workforce`: under "Workforce". */
+  readonly section?: 'admin' | 'workforce';
   /** Active only on exactly `href` (an overview whose sub-pages have their own items). */
   readonly exact?: boolean;
   /** Shown only to people whose permissions cover the module (the API still decides). */
@@ -61,11 +63,34 @@ export interface NavItem {
 
 export const NAV_ITEMS: readonly NavItem[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, href: '/', visible: () => true },
+  // Workforce (Phase 2, Batch 2.6). The directory and assignment list need workforce.read at
+  // a non-SELF scope; only ORGANIZATION is evaluable until Batch 2.8 (PROGRAM and
+  // ASSIGNED_PEOPLE are not simulated here). My record reads the caller's own linked Person
+  // through /me/* and is offered to anyone holding workforce.read (it explains when no Person
+  // is linked). The API decides every request.
   {
-    key: 'workforce',
-    label: 'Workforce',
+    key: 'workforce-directory',
+    label: 'Directory',
     icon: Users,
-    arrives: 'Phase 2',
+    href: '/workforce',
+    section: 'workforce',
+    exact: true,
+    visible: (p) => p.hasOrg('workforce.read'),
+  },
+  {
+    key: 'workforce-assignments',
+    label: 'Engagements & Assignments',
+    icon: ClipboardList,
+    href: '/workforce/assignments',
+    section: 'workforce',
+    visible: (p) => p.hasOrg('workforce.read'),
+  },
+  {
+    key: 'my-record',
+    label: 'My Record',
+    icon: IdCard,
+    href: '/my-record',
+    section: 'workforce',
     visible: (p) => p.has('workforce.read'),
   },
   {
@@ -203,6 +228,15 @@ export interface Crumb {
 /** Breadcrumb trail for the header (the last item is the current page). */
 export function crumbsFor(pathname: string): readonly Crumb[] {
   if (pathname === '/') return [{ label: 'Dashboard' }];
+  if (pathname === '/workforce') return [{ label: 'Workforce directory' }];
+  if (pathname === '/workforce/new') {
+    return [{ label: 'Workforce directory', href: '/workforce' }, { label: 'Add person' }];
+  }
+  if (pathname.startsWith('/workforce/people/')) {
+    return [{ label: 'Workforce directory', href: '/workforce' }, { label: 'Person' }];
+  }
+  if (pathname === '/workforce/assignments') return [{ label: 'Engagements & assignments' }];
+  if (pathname === '/my-record') return [{ label: 'My record' }];
   if (pathname === '/users') return [{ label: 'Users' }];
   if (pathname.startsWith('/users/')) {
     return [{ label: 'Users', href: '/users' }, { label: 'User details' }];
