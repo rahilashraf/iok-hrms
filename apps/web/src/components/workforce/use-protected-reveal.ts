@@ -9,7 +9,10 @@ import { toApiError } from '@/lib/use-api';
 /**
  * Reveal protected details on request and conceal them reliably.
  *
- * - Nothing is fetched until `show()`; `refresh()` re-reads only while revealed.
+ * - Nothing is fetched until `show()`, the only call that reveals (an explicit user action).
+ * - `refresh()` (a background re-read, e.g. after a save) re-reads only while the user's last
+ *   choice is "shown"; after `hide()` it does nothing, so a mutation that completes after the
+ *   user concealed the section can never reopen it.
  * - `hide()` clears the data AND cancels any request in flight: the request is aborted and
  *   its generation is invalidated, so a response (or an error) that arrives afterwards is
  *   discarded and can never re-display what was hidden.
@@ -24,6 +27,8 @@ export function useProtectedReveal(path: string) {
   const [error, setError] = useState<ApiError | null>(null);
   const generation = useRef(0);
   const controller = useRef<AbortController | null>(null);
+  /** The user's last explicit choice: true after Show, false after Hide (and initially). */
+  const wanted = useRef(false);
 
   const cancel = useCallback(() => {
     generation.current += 1;
@@ -58,7 +63,19 @@ export function useProtectedReveal(path: string) {
     }
   }, [cancel, path, router]);
 
+  const show = useCallback(() => {
+    wanted.current = true;
+    return fetchDetails();
+  }, [fetchDetails]);
+
+  const refresh = useCallback(() => {
+    // A background re-read never reveals: only while the user still wants the details shown.
+    if (!wanted.current) return Promise.resolve();
+    return fetchDetails();
+  }, [fetchDetails]);
+
   const hide = useCallback(() => {
+    wanted.current = false;
     cancel();
     setDetails(null);
     setError(null);
@@ -74,9 +91,10 @@ export function useProtectedReveal(path: string) {
     error,
     /** Revealed, or a reveal in progress (the Hide control is offered for both). */
     open: details !== null || busy,
-    show: fetchDetails,
-    /** Re-read after a change, only while the details are revealed. */
-    refresh: fetchDetails,
+    /** Reveal (explicit user action). */
+    show,
+    /** Re-read after a change; a no-op once the user has hidden the details. */
+    refresh,
     hide,
   };
 }

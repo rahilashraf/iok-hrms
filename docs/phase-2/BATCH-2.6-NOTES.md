@@ -85,7 +85,10 @@ A **Workforce** section in the sidebar (between the dashboard and Administration
   flight (`use-protected-reveal.ts`: the request is aborted and its generation invalidated, so a
   late response or error is discarded and can never re-display hidden data). The same applies
   when another Person is opened (keyed remount) and when the page is left or the session ends
-  (unmount). The Hide control is offered while a request is in flight. Not in titles, URLs,
+  (unmount). The Hide control is offered while a request is in flight. Show and refresh are
+  separate: only the explicit "Show" reveals; the background re-read after a successful save
+  runs only while the user's last choice is "shown", so a save that completes after Hide never
+  fetches or reopens the details (and Show clears a stale save notice). Not in titles, URLs,
   storage or logs. Editing (date of birth and verification, personal and emergency contacts)
   appears only with organization-wide `workforce.manage` + `workforce.read_protected`. My record
   uses the same mechanism for its own details.
@@ -122,13 +125,14 @@ No role names are checked; only effective permissions.
 
 - **Unit:** `src/lib/workforce.spec.ts` (calendar dates across DST and leap days, query strings,
   field errors).
-- **Browser** (`e2e/workforce.e2e.ts`, real API and database, 15 tests): navigation and the
+- **Browser** (`e2e/workforce.e2e.ts`, real API and database, 18 tests): navigation and the
   Employee/Payroll boundaries; Add person (validation, no default age, email error, one
   record); duplicate confirmation (visible candidate, token + reason, hidden match blocks
   confirmation); A1–A3 + A20; A4–A6; A7 (minus supervision, Batch 2.7); end, cancel and
   transfer with API refusals; stale edit; protected reveal (audited), concealment, no storage
   or URL leak, Admin refused; hiding during an in-flight reveal or post-edit re-read, and
-  opening another Person mid-request, never re-display data (also for My record); A12; A8 (link via suggestion, My record, SELF limited to
+  opening another Person mid-request, never re-display data (also for My record); a save
+  completing after Hide (delayed mutation response) neither re-reads nor reopens; A12; A8 (link via suggestion, My record, SELF limited to
   `/me/*`, unlink); deactivation warning and reactivation; assignment list filters and 503
   retry; axe on every page and the main dialogs at 1440, 820, 390 and 320 px with no horizontal
   overflow; keyboard dialog focus.

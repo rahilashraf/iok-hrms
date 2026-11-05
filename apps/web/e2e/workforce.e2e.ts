@@ -915,3 +915,53 @@ test('protected details: My record hides reliably, including during a request', 
   );
   expect(storage).not.toContain('Own Emergency Contact');
 });
+
+test('protected details: a save completing after Hide never reopens the section', async ({
+  page,
+}) => {
+  const subject = await person(owner);
+  await api(owner, 'POST', `/people/${subject.id}/emergency-contacts`, {
+    name: 'Before Save Contact',
+    phone: '+16135550142',
+  });
+  await open(page, hr, `/workforce/people/${subject.id}`);
+  const section = page.getByRole('region', { name: 'Protected personal details' });
+  await section.getByRole('button', { name: 'Show protected details' }).click();
+  await expect(section.getByText('Before Save Contact')).toBeVisible();
+  await section.getByRole('button', { name: 'Add emergency contact' }).click();
+  const d = dialog(page, 'Add an emergency contact');
+  await d.getByLabel('Name (required)').fill('Saved After Hide Contact');
+  await d.getByLabel('Phone (required)').fill('+16135550143');
+
+  // The save (the mutation itself) is held in flight.
+  const save = await holdNext(page, '**/api/v1/people/*/emergency-contacts');
+  await d.getByRole('button', { name: 'Add contact' }).click();
+  await save.inFlight;
+  const hide = section.getByRole('button', { name: 'Hide protected details' });
+  // Through the UI the page behind the modal dialog is inert: Hide cannot be clicked mid-save.
+  await expect(hide.click({ timeout: 1000 })).rejects.toThrow();
+  await expect(d).toBeVisible();
+  // Hide still reaching the section during the save (forced here) must stay final: the
+  // completed save's background re-read must not fetch or reveal anything.
+  let reads = 0;
+  page.on('request', (r) => {
+    if (r.method() === 'GET' && r.url().endsWith('/protected-details')) reads += 1;
+  });
+  await hide.evaluate((el) => (el as HTMLButtonElement).click());
+  await expect(section.getByText('Before Save Contact')).toHaveCount(0);
+  await settle(page, save);
+  // Nothing was re-read or re-displayed (the save itself completed: see the Show below).
+  expect(reads).toBe(0);
+  for (const text of [
+    'Before Save Contact',
+    'Saved After Hide Contact',
+    'Emergency contact added.',
+  ]) {
+    await expect(section.getByText(text)).toHaveCount(0);
+  }
+  await expect(section.getByText('Hidden. Show them only when you need them.')).toBeVisible();
+  // Only an explicit Show reveals again (with the saved contact, and no stale notice).
+  await section.getByRole('button', { name: 'Show protected details' }).click();
+  await expect(section.getByText('Saved After Hide Contact')).toBeVisible();
+  await expect(section.getByText('Emergency contact added.')).toHaveCount(0);
+});

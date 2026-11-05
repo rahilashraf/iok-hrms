@@ -81,7 +81,14 @@ export function ProtectedSection({ person }: { person: PersonDetail }) {
               Hide protected details
             </Button>
           ) : (
-            <Button variant="secondary" onClick={() => void reveal.show()}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // An explicit Show: a notice from a change saved while hidden is stale.
+                setNotice(null);
+                void reveal.show();
+              }}
+            >
               Show protected details
             </Button>
           )
