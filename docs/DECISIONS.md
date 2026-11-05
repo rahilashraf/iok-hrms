@@ -176,3 +176,13 @@ API-CONTRACTS §4); it needed no new decision. Clarifications, recorded in
   a non-deactivated account, and an account is never re-pointed without unlinking first.
 - **`linked_account_active`** is raised when the linked account is not DEACTIVATED.
 - Lists use the `{items}` envelope; link responses carry tier-1 summaries with new versions.
+
+## Phase 2 Batch 2.6 implementation clarifications (2026-11-05, for review)
+
+Batch 2.6 (workforce frontend) adds no decision and no backend change. Recorded in
+`docs/phase-2/BATCH-2.6-NOTES.md`:
+
+- **P10 remains open.** My record is read-only (the recommended behaviour); no self-editing is
+  implemented. P10 still needs IOK's explicit final confirmation.
+- **SELF access stays on `/me/*`** (the Batch 2.5 decision); the profile and directory pages are
+  never opened to SELF-only accounts.

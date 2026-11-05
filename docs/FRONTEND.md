@@ -484,6 +484,15 @@ These tests use **no mocks**.
   - axe (WCAG 2.0–2.2 A/AA) on every organization page and dialog at desktop, tablet and
     mobile, plus 320 px reflow.
 
+- **`workforce.e2e.ts` (Batch 2.6).** Workforce pages against the real API: navigation and
+  Employee/Payroll boundaries; Add person (validation, no default age category); duplicate
+  confirmation (visible candidate with token and reason; a hidden match cannot be confirmed);
+  acceptance A1–A8, A12 and A20 through the UI (A7 without supervision, Batch 2.7); end, cancel
+  and transfer with the API's refusals; stale edits; protected reveal (audited) and
+  concealment; deactivation with the linked-account warning; assignment list filters; 503
+  recovery; axe on every workforce page and main dialog at 1440, 820, 390 and 320 px with no
+  horizontal overflow; keyboard dialog focus.
+
 Rate limiting (`RATE_LIMITED` with `Retry-After`) is covered by the API's integration tests
 and the API client unit tests. The browser suite raises the API's limits so that it can
 create many sessions.
@@ -608,6 +617,32 @@ Files are in [`screenshots/phase-2/batch-2.2/`](screenshots/phase-2/batch-2.2/),
 | Work locations                            | [desktop](screenshots/phase-2/batch-2.2/work-locations-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/work-locations-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/work-locations-mobile.png)                      |
 | Legal employer                            | [desktop](screenshots/phase-2/batch-2.2/legal-employer-desktop.png) · [tablet](screenshots/phase-2/batch-2.2/legal-employer-tablet.png) · [mobile](screenshots/phase-2/batch-2.2/legal-employer-mobile.png)                      |
 | Mobile navigation and form                | [navigation](screenshots/phase-2/batch-2.2/navigation-mobile.png) · [position form](screenshots/phase-2/batch-2.2/position-form-mobile.png)                                                                                      |
+
+### Phase 2, Batch 2.6: workforce
+
+Files are in [`screenshots/phase-2/batch-2.6/`](screenshots/phase-2/batch-2.6/), captured by
+`e2e/workforce.screenshots.capture.ts` on a fresh database (`pnpm exec playwright test
+--project=screenshots workforce`). Every person, contact and date of birth is fabricated.
+Numbers 02 and 17 (the mobile directory and mobile My record) are the `-mobile` files of 01 and 16.
+
+| No. | Page / state                                  | Files                                                                                                                                         |
+| --- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01  | Workforce directory                           | [desktop](screenshots/phase-2/batch-2.6/01-directory-desktop.png) · [mobile](screenshots/phase-2/batch-2.6/01-directory-mobile.png)           |
+| 03  | Directory filtered by program                 | [desktop](screenshots/phase-2/batch-2.6/03-directory-filtered-by-program-desktop.png)                                                         |
+| 04  | Add person                                    | [desktop](screenshots/phase-2/batch-2.6/04-add-person-desktop.png) · [mobile](screenshots/phase-2/batch-2.6/04-add-person-mobile.png)         |
+| 05  | Duplicate confirmation                        | [desktop](screenshots/phase-2/batch-2.6/05-duplicate-confirmation-desktop.png)                                                                |
+| 06  | Person profile (identity and all sections)    | [desktop](screenshots/phase-2/batch-2.6/06-person-profile-desktop.png) · [mobile](screenshots/phase-2/batch-2.6/06-person-profile-mobile.png) |
+| 07  | Relationships (engagements)                   | [desktop](screenshots/phase-2/batch-2.6/07-person-engagements-desktop.png)                                                                    |
+| 08  | Program assignments                           | [desktop](screenshots/phase-2/batch-2.6/08-person-assignments-desktop.png)                                                                    |
+| 09  | Protected details, collapsed                  | [desktop](screenshots/phase-2/batch-2.6/09-protected-collapsed-desktop.png)                                                                   |
+| 10  | Protected details, revealed (fabricated data) | [desktop](screenshots/phase-2/batch-2.6/10-protected-revealed-fabricated-desktop.png)                                                         |
+| 11  | Add engagement                                | [desktop](screenshots/phase-2/batch-2.6/11-add-engagement-desktop.png)                                                                        |
+| 12  | Add assignment                                | [desktop](screenshots/phase-2/batch-2.6/12-add-assignment-desktop.png)                                                                        |
+| 13  | Engagements & assignments list                | [desktop](screenshots/phase-2/batch-2.6/13-engagements-and-assignments-desktop.png)                                                           |
+| 14  | Account-link suggestions                      | [desktop](screenshots/phase-2/batch-2.6/14-account-link-suggestions-desktop.png)                                                              |
+| 15  | Account-link confirmation                     | [desktop](screenshots/phase-2/batch-2.6/15-account-link-confirmation-desktop.png)                                                             |
+| 16  | My record (linked)                            | [desktop](screenshots/phase-2/batch-2.6/16-my-record-desktop.png) · [mobile](screenshots/phase-2/batch-2.6/16-my-record-mobile.png)           |
+| 18  | My record, unlinked account                   | [desktop](screenshots/phase-2/batch-2.6/18-my-record-unlinked-desktop.png)                                                                    |
 
 ## Administration (Batch 8)
 
@@ -824,6 +859,40 @@ controls only with `organization.manage_identity` (OWNER; non-delegable).
   added (location and start date) and ended (last day and reason) but never deleted or
   reopened; a successor link can be added after an end date.
 
+## Workforce (Phase 2, Batch 2.6)
+
+Pages for the Batch 2.3–2.5 workforce API, with no backend change. Details, workflows, the
+authorization table and limitations: [`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATCH-2.6-NOTES.md).
+
+### Routes
+
+| Route                    | Page guard (UX only)                 | Main API calls                                                                                                      |
+| ------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `/workforce`             | `workforce.read` organisation        | `GET /people` (URL-synced filters, server paging)                                                                   |
+| `/workforce/new`         | `workforce.manage` organisation      | `POST /people` (Idempotency-Key, duplicate confirmation)                                                            |
+| `/workforce/people/[id]` | `workforce.read` organisation + UUID | person, contacts, lifecycle, age classification, protected details, engagements, assignments, account link, history |
+| `/workforce/assignments` | `workforce.read` organisation        | `GET /assignments`                                                                                                  |
+| `/my-record`             | `workforce.read` (any scope)         | `GET /me/person`, `/me/assignments`, `/me/person/protected-details`                                                 |
+
+### Behaviour
+
+- **Navigation.** A "Workforce" sidebar section (Directory, Engagements & Assignments, My
+  Record). The directory items need organization-wide `workforce.read`; SELF access never opens
+  them. My Record explains when no Person is linked. PROGRAM and ASSIGNED_PEOPLE scopes are not
+  simulated (Batch 2.8).
+- **Nothing is assumed.** Changes are reported only after the API confirms them; the record is
+  then reloaded. `409 CONFLICT` keeps the dialog values and offers "Load the latest record".
+- **Duplicates.** `409 POSSIBLE_DUPLICATE` is a confirmation step showing only the API's
+  candidates: a token and reason for Persons; a fresh justification for overlapping engagements
+  and duplicate assignments. Hidden matches cannot be confirmed.
+- **Protected details** are fetched only on request (audited), kept in component memory and
+  cleared when hidden or when the Person changes.
+- **Dates** follow D5: calendar-date strings, no time-zone conversion, inclusive ends, with the
+  America/Toronto note on every date form; phases come from the API.
+- **Self-service is read-only** (decision P10 still open).
+- **Dialogs** hold one task each; the shared `Dialog` now also returns focus to its opener when
+  a dialog is removed while open.
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo
@@ -850,4 +919,7 @@ controls only with `organization.manage_identity` (OWNER; non-delegable).
   loaded up to 100 per program. Legal employers cannot be added, deactivated or deleted
   (not in scope). The identity change does not show the audit trail inline; it is in the
   audit log.
+- **Workforce (Batch 2.6).** No assignment-kind filter in the directory (not in the API);
+  organization filters need `organization.read`; cancelled records are not listed on the
+  profile; no in-place edit of contact values; linking needs `users.read`. See the batch notes.
 - **Railway not verified.** The Railway topology is documented but not deployed or verified.

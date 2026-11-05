@@ -296,3 +296,13 @@ so they are never lost.
   revocation reason `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched.
 - The P12b exception (built-in EMPLOYEE at SELF may carry `workforce.read_protected`) is
   unchanged; it is what lets an Admin link and unlink Employee accounts.
+
+## Workforce pages (Phase 2, Batch 2.6)
+
+The workforce navigation and controls follow effective permissions only (never role names):
+the directory and assignment list need organization-wide `workforce.read`; My Record any
+`workforce.read` (the `/me/*` routes decide); management controls need the matching
+organization-wide permission (`workforce.manage`, `assignments.manage`, `workforce.read_protected`,
+`workforce.read_minors`, `users.read`/`users.manage` for links). Hiding a control is a
+convenience: the API authorizes every request. See
+[`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATCH-2.6-NOTES.md).
