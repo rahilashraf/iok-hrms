@@ -12,7 +12,7 @@ no DEPARTMENT activation. Security review: [`BATCH-2.8-SECURITY-REVIEW.md`](BATC
 | Already approved              | Scope model and coverage rules (ARCHITECTURE §8, PERMISSIONS-AND-SCOPES §1, §4); SELF limited to `/me/*` (Batch 2.5); designations confer nothing (P21, P45); `workforce.manage` organization-only (P32); DEPARTMENT inert (P35)           |
 | Newly approved 2026-11-06     | P40 (general supervision covers the Person and all current/upcoming assignments), P22 (current and upcoming only; nothing from the day after the inclusive end), P11 (no scoped grants in invitations), P24 (roles documented, not seeded) |
 | Implementation clarifications | Listed below, for review                                                                                                                                                                                                                   |
-| Deferred / for decision       | Security review finding 4 (assignment creation widens program-scoped coverage); the suspected items listed in the security review                                                                                                          |
+| Review amendments 2026-11-06  | Q1–Q5 and F4 Option 1 (PR #21 review; `docs/DECISIONS.md`), implemented below under "Review amendments"                                                                                                                                    |
 
 ## Architecture: one coverage model, two independent evaluators
 
@@ -62,8 +62,10 @@ request (grants are re-read per request and inside every mutation).
   `hasProgramGrant` (does the designated Person's account hold an effective PROGRAM grant for
   the program?) only for `grants.read` organization-wide holders.
 - **History:** unit scopes see Person and work-contact revisions and those of covered
-  assignments, their engagements and their supervision; oversight and general-supervision
-  history stay organization-only; protected snapshots stay organization-only.
+  assignments, their engagements and their supervision; assignment and assignment-supervision
+  revisions only in the assignment's current program context, and a transfer's reason withheld
+  (review Q1, Q2); oversight and general-supervision history stay organization-only; protected
+  snapshots stay organization-only.
 - **Protected details:** readable with `workforce.read_protected` covering the Person (audited);
   writes organization-wide.
 - **`/users/:id`** names the linked Person only when `workforce.read` covers them;
@@ -130,8 +132,8 @@ lock was added. Tested with held transactions (`test/scoped-concurrency.int-spec
 3. **General supervision is not program data:** PROGRAM readers do not see general
    relationships; an ASSIGNED_PEOPLE anchor sees only their own. Ending or cancelling one the
    caller cannot list is `404` (found by the scope suite; was `403`).
-4. **History** for unit scopes follows the entities' current coverage (an assignment
-   transferred into the program shows its earlier snapshots; see the security review).
+4. **History** for unit scopes follows the entities' current coverage and, since the review
+   amendments, the assignment's current program context (Q1).
 5. **The named supervisor must be visible** to a scoped manager creating assignment
    supervision (no probing of Persons outside the scope).
 6. **Organization-only permissions in scoped roles** are refused at definition when the role
@@ -143,14 +145,29 @@ lock was added. Tested with held transactions (`test/scoped-concurrency.int-spec
 9. **The anchor's own general relationships** are listed to the anchor in any phase (ended or
    upcoming) as long as the supervisee is visible.
 
+## Review amendments (PR #21 review, approved 2026-11-06)
+
+| Decision                   | Implementation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1 history program context | `PeopleService.history`: for readers without organization-wide `workforce.read`, an assignment revision (or a revision of supervision on that assignment) needs `revision.program_id = assignment.program_id` in addition to coverage. Every assignment and assignment-supervision revision records its program when written (Batch 2.4/2.7), so no migration; a revision without a program is hidden from unit scopes (fail closed). Applies to PROGRAM and ASSIGNED_PEOPLE readers alike; organization-wide readers are unchanged                                                                                        |
+| Q2 transfer reason         | Same method: `reason` is `null` on `transferred` assignment revisions for unit-scope readers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Q3 deactivation            | `PeopleService.setStatus`: `409 CONFLICT` while an unrevoked, unexpired ASSIGNED_PEOPLE grant is anchored to the Person (count in the message, no grant ids); nothing revoked. Migration `20261111120000_anchor_deactivation_guard` (forward-only): pre-flight refusal if a Person who is not ACTIVE already anchors such a grant, and trigger `persons_anchor_grants_guard` refusing ACTIVE → INACTIVE/MERGED; its message maps to the same `409`. Grant creation now reads the anchor Person `FOR SHARE` (lock order users → persons), so a concurrent deactivation is a `409`, not a `500` (found by the new race test) |
+| Q4 audit marker            | `WorkService`: before and after an assignment creation or transfer (in the transaction), the Person-level read permissions the actor's non-SELF grants cover are compared; any newly covered ones add `coverageExtended: true, extendedPermissions` to `workforce.assignment.created` / `.transferred`                                                                                                                                                                                                                                                                                                                     |
+| F4 Option 1                | Unchanged behaviour, documented: see "Known limitations" and the security review                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+Tests: `test/scoped-review.int-spec.ts` (14: history, reason, anchor, races, coverage marker and
+P22 timing) and a third `scoped-migration` test (pre-flight refusal and apply).
+
 ## Known limitations
 
-- Security review finding 4 (owner decision): creating an assignment in a covered program for a
-  Person the caller can already see extends that caller's PROGRAM-scoped coverage (including
-  `read_protected` held at PROGRAM scope) to the Person. It follows the approved
-  Cov(program) + Cov(person) rule; options are listed in the security review.
-- Deactivating an anchor Person leaves their ASSIGNED_PEOPLE grants unrevoked (they cover
-  nothing while the Person is inactive and apply again on reactivation).
+- Security review finding 4, accepted (Option 1): creating an assignment in a covered program
+  for a Person the caller can already see extends that caller's PROGRAM-scoped coverage
+  (including `read_protected` held at PROGRAM scope) to the Person **from the moment of
+  creation**, because P22 counts upcoming assignments however far ahead they start. A back-dated
+  assignment that has already ended widens nothing, and cancelling removes the coverage on the
+  next request. Audited: the creation (or transfer) event, with `coverageExtended` when it
+  widened the actor's coverage, and every protected-details read.
+- An expired (unrevoked) supervisor grant does not block deactivation; expiry is permanent.
 - The administration UI cannot yet create or show PROGRAM or ASSIGNED_PEOPLE grants (Batch
   2.9); editing a role's scopes in the current role editor shows only ORGANIZATION and SELF and
   would drop unit scopes when saved. Use the API until Batch 2.9.

@@ -305,6 +305,10 @@ so they are never lost.
   `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched. From Batch 2.8 the
   database refuses to unlink while such a grant is unrevoked, and a revoked grant is never
   revived, so relinking restores nothing.
+- Deactivating (or merging) a Person is refused (`409`, and by a database trigger) while an
+  unrevoked, unexpired ASSIGNED_PEOPLE grant is anchored to them. Nothing is revoked
+  automatically: an account administrator revokes the grant first (Phase 1 account-control
+  rules apply), so reactivation restores nothing (Batch 2.8 review Q3).
 
 ## Scoped grants (Phase 2, Batch 2.8)
 

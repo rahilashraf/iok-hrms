@@ -41,6 +41,7 @@ import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import {
   DAY_BOUNDARY_RETRY,
+  ANCHOR_GRANT_GUARD,
   OPEN_WORK_GUARDS,
   withDatabaseGuard,
 } from '../common/errors/database-guard.js';
@@ -788,14 +789,24 @@ export class PeopleService {
             `The person has ${m} current or upcoming supervision relationship(s) or oversight designation(s). End or cancel them first.`,
           );
         }
+        // Batch 2.8 review (Q3): nothing is revoked automatically. Grants anchored to this
+        // Person (ASSIGNED_PEOPLE, unrevoked, unexpired) are revoked first by an account
+        // administrator, so reactivation never restores supervisor access by itself. A
+        // database trigger enforces it too (20261111120000_anchor_deactivation_guard).
+        const anchored = await this.anchoredGrantCount(tx, id);
+        if (anchored > 0) throw anchoredGrantsConflict(anchored);
       }
       await withDatabaseGuard(
-        tx.person.update({
-          where: { id },
-          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-        }),
-        OPEN_WORK_GUARDS.person,
-        () => new AccessRefusal('CONFLICT', `The person ${DAY_BOUNDARY_RETRY}`),
+        withDatabaseGuard(
+          tx.person.update({
+            where: { id },
+            data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+          }),
+          OPEN_WORK_GUARDS.person,
+          () => new AccessRefusal('CONFLICT', `The person ${DAY_BOUNDARY_RETRY}`),
+        ),
+        ANCHOR_GRANT_GUARD,
+        () => anchoredGrantsConflict(null),
       );
       const updated = await this.reload(tx, id);
       await this.revise(tx, auth, {
@@ -823,6 +834,16 @@ export class PeopleService {
         target === 'INACTIVE' && Number(linked[0]?.n ?? 0n) > 0 ? ['linked_account_active'] : [];
       return { person: await this.toDetail(tx, updated, access), warnings };
     });
+  }
+
+  /** Unrevoked, unexpired ASSIGNED_PEOPLE grants anchored to the Person (any account). */
+  private async anchoredGrantCount(tx: Tx, personId: string): Promise<number> {
+    const now = this.clock.now();
+    const rows = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM user_role_grants
+      WHERE scope_type = 'ASSIGNED_PEOPLE' AND scope_id = ${personId}::uuid
+        AND revoked_at IS NULL AND (valid_until IS NULL OR valid_until > ${now})`;
+    return Number(rows[0]?.n ?? 0n);
   }
 
   // -------------------------------------------------------------------------
@@ -1264,17 +1285,25 @@ export class PeopleService {
       // entities the caller covers: the Person and work contacts (tier 1), and engagements,
       // assignments and assignment supervision through a covered assignment. Oversight and
       // general-supervision history stay organization-only.
-      if (!access.scope.read.org) {
+      // Batch 2.8 review (Q1): assignment and assignment-supervision revisions are shown to
+      // unit-scope readers only in the assignment's CURRENT program context: the program each
+      // revision recorded when written (`r.program_id`) must equal the assignment's program
+      // now. After a transfer, the destination program's readers do not see the revisions
+      // written while the assignment belonged to the previous program. A revision without a
+      // program is never shown to them (fail closed).
+      const unitScope = !access.scope.read.org;
+      if (unitScope) {
         const narrow = this.assignmentNarrowSql(access, today, 'ha');
         conditions.push(Prisma.sql`(
           r.entity_type IN ('person', 'person_contact_point')
           OR (r.entity_type = 'assignment' AND EXISTS (
-                SELECT 1 FROM assignments ha WHERE ha.id = r.entity_id AND ${narrow}))
+                SELECT 1 FROM assignments ha
+                WHERE ha.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow}))
           OR (r.entity_type = 'engagement' AND EXISTS (
                 SELECT 1 FROM assignments ha WHERE ha.engagement_id = r.entity_id AND ${narrow}))
           OR (r.entity_type = 'supervision_relationship' AND EXISTS (
                 SELECT 1 FROM supervision_relationships hs JOIN assignments ha ON ha.id = hs.assignment_id
-                WHERE hs.id = r.entity_id AND ${narrow})))`);
+                WHERE hs.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow})))`);
       }
       if (query.entityType) conditions.push(Prisma.sql`r.entity_type = ${query.entityType}`);
       if (cursor) {
@@ -1316,7 +1345,12 @@ export class PeopleService {
           r.actor_user_id && r.actor_name
             ? { id: r.actor_user_id, displayName: r.actor_name }
             : null,
-        reason: r.reason,
+        // Batch 2.8 review (Q2): a transfer's free-text reason may describe the previous
+        // program, so unit-scope readers get the transfer revision without it.
+        reason:
+          unitScope && r.entity_type === 'assignment' && r.change_kind === 'transferred'
+            ? null
+            : r.reason,
         snapshot: projectSnapshot(r.entity_type, r.snapshot, minorsCovered),
         ...(r.protected_snapshot !== null && access.readProtected
           ? { protectedSnapshot: projectProtected(r.entity_type, r.protected_snapshot) }
@@ -1904,6 +1938,17 @@ function displayNameOf(person: PersonRow): string {
     legalFamilyName: person.legal_family_name,
     preferredName: person.preferred_name,
   });
+}
+
+/**
+ * `409` for deactivating a Person who anchors supervisor-scope grants (Batch 2.8 review, Q3).
+ * The count is omitted when only the database guard saw them (a grant committed meanwhile).
+ */
+function anchoredGrantsConflict(n: number | null): AccessRefusal {
+  return new AccessRefusal(
+    'CONFLICT',
+    `The person anchors ${n ?? 'one or more'} unrevoked supervisor-scope (ASSIGNED_PEOPLE) role grant(s) on their linked account. An account administrator must revoke them before the person can be deactivated.`,
+  );
 }
 
 function personSnapshot(person: PersonRow): Record<string, unknown> {

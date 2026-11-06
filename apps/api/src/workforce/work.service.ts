@@ -749,6 +749,9 @@ export class WorkService {
         'This engagement already has the same position, program and kind for overlapping dates. If both are genuine, resubmit with a duplicateJustification.',
       );
     }
+    // Batch 2.8 review (Q4): note whether this creation widens the creator's own unit-scope
+    // coverage of the Person (F4, Option 1: allowed, audited).
+    const coveredBefore = await this.personCoverage(auth, grants, person.id, today, tx);
     const row = await tx.assignment.create({
       data: {
         engagementId: e.id,
@@ -766,6 +769,14 @@ export class WorkService {
       select: { id: true },
     });
     const assignment = await this.reloadAssignment(tx, row.id, today);
+    const extended = await this.coverageExtension(
+      auth,
+      grants,
+      person.id,
+      today,
+      tx,
+      coveredBefore,
+    );
     await this.reviseAssignment(
       tx,
       auth,
@@ -789,6 +800,7 @@ export class WorkService {
         workLocationId: input.workLocationId ?? null,
         kind: input.kind,
         duplicateConfirmed: justification !== null,
+        ...extended,
       },
     );
     if (justification !== null) {
@@ -854,6 +866,9 @@ export class WorkService {
       );
       if (transferred)
         await this.assertProgramCovered(auth, grants, next.programId, 'transfer', tx);
+      const coveredBefore = transferred
+        ? await this.personCoverage(auth, grants, person.id, today, tx)
+        : null;
       // Reinstating an ended assignment (outside every unit scope) needs organization scope.
       const wasEnded = a.end_date !== null && fromDbDate(a.end_date) < today;
       if (wasEnded && (next.endDate === null || next.endDate >= today)) {
@@ -925,6 +940,9 @@ export class WorkService {
         }),
       );
       const assignment = await this.reloadAssignment(tx, id, today);
+      const extended = coveredBefore
+        ? await this.coverageExtension(auth, grants, person.id, today, tx, coveredBefore)
+        : {};
       await this.reviseAssignment(
         tx,
         auth,
@@ -945,6 +963,7 @@ export class WorkService {
           fields,
           ...(transferred ? { fromProgramId: a.program_id, toProgramId: next.programId } : {}),
           duplicateConfirmed: justification !== null,
+          ...extended,
         },
       );
       if (justification !== null) {
@@ -1361,6 +1380,54 @@ export class WorkService {
     );
   }
 
+  /**
+   * The Person-level read permissions (`workforce.read`, `read_minors`, `read_protected`) that
+   * the actor's grants cover for this Person, evaluated with the transaction (SELF excluded).
+   */
+  private async personCoverage(
+    auth: AuthContext,
+    grants: Grants,
+    personId: string,
+    today: string,
+    tx: Tx,
+  ): Promise<Set<PermissionKey>> {
+    const covered = new Set<PermissionKey>();
+    const scoped = nonSelf(grants);
+    for (const permission of PERSON_READ_PERMISSIONS) {
+      if (
+        await this.authz.grantsCover(
+          scoped,
+          auth,
+          permission,
+          { type: 'person', personId, asOf: today },
+          tx,
+        )
+      )
+        covered.add(permission);
+    }
+    return covered;
+  }
+
+  /**
+   * Batch 2.8 review (Q4): `{coverageExtended: true, extendedPermissions}` for the audit event
+   * when the change just made gave the actor coverage of the Person they did not have before
+   * (a PROGRAM grant reaching a new program member, F4); otherwise nothing.
+   */
+  private async coverageExtension(
+    auth: AuthContext,
+    grants: Grants,
+    personId: string,
+    today: string,
+    tx: Tx,
+    before: Set<PermissionKey>,
+  ): Promise<{ coverageExtended?: true; extendedPermissions?: PermissionKey[] }> {
+    const after = await this.personCoverage(auth, grants, personId, today, tx);
+    const extendedPermissions = PERSON_READ_PERMISSIONS.filter(
+      (p) => after.has(p) && !before.has(p),
+    );
+    return extendedPermissions.length > 0 ? { coverageExtended: true, extendedPermissions } : {};
+  }
+
   /** `assignments.manage` must cover the program (organization or PROGRAM scope, Batch 2.8). */
   private async assertProgramCovered(
     auth: AuthContext,
@@ -1522,6 +1589,13 @@ export class WorkService {
 }
 
 type Grants = Parameters<AuthorizationService['grantsCover']>[0];
+
+/** Person-level read permissions whose coverage an assignment change can widen (F4). */
+const PERSON_READ_PERMISSIONS: readonly PermissionKey[] = [
+  'workforce.read',
+  'workforce.read_minors',
+  'workforce.read_protected',
+];
 
 interface AssignmentLock {
   id: string;

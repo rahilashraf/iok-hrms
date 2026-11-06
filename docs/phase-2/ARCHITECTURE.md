@@ -577,7 +577,10 @@ A worker in School, Weekend School and Masjid is visible to each program's manag
 - **Engagement views:** an engagement is shown only with its covered assignments, and is
   omitted if it has none in scope.
 - **Record history:** shows revisions only for entities the reader covers. Person-level
-  revisions show tier-1 fields only.
+  revisions show tier-1 fields only. For unit-scope readers, assignment and assignment
+  supervision revisions appear only in the assignment's current program context (each
+  revision's recorded program equals the assignment's program now), and a transfer's reason is
+  withheld [Batch 2.8 review Q1, Q2].
 - **Documents:** a document may be linked to an assignment (optional `assignmentId`).
   - Program-scoped readers see documents linked to covered assignments, plus person-level
     documents of non-restricted categories marked `programVisible`.

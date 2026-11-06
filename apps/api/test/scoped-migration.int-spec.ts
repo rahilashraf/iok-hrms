@@ -12,6 +12,8 @@ const run = promisify(execFile);
 /** The last migration released with Batch 2.7. */
 const LAST_BATCH_2_7 = '20261109140000_supervision_primary_overlap_guard';
 const SCOPED = '20261110120000_scoped_authorization';
+/** Batch 2.8 review amendment Q3 (forward-only). */
+const ANCHOR_GUARD = '20261111120000_anchor_deactivation_guard';
 
 /**
  * Batch 2.8 migration (`20261110120000_scoped_authorization`): it refuses to apply while
@@ -31,7 +33,7 @@ describe('scoped authorization migration (PostgreSQL)', () => {
     for (const cleanup of cleanups.reverse()) await cleanup();
   });
 
-  async function scratch(label: string) {
+  async function scratch(label: string, through = LAST_BATCH_2_7) {
     assertSafeTestDatabase(process.env);
     const base = new URL(process.env.DATABASE_URL ?? '');
     const name = `iok_${label}_${randomBytes(4).toString('hex')}_test`;
@@ -44,7 +46,7 @@ describe('scoped authorization migration (PostgreSQL)', () => {
     cleanups.push(async () => {
       await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
     });
-    cleanups.push(await deployMigrationsThrough(LAST_BATCH_2_7, env));
+    cleanups.push(await deployMigrationsThrough(through, env));
     return { env, prisma: client(target.toString()) };
   }
 
@@ -125,5 +127,47 @@ describe('scoped authorization migration (PostgreSQL)', () => {
       cwd: process.cwd(),
     });
     expect(status.stdout).toMatch(/up to date/i);
+  });
+
+  it('the anchor deactivation guard refuses to apply while an inactive Person anchors a grant, then applies once it is revoked', async () => {
+    const { env, prisma } = await scratch('anchorpre', SCOPED);
+    const { user } = await seed(prisma);
+    const person = await prisma.$queryRaw<{ id: string }[]>`
+      INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+      VALUES (gen_random_uuid(), 'Synthetic', 'Anchor', 'synthetic|anchor', 'KNOWN_ADULT', now())
+      RETURNING id`;
+    const personId = person[0]!.id;
+    await prisma.$executeRaw`UPDATE users SET person_id = ${personId}::uuid WHERE id = ${user}::uuid`;
+    const role = await prisma.$queryRaw<{ id: string }[]>`
+      INSERT INTO roles (id, name, kind, grantable_scopes, updated_at)
+      VALUES (gen_random_uuid(), 'Synthetic supervisor', 'CUSTOM', '{ASSIGNED_PEOPLE}', now()) RETURNING id`;
+    await prisma.$executeRaw`
+      INSERT INTO role_permissions (role_id, permission_key) VALUES (${role[0]!.id}::uuid, 'workforce.read')`;
+    const grant = await prisma.$queryRaw<{ id: string }[]>`
+      INSERT INTO user_role_grants (id, user_id, role_id, scope_type, scope_id, valid_from, granted_at)
+      VALUES (gen_random_uuid(), ${user}::uuid, ${role[0]!.id}::uuid, 'ASSIGNED_PEOPLE', ${personId}::uuid, now(), now())
+      RETURNING id`;
+    // Possible before the guard: the anchor Person deactivated with the grant unrevoked.
+    await prisma.$executeRaw`UPDATE persons SET status = 'INACTIVE' WHERE id = ${personId}::uuid`;
+    const before = await fingerprint(prisma);
+    await expect(
+      run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() }),
+    ).rejects.toThrow(/anchored to persons who are not active/);
+    expect(await fingerprint(prisma)).toEqual(before);
+    await prisma.$executeRaw`
+      UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE id = ${grant[0]!.id}::uuid`;
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'resolve', '--rolled-back', ANCHOR_GUARD], {
+      env,
+      cwd: process.cwd(),
+    });
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+    const triggers = await prisma.$queryRaw<{ t: string }[]>`
+      SELECT tgname AS t FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'persons_anchor_grants_guard'`;
+    expect(triggers).toEqual([{ t: 'persons_anchor_grants_guard' }]);
+    // Reactivating restores nothing; the revoked grant stays revoked.
+    await prisma.$executeRaw`UPDATE persons SET status = 'ACTIVE' WHERE id = ${personId}::uuid`;
+    const left = await prisma.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM user_role_grants WHERE user_id = ${user}::uuid AND scope_type = 'ASSIGNED_PEOPLE' AND revoked_at IS NULL`;
+    expect(Number(left[0]!.n)).toBe(0);
   });
 });

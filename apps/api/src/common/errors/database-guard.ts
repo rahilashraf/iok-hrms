@@ -54,6 +54,12 @@ export const OPEN_WORK_GUARDS = {
   ],
 } as const;
 
+/**
+ * Batch 2.8 review (Q3; migration 20261111120000_anchor_deactivation_guard): a Person anchoring
+ * unrevoked ASSIGNED_PEOPLE grants cannot leave ACTIVE status. Not day-dependent.
+ */
+export const ANCHOR_GRANT_GUARD = ['person anchors unrevoked ASSIGNED_PEOPLE grants'] as const;
+
 /** The day changed between the API's check and the database's (Toronto midnight). */
 export const DAY_BOUNDARY_RETRY =
   'still has current or upcoming work as of the start of this request (the day changed while it was processed). Try again.';

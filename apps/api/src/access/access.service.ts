@@ -562,11 +562,8 @@ export class AccessService {
       return input.scopeId ?? null;
     }
     if (input.scopeType === 'ASSIGNED_PEOPLE') {
-      const rows = await tx.$queryRaw<{ person_id: string | null; person_status: string | null }[]>`
-        SELECT u.person_id, p.status::text AS person_status
-        FROM users u LEFT JOIN persons p ON p.id = u.person_id
-        WHERE u.id = ${input.userId}::uuid
-        FOR SHARE OF u`;
+      const rows = await tx.$queryRaw<{ person_id: string | null }[]>`
+        SELECT person_id FROM users WHERE id = ${input.userId}::uuid FOR SHARE`;
       const anchor = rows[0]?.person_id ?? null;
       if (anchor === null) {
         throw new AccessRefusal(
@@ -582,7 +579,13 @@ export class AccessService {
           scopeError("must be the grantee's own linked person (or omitted)"),
         );
       }
-      if (rows[0]?.person_status !== 'ACTIVE') {
+      // The anchor Person is read FOR SHARE (lock order users → persons), so a concurrent
+      // deactivation either commits first and is seen here (`409`) or waits for this grant and
+      // is then refused by its own guard (Batch 2.8 review, Q3). Reading it without the lock
+      // let the database trigger refuse instead, which surfaced as a `500`.
+      const person = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status::text FROM persons WHERE id = ${anchor}::uuid FOR SHARE`;
+      if (person[0]?.status !== 'ACTIVE') {
         throw new AccessRefusal('CONFLICT', 'The grantee’s linked person is not active.');
       }
       return anchor;
