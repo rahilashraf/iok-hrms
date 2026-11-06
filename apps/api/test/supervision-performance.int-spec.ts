@@ -74,14 +74,16 @@ describe('supervision performance (PostgreSQL)', () => {
              (SELECT id FROM pr WHERE k = (e.n + s) % ${PROGRAMS}),
              ${past}::date, now()
       FROM e, generate_series(0, 2) s`;
-    // ~3,000 rows: assignment supervision by a pool of 100 adult supervisors (each the next
-    // Person's supervisor, never their own), plus general supervision of every 10th Person.
+    // ~3,000 rows: assignment supervision by a pool of 100 adult supervisors whose own
+    // assignments are never supervised here (so no same-program mutual pair can arise, P41),
+    // plus general supervision of 500 Persons by one supervisor.
     await prisma.$executeRaw`
       WITH sup AS (
         SELECT id, row_number() OVER (ORDER BY id) - 1 AS k FROM persons
         WHERE age_category = 'KNOWN_ADULT' ORDER BY id LIMIT 100),
       target AS (
-        SELECT a.id, a.person_id, row_number() OVER (ORDER BY a.id) AS n FROM assignments a)
+        SELECT a.id, a.person_id, row_number() OVER (ORDER BY a.id) AS n FROM assignments a
+        WHERE a.person_id NOT IN (SELECT id FROM sup))
       INSERT INTO supervision_relationships (id, supervisor_person_id, assignment_id, kind, start_date)
       SELECT gen_random_uuid(), sup.id, target.id, 'PRIMARY', ${past}::date
       FROM target JOIN sup ON sup.k = target.n % 100
