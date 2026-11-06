@@ -1,7 +1,7 @@
 # Phase 2 Implementation Roadmap (Revision 2)
 
-Status: **approved sequence (P34, 2026-11-04).** Progress (verified): 2.1–2.6 merged; 2.7
-authorized 2026-11-06 (decisions P33, P41, P45 approved) and in review (not merged). Later
+Status: **approved sequence (P34, 2026-11-04).** Progress (verified): 2.1–2.7 merged; 2.8
+authorized 2026-11-06 (decisions P40, P22, P11, P24 approved) and in review (not merged). Later
 batches are not authorized.
 
 - No batch starts without explicit authorization, and each batch is reviewed and approved

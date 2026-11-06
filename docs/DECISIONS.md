@@ -226,3 +226,20 @@ their exact wording and await review with the PR (details in
 - Age-protected supervisors are not named on `GET /me/assignments` to callers without
   `workforce.read_minors`.
 
+## Phase 2 Batch 2.8 decisions (approved by IOK 2026-11-06)
+
+Approved exactly as recommended, with the Batch 2.8 authorization (program and supervisor scope
+authorization backend). Implementation notes: `docs/phase-2/BATCH-2.8-NOTES.md`.
+
+- **Person-level supervision access (P40):** an ASSIGNED_PEOPLE grant covers a general
+  supervisee's profile and all of their current and upcoming assignments. General supervision
+  still confers nothing without an independent access grant, and only organization-wide
+  `assignments.manage` can establish general supervision.
+- **Effective-date access (P22):** PROGRAM coverage includes current and upcoming assignments.
+  After an assignment's inclusive end date it confers no scoped coverage, beginning the
+  following calendar day (America/Toronto). Organization-wide readers keep history.
+- **Invitations (P11):** scoped grants cannot be assigned through invitations; they are
+  configured after account activation. The Phase 1 invitation tables are unchanged.
+- **Custom roles (P24):** the recommended HR Officer, Safeguarding Officer, Program Manager,
+  Supervisor and Records Reconciler roles are documented, not seeded; an Owner creates them.
+
