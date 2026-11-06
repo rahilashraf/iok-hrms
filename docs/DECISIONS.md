@@ -186,3 +186,24 @@ Batch 2.6 (workforce frontend) adds no decision and no backend change. Recorded 
   implemented. P10 still needs IOK's explicit final confirmation.
 - **SELF access stays on `/me/*`** (the Batch 2.5 decision); the profile and directory pages are
   never opened to SELF-only accounts.
+
+## Phase 2 Batch 2.7 decisions (approved by IOK 2026-11-06)
+
+Approved with the Batch 2.7 authorization (supervision and oversight backend). P21's
+three-relationship model (D3) remains approved. **P40 remains deferred to Batch 2.8**, as do
+P22, P11 and P24; nothing here implies their approval. Implementation notes:
+`docs/phase-2/BATCH-2.7-NOTES.md`.
+
+- **Who may supervise (P33):** any ACTIVE Person with a current engagement of any kind,
+  volunteers included, may be named supervisor.
+- **Circular supervision (P41):** overlapping person-level (general) supervision cycles are
+  refused (A → B → … → A, at any date the relationships share), and so is overlapping mutual
+  assignment supervision within the same program. Mutual assignment supervision across
+  different programs is permitted with a warning.
+- **Program oversight (P45):** informational oversight of a program with the designations
+  `COORDINATOR` and `SUPERVISOR`, managed organization-wide (`assignments.manage`
+  organization-wide). A designation confers no HRMS access of any kind.
+- **Relationships are not permissions (P21, D3; unchanged):** assignment supervision, person
+  (general) supervision and program oversight are effective-dated records. None of them
+  creates, changes or implies a role grant; access arrives only with explicit scoped grants
+  (Batch 2.8).

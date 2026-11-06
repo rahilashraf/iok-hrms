@@ -1,7 +1,8 @@
 # Phase 2 Implementation Roadmap (Revision 2)
 
-Status: **approved sequence (P34, 2026-11-04).** Progress (verified): 2.1–2.5 merged; 2.6
-implemented and in review (not merged). Later batches are not authorized.
+Status: **approved sequence (P34, 2026-11-04).** Progress (verified): 2.1–2.6 merged; 2.7
+authorized 2026-11-06 (decisions P33, P41, P45 approved) and in review (not merged). Later
+batches are not authorized.
 
 - No batch starts without explicit authorization, and each batch is reviewed and approved
   before the next begins **[Confirmed]**.
@@ -143,7 +144,7 @@ implemented and in review (not merged). Later batches are not authorized.
 | Tests           | Self and cycle refusals (same-program mutual refused, cross-program allowed); self-designation refused; dates within the assignment; end cascades |
 | Security risks  | Self-designation (blocked)                                                                                                                        |
 | Acceptance      | Relationships recorded with full history; designations confer nothing                                                                             |
-| Approval gate   | P21 (revised), P33, P40, P41 and P45 resolved; review                                                                                             |
+| Approval gate   | P21 (revised), P33, P41 and P45 resolved (approved 2026-11-06; P40 deferred to 2.8); review                                                       |
 
 ### 2.8 Program and supervisor scope authorization API
 
