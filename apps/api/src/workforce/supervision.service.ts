@@ -1202,6 +1202,16 @@ export class SupervisionService {
         // The relationship must be visible to the caller exactly as it is listed: for unit
         // scopes, the supervised assignment covered (current or upcoming) and the supervisor
         // not hidden by age protection; otherwise the supervisor visible too.
+        // General relationships are listed to unit scopes only as the anchor's own (see
+        // rowScopeSql); any other is hidden, so it is a 404 like an unknown id (no 403 that
+        // would reveal it exists).
+        if (
+          facts.program_id === null &&
+          !access.scope.read.org &&
+          access.scope.read.anchor !== facts.supervisor_person_id
+        ) {
+          throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
+        }
         const unitAssignment = facts.program_id !== null && !access.scope.read.org;
         const supervisorVisible = unitAssignment
           ? !supervisor.age_protected ||
