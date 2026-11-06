@@ -270,22 +270,45 @@ describe('Batch 2.8 review amendments (PostgreSQL)', () => {
       const { person, assignment } = await worker(programA);
       await correct(assignment, addDays(today, 250), 'Synthetic Program A context');
       const readerB = await programActor(readerRole, [programB], 'Review Race Reader');
-      const reads = Array.from({ length: 12 }, () =>
+      // Hold the assignment row so the transfer is in flight (its transaction open, its
+      // earlier locks held) while the reads arrive (re-review finding 5: deterministic).
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => (ready = resolve));
+      const holding = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM assignments WHERE id = ${assignment.id}::uuid FOR UPDATE`;
+          ready();
+          await gate;
+        },
+        { timeout: 20_000 },
+      );
+      await started;
+      const moving = transfer(assignment, programB, 'Synthetic concurrent transfer');
+      expect(await settlesWithin(moving, 500)).toBe(false);
+      // Started now (supertest requests run only once awaited or then-ed).
+      const during = Array.from({ length: 6 }, () =>
+        w.call(readerB, 'get', `/people/${person}/history?limit=100`).then((r) => r),
+      );
+      expect(await settlesWithin(Promise.all(during), 300)).toBe(false);
+      release();
+      await holding;
+      await moving;
+      const after = Array.from({ length: 6 }, () =>
         w.call(readerB, 'get', `/people/${person}/history?limit=100`),
       );
-      const moving = transfer(assignment, programB, 'Synthetic concurrent transfer');
-      const results = await Promise.all(reads);
-      await moving;
-      for (const res of results) {
-        if (res.status === 404) continue; // before the transfer: not covered at all
+      let checked = 0;
+      for (const res of await Promise.all([...during, ...after])) {
+        if (res.status === 404) continue; // answered before the transfer committed: not covered
         const h = personHistoryResponseSchema.parse(w.ok(res, 200).body);
-        for (const r of revisionsOf(h, assignment.id)) {
-          expect(r.snapshot).toMatchObject({ programId: programB });
-        }
+        const revisions = revisionsOf(h, assignment.id);
+        expect(revisions.map((r) => r.changeKind)).toEqual(['transferred']);
+        for (const r of revisions) expect(r.snapshot).toMatchObject({ programId: programB });
         expect(JSON.stringify(h)).not.toContain('Synthetic Program A context');
+        checked += 1;
       }
-      const settled = revisionsOf(await history(readerB, person), assignment.id);
-      expect(settled.map((r) => r.changeKind)).toEqual(['transferred']);
+      expect(checked).toBeGreaterThanOrEqual(6);
     });
   });
 
@@ -388,6 +411,11 @@ describe('Batch 2.8 review amendments (PostgreSQL)', () => {
         validUntil: new Date(Date.now() - 60_000),
       });
       w.ok(await deactivate(hr, other), 200);
+      // Re-review finding 4: the expired grant cannot be revived by direct SQL while the anchor
+      // is inactive, so reactivation cannot restore it.
+      await expect(
+        prisma.$executeRaw`UPDATE user_role_grants SET valid_until = NULL WHERE user_id = ${user.id}::uuid`,
+      ).rejects.toThrow(/cannot change while its anchor person is not active/);
     });
 
     it('race: a grant insert committed first makes a waiting deactivation refuse', async () => {
@@ -583,6 +611,39 @@ describe('Batch 2.8 review amendments (PostgreSQL)', () => {
       });
       w.problem(res, 404, 'NOT_FOUND');
       expect(await prisma.assignment.count({ where: { personId: minor } })).toBe(0);
+    });
+
+    it('reinstating an ended assignment that widens coverage is marked (re-review finding 2)', async () => {
+      const actor = await actorWithPermissions(
+        app,
+        ['workforce.read', 'assignments.manage'],
+        'Synthetic Reinstating Manager',
+      );
+      await grantRole(app, actor.user.id, { id: managerRole }, 'PROGRAM', { scopeId: programB });
+      const { person, engagement } = await worker(programA);
+      const ended = await w.assignment(hr, engagement, {
+        positionId: position,
+        programId: programB,
+        startDate: addDays(today, -100),
+        endDate: addDays(today, -10),
+      });
+      expect(await protectedStatus(actor, person)).not.toBe(200);
+      w.ok(
+        await w.call(actor, 'patch', `/assignments/${ended.id}`, {
+          version: 1,
+          endDate: null,
+          reason: 'Synthetic reinstatement',
+        }),
+        200,
+      );
+      const event = await prisma.auditEvent.findFirstOrThrow({
+        where: { action: 'workforce.assignment.corrected', subjectId: ended.id },
+      });
+      expect(event.details).toMatchObject({
+        coverageExtended: true,
+        extendedPermissions: ['workforce.read_protected'],
+      });
+      expect(await protectedStatus(actor, person)).toBe(200);
     });
 
     it('a transfer into a program with wider authority is marked too', async () => {

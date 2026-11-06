@@ -866,12 +866,16 @@ export class WorkService {
       );
       if (transferred)
         await this.assertProgramCovered(auth, grants, next.programId, 'transfer', tx);
-      const coveredBefore = transferred
-        ? await this.personCoverage(auth, grants, person.id, today, tx)
-        : null;
       // Reinstating an ended assignment (outside every unit scope) needs organization scope.
       const wasEnded = a.end_date !== null && fromDbDate(a.end_date) < today;
-      if (wasEnded && (next.endDate === null || next.endDate >= today)) {
+      const reinstating = wasEnded && (next.endDate === null || next.endDate >= today);
+      // Q4 marker: a transfer or a reinstatement can widen the actor's own unit-scope coverage
+      // (security re-review finding 2); a plain correction of a covered assignment cannot.
+      const coveredBefore =
+        transferred || reinstating
+          ? await this.personCoverage(auth, grants, person.id, today, tx)
+          : null;
+      if (reinstating) {
         if (
           !(await this.authz.grantsCover(grants, auth, 'assignments.manage', ORGANIZATION_TARGET))
         ) {

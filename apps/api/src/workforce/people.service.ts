@@ -842,7 +842,7 @@ export class PeopleService {
     const rows = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM user_role_grants
       WHERE scope_type = 'ASSIGNED_PEOPLE' AND scope_id = ${personId}::uuid
-        AND revoked_at IS NULL AND (valid_until IS NULL OR valid_until > ${now})`;
+        AND revoked_at IS NULL AND (valid_until IS NULL OR valid_until > ${now}::timestamptz)`;
     return Number(rows[0]?.n ?? 0n);
   }
 

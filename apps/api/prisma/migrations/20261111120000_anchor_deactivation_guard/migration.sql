@@ -10,7 +10,15 @@
 --   ASSIGNED_PEOPLE grant insert reads the anchor Person FOR SHARE (user_role_grants_scope_ref,
 --   20261110120000), and this status UPDATE takes the row lock, so whichever commits first
 --   is seen by the other: a grant committed first makes this trigger refuse; a deactivation
---   committed first makes the grant insert refuse (inactive anchor).
+--   committed first makes the grant insert refuse (inactive anchor). This relies on READ
+--   COMMITTED (the PostgreSQL default and what the API uses), where the trigger's query sees
+--   rows committed while it waited. The API also serializes grant changes (exclusive
+--   access-control lock) against workforce mutations (shared lock). A direct SQL session at
+--   REPEATABLE READ is not covered; use the default isolation level for manual changes.
+-- * `user_role_grants_anchor_validity` (BEFORE UPDATE OF valid_from, valid_until): the
+--   validity window of an unrevoked ASSIGNED_PEOPLE grant cannot be changed while its anchor
+--   Person is not ACTIVE. An expired grant does not block deactivation (expiry is permanent
+--   through the API), so this stops a direct SQL extension from reviving it on reactivation.
 --
 -- Forward-only: no column, index, permission, role or existing grant changes; earlier
 -- migrations are untouched.
@@ -45,3 +53,25 @@ $$;
 
 CREATE TRIGGER "persons_anchor_grants_guard" BEFORE UPDATE OF "status" ON "persons"
   FOR EACH ROW EXECUTE FUNCTION "persons_anchor_grants_guard"();
+
+CREATE FUNCTION "user_role_grants_anchor_validity"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  person_status text;
+BEGIN
+  IF NEW."scope_type" = 'ASSIGNED_PEOPLE' AND NEW."revoked_at" IS NULL
+     AND (NEW."valid_until" IS DISTINCT FROM OLD."valid_until"
+          OR NEW."valid_from" IS DISTINCT FROM OLD."valid_from") THEN
+    SELECT "status"::text INTO person_status FROM "persons" WHERE "id" = NEW."scope_id" FOR SHARE;
+    IF person_status IS DISTINCT FROM 'ACTIVE' THEN
+      RAISE EXCEPTION 'the validity of an ASSIGNED_PEOPLE grant cannot change while its anchor person is not active'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER "user_role_grants_anchor_validity"
+  BEFORE UPDATE OF "valid_from", "valid_until" ON "user_role_grants"
+  FOR EACH ROW EXECUTE FUNCTION "user_role_grants_anchor_validity"();

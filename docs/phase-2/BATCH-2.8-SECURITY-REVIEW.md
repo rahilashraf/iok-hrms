@@ -39,11 +39,11 @@ Before the review, the implementer's own scope suite found and fixed one further
 | 1   | MEDIUM     | With organization-wide `workforce.read` plus PROGRAM `assignments.manage`, a caller could correct, end, cancel or supervise **ended** assignments in their program: manage authority was checked against the program, not the assignment.                                                                            | **Fixed and CLOSED** (`594293b`). Without organization-wide manage, the authority must cover the assignment itself (current or upcoming), in `forAssignment` and in supervision create, end and cancel. |
 | 2   | MEDIUM     | The directory's `programId`, `positionId`, `workLocationId` and `engagementKind` filters matched any of a visible Person's work, revealing their assignments or paid engagements in programs the caller does not cover.                                                                                              | **Fixed and CLOSED**: filters match covered work only (`engagementKind`: an engagement with a covered assignment).                                                                                      |
 | 3   | LOW-MEDIUM | Creating assignment supervision on an assignment of a visible holder gave `403` (another program), `409` (ended) or `404` (unknown). Hidden and missing were distinguishable.                                                                                                                                        | **Fixed and CLOSED**: an assignment the caller cannot see is `404` with the same detail, checked before program coverage and before any replay.                                                         |
-| 4   | LOW-MEDIUM | Creating an assignment in a covered program, for a Person the caller can already see, extends the caller's PROGRAM-scoped coverage (including `read_protected` held at PROGRAM) to that Person. A far-future start keeps it, and creation may go through an engagement the caller cannot see. Every step is audited. | **Not changed: owner decision.** It follows the approved rule (create = Cov(program) + Cov(person); API-CONTRACTS §5, ARCHITECTURE §8.5). Options below.                                                |
+| 4   | LOW-MEDIUM | Creating an assignment in a covered program, for a Person the caller can already see, extends the caller's PROGRAM-scoped coverage (including `read_protected` held at PROGRAM) to that Person. A far-future start keeps it, and creation may go through an engagement the caller cannot see. Every step is audited. | **Accepted (Option 1, IOK 2026-11-06)** and documented; audit marker `coverageExtended` added (Q4). See "Review amendments" below.                                                                      |
 | 5   | LOW        | Some coverage reads inside transactions used the pool rather than the transaction: Person create and mutate, account-link visibility, `/me`, and protected details and history evaluated before their transaction. Snapshot inconsistency and possible pool starvation.                                              | **Fixed and CLOSED**: every such read uses the transaction.                                                                                                                                             |
 | 6   | LOW        | `covers()` computed "today" separately in SQL, while lists used the API date. They could disagree at Toronto midnight.                                                                                                                                                                                               | **Fixed and CLOSED**: `covers()` receives the same organization date (`asOf`).                                                                                                                          |
 
-## Options for finding 4 (owner decision)
+## Options for finding 4 (decided: Option 1)
 
 1. **Accept and document (current state).** A program manager's authority to place someone in
    their program is, by design, also authority to see them as a program member. The creation
@@ -57,12 +57,9 @@ Before the review, the implementer's own scope suite found and fixed one further
 
 ## Suspected and informational (documented, not changed)
 
-- **History after a transfer.** Assignment revisions are filtered by the assignment's current
-  coverage. After a transfer into the reader's program, the earlier snapshots from the
-  previous program are visible.
-- **Deactivated anchor Person.** Their ASSIGNED_PEOPLE grants stay unrevoked (they cover
-  nothing while inactive) and apply again on reactivation. Unlink and relink do not revive
-  revoked grants. Revoking grants on deactivation is a possible follow-up.
+- **History after a transfer.** Resolved by review amendment Q1/Q2 (below).
+- **Deactivated anchor Person.** Resolved by review amendment Q3 (below): deactivation is
+  refused while such a grant is unrevoked.
 - **Anchor's own general relationships.** These are listed to the anchor in any phase (ended
   or upcoming). This is harmless, because the supervisee must still be visible.
 - **Trigger paths.** An UPDATE that both revokes a grant and changes its scope is not
@@ -117,3 +114,44 @@ Before the review, the implementer's own scope suite found and fixed one further
 - **Re-verification:** the reviewer marked each fixed finding CLOSED with file and line
   evidence. Its only note on the fixes was a negligible millisecond gap in one re-read of the
   clock inside `forEngagement`.
+
+## Review amendments and independent re-review (2026-11-06, PR #21)
+
+IOK approved Q1–Q5 and F4 Option 1 in the PR #21 review (`docs/DECISIONS.md`). They were
+implemented in `fe908cf` and re-reviewed independently (read-only, a separate Claude agent given
+the code and the approved rules, not the implementer's conclusions). Re-review fixes are in the
+following commit.
+
+### F4: protected details and P22 timing (confirmed)
+
+- No path makes protected details readable before the new assignment is covered under P22:
+  coverage is evaluated per request from committed rows, and an upcoming assignment is covered
+  from the moment its creation commits. There is no earlier window.
+- The deliberate expansion: PROGRAM-scoped `read_protected` (and `read_minors`) reach the Person
+  from creation, however far ahead the start date. A back-dated, already-ended assignment widens
+  nothing; cancellation removes the coverage on the next request.
+- No path reaches a Person the caller could not already see: creation and transfer re-check
+  visibility (including age protection) under the Person row lock; a hidden minor is `404`.
+- Audit coverage: `workforce.assignment.created` / `.transferred` / `.corrected` (reinstatement)
+  carry `coverageExtended: true` and `extendedPermissions` when the change widened the actor's own
+  coverage; every protected-details read is audited (`workforce.person.protected_viewed`).
+
+### Re-review findings
+
+| #   | Severity  | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Status                                                                                                                                                         |
+| --- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | LOW       | After a transfer, supervision relationships recorded in the previous program (for example ended ones) are still listed to destination readers on `GET /assignments/:id/supervision` and `GET /people/:id/supervision`. Q1 covers revisions, not current rows.                                                                                                                                                                                                                                                                                         | **Owner decision.** Not changed: hiding rows would be a new rule. Options: hide relationships that ended before the last transfer from unit scopes, or accept. |
+| R2  | LOW       | Reinstating an ended assignment (organization-wide authority) could widen the actor's PROGRAM-scoped coverage without the Q4 marker.                                                                                                                                                                                                                                                                                                                                                                                                                  | **Fixed**: the marker is computed for transfers and reinstatements; regression test fails against the previous code.                                           |
+| R3  | LOW       | The deactivation guard is race-safe under READ COMMITTED only; a direct SQL session at REPEATABLE READ could deactivate while a grant commits.                                                                                                                                                                                                                                                                                                                                                                                                        | **Documented** in the migration. API paths are serialized by the access-control lock and use READ COMMITTED.                                                   |
+| R4  | LOW       | An expired, unrevoked grant could be revived by direct SQL (`valid_until` extended) after deactivation, so reactivation would restore it.                                                                                                                                                                                                                                                                                                                                                                                                             | **Fixed**: trigger `user_role_grants_anchor_validity` refuses validity changes while the anchor is not ACTIVE; test fails against the previous migration.      |
+| R5  | LOW       | The concurrent history test could assert nothing (all reads answered before the transfer).                                                                                                                                                                                                                                                                                                                                                                                                                                                            | **Fixed**: the transfer is held in flight; reads are shown to wait for it, and at least six responses are checked.                                             |
+| R6  | INFO      | `revision` numbers on the visible transfer revision reveal that earlier revisions exist; a reader covering both programs also loses the previous-program revisions after a transfer (matches the rule); the `409` gives the number of anchored grants; the trigger-mapped `409` path is reachable only on a clock disagreement and is untested; a missing `::timestamptz` cast (fixed); migration atomicity depends on Prisma's per-migration transaction; the pre-flight inner-joins `persons`; three extra coverage reads per creation or transfer. | Documented. The cast was added.                                                                                                                                |
+| R7  | SUSPECTED | Outside this diff: a supervisor from another program is named to program readers on supervision lists, though a code comment says no relationship names a worker outside the caller's coverage.                                                                                                                                                                                                                                                                                                                                                       | Not confirmed; recorded for review with R1.                                                                                                                    |
+
+Found sound by the re-review: the Q1 filter (NULL program fails closed, every writer records the
+program, single-statement evaluation, `entityType` cannot bypass it, history is the only revision
+reader, audit is organization-only); Q2; Q3 (API check and trigger agree on scope, revocation and
+expiry; clock disagreement only refuses; MERGED covered; nothing revoked; unlink and relink
+safeguards unchanged; lock order consistent, no deadlock); the `resolveScopeId` change; the
+migration (forward-only, pre-flight first); Q4 (same transaction, absent when unchanged, not
+written on replay, audit only); the tests (substantive, races proven to block).
