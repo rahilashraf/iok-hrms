@@ -186,3 +186,43 @@ Batch 2.6 (workforce frontend) adds no decision and no backend change. Recorded 
   implemented. P10 still needs IOK's explicit final confirmation.
 - **SELF access stays on `/me/*`** (the Batch 2.5 decision); the profile and directory pages are
   never opened to SELF-only accounts.
+
+## Phase 2 Batch 2.7 decisions (approved by IOK 2026-11-06)
+
+Approved with the Batch 2.7 authorization (supervision and oversight backend). P21's
+three-relationship model (D3) remains approved. **P40 remains deferred to Batch 2.8**, as do
+P22, P11 and P24; nothing here implies their approval. Implementation notes:
+`docs/phase-2/BATCH-2.7-NOTES.md`.
+
+- **Who may supervise (P33):** any ACTIVE Person with a current engagement of any kind,
+  volunteers included, may be named supervisor.
+- **Circular supervision (P41):** overlapping person-level (general) supervision cycles are
+  refused (A → B → … → A, at any date the relationships share), and so is overlapping mutual
+  assignment supervision within the same program. Mutual assignment supervision across
+  different programs is permitted with a warning.
+- **Program oversight (P45):** informational oversight of a program with the designations
+  `COORDINATOR` and `SUPERVISOR`, managed organization-wide (`assignments.manage`
+  organization-wide). A designation confers no HRMS access of any kind.
+- **Relationships are not permissions (P21, D3; unchanged):** assignment supervision, person
+  (general) supervision and program oversight are effective-dated records. None of them
+  creates, changes or implies a role grant; access arrives only with explicit scoped grants
+  (Batch 2.8).
+
+## Phase 2 Batch 2.7 implementation clarifications (2026-11-06, for review)
+
+Batch 2.7 implements the approved P21, P33, P41 and P45. The following interpretations go beyond
+their exact wording and await review with the PR (details in
+`docs/phase-2/BATCH-2.7-NOTES.md`, "Implementation clarifications"):
+
+- P33 eligibility also applies to oversight designations, and is checked when a relationship is
+  created; nothing ends automatically when a supervisor's engagement ends, and a Person with open
+  relationships or designations cannot be deactivated until they are ended explicitly.
+- At most one ACTIVE PRIMARY relationship per target on any date; no overlapping duplicate from
+  the same supervisor.
+- Ending an assignment ends its supervision on the same day (refused if a relationship would
+  start later); cancelling it cancels its supervision; a program with current or upcoming
+  oversight cannot be deactivated.
+- Reasons are kept in revisions and audit events only (no `reason` column).
+- Age-protected supervisors are not named on `GET /me/assignments` to callers without
+  `workforce.read_minors`.
+

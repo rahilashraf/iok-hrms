@@ -9,16 +9,24 @@ import { PeopleController } from './people.controller.js';
 import { PeopleService } from './people.service.js';
 import { WorkController } from './work.controller.js';
 import { SelfService } from './self.service.js';
+import { SupervisionController } from './supervision.controller.js';
+import { SupervisionService } from './supervision.service.js';
 import { WorkService } from './work.service.js';
 
 /**
  * Workforce: people (Phase 2, Batch 2.3), engagements and assignments (Batch 2.4), account
- * linking and own-record reads (Batch 2.5).
+ * linking and own-record reads (Batch 2.5), supervision and program oversight (Batch 2.7).
  */
 @Module({
   imports: [AccessModule, IdempotencyModule, IdentityModule, OrganizationModule],
-  controllers: [PeopleController, WorkController, AccountLinkController, SelfController],
-  providers: [PeopleService, WorkService, AccountLinkService, SelfService],
+  controllers: [
+    PeopleController,
+    WorkController,
+    AccountLinkController,
+    SelfController,
+    SupervisionController,
+  ],
+  providers: [PeopleService, WorkService, AccountLinkService, SelfService, SupervisionService],
   exports: [PeopleService],
 })
 export class WorkforceModule {}

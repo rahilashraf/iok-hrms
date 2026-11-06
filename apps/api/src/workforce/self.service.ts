@@ -12,6 +12,7 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { fromDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { type PersonRow, PeopleService } from './people.service.js';
+import { currentSupervisorsOf } from './supervision-projection.js';
 import { loadAssignments, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
@@ -61,9 +62,14 @@ export class SelfService {
     );
   }
 
-  /** `GET /me/assignments`: own current and upcoming non-cancelled assignments. */
+  /**
+   * `GET /me/assignments`: own current and upcoming non-cancelled assignments, each with the
+   * names of its current supervisors (Batch 2.7): the assignment's own and the caller's general
+   * supervisors. A supervisor protected by age classification is named only to a caller holding
+   * organization-wide `workforce.read_minors` (age protection still hides other Persons).
+   */
   assignments(auth: AuthContext): Promise<MyAssignmentsResponse> {
-    return this.own(auth, 'workforce.read', async (tx, _self, person, today) => {
+    return this.own(auth, 'workforce.read', async (tx, self, person, today, grants) => {
       const items = await loadAssignments(
         tx,
         Prisma.sql`a.person_id = ${person.id}::uuid AND ${openOnSql(Prisma.raw('a'), today)}`,
@@ -84,6 +90,19 @@ export class SelfService {
               SELECT id, kind::text AS kind, start_date, end_date FROM engagements
               WHERE id = ANY (${ids}::uuid[]) AND person_id = ${person.id}::uuid`;
       const byId = new Map(engagements.map((e) => [e.id, e]));
+      const readMinors = await this.authz.grantsCover(
+        grants,
+        self,
+        'workforce.read_minors',
+        ORGANIZATION_TARGET,
+      );
+      const supervisors = await currentSupervisorsOf(
+        tx,
+        person.id,
+        items.map((a) => a.id),
+        today,
+        readMinors,
+      );
       return {
         items: items.flatMap((a) => {
           const e = byId.get(a.engagementId);
@@ -91,6 +110,7 @@ export class SelfService {
           return [
             {
               ...a,
+              supervisors: [...(supervisors.byAssignment.get(a.id) ?? []), ...supervisors.general],
               engagement: {
                 id: e.id,
                 kind: e.kind,

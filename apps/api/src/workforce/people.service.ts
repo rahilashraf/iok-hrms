@@ -58,6 +58,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ageProtectedSql, hasAgeConflict } from './age-protection.js';
 import { DUPLICATE_TOKEN_TTL_MS, DuplicateTokens, sha256Hex } from './duplicate-token.js';
 import { personNameKey } from './person-name.js';
+import { personSupervisedBySql } from './supervision-projection.js';
 import { assignmentSummaries, loadEngagements, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
@@ -240,6 +241,12 @@ export class PeopleService {
           ? Prisma.sql`EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id)`
           : Prisma.sql`NOT EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id)`,
       );
+    }
+    // Batch 2.7: Persons the caller's own linked Person currently supervises.
+    if (query.supervisedByMe === 'true') {
+      const own = await this.prisma.$queryRaw<{ person_id: string | null }[]>`
+        SELECT person_id FROM users WHERE id = ${auth.user.id}::uuid`;
+      conditions.push(personSupervisedBySql(own[0]?.person_id ?? null, today));
     }
     const where = Prisma.join(conditions, ' AND ');
     // Column and direction come from validated enums, never from raw input.
@@ -690,6 +697,20 @@ export class PeopleService {
           throw new AccessRefusal(
             'CONFLICT',
             `The person has ${n} current or upcoming engagement(s). End or cancel them first.`,
+          );
+        }
+        // Batch 2.7: nothing is ended automatically; open relationships are ended first.
+        const relations = await tx.$queryRaw<{ n: bigint }[]>`
+          SELECT (SELECT count(*) FROM supervision_relationships r
+                  WHERE (r.supervisor_person_id = ${id}::uuid OR r.supervisee_person_id = ${id}::uuid)
+                    AND ${openOnSql(Prisma.raw('r'), today)})
+               + (SELECT count(*) FROM program_oversight o
+                  WHERE o.person_id = ${id}::uuid AND ${openOnSql(Prisma.raw('o'), today)}) AS n`;
+        const m = Number(relations[0]?.n ?? 0n);
+        if (m > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `The person has ${m} current or upcoming supervision relationship(s) or oversight designation(s). End or cancel them first.`,
           );
         }
       }
@@ -1787,6 +1808,18 @@ const SNAPSHOT_KEYS: Record<RevisionEntityType, readonly string[]> = {
     'endReasonCategory',
     'status',
   ],
+  // Batch 2.7: ids, kinds, dates and status only (never names).
+  supervision_relationship: [
+    'type',
+    'supervisorPersonId',
+    'assignmentId',
+    'superviseePersonId',
+    'kind',
+    'startDate',
+    'endDate',
+    'status',
+  ],
+  program_oversight: ['programId', 'role', 'startDate', 'endDate', 'status'],
 };
 const PROTECTED_KEYS: Record<RevisionEntityType, readonly string[]> = {
   person: [],
@@ -1795,6 +1828,8 @@ const PROTECTED_KEYS: Record<RevisionEntityType, readonly string[]> = {
   person_emergency_contact: ['name', 'relationship', 'phone', 'priority', 'status'],
   engagement: [],
   assignment: [],
+  supervision_relationship: [],
+  program_oversight: [],
 };
 
 function pick(

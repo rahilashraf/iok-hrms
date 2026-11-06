@@ -98,6 +98,9 @@ export const AUDIT_ACTIONS = [
   'workforce.engagement.corrected',
   'workforce.engagement.created',
   'workforce.engagement.ended',
+  'workforce.oversight.cancelled',
+  'workforce.oversight.created',
+  'workforce.oversight.ended',
   'workforce.person.age_reclassified',
   'workforce.person.created',
   'workforce.person.deactivated',
@@ -106,6 +109,9 @@ export const AUDIT_ACTIONS = [
   'workforce.person.protected_viewed',
   'workforce.person.reactivated',
   'workforce.person.updated',
+  'workforce.supervision.cancelled',
+  'workforce.supervision.created',
+  'workforce.supervision.ended',
 ] as const;
 
 /** Top-level areas, for a coarse filter (`action` starts with `<category>.`). */

@@ -44,7 +44,9 @@ export const RequirePermissionsForResource = (
 
 /**
  * Require AT LEAST ONE of the listed permissions, held at any evaluable scope (logical OR).
- * Only for minimal, non-sensitive reference data (e.g. `GET /organization/reference`). Every
+ * Only for minimal, non-sensitive reference data (e.g. `GET /organization/reference`) and,
+ * from Batch 2.7, the informational oversight list of a program (`organization.read` or
+ * `workforce.read`; the service requires one of them organization-wide). Every
  * listed permission must be ACTIVE (the route-protection test enforces it), so a reserved
  * permission never opens such a route.
  */

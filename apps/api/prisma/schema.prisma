@@ -568,6 +568,7 @@ model Program {
 
   workLocations ProgramWorkLocation[]
   assignments   Assignment[]
+  oversight     ProgramOversight[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -750,13 +751,16 @@ model Person {
   updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version            Int          @default(1)
 
-  mergedInto        Person?                  @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
-  mergedFrom        Person[]                 @relation("PersonMerge")
+  mergedInto        Person?                   @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
+  mergedFrom        Person[]                  @relation("PersonMerge")
   protectedDetails  PersonProtectedDetails?
   contactPoints     PersonContactPoint[]
   emergencyContacts PersonEmergencyContact[]
   engagements       Engagement[]
   account           User?
+  supervising       SupervisionRelationship[] @relation("SupervisionSupervisor")
+  supervisedGeneral SupervisionRelationship[] @relation("SupervisionSupervisee")
+  oversight         ProgramOversight[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -981,10 +985,11 @@ model Assignment {
   updatedAt              DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version                Int                @default(1)
 
-  engagement   Engagement    @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
-  position     Position      @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
-  program      Program       @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
-  workLocation WorkLocation? @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
+  engagement   Engagement                @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
+  position     Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
+  program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
+  workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
+  supervision  SupervisionRelationship[]
 
   @@index([personId, status, endDate], map: "assignments_person_idx")
   @@index([engagementId], map: "assignments_engagement_idx")
@@ -992,4 +997,75 @@ model Assignment {
   @@index([positionId], map: "assignments_position_idx")
   @@index([workLocationId], map: "assignments_work_location_idx")
   @@map("assignments")
+}
+
+// ─── Supervision and oversight (Phase 2, Batch 2.7; ARCHITECTURE §7, P21/P33/P41/P45) ─────
+// None of these records confers access (role grants do, from Batch 2.8). Guards, P41 cycle
+// and same-program mutual checks, and the not-self rule: migration
+// 20261109120000_supervision_oversight.
+
+enum SupervisionKind {
+  PRIMARY
+  SECONDARY
+
+  @@map("supervision_kind")
+}
+
+enum OversightRole {
+  COORDINATOR
+  SUPERVISOR
+
+  @@map("oversight_role")
+}
+
+/// Assignment supervision (`assignmentId`) XOR person-level, general supervision
+/// (`superviseePersonId`). Reasons live in revisions and audit events only.
+model SupervisionRelationship {
+  id                 String          @id @default(uuid(7)) @db.Uuid
+  supervisorPersonId String          @map("supervisor_person_id") @db.Uuid
+  assignmentId       String?         @map("assignment_id") @db.Uuid
+  superviseePersonId String?         @map("supervisee_person_id") @db.Uuid
+  kind               SupervisionKind @default(PRIMARY)
+  startDate          DateTime        @map("start_date") @db.Date
+  endDate            DateTime?       @map("end_date") @db.Date
+  status             EffectiveStatus @default(ACTIVE)
+  cancelledAt        DateTime?       @map("cancelled_at") @db.Timestamptz(3)
+  createdById        String?         @map("created_by_id") @db.Uuid
+  updatedById        String?         @map("updated_by_id") @db.Uuid
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version            Int             @default(1)
+
+  supervisor Person      @relation("SupervisionSupervisor", fields: [supervisorPersonId], references: [id], onDelete: Restrict, map: "supervision_relationships_supervisor_person_id_fkey")
+  assignment Assignment? @relation(fields: [assignmentId], references: [id], onDelete: Restrict, map: "supervision_relationships_assignment_id_fkey")
+  supervisee Person?     @relation("SupervisionSupervisee", fields: [superviseePersonId], references: [id], onDelete: Restrict, map: "supervision_relationships_supervisee_person_id_fkey")
+
+  @@index([supervisorPersonId, status, endDate], map: "supervision_supervisor_idx")
+  @@index([assignmentId, status], map: "supervision_assignment_idx")
+  @@index([superviseePersonId, status], map: "supervision_supervisee_idx")
+  @@map("supervision_relationships")
+}
+
+/// Informational program oversight (P45); never grants access.
+model ProgramOversight {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  programId   String          @map("program_id") @db.Uuid
+  personId    String          @map("person_id") @db.Uuid
+  role        OversightRole
+  startDate   DateTime        @map("start_date") @db.Date
+  endDate     DateTime?       @map("end_date") @db.Date
+  status      EffectiveStatus @default(ACTIVE)
+  cancelledAt DateTime?       @map("cancelled_at") @db.Timestamptz(3)
+  createdById String?         @map("created_by_id") @db.Uuid
+  updatedById String?         @map("updated_by_id") @db.Uuid
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version     Int             @default(1)
+
+  program Program @relation(fields: [programId], references: [id], onDelete: Restrict, map: "program_oversight_program_id_fkey")
+  person  Person  @relation(fields: [personId], references: [id], onDelete: Restrict, map: "program_oversight_person_id_fkey")
+
+  @@index([programId, status], map: "program_oversight_program_idx")
+  @@index([personId, status], map: "program_oversight_person_idx")
+  @@map("program_oversight")
 }

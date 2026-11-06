@@ -116,6 +116,10 @@ The same pattern applies to `programs`, `positions` and `work-locations`, writte
 
 ## 6. Supervision and oversight (Batch 2.7)
 
+Implemented in Batch 2.7 (`BATCH-2.7-NOTES.md`): creates return `{supervision, warnings}`;
+`hasProgramGrant` waits for Batch 2.8 (PROGRAM grants); profile and assignment detail carry
+`primarySupervisor` rather than embedded supervision lists.
+
 | Method and route                            | Requirement                                                  | Request                                                                                      | Response                                                                                                      | Concurrency                                                                                                                                                     | Audit                                                                                     |
 | ------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `GET /assignments/:id/supervision`          | `workforce.read` Cov(assignment)                             | —                                                                                            | `[{id, supervisor:{personId, displayName}, kind, startDate, endDate?, phase}]`                                | —                                                                                                                                                               | —                                                                                         |

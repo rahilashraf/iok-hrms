@@ -459,10 +459,11 @@ describe('people (PostgreSQL)', () => {
       expect(await listAs(employee, '')).toMatchObject({ total: 0, items: [] });
     });
 
-    it('rejects the filters that arrive with later batches instead of ignoring them', async () => {
-      // programId, positionId, workLocationId and engagementKind arrived with Batch 2.4 and
-      // hasAccount with Batch 2.5 (tested in account-link.int-spec.ts).
-      for (const query of ['supervisedByMe=true', 'hasAccount=yes']) {
+    it('rejects malformed filter values instead of ignoring them', async () => {
+      // programId, positionId, workLocationId and engagementKind arrived with Batch 2.4,
+      // hasAccount with Batch 2.5 (account-link.int-spec.ts) and supervisedByMe with Batch 2.7
+      // (supervision.int-spec.ts). Only `true` and `false` are accepted.
+      for (const query of ['supervisedByMe=yes', 'hasAccount=yes', 'unknownFilter=1']) {
         problem(await call(admin, 'get', `/people?${query}`), 400, 'VALIDATION_FAILED');
       }
     });

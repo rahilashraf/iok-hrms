@@ -196,8 +196,8 @@ export const PERSON_SORT_FIELDS = ['name', 'createdAt'] as const;
  * `GET /people`. Available in Batch 2.3: `q` (part of a name, or a work email), `status`
  * (default ACTIVE), `sort`, `order`, `page`, `pageSize`; from Batch 2.4 also `programId`,
  * `positionId`, `workLocationId` and `engagementKind`; from Batch 2.5 `hasAccount`.
- * `supervisedByMe` (Batch 2.7) arrives with the data it filters on; until then it is rejected
- * (`400`), never silently ignored.
+ * from Batch 2.7 `supervisedByMe=true`: Persons the caller's own linked Person currently supervises
+ * (generally, or through one of their assignments); without a linked Person it matches nothing.
  */
 export const personListQuerySchema = z
   .object({
@@ -211,6 +211,8 @@ export const personListQuerySchema = z
     engagementKind: engagementKindSchema.optional(),
     /** Batch 2.5: Persons with (`true`) or without (`false`) a linked account. */
     hasAccount: z.enum(['true', 'false']).optional(),
+    /** Batch 2.7: Persons the caller's own linked Person currently supervises. */
+    supervisedByMe: z.enum(['true', 'false']).optional(),
     sort: z.enum(PERSON_SORT_FIELDS).default('name'),
     order: z.enum(['asc', 'desc']).default('asc'),
     page: queryInt(1, 10_000, 1),
@@ -525,6 +527,8 @@ export const REVISION_ENTITY_TYPES = [
   'person_emergency_contact',
   'engagement',
   'assignment',
+  'supervision_relationship',
+  'program_oversight',
 ] as const;
 export type RevisionEntityType = (typeof REVISION_ENTITY_TYPES)[number];
 

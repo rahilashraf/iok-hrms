@@ -37,12 +37,21 @@ export async function withDatabaseGuard<T>(
   }
 }
 
-/** Guard messages that depend on "today" (migration 20261107120000_engagements_assignments). */
+/**
+ * Guard messages that depend on "today" (migrations 20261107120000_engagements_assignments and
+ * 20261109120000_supervision_oversight).
+ */
 export const OPEN_WORK_GUARDS = {
-  program: ['program has current or upcoming assignments'],
+  program: [
+    'program has current or upcoming assignments',
+    'program has current or upcoming oversight',
+  ],
   position: ['position has current or upcoming assignments'],
   workLocation: ['work location has current or upcoming assignments'],
-  person: ['person has current or upcoming engagements'],
+  person: [
+    'person has current or upcoming engagements',
+    'person has current or upcoming supervision or oversight',
+  ],
 } as const;
 
 /** The day changed between the API's check and the database's (Toronto midnight). */
