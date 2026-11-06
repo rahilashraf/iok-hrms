@@ -339,6 +339,58 @@ describe('Batch 2.8 review R1 and R7: supervision visibility (PostgreSQL)', () =
       );
     });
 
+    it('the asSupervisor list names only supervisees of assignments the reader covers', async () => {
+      const sup = await worker(programB);
+      const inB = await worker(programB);
+      const inC = await worker(programC);
+      await supervise(inB.assignment.id, sup.person);
+      await supervise(inC.assignment.id, sup.person);
+      const readerB = await programActor([{ role: readerRole, program: programB }], 'Reader B5');
+      const body = personSupervisionResponseSchema.parse(
+        (await get(readerB, `/people/${sup.person}/supervision`)).body,
+      );
+      expect(body.asSupervisor.map((r) => r.supervisee.personId)).toEqual([inB.person]);
+      expect(JSON.stringify(body)).not.toContain(inC.person);
+    });
+
+    it('a replayed create no longer names a supervisor the caller has lost sight of (re-review L3)', async () => {
+      const { assignment } = await worker(programB);
+      const sup = await worker(programB);
+      const manager = await programActor(
+        [{ role: managerRole, program: programB }],
+        'Manager Replay',
+      );
+      const key = randomUUID();
+      const body = {
+        supervisorPersonId: sup.person,
+        kind: 'SECONDARY',
+        startDate: today,
+        reason: 'Synthetic',
+      };
+      w.ok(
+        await w.call(manager, 'post', `/assignments/${assignment.id}/supervision`, body, key),
+        201,
+      );
+      // The supervisor's only Program B assignment moves to Program C.
+      w.ok(
+        await w.call(hr, 'patch', `/assignments/${sup.assignment.id}`, {
+          version: 1,
+          programId: programC,
+          reason: 'Synthetic move',
+        }),
+        200,
+      );
+      const replay = await w.call(
+        manager,
+        'post',
+        `/assignments/${assignment.id}/supervision`,
+        body,
+        key,
+      );
+      w.problem(replay, 400, 'VALIDATION_FAILED');
+      expect(replay.text).not.toContain(sup.person);
+    });
+
     it('self-service is unchanged: /me/assignments still names the worker’s supervisors', async () => {
       const { person, assignment } = await worker(programB);
       const sup = await worker(programC);
@@ -478,6 +530,85 @@ describe('Batch 2.8 review R1 and R7: supervision visibility (PostgreSQL)', () =
         }),
         200,
       );
+    });
+
+    it('a history that does not record the current program is not trusted (re-review L1)', async () => {
+      const readerB = await programActor([{ role: readerRole, program: programB }], 'Reader L1');
+      const legacy = await worker(programB);
+      const s = await worker(programB);
+      // (a) Created in A, moved to B outside the history, later corrected in B.
+      // (b) Transferred into B, moved back to A outside the history, later corrected in A.
+      const cases = [
+        {
+          program: programB,
+          revisions: [
+            ['created', programA],
+            ['corrected', programB],
+          ],
+        },
+        {
+          program: programA,
+          revisions: [
+            ['created', programA],
+            ['transferred', programB],
+            ['corrected', programA],
+          ],
+        },
+      ] as const;
+      const readerAB = await programActor(
+        [
+          { role: readerRole, program: programA },
+          { role: readerRole, program: programB },
+        ],
+        'Reader L1 A+B',
+      );
+      for (const c of cases) {
+        const raw = await prisma.$queryRaw<{ id: string }[]>`
+          INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, start_date, updated_at)
+          VALUES (gen_random_uuid(), ${legacy.engagement}::uuid, ${legacy.person}::uuid,
+                  ${position}::uuid, ${c.program}::uuid, ${addDays(today, -80)}::date, now())
+          RETURNING id`;
+        const id = raw[0]!.id;
+        let n = 0;
+        for (const [kind, program] of c.revisions) {
+          n += 1;
+          await prisma.$executeRaw`
+            INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                             change_kind, snapshot, subject_age_protected, recorded_at)
+            VALUES (gen_random_uuid(), 'assignment', ${id}::uuid, ${legacy.person}::uuid, ${program}::uuid,
+                    ${n}, ${kind}, '{}'::jsonb, false, now() - (${10 - n} || ' days')::interval)`;
+        }
+        await prisma.$executeRaw`
+          INSERT INTO supervision_relationships (id, supervisor_person_id, assignment_id, kind, start_date, end_date)
+          VALUES (gen_random_uuid(), ${s.person}::uuid, ${id}::uuid, 'SECONDARY',
+                  ${addDays(today, -60)}::date, ${addDays(today, -20)}::date)`;
+        const actor = c.program === programB ? readerB : readerAB;
+        const listed = supervisionListResponseSchema.parse(
+          (await get(actor, `/assignments/${id}/supervision`)).body,
+        );
+        expect(listed.items).toEqual([]);
+        expect(
+          supervisionListResponseSchema.parse(
+            (await get(hr, `/assignments/${id}/supervision`)).body,
+          ).items,
+        ).toHaveLength(1);
+      }
+    });
+
+    it('the trigger accepts a program change committed with its transfer revision (any path)', async () => {
+      const { person, assignment } = await worker(programA);
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`UPDATE assignments SET program_id = ${programB}::uuid WHERE id = ${assignment.id}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                           change_kind, snapshot, subject_age_protected)
+          VALUES (gen_random_uuid(), 'assignment', ${assignment.id}::uuid, ${person}::uuid, ${programB}::uuid,
+                  (SELECT max(revision) + 1 FROM workforce_revisions
+                   WHERE entity_type = 'assignment' AND entity_id = ${assignment.id}::uuid),
+                  'transferred', '{}'::jsonb, false)`;
+      });
+      const row = await prisma.assignment.findUniqueOrThrow({ where: { id: assignment.id } });
+      expect(row.programId).toBe(programB);
     });
 
     it('race: list reads during an in-flight transfer see the before or the after state, never a mix', async () => {

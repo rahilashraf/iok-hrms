@@ -1803,6 +1803,9 @@ export class PeopleService {
         subjectAgeProtected: entry.subjectAgeProtected,
         reason: entry.reason ? redactFreeText(entry.reason) : null,
         actorUserId: auth.user.id,
+        // R1 re-review L4: the same clock as the API's "today" (the transfer cutoff is read
+        // from it), not the database driver's.
+        recordedAt: this.clock.now(),
         correlationId: getRequestContext()?.correlationId ?? null,
       },
     });

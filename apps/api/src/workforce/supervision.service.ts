@@ -364,6 +364,10 @@ export class SupervisionService {
         await this.assertAssignmentInScope(tx, auth, grants, access, assignmentId, today, 'create');
         // Authority over the program is checked before any replay (API-CONTRACTS §1).
         await this.assertProgramCovered(auth, grants, a.program_id, 'create', tx);
+        // R7 re-review L3: a replayed response names the supervisor, so the supervisor must
+        // still be visible to the caller before any replay too (re-checked below on first run).
+        if (!supervisor || !(await this.people.canSee(access, supervisor)))
+          throw validation('supervisorPersonId', 'no person with this ID');
         return this.idempotency.run(
           tx,
           {

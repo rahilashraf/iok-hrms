@@ -58,26 +58,43 @@ export function nameFilter(
  *
  * The cutoff is the organization-local date of the latest `transferred` revision of the
  * assignment (written in the same transaction as every program change; append-only). It is
- * only trusted when the assignment's latest revision records its current program; otherwise
- * (no revision, or a program change without one) every ended relationship is hidden (fail
- * closed). No transfer: nothing hidden. Current and upcoming relationships are always kept.
+ * only trusted when that transfer went into the current program and every later revision (or
+ * every revision, without a transfer) records the current program; otherwise (no revision, or
+ * a program change outside the history) every ended relationship is hidden (fail closed). No
+ * transfer: nothing hidden. Current and upcoming relationships are always kept.
  */
 export function keptAfterTransferSql(rAlias: string, aAlias: string, today: string): Prisma.Sql {
   const r = Prisma.raw(rAlias);
   const a = Prisma.raw(aAlias);
+  // The latest transfer revision (by revision number), if any.
+  const latestTransfer = Prisma.sql`(SELECT tw.revision, tw.program_id, tw.recorded_at
+      FROM workforce_revisions tw
+      WHERE tw.entity_type = 'assignment' AND tw.entity_id = ${a}.id
+        AND tw.change_kind = 'transferred'
+      ORDER BY tw.revision DESC LIMIT 1)`;
   return Prisma.sql`(${r}.assignment_id IS NULL OR ${r}.end_date IS NULL
     OR ${r}.end_date >= ${today}::date
-    OR ${r}.end_date >= coalesce((
-      SELECT CASE WHEN lw.program_id = ${a}.program_id THEN coalesce((
-               SELECT (max(tw.recorded_at) AT TIME ZONE coalesce(
-                         (SELECT og.timezone FROM organizations og LIMIT 1), 'America/Toronto'))::date
-               FROM workforce_revisions tw
-               WHERE tw.entity_type = 'assignment' AND tw.entity_id = ${a}.id
-                 AND tw.change_kind = 'transferred'), '-infinity'::date)
-             ELSE 'infinity'::date END
-      FROM (SELECT w.program_id FROM workforce_revisions w
-            WHERE w.entity_type = 'assignment' AND w.entity_id = ${a}.id
-            ORDER BY w.revision DESC LIMIT 1) lw), 'infinity'::date))`;
+    OR ${r}.end_date >= (
+      SELECT CASE
+        -- No revision at all: the history cannot support a cutoff.
+        WHEN NOT EXISTS (SELECT 1 FROM workforce_revisions w
+                         WHERE w.entity_type = 'assignment' AND w.entity_id = ${a}.id)
+          THEN 'infinity'::date
+        -- The latest transfer must be INTO the current program, and every revision after it
+        -- (or every revision, without a transfer) must record the current program; otherwise
+        -- the program changed outside the recorded history.
+        WHEN lt.revision IS NOT NULL AND lt.program_id IS DISTINCT FROM ${a}.program_id
+          THEN 'infinity'::date
+        WHEN EXISTS (SELECT 1 FROM workforce_revisions w
+                     WHERE w.entity_type = 'assignment' AND w.entity_id = ${a}.id
+                       AND w.revision > coalesce(lt.revision, 0)
+                       AND w.program_id IS DISTINCT FROM ${a}.program_id)
+          THEN 'infinity'::date
+        WHEN lt.revision IS NULL THEN '-infinity'::date
+        ELSE (lt.recorded_at AT TIME ZONE coalesce(
+                (SELECT og.timezone FROM organizations og LIMIT 1), 'America/Toronto'))::date
+      END
+      FROM (SELECT 1) one LEFT JOIN LATERAL ${latestTransfer} lt ON TRUE))`;
 }
 
 /** SQL: the Person `alias` is age-protected on `today` (its details joined inline). */

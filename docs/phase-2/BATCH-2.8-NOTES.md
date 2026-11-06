@@ -183,11 +183,11 @@ cutoff. Two limits, handled without approximating:
 | R7                 | `nameFilter` (supervision-projection): organization-wide readers keep the age-protection filter; unit scopes name a Person only if `personVisibleSql` (non-SELF `workforce.read`, plus `read_minors` when age-protected) holds or it is the reader's own linked Person. Applied to both supervision lists (both parties), `primarySupervisor` (assignment detail and list), supervision history revisions (`supervisorPersonId`), the end/cancel lookup, and oversight listed through PROGRAM-scoped `workforce.read` |
 | Audited, unchanged | `/me/assignments` supervisor names (self-service, Batch 2.7); oversight for `organization.read` holders (Batch 2.7); mutation responses (only reachable for relationships the caller can list, or by organization-wide authority); directory items carry no supervisor data                                                                                                                                                                                                                                           |
 
-Tests: `test/scoped-supervision-visibility.int-spec.ts` (12: cross-program supervisors,
+Tests: `test/scoped-supervision-visibility.int-spec.ts` (16: cross-program supervisors,
 overlapping scopes, own Person, age-protected supervisors, ASSIGNED_PEOPLE co-supervisors,
 end/cancel `404`, oversight, `/me/assignments`, loss of coverage, transferred assignments with
 ended, ending-today and current supervision, fail-closed legacy data, the trigger, and a held
-transfer race); 10 of them fail against the previous code.
+transfer race, the `asSupervisor` list, a replayed create, legacy history not recording the current program, and a valid raw-SQL transfer); 12 of them fail against the previous code (10, then 2 after the re-review fixes).
 
 ## Known limitations
 
@@ -200,7 +200,8 @@ transfer race); 10 of them fail against the previous code.
   widened the actor's coverage, and every protected-details read.
 - An expired (unrevoked) supervisor grant does not block deactivation; expiry is permanent.
 - R1 is date-based: a relationship recorded after a transfer but dated to end before it is
-  hidden from unit scopes like any other ended before the transfer.
+  hidden from unit scopes like any other ended before the transfer. A relationship ending on
+  the transfer day stays visible (inclusive end; re-review L2, owner decision).
 - The administration UI cannot yet create or show PROGRAM or ASSIGNED_PEOPLE grants (Batch
   2.9); editing a role's scopes in the current role editor shows only ORGANIZATION and SELF and
   would drop unit scopes when saved. Use the API until Batch 2.9.

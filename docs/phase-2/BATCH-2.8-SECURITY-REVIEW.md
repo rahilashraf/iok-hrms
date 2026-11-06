@@ -155,3 +155,50 @@ expiry; clock disagreement only refuses; MERGED covered; nothing revoked; unlink
 safeguards unchanged; lock order consistent, no deadlock); the `resolveScopeId` change; the
 migration (forward-only, pre-flight first); Q4 (same transaction, absent when unchanged, not
 written on replay, audit only); the tests (substantive, races proven to block).
+
+## R1 and R7 (approved 2026-11-06) and the second independent re-review
+
+**R7 (confirmed authorization defect, fixed).** The supervision-list predicate checked the
+assignment's coverage and age protection, but not `workforce.read` coverage of the named
+supervisor, so a unit-scope reader could learn the name and id of a supervisor working only in
+another program. Every projection that names a supervisor or designated Person now applies
+`nameFilter`: for unit scopes, a Person is named only if non-SELF `workforce.read` covers them
+(plus `read_minors` when age-protected) or they are the reader's own linked Person.
+Audited projections:
+
+| Projection                                                                                        | Result                                                      |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `GET /assignments/:id/supervision`, `GET /people/:id/supervision` (both parties, all three lists) | Filtered                                                    |
+| `primarySupervisor` (assignment detail and list)                                                  | `null` when not nameable                                    |
+| Supervision history revisions (`supervisorPersonId`)                                              | Excluded when not nameable                                  |
+| Supervision end/cancel                                                                            | `404` (same as an unknown id) when not nameable             |
+| Supervision create replay (idempotency)                                                           | Visibility re-checked before replay (re-review L3)          |
+| Program oversight via PROGRAM-scoped `workforce.read`                                             | Filtered; `organization.read` holders unchanged (Batch 2.7) |
+| `/me/assignments`                                                                                 | Unchanged (approved self-service names; no SELF change)     |
+| Directory, profile, engagements, error messages, P41 warnings                                     | No supervisor names or ids (verified)                       |
+
+**R1 (approved, fixed).** Unit scopes do not see assignment supervision that ended before the
+assignment's latest transfer into its current program; current and upcoming relationships stay;
+organization-wide readers and the stored records are unchanged. Before implementing, the
+transfer history was verified: the only program writer records a `transferred` revision in the
+same transaction, and revisions are append-only. The cutoff is that revision's organization-local
+date. Where the history cannot support it, nothing is approximated: unit scopes see no ended
+relationship of that assignment (fail closed). A deferred constraint trigger
+(`20261112120000_assignment_transfer_revision_guard`) now refuses any program change committed
+without its transfer revision.
+
+### Second re-review findings
+
+| #    | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                            | Status                                                                                                                                                                                                                                       |
+| ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1   | LOW      | The cutoff trusted the history when only the latest revision recorded the current program; legacy out-of-band program changes could yield an approximated cutoff.                                                                                                                                                                                                                  | **Fixed**: trusted only if the latest transfer went into the current program and every later revision (or every revision without a transfer) records it; the transfer row is chosen by revision number. Test fails against the previous code |
+| L2   | LOW      | A relationship ending on the transfer day stays visible to the destination program afterwards (inclusive end date: it was in effect at the transfer).                                                                                                                                                                                                                              | **Owner decision.** Not changed. Alternative: hide it from the day after the transfer (`end_date > cutoff`)                                                                                                                                  |
+| L3   | LOW      | An idempotent replay of a supervision create could name a supervisor the caller no longer sees.                                                                                                                                                                                                                                                                                    | **Fixed**: visibility re-checked before any replay. Test fails against the previous code                                                                                                                                                     |
+| L4   | LOW      | Revision timestamps came from the database driver's clock, the API's "today" from the injectable clock.                                                                                                                                                                                                                                                                            | **Fixed**: revisions record the API clock                                                                                                                                                                                                    |
+| L5   | LOW      | Test gaps (`asSupervisor`, legacy history, valid raw-SQL transfer, replay).                                                                                                                                                                                                                                                                                                        | **Fixed**: four tests added; the transfer race test is a consistency check only (the update and revision commit together)                                                                                                                    |
+| INFO | —        | The trigger can be bypassed by privileged roles (replica mode, disabled triggers); the function has no fixed `search_path` (not `SECURITY DEFINER`, consistent with the other guards); generic codes reveal existence without names (PRIMARY overlap `409`, cross-program mutual-supervision warning, `409` for cancelled rows); per-row subqueries use the revision unique index. | Documented                                                                                                                                                                                                                                   |
+
+Found sound: R7 on every traced projection; the own-Person exception (live link only, no SELF
+grant, NULL fails closed); organization-wide access and `/me/assignments` unchanged; R1 NULL and
+time-zone handling; the trigger does not refuse API transfers (same transaction, no savepoints,
+row lock serializes concurrent transfers); the migration is forward-only.
