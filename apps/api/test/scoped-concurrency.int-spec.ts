@@ -321,8 +321,12 @@ describe('scoped authorization races (PostgreSQL)', () => {
       [world.programs.school, world.programs.weekend],
       'Race Dual Three',
     );
+    // A position T holds nowhere else, so neither transfer is a duplicate of T's existing
+    // work (with Weekend Teacher, the Weekend transfer duplicated `tWeekend` whenever it ran
+    // first: a fixture defect, not a race outcome).
+    const position = await w.position(world.actors.owner);
     const a = await w.assignment(world.actors.safeguarding, world.engagements.tEmployment, {
-      positionId: world.positions.weekendTeacher,
+      positionId: position,
       programId: world.programs.school,
       startDate: today,
     });
