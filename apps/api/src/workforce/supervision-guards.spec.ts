@@ -7,15 +7,20 @@ import { GUARD_CONFLICTS } from './supervision.service.js';
 /**
  * The API answers a database guard refusal with `409` only when the trigger's message matches
  * exactly (`isDatabaseGuardRefusal`). Pin every mapped message to a `RAISE EXCEPTION` in the
- * Batch 2.7 migration, so a reworded trigger cannot silently turn a clear `409` into a `500`.
+ * Batch 2.7 migrations, so a reworded trigger cannot silently turn a clear `409` into a `500`.
  */
-const migration = readFileSync(
-  resolve(
-    import.meta.dirname,
-    '../../prisma/migrations/20261109120000_supervision_oversight/migration.sql',
-  ),
-  'utf8',
-);
+const migration = [
+  '20261109120000_supervision_oversight',
+  '20261109130000_program_oversight_overlap_lock',
+  '20261109140000_supervision_primary_overlap_guard',
+]
+  .map((name) =>
+    readFileSync(
+      resolve(import.meta.dirname, `../../prisma/migrations/${name}/migration.sql`),
+      'utf8',
+    ),
+  )
+  .join('\n');
 const raised = new Set(
   [...migration.matchAll(/RAISE EXCEPTION '((?:[^']|'')+)'/g)].map((m) =>
     m[1]!.replaceAll("''", "'"),

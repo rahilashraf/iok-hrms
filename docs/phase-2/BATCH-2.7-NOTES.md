@@ -200,8 +200,10 @@ assignment, program, supervisor, supervisee or Person ids, kind or role, dates, 
   read and write; "no access by designation"; `supervisedByMe`; `/me/assignments` supervisors;
   end, extend, stale and cancel; all lifecycle cascades; database guards via SQL; oversight
   (designation, overlap, eligibility, inactive program, deactivation guard, history, audit).
-- **Concurrency** (`test/supervision-concurrency.int-spec.ts`, 8 tests), **migration**
-  (`test/supervision-migration.int-spec.ts`: fresh install and idempotency; upgrade of a
+- **Concurrency** (`test/supervision-concurrency.int-spec.ts`, 22 tests, including the merge-review
+  oversight, mutual, PRIMARY and duplicate races in the API and in PostgreSQL with controlled
+  interleavings), **migration** (`test/supervision-migration.int-spec.ts`, 3 tests: fresh install
+  and idempotency; the PRIMARY guard's existing-data refusal and re-application; upgrade of a
   populated Batch 2.6 database with every existing row, permission, role and grant unchanged)
   and **performance** (`test/supervision-performance.int-spec.ts`: 5,000 Persons, 15,000
   assignments, ~3,000 supervision rows; list, `supervisedByMe` and the per-Person view in tens of
@@ -220,7 +222,9 @@ These follow from the approved design but go beyond its exact wording. Each is e
    Person is refused until their relationships are ended explicitly.
 3. **One PRIMARY at a time.** A target (assignment, or Person generally) has at most one ACTIVE
    PRIMARY relationship on any date, and the same supervisor cannot hold two overlapping
-   relationships for the same target. SECONDARY relationships are unlimited.
+   relationships for the same target. SECONDARY relationships from distinct supervisors are
+   unlimited. Enforced by the API and, since the merge review, by the database (migration
+   `20261109140000_supervision_primary_overlap_guard`).
 4. **Cascades refuse rather than guess** when supervision would start after a new assignment
    end date (`409`, like Batch 2.4 engagement ends). Ending an engagement does not touch the
    Person's general supervision (they may have other engagements).
@@ -248,6 +252,35 @@ These follow from the approved design but go beyond its exact wording. Each is e
     states; the decorator's comment records the new use.
 14. **Database-level serialization of overlap checks** (above): advisory locks inside the
     guards, rather than an exclusion constraint (which would need the `btree_gist` extension).
+
+## Database enforcement of the PRIMARY and duplicate rules (merge review, 2026-11-06)
+
+Before the review, the API refused overlapping PRIMARY relationships and same-supervisor
+overlaps, but direct SQL could create both (reproduced: two overlapping PRIMARY supervisors and a
+same-supervisor overlap on one assignment). Migration
+`20261109140000_supervision_primary_overlap_guard` (forward-only; earlier migrations untouched)
+adds the same two checks to `supervision_guard` on INSERT, after a transaction advisory lock
+keyed on the target. It is the narrowest enforcement matching the API: no new column, no
+exclusion constraint (which would need `btree_gist`), no change for updates (which can only
+shorten or cancel). Kept: unlimited distinct SECONDARY supervisors, the same supervisor on other
+targets, cross-program mutual supervision, ended and cancelled history, and non-overlapping
+periods (inclusive end: a relationship ending on day D overlaps one starting on D, not on D + 1).
+The migration first checks existing ACTIVE rows and refuses to apply, changing nothing, if any
+already violate either rule (tested, including resolving and re-applying). The API maps both
+new guard messages to `409`.
+
+**Lock order and deadlock review.** Every supervision insert takes, in this order: the
+assignment row (`FOR SHARE`) → the Person rows (`FOR SHARE`; the API already holds them
+`FOR UPDATE` in ascending id order) → the target lock → the pair lock (assignment supervision) or
+the global cycle lock (general supervision). A program transfer holds its assignment row
+`FOR UPDATE` and takes only pair locks, in key order; an insert on that assignment waits at the
+row lock before taking any advisory lock, so no lock is ever taken in the opposite order by two
+single-row operations. Oversight uses its own lock namespace. General-supervision inserts all
+serialize on the cycle lock (by design since `20261109120000`), so they wait for one another even
+for unrelated Persons; assignment supervision for unrelated targets never waits. A multi-row
+transaction written directly in SQL could still deadlock against another; PostgreSQL then aborts
+one of them, so no invariant can be broken. Tested with a burst of concurrent mixed inserts (no
+deadlock, no violation).
 
 ## Permission review (merge review, 2026-11-06)
 

@@ -46,6 +46,10 @@ const NIL = '00000000-0000-0000-0000-000000000000';
 
 /** Database guard messages (migration 20261109120000) answered with `409 CONFLICT`. */
 export const GUARD_CONFLICTS: Readonly<Record<string, string>> = {
+  'an overlapping supervision relationship from this supervisor already exists':
+    'This person already supervises this over overlapping dates. End that relationship first, or choose other dates.',
+  'an overlapping primary supervision relationship already exists':
+    'A primary supervisor is already recorded for these dates. End that relationship first, or add this one as SECONDARY.',
   'the assignment dates must contain all of its active supervision':
     "The assignment's dates must still contain all of its supervision. End or cancel it first.",
   'this supervision would create a cycle of general supervision':

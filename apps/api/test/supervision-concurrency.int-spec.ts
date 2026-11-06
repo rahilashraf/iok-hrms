@@ -501,4 +501,260 @@ describe('supervision concurrency (PostgreSQL)', () => {
       expect(await countFor(programId, c.person)).toBe(1);
     });
   });
+
+  // -------------------------------------------------------------------------
+  // PRIMARY and duplicate rules in the database (migration 20261109140000): per target, no
+  // overlapping ACTIVE relationship from the same supervisor and at most one overlapping ACTIVE
+  // PRIMARY. Inclusive end dates.
+  // -------------------------------------------------------------------------
+  describe('PRIMARY and duplicate rules (database)', () => {
+    type Target = { assignment?: string; supervisee?: string };
+    const insertSup = (
+      tx: Pick<PrismaService, '$executeRaw'>,
+      supervisor: string,
+      target: Target,
+      kind: 'PRIMARY' | 'SECONDARY',
+      start: string,
+      end: string | null = null,
+    ) => tx.$executeRaw`
+      INSERT INTO supervision_relationships
+        (id, supervisor_person_id, assignment_id, supervisee_person_id, kind, start_date, end_date)
+      VALUES (gen_random_uuid(), ${supervisor}::uuid, ${target.assignment ?? null}::uuid,
+              ${target.supervisee ?? null}::uuid, ${kind}::supervision_kind, ${start}::date,
+              ${end}::date)`;
+    const outcome = (p: Promise<unknown>) =>
+      p.then(
+        () => 'ok',
+        (e: unknown) => {
+          const m = String((e as Error)?.message ?? e);
+          if (m.includes('deadlock')) return 'deadlock';
+          if (m.includes('overlapping primary')) return 'primary';
+          if (m.includes('from this supervisor')) return 'duplicate';
+          if (m.includes('cycle of general supervision')) return 'cycle';
+          if (m.includes('mutual supervision within the same program')) return 'mutual';
+          return `other: ${m.slice(0, 120)}`;
+        },
+      );
+
+    /** Hold an inserting transaction open until released (commit, or roll back on request). */
+    async function hold(work: (tx: Pick<PrismaService, '$executeRaw'>) => Promise<unknown>) {
+      let release!: (rollback?: boolean) => void;
+      const gate = new Promise<boolean>((resolve) => (release = (rb = false) => resolve(rb)));
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => (ready = resolve));
+      const done = prisma
+        .$transaction(
+          async (tx) => {
+            await work(tx);
+            ready();
+            if (await gate) throw new Error('roll back (synthetic)');
+          },
+          { timeout: 20_000 },
+        )
+        .then(
+          () => 'committed',
+          () => 'rolled back',
+        );
+      await started;
+      return { release, done };
+    }
+
+    it('direct SQL: refuses a second overlapping PRIMARY and same-supervisor overlaps, per target', async () => {
+      const t = await worker();
+      const [s1, s2] = [await worker(), await worker()];
+      const a = { assignment: t.assignments[0]! };
+      expect(await outcome(insertSup(prisma, s1.person, a, 'PRIMARY', today))).toBe('ok');
+      expect(await outcome(insertSup(prisma, s2.person, a, 'PRIMARY', addDays(today, 5)))).toBe(
+        'primary',
+      );
+      // The same supervisor again, even as SECONDARY: a duplicate.
+      expect(await outcome(insertSup(prisma, s1.person, a, 'SECONDARY', addDays(today, 1)))).toBe(
+        'duplicate',
+      );
+      // General supervision is a separate target with the same rules.
+      const g = { supervisee: t.person };
+      expect(await outcome(insertSup(prisma, s1.person, g, 'PRIMARY', today))).toBe('ok');
+      expect(await outcome(insertSup(prisma, s2.person, g, 'PRIMARY', today))).toBe('primary');
+      expect(await outcome(insertSup(prisma, s1.person, g, 'SECONDARY', today))).toBe('duplicate');
+    });
+
+    it('keeps unlimited distinct SECONDARY supervisors, other targets and cross-program mutual supervision', async () => {
+      const t = await worker([program, other]);
+      const a = { assignment: t.assignments[0]! };
+      const p = await worker();
+      expect(await outcome(insertSup(prisma, p.person, a, 'PRIMARY', today))).toBe('ok');
+      for (let i = 0; i < 5; i += 1) {
+        const s = await worker();
+        expect(await outcome(insertSup(prisma, s.person, a, 'SECONDARY', today))).toBe('ok');
+      }
+      // The same supervisor's PRIMARY on another target (the holder's other assignment).
+      expect(
+        await outcome(
+          insertSup(prisma, p.person, { assignment: t.assignments[1]! }, 'PRIMARY', today),
+        ),
+      ).toBe('ok');
+      // Cross-program mutual: the holder supervises the supervisor's assignment elsewhere.
+      const q = await worker([other]);
+      expect(await outcome(insertSup(prisma, q.person, a, 'SECONDARY', today))).toBe('ok');
+      expect(
+        await outcome(
+          insertSup(prisma, t.person, { assignment: q.assignments[0]! }, 'PRIMARY', today),
+        ),
+      ).toBe('ok');
+    });
+
+    it('boundary dates (inclusive end), ended history and cancelled rows', async () => {
+      const t = await worker();
+      const [s1, s2, s3] = [await worker(), await worker(), await worker()];
+      const g = { supervisee: t.person };
+      const d = addDays(today, 20);
+      // History: a PRIMARY that ended long ago does not block today's.
+      expect(
+        await outcome(
+          insertSup(prisma, s1.person, g, 'PRIMARY', addDays(today, -300), addDays(today, -200)),
+        ),
+      ).toBe('ok');
+      expect(await outcome(insertSup(prisma, s2.person, g, 'PRIMARY', today, d))).toBe('ok');
+      // Starting on the last day overlaps (inclusive end); the day after does not.
+      expect(await outcome(insertSup(prisma, s3.person, g, 'PRIMARY', d))).toBe('primary');
+      expect(await outcome(insertSup(prisma, s3.person, g, 'PRIMARY', addDays(d, 1)))).toBe('ok');
+      // The same supervisor again on non-overlapping dates is fine; ending before the other
+      // starts is fine too.
+      expect(
+        await outcome(
+          insertSup(prisma, s2.person, g, 'SECONDARY', addDays(today, -100), addDays(today, -1)),
+        ),
+      ).toBe('ok');
+      expect(
+        await outcome(insertSup(prisma, s2.person, g, 'SECONDARY', addDays(today, -100), today)),
+      ).toBe('duplicate');
+      // A cancelled PRIMARY never counts.
+      const t2 = await worker();
+      const g2 = { supervisee: t2.person };
+      await insertSup(prisma, s1.person, g2, 'PRIMARY', today);
+      await prisma.$executeRaw`
+        UPDATE supervision_relationships SET status = 'CANCELLED', cancelled_at = now(), version = version + 1
+        WHERE supervisee_person_id = ${t2.person}::uuid`;
+      expect(await outcome(insertSup(prisma, s2.person, g2, 'PRIMARY', today))).toBe('ok');
+      expect(await outcome(insertSup(prisma, s1.person, g2, 'PRIMARY', addDays(today, 30)))).toBe(
+        'primary',
+      );
+    });
+
+    it('concurrent PRIMARY for one target: the second waits, then is refused (commit) or proceeds (rollback)', async () => {
+      const t = await worker();
+      const [s1, s2, s3] = [await worker(), await worker(), await worker()];
+      const a = { assignment: t.assignments[0]! };
+      // Commit: exactly one PRIMARY.
+      let held = await hold((tx) =>
+        insertSup(tx, s1.person, a, 'PRIMARY', today, addDays(today, 30)),
+      );
+      let racing = outcome(insertSup(prisma, s2.person, a, 'PRIMARY', addDays(today, 30)));
+      expect(await settlesWithin(racing, 1_000)).toBe(false);
+      held.release();
+      expect(await held.done).toBe('committed');
+      expect(await racing).toBe('primary');
+      // Rollback: the waiting insert proceeds.
+      const t2 = await worker();
+      const b = { assignment: t2.assignments[0]! };
+      held = await hold((tx) => insertSup(tx, s1.person, b, 'PRIMARY', today));
+      racing = outcome(insertSup(prisma, s2.person, b, 'PRIMARY', today));
+      expect(await settlesWithin(racing, 1_000)).toBe(false);
+      held.release(true);
+      expect(await held.done).toBe('rolled back');
+      expect(await racing).toBe('ok');
+      // A concurrent SECONDARY for the same target waits for the lock, then succeeds.
+      held = await hold((tx) => insertSup(tx, s3.person, b, 'SECONDARY', today));
+      const secondary = outcome(insertSup(prisma, s1.person, b, 'SECONDARY', today));
+      expect(await settlesWithin(secondary, 1_000)).toBe(false);
+      held.release();
+      expect(await held.done).toBe('committed');
+      expect(await secondary).toBe('ok');
+      // Another assignment never waits. (General supervision inserts all wait for one another:
+      // since migration 20261109120000 they share the P41 cycle lock, by design.)
+      const t3 = await worker();
+      const t4 = await worker();
+      held = await hold((tx) =>
+        insertSup(tx, s1.person, { assignment: t3.assignments[0]! }, 'PRIMARY', today),
+      );
+      try {
+        expect(
+          await settlesWithin(
+            outcome(
+              insertSup(prisma, s2.person, { assignment: t4.assignments[0]! }, 'PRIMARY', today),
+            ),
+            3_000,
+          ),
+        ).toBe(true);
+      } finally {
+        held.release();
+        await held.done;
+      }
+      const primaries = await prisma.supervisionRelationship.count({
+        where: {
+          assignmentId: { in: [a.assignment, b.assignment] },
+          kind: 'PRIMARY',
+          status: 'ACTIVE',
+        },
+      });
+      expect(primaries).toBe(2);
+    });
+
+    it('concurrent same-supervisor duplicates for one target: exactly one is created', async () => {
+      const t = await worker();
+      const s = await worker();
+      const results = await Promise.all(
+        Array.from({ length: 6 }, (_, i) =>
+          outcome(
+            insertSup(
+              prisma,
+              s.person,
+              { supervisee: t.person },
+              i % 2 ? 'PRIMARY' : 'SECONDARY',
+              today,
+            ),
+          ),
+        ),
+      );
+      expect(results.filter((r) => r === 'ok')).toHaveLength(1);
+      expect(results.every((r) => ['ok', 'primary', 'duplicate'].includes(r))).toBe(true);
+    });
+
+    it('lock ordering: a burst of mixed concurrent inserts never deadlocks and keeps every invariant', async () => {
+      const people = [
+        await worker([program, other]),
+        await worker([program, other]),
+        await worker([program, other]),
+        await worker([program, other]),
+      ];
+      const jobs: Array<Promise<string>> = [];
+      for (const s of people) {
+        for (const t of people) {
+          if (s === t) continue;
+          for (const assignment of t.assignments) {
+            for (const kind of ['PRIMARY', 'SECONDARY'] as const) {
+              jobs.push(outcome(insertSup(prisma, s.person, { assignment }, kind, today)));
+            }
+          }
+          jobs.push(
+            outcome(insertSup(prisma, s.person, { supervisee: t.person }, 'PRIMARY', today)),
+          );
+        }
+      }
+      const results = await Promise.all(jobs);
+      expect(results.filter((r) => r === 'deadlock')).toEqual([]);
+      // Only the expected refusals: PRIMARY, duplicate, P41 cycle and same-program mutual.
+      expect(results.filter((r) => r.startsWith('other'))).toEqual([]);
+      const ids = people.map((p) => p.person);
+      const violations = await prisma.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM supervision_relationships a
+        JOIN supervision_relationships b
+          ON a.id < b.id AND a.status = 'ACTIVE' AND b.status = 'ACTIVE'
+         AND a.assignment_id IS NOT DISTINCT FROM b.assignment_id
+         AND a.supervisee_person_id IS NOT DISTINCT FROM b.supervisee_person_id
+         AND (a.supervisor_person_id = b.supervisor_person_id OR (a.kind = 'PRIMARY' AND b.kind = 'PRIMARY'))
+        WHERE a.supervisor_person_id = ANY(${ids}::uuid[])`;
+      expect(violations[0]?.n).toBe(0);
+    });
+  });
 });

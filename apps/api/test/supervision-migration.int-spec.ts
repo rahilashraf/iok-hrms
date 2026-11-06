@@ -12,6 +12,8 @@ import { createScratchDatabase, type ScratchDatabase } from './support/scratch-d
 const run = promisify(execFile);
 /** The last migration released with Batch 2.5 (Batch 2.6 added none). */
 const LAST_BATCH_2_6 = '20261108130000_user_person_link';
+/** The migration before the PRIMARY and duplicate guard (merge review). */
+const BEFORE_PRIMARY_GUARD = '20261109130000_program_oversight_overlap_lock';
 
 /**
  * Batch 2.7 migration (`20261109120000_supervision_oversight`): fresh install with every table,
@@ -174,6 +176,78 @@ describe('supervision and oversight migration (PostgreSQL)', () => {
     await expect(
       prisma.$executeRaw`UPDATE persons SET status = 'INACTIVE' WHERE id = ${p2}::uuid`,
     ).rejects.toThrow();
+    const status = await run('pnpm', ['exec', 'prisma', 'migrate', 'status'], {
+      env,
+      cwd: process.cwd(),
+    });
+    expect(status.stdout).toMatch(/up to date/i);
+  });
+
+  it('the PRIMARY guard migration refuses existing violations, then applies once they are resolved', async () => {
+    assertSafeTestDatabase(process.env);
+    const base = new URL(process.env.DATABASE_URL ?? '');
+    const name = `iok_supprimary_${randomBytes(4).toString('hex')}_test`;
+    const target = new URL(base);
+    target.pathname = `/${name}`;
+    const env: NodeJS.ProcessEnv = { ...process.env, ...TEST_ENV, DATABASE_URL: target.toString() };
+    assertSafeTestDatabase(env);
+    const admin = client(base.toString());
+    await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
+    cleanups.push(async () => {
+      await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    });
+    cleanups.push(await deployMigrationsThrough(BEFORE_PRIMARY_GUARD, env));
+    const prisma = client(target.toString());
+    const [t, s1, s2] = [
+      '0193c000-0000-7000-8000-0000000000e1',
+      '0193c000-0000-7000-8000-0000000000e2',
+      '0193c000-0000-7000-8000-0000000000e3',
+    ];
+    for (const id of [t, s1, s2]) {
+      await prisma.$executeRaw`
+        INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+        VALUES (${id}::uuid, 'Amina', ${`Primary${id.slice(-2)}`}, ${`amina|primary${id.slice(-2)}`}, 'KNOWN_ADULT', now())`;
+    }
+    // Possible before this migration: two overlapping PRIMARY supervisors of one Person.
+    await prisma.$executeRaw`
+      INSERT INTO supervision_relationships (id, supervisor_person_id, supervisee_person_id, kind, start_date)
+      VALUES ('0193c000-0000-7000-8000-0000000000f1', ${s1}::uuid, ${t}::uuid, 'PRIMARY', DATE '2026-01-01'),
+             ('0193c000-0000-7000-8000-0000000000f2', ${s2}::uuid, ${t}::uuid, 'PRIMARY', DATE '2026-03-01')`;
+    const before = await prisma.$queryRaw`SELECT count(*)::int AS n FROM _prisma_migrations`;
+    await expect(
+      run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() }),
+    ).rejects.toThrow(/existing supervision relationships overlap/);
+    // Nothing applied: the failed migration is recorded as failed, the data is untouched.
+    expect(
+      await prisma.$queryRaw`SELECT count(*)::int AS n FROM supervision_relationships WHERE status = 'ACTIVE'`,
+    ).toEqual([{ n: 2 }]);
+    expect(
+      await prisma.$queryRaw`SELECT count(*)::int AS n FROM _prisma_migrations WHERE finished_at IS NOT NULL`,
+    ).toEqual(before);
+    // Resolve explicitly (end the first the day before the second starts), mark the failed
+    // attempt rolled back, and deploy again.
+    await prisma.$executeRaw`
+      UPDATE supervision_relationships SET end_date = DATE '2026-02-28', version = version + 1
+      WHERE id = '0193c000-0000-7000-8000-0000000000f1'`;
+    await run(
+      'pnpm',
+      [
+        'exec',
+        'prisma',
+        'migrate',
+        'resolve',
+        '--rolled-back',
+        '20261109140000_supervision_primary_overlap_guard',
+      ],
+      { env, cwd: process.cwd() },
+    );
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+    // Now enforced: a third overlapping PRIMARY is refused.
+    await expect(
+      prisma.$executeRaw`
+        INSERT INTO supervision_relationships (id, supervisor_person_id, supervisee_person_id, kind, start_date)
+        VALUES (gen_random_uuid(), ${s1}::uuid, ${t}::uuid, 'PRIMARY', DATE '2026-06-01')`,
+    ).rejects.toThrow(/overlapping/);
     const status = await run('pnpm', ['exec', 'prisma', 'migrate', 'status'], {
       env,
       cwd: process.cwd(),
