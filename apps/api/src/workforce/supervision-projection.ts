@@ -53,8 +53,10 @@ export function nameFilter(
 
 /**
  * Batch 2.8 review R1: SQL over a supervision row `rAlias` and its assignment `aAlias` (for unit
- * scopes): FALSE for assignment supervision that ended (before `today`) before the assignment's
- * most recent transfer into its current program.
+ * scopes): FALSE for assignment supervision that has ended (before `today`) on or before the
+ * date of the assignment's most recent transfer into its current program. A relationship
+ * ending on the transfer date is therefore still listed on that date, and hidden from the
+ * following organization-local day (L2, approved 2026-11-06).
  *
  * The cutoff is the organization-local date of the latest `transferred` revision of the
  * assignment (written in the same transaction as every program change; append-only). It is
@@ -74,7 +76,10 @@ export function keptAfterTransferSql(rAlias: string, aAlias: string, today: stri
       ORDER BY tw.revision DESC LIMIT 1)`;
   return Prisma.sql`(${r}.assignment_id IS NULL OR ${r}.end_date IS NULL
     OR ${r}.end_date >= ${today}::date
-    OR ${r}.end_date >= (
+    -- L2 (approved 2026-11-06): strictly after the transfer date. A relationship ending ON the
+    -- transfer date stays visible on that date (the end date is inclusive; kept by the
+    -- "ends on or after today" clause above) and is hidden from the following day.
+    OR ${r}.end_date > (
       SELECT CASE
         -- No revision at all: the history cannot support a cutoff.
         WHEN NOT EXISTS (SELECT 1 FROM workforce_revisions w
