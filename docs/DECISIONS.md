@@ -277,4 +277,22 @@ and `docs/phase-2/BATCH-2.8-SECURITY-REVIEW.md`.
   coverage, including `read_protected` held at PROGRAM scope, from the moment of creation (P22
   counts upcoming assignments, however far ahead they start). Audited by the creation event (with
   the Q4 marker) and by every protected-details read.
+- **Previous-program supervision (R1, approved 2026-11-06):** PROGRAM and ASSIGNED_PEOPLE readers
+  do not see assignment-supervision relationships that ended before the assignment's most recent
+  transfer into its current program (lists, end/cancel lookups and history). Current and upcoming
+  relationships stay, subject to the other checks. Organization-wide readers see everything; no
+  relationship record is altered or deleted. The cutoff is the organization-local date of the
+  latest `transferred` revision; when an assignment's revisions cannot support it (none, or the
+  latest does not record the current program), every ended relationship is hidden from unit
+  scopes (fail closed). A database trigger now refuses any program change committed without its
+  transfer revision.
+- **Supervisor-Person visibility (R7, fix required, 2026-11-06):** a unit-scope reader is given
+  another Person's name or id in a supervision or oversight projection only when their
+  `workforce.read` covers that Person (and `workforce.read_minors` when age-protected), or when
+  it is the reader's own linked Person. Applies to `GET /assignments/:id/supervision`,
+  `GET /people/:id/supervision`, `primarySupervisor`, supervision history revisions, supervision
+  end/cancel lookups (`404` otherwise) and program oversight listed through PROGRAM-scoped
+  `workforce.read`. Unchanged: organization-wide readers, `organization.read` holders on
+  oversight (Batch 2.7), and `/me/assignments` (self-service supervisor names, Batch 2.7); SELF
+  grants are not used.
 

@@ -12,7 +12,8 @@ approved). The Batch 2.8 decisions P40, P22, P11 and P24 were **approved on 2026
 exactly as recommended, with the Batch 2.8 authorization; the PR #21 review amendments Q1–Q5
 (history program context, transfer-reason redaction, deactivation refused while supervisor grants
 are anchored, coverage-extension audit marker, recording) and security finding F4 (Option 1) were
-**approved on 2026-11-06** and are recorded in `DECISIONS.md`. Every other decision (including P10,
+**approved on 2026-11-06** and are recorded in `DECISIONS.md`, as are R1 (previous-program
+supervision hidden from unit scopes) and R7 (supervisor-Person visibility), approved the same day. Every other decision (including P10,
 P14 and P16) remains **open** until its batch gate.
 
 - **Nothing is implemented on the strength of a recommendation.**
