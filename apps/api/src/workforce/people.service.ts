@@ -290,13 +290,23 @@ export class PeopleService {
     if (query.positionId) work.push(Prisma.sql`a.position_id = ${query.positionId}::uuid`);
     if (query.workLocationId)
       work.push(Prisma.sql`a.work_location_id = ${query.workLocationId}::uuid`);
+    // Batch 2.8 (security review finding 2): for unit scopes, work filters match only work the
+    // caller covers, so a filter can never reveal another program's assignments or an
+    // engagement the caller cannot see.
+    const covered = access.scope.read.org
+      ? Prisma.sql`TRUE`
+      : this.assignmentNarrowSql(access, today, 'a');
     if (work.length > 0) {
       conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM assignments a WHERE a.person_id = p.id
-        AND ${openOnSql(Prisma.raw('a'), today)} AND ${Prisma.join(work, ' AND ')})`);
+        AND ${openOnSql(Prisma.raw('a'), today)} AND ${Prisma.join(work, ' AND ')} AND ${covered})`);
     }
     if (query.engagementKind) {
+      const engagementCovered = access.scope.read.org
+        ? Prisma.sql`TRUE`
+        : Prisma.sql`EXISTS (SELECT 1 FROM assignments a WHERE a.engagement_id = e.id AND ${covered})`;
       conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM engagements e WHERE e.person_id = p.id
-        AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind)`);
+        AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind
+        AND ${engagementCovered})`);
     }
     // Batch 2.5: whether an account is linked (users.person_id is unique and indexed).
     if (query.hasAccount) {
@@ -392,7 +402,7 @@ export class PeopleService {
       auth,
       ['workforce.manage'],
       async (tx, grants) => {
-        const access = await this.accessFrom(auth, grants);
+        const access = await this.accessFrom(auth, grants, tx);
         return this.idempotency.run(
           tx,
           { actorUserId: auth.user.id, key, scope: 'POST /people', body: input },
@@ -825,8 +835,10 @@ export class PeopleService {
    * transaction, so nothing is returned if it cannot be recorded.
    */
   async protectedDetails(auth: AuthContext, id: string): Promise<ProtectedDetails> {
-    const access = await this.requestAccess(auth);
+    const grants = await this.authz.grantsFor(auth);
     return this.prisma.$transaction(async (tx) => {
+      // Batch 2.8: coverage is evaluated with the transaction (its snapshot and connection).
+      const access = await this.accessFrom(auth, grants, tx);
       const today = await this.today(tx);
       const person = await this.loadPerson(tx, id, today, 'share');
       if (!person || !(await this.canSee(access, person))) throw notFound();
@@ -1237,9 +1249,10 @@ export class PeopleService {
     id: string,
     query: PersonHistoryQuery,
   ): Promise<PersonHistoryResponse> {
-    const access = await this.requestAccess(auth);
+    const grants = await this.authz.grantsFor(auth);
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
     return this.prisma.$transaction(async (tx) => {
+      const access = await this.accessFrom(auth, grants, tx);
       const today = await this.today(tx);
       const person = await this.loadPerson(tx, id, today, 'share');
       if (!person || !(await this.canSee(access, person))) throw notFound();
@@ -1352,7 +1365,7 @@ export class PeopleService {
       auth,
       permissions,
       async (tx, grants) => {
-        const access = await this.accessFrom(auth, grants);
+        const access = await this.accessFrom(auth, grants, tx);
         const today = await this.today(tx);
         const person = await this.loadPerson(tx, id, today, 'update');
         if (!person || (person.age_protected && !access.readMinors)) {
@@ -1456,11 +1469,14 @@ export class PeopleService {
           : access.scope.readProtected;
     if (c.org) return true;
     if (!reaches(c)) return false;
+    // The same organization date as the caller's list and mutation paths (security review
+    // finding 6): never a second "now" computed separately in SQL.
+    const asOf = await this.today(access.reader);
     return this.authz.grantsCover(
       nonSelf(access.grants),
       access.auth,
       permission,
-      { type: 'person', personId },
+      { type: 'person', personId, asOf },
       access.reader,
     );
   }

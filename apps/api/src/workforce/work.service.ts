@@ -1211,6 +1211,30 @@ export class WorkService {
         ) {
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_ASSIGNMENT);
         }
+        // Security review finding 1: without organization-wide `assignments.manage`, the
+        // manage authority must cover this assignment itself (current or upcoming in a covered
+        // program, P22), not merely its program: ended and cancelled records stay
+        // organization-only for every change, whatever the caller's read scope.
+        if (
+          !access.scope.manageAssignments.org &&
+          !(await this.authz.grantsCover(
+            grants,
+            auth,
+            'assignments.manage',
+            { type: 'assignment', assignmentId, asOf: today },
+            tx,
+          ))
+        ) {
+          throw new AccessRefusal(
+            'FORBIDDEN',
+            'Only current or upcoming assignments in your programs can be changed.',
+            {
+              action: 'access.denied',
+              subject: { type: 'assignment', id: assignmentId },
+              details: { required: ['assignments.manage'], where: 'assignment:scope' },
+            },
+          );
+        }
         return work(tx, grants, person, e, a, today);
       },
       { requireRead: true },

@@ -340,6 +340,10 @@ export class SupervisionService {
         if (!facts || !holder || !(await this.people.canSee(access, holder)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_ASSIGNMENT);
         const a = await this.lockAssignment(tx, assignmentId);
+        // Security review finding 3: the assignment itself must be visible (covered) to the
+        // caller, or it is a 404 exactly like an unknown id; then, without organization-wide
+        // `assignments.manage`, that authority must cover this (current or upcoming) assignment.
+        await this.assertAssignmentInScope(tx, auth, grants, access, assignmentId, today, 'create');
         // Authority over the program is checked before any replay (API-CONTRACTS §1).
         await this.assertProgramCovered(auth, grants, a.program_id, 'create', tx);
         return this.idempotency.run(
@@ -991,6 +995,47 @@ export class SupervisionService {
     return rows[0];
   }
 
+  /**
+   * The assignment is in the caller's scope for a supervision change (Batch 2.8 security
+   * review findings 1 and 3): visible through `workforce.read` (else `404`, indistinguishable
+   * from a missing one) and, without organization-wide `assignments.manage`, covered by that
+   * authority as an assignment (current or upcoming in a covered program; else `403`).
+   */
+  private async assertAssignmentInScope(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    access: PersonAccess,
+    assignmentId: string,
+    today: string,
+    operation: 'create' | 'end' | 'cancel',
+  ): Promise<void> {
+    const target = { type: 'assignment', assignmentId, asOf: today } as const;
+    if (
+      !access.scope.read.org &&
+      !(await this.authz.grantsCover(nonSelf(grants), auth, 'workforce.read', target, tx))
+    ) {
+      throw new AccessRefusal(
+        'NOT_FOUND',
+        operation === 'create' ? NOT_FOUND_ASSIGNMENT : NOT_FOUND_SUPERVISION,
+      );
+    }
+    if (
+      !access.scope.manageAssignments.org &&
+      !(await this.authz.grantsCover(grants, auth, 'assignments.manage', target, tx))
+    ) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'Only current or upcoming assignments in your programs can be supervised.',
+        {
+          action: 'access.denied',
+          subject: { type: 'assignment', id: assignmentId },
+          details: { required: ['assignments.manage'], where: `supervision:${operation}` },
+        },
+      );
+    }
+  }
+
   /** `assignments.manage` must cover the program (organization-wide until Batch 2.8). */
   private async assertProgramCovered(
     auth: AuthContext,
@@ -1236,8 +1281,17 @@ export class SupervisionService {
           ))
         )
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
-        if (facts.program_id !== null) {
+        if (facts.program_id !== null && r.assignment_id !== null) {
           await this.assertProgramCovered(auth, grants, facts.program_id, operation, tx);
+          await this.assertAssignmentInScope(
+            tx,
+            auth,
+            grants,
+            access,
+            r.assignment_id,
+            today,
+            operation,
+          );
         } else if (
           !(await this.authz.grantsCover(
             grants,

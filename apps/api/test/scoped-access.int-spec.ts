@@ -622,6 +622,112 @@ describe('scoped authorization (PostgreSQL)', () => {
   });
 
   // -------------------------------------------------------------------------
+  describe('security review regressions (Batch 2.8)', () => {
+    it('finding 1: PROGRAM manage never changes ended work, even with organization-wide read', async () => {
+      const { programs, positions, engagements, actors } = world;
+      // Organization-wide read (like Payroll Staff) + PROGRAM(School) manage.
+      const role = await customRole(app, 'Org reader', ['workforce.read'], ['ORGANIZATION']);
+      const user = await createTestUser(app, {
+        displayName: 'Synthetic Org Reader School Manager',
+      });
+      await grantRole(app, user.id, { id: role }, 'ORGANIZATION');
+      await grantRole(app, user.id, { id: world.roles.programManager }, 'PROGRAM', {
+        scopeId: programs.school,
+      });
+      const actor = { user, session: await signIn(app, user) };
+      const ended = await w.assignment(actors.safeguarding, engagements.tEmployment, {
+        positionId: positions.helper,
+        programId: programs.school,
+        startDate: addDays(today, -40),
+        endDate: addDays(today, -10),
+      });
+      // Visible (organization-wide read), but not changeable through a PROGRAM grant.
+      w.ok(await get(actor, `/assignments/${ended.id}`), 200);
+      for (const res of [
+        await w.call(actor, 'post', `/assignments/${ended.id}/cancel`, { version: 1, reason: 'x' }),
+        await w.call(actor, 'post', `/assignments/${ended.id}/end`, {
+          version: 1,
+          endDate: addDays(today, -20),
+          endReasonCategory: 'OTHER',
+          reason: 'x',
+        }),
+        await w.call(actor, 'patch', `/assignments/${ended.id}`, {
+          version: 1,
+          workLocationId: null,
+          positionId: positions.teacher,
+          reason: 'x',
+        }),
+        await w.call(
+          actor,
+          'post',
+          `/assignments/${ended.id}/supervision`,
+          {
+            supervisorPersonId: world.people.C,
+            kind: 'SECONDARY',
+            startDate: addDays(today, -30),
+            endDate: addDays(today, -10),
+          },
+          randomUUID(),
+        ),
+      ])
+        w.problem(res, 403, 'FORBIDDEN');
+      const row = await prisma.assignment.findUniqueOrThrow({ where: { id: ended.id } });
+      expect(row).toMatchObject({ status: 'ACTIVE', version: 1, positionId: positions.helper });
+      // Current School work is still manageable by the same actor.
+      const current = await w.assignment(actors.safeguarding, engagements.tEmployment, {
+        positionId: positions.imam,
+        programId: programs.school,
+        startDate: today,
+      });
+      w.ok(
+        await w.call(actor, 'post', `/assignments/${current.id}/cancel`, {
+          version: 1,
+          reason: 'x',
+        }),
+        200,
+      );
+    });
+
+    it('finding 2: directory work filters match only covered work', async () => {
+      const { programs, positions, people, actors } = world;
+      const m = actors.schoolManager;
+      // T works in Weekend and volunteers at Masjid, but the School Manager covers neither.
+      expect((await directoryIds(m, `&programId=${programs.weekend}`)).total).toBe(0);
+      expect((await directoryIds(m, `&positionId=${positions.weekendTeacher}`)).total).toBe(0);
+      expect((await directoryIds(m, '&engagementKind=VOLUNTEER')).total).toBe(0);
+      // Covered work still filters normally.
+      expect((await directoryIds(m, `&programId=${programs.school}`)).ids).toContain(people.T);
+      expect((await directoryIds(m, '&engagementKind=TEMPORARY_PAID')).ids).toEqual([people.T]);
+    });
+
+    it('finding 3: supervision on a hidden assignment is a 404 like an unknown id', async () => {
+      const { assignments, actors, positions, programs, engagements } = world;
+      const m = actors.schoolManager;
+      const body = { supervisorPersonId: world.people.T, kind: 'SECONDARY', startDate: today };
+      const unknown = w.problem(
+        await w.call(m, 'post', `/assignments/${randomUUID()}/supervision`, body, randomUUID()),
+        404,
+        'NOT_FOUND',
+      );
+      // Another program's assignment of a visible Person, and an ended School assignment.
+      const ended = await w.assignment(actors.safeguarding, engagements.tEmployment, {
+        positionId: positions.weekendTeacher,
+        programId: programs.school,
+        startDate: addDays(today, -40),
+        endDate: addDays(today, -10),
+      });
+      for (const id of [assignments.tWeekend, ended.id]) {
+        const hidden = w.problem(
+          await w.call(m, 'post', `/assignments/${id}/supervision`, body, randomUUID()),
+          404,
+          'NOT_FOUND',
+        );
+        expect(hidden.detail).toBe(unknown.detail);
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
   describe('grants: scoped grants through the API, database guards and lifecycle', () => {
     it('PROGRAM grants need an active program; DEPARTMENT and malformed scopes are refused', async () => {
       const { owner } = world.actors;

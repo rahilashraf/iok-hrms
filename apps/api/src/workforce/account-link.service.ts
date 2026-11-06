@@ -290,7 +290,7 @@ export class AccountLinkService {
     grants: readonly EffectiveGrant[],
     personId: string,
   ): Promise<PersonRow> {
-    const access = await this.people.accessFrom(auth, grants);
+    const access = await this.people.accessFrom(auth, grants, tx);
     const person = await this.people.loadPerson(
       tx,
       personId,

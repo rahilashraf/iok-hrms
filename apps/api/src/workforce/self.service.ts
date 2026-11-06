@@ -152,10 +152,13 @@ export class SelfService {
         if (personId === null) throw new AccessRefusal('NOT_FOUND', NOT_LINKED);
         // SELF identity as of this transaction (never the value cached at authentication).
         const self: AuthContext = { ...auth, user: { ...auth.user, personId } };
-        const covered = await this.authz.grantsCover(grants, self, permission, {
-          type: 'person',
-          personId,
-        });
+        const covered = await this.authz.grantsCover(
+          grants,
+          self,
+          permission,
+          { type: 'person', personId },
+          tx,
+        );
         if (!covered) {
           throw new AccessRefusal(
             'FORBIDDEN',
