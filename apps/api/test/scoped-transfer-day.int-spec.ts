@@ -185,6 +185,7 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     endedBefore: string;
     endsOnTransferDay: string;
     createdAfterTransferEndsToday: string;
+    endsAfterTransfer: string;
     current: string;
     protectedHolder: string;
     y: string;
@@ -204,6 +205,7 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     const supB2 = await person([programA, programB, programC]);
     const supB3 = await person([programA, programB, programC]);
     const supB4 = await person([programA, programB, programC]);
+    const supB5 = await person([programA, programB, programC]);
     // Main assignment X: in Program A, transferred to B today.
     const holder = await person([programA]);
     f.holder = holder.id;
@@ -214,6 +216,8 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     await transfer(f.x, programB);
     // Recorded after the transfer (Program B context), dated to end on the transfer day.
     f.createdAfterTransferEndsToday = await supervise(f.x, supB4.id, addDays(D, -2), D);
+    // Ends the day after the transfer (strictly after the cutoff): kept once it has ended.
+    f.endsAfterTransfer = await supervise(f.x, supB5.id, addDays(D, -1), addDays(D, 1));
 
     // Protected supervisor (age unknown), ending on the transfer day.
     const young = await person([programA, programB], 'UNKNOWN');
@@ -239,9 +243,19 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
 
     const readerB = actors.readerB!;
     expect(await listed(readerB, f.x)).toEqual(
-      [f.endsOnTransferDay, f.createdAfterTransferEndsToday, f.current].sort(),
+      [f.endsOnTransferDay, f.createdAfterTransferEndsToday, f.current, f.endsAfterTransfer].sort(),
     );
     expect(await historyIds(readerB, f.holder)).toContain(f.createdAfterTransferEndsToday);
+    // Listed on the transfer day, so a destination manager may act on it: a stale version is
+    // a 409 (it is found), never the 404 of a hidden row. Nothing is changed.
+    w.problem(
+      await w.call(actors.managerB!, 'post', `/supervision/${f.endsOnTransferDay}/cancel`, {
+        version: 99,
+        reason: 'Synthetic',
+      }),
+      409,
+      'CONFLICT',
+    );
     expect(await listed(actors.minorsB!, f.y)).toEqual([f.protectedEndsToday]);
     expect(await listed(readerB, f.y)).toEqual([]); // age protection
     expect(await listed(readerB, f.z)).toEqual([]); // R7: supervisor not covered
@@ -252,7 +266,7 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     setLocal(D, 23, 59);
     await signInAgain();
     expect(await listed(actors.readerB!, f.x)).toEqual(
-      [f.endsOnTransferDay, f.createdAfterTransferEndsToday, f.current].sort(),
+      [f.endsOnTransferDay, f.createdAfterTransferEndsToday, f.current, f.endsAfterTransfer].sort(),
     );
     expect(await listed(actors.minorsB!, f.y)).toEqual([f.protectedEndsToday]);
   });
@@ -261,7 +275,7 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     setLocal(addDays(D, 1), 0, 1);
     await signInAgain();
     const readerB = actors.readerB!;
-    expect(await listed(readerB, f.x)).toEqual([f.current]);
+    expect(await listed(readerB, f.x)).toEqual([f.current, f.endsAfterTransfer].sort());
     expect(await historyIds(readerB, f.holder)).not.toContain(f.createdAfterTransferEndsToday);
     expect(await listed(actors.minorsB!, f.y)).toEqual([]);
     expect(await listed(actors.readerBC!, f.z)).toEqual([]);
@@ -287,11 +301,17 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     expect(hidden.detail).toBe(unknown.detail);
     // Organization-wide: complete; nothing altered or deleted.
     expect(await listed(hr, f.x)).toEqual(
-      [f.endedBefore, f.endsOnTransferDay, f.createdAfterTransferEndsToday, f.current].sort(),
+      [
+        f.endedBefore,
+        f.endsOnTransferDay,
+        f.createdAfterTransferEndsToday,
+        f.current,
+        f.endsAfterTransfer,
+      ].sort(),
     );
     expect(await historyIds(hr, f.holder)).toContain(f.createdAfterTransferEndsToday);
     const rows = await prisma.supervisionRelationship.findMany({ where: { assignmentId: f.x } });
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows.every((r) => r.status === 'ACTIVE' && r.version === 1)).toBe(true);
     expect(rows.find((r) => r.id === f.endsOnTransferDay)?.endDate?.toISOString()).toBe(
       `${D}T00:00:00.000Z`,
@@ -306,6 +326,12 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
     f.later = endsOnSecondTransfer;
     setLocal(D2, 10, 0);
     await signInAgain();
+    // Before the second transfer: ended yesterday, strictly after the first transfer date, so
+    // still listed to Program B (and in its history).
+    expect(await listed(actors.readerB!, f.x)).toEqual(
+      [f.current, f.endsAfterTransfer, endsOnSecondTransfer].sort(),
+    );
+    expect(await historyIds(actors.readerB!, f.holder)).toContain(f.endsAfterTransfer);
     await transfer(f.x, programC);
     const readerC = actors.readerC!;
     expect(await listed(readerC, f.x)).toEqual([endsOnSecondTransfer, f.current].sort());
@@ -324,6 +350,7 @@ describe('Batch 2.8 review L2: supervision ending on the transfer day (PostgreSQ
         f.endsOnTransferDay,
         f.createdAfterTransferEndsToday,
         f.current,
+        f.endsAfterTransfer,
         endsOnSecondTransfer,
       ].sort(),
     );
