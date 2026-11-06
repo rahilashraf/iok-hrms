@@ -117,7 +117,7 @@ The same pattern applies to `programs`, `positions` and `work-locations`, writte
 ## 6. Supervision and oversight (Batch 2.7)
 
 Implemented in Batch 2.7 (`BATCH-2.7-NOTES.md`): creates return `{supervision, warnings}`;
-`hasProgramGrant` waits for Batch 2.8 (PROGRAM grants); profile and assignment detail carry
+`hasProgramGrant` is returned from Batch 2.8 to `grants.read` organization-wide holders; profile and assignment detail carry
 `primarySupervisor` rather than embedded supervision lists.
 
 | Method and route                            | Requirement                                                  | Request                                                                                      | Response                                                                                                      | Concurrency                                                                                                                                                     | Audit                                                                                     |
@@ -134,6 +134,12 @@ Implemented in Batch 2.7 (`BATCH-2.7-NOTES.md`): creates return `{supervision, w
 None of these routes creates, changes or implies a role grant.
 
 ## 7. Scoped grants (Batch 2.8; existing routes extended)
+
+Implemented in Batch 2.8 (`BATCH-2.8-NOTES.md`). Clarifications: for ASSIGNED_PEOPLE the
+`scopeId` may be omitted (the API derives it) and, if sent, must equal the grantee's own linked
+Person (`400` otherwise; `409` when the account is unlinked); `DEPARTMENT` is refused by the
+request schema (`400`); invitations still accept only ORGANIZATION and SELF (P11). Assignment
+and assignment-supervision routes accept PROGRAM-scoped `assignments.manage`.
 
 | Route                                           | Change                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

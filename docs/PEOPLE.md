@@ -171,3 +171,23 @@ Nobody records, ends or cancels a relationship or designation involving their ow
 Person (`403`, audited). Supervisors and designated Persons must be ACTIVE with a current
 engagement (P33). Ending or cancelling an assignment ends or cancels its supervision in the
 same transaction; a Person with open relationships cannot be deactivated.
+
+## Program and supervisor scopes (Batch 2.8)
+
+From Batch 2.8, `workforce.read`, `workforce.read_minors`, `workforce.read_protected` and
+`assignments.manage` may be held at PROGRAM or ASSIGNED_PEOPLE scope (decisions P40, P22).
+Details, rules and tests: [`phase-2/BATCH-2.8-NOTES.md`](phase-2/BATCH-2.8-NOTES.md).
+
+- **Reads** are narrowed to covered assignments everywhere: directory (rows, totals, search and
+  summaries), profile (engagements shown only through covered assignments), engagements,
+  assignment list and detail (`primarySupervisor`), supervision (assignment supervision of
+  covered assignments; an anchor's own general relationships), oversight (programs the reader
+  covers) and history (Person, work contacts and covered work only). Cancelled records stay
+  organization-only.
+- **Age protection:** an age-protected Person needs `read_minors` covering them as well.
+- **Protected details:** readable with `read_protected` covering the Person (audited); writes
+  stay organization-wide.
+- **Changes:** assignments (create, correct, transfer with both programs covered, end, cancel)
+  and assignment supervision under PROGRAM scope; reinstating ended work, Persons, engagements,
+  general supervision and oversight stay organization-wide.
+- Hidden records are `404` exactly like missing ones.

@@ -17,6 +17,10 @@ These Phase 1 rules are unchanged **[Existing]**:
 
 ## 1. Scopes
 
+Batch 2.8 status: PROGRAM and ASSIGNED_PEOPLE are **implemented** (decisions P40, P22, P11 and
+P24 approved 2026-11-06); see `BATCH-2.8-NOTES.md` for the resolver, predicate and narrowing
+details. DEPARTMENT remains inert and cannot be granted.
+
 | Scope           | Phase 2 status                                     | `scope_id`                      | Covers (current or upcoming records only)                                                                                             |
 | --------------- | -------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | ORGANIZATION    | Active **[Existing]**                              | —                               | Everything, subject to tiers                                                                                                          |

@@ -583,7 +583,12 @@ A worker in School, Weekend School and Masjid is visible to each program's manag
     documents of non-restricted categories marked `programVisible`.
   - Restricted categories never pass through unit scopes [Decision P23].
 
-### 8.4 Implementation [Proposal]
+### 8.4 Implementation [Implemented in Batch 2.8]
+
+Implemented as designed, with the clarifications recorded in `BATCH-2.8-NOTES.md`: `covers()`
+is `AuthorizationService.grantsCover` with the PROGRAM and ASSIGNED_PEOPLE resolvers and the
+target's facts; `listPredicate()` is the SQL in `apps/api/src/workforce/scope-coverage.ts`; the
+parity test is `apps/api/test/scope-parity.int-spec.ts`.
 
 1. **Single resource:** `authz.assert(auth, permission, target)` loads the target's _scope
    facts_ once per request in one SQL statement:
