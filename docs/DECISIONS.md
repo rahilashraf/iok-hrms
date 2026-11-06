@@ -207,3 +207,22 @@ P22, P11 and P24; nothing here implies their approval. Implementation notes:
   (general) supervision and program oversight are effective-dated records. None of them
   creates, changes or implies a role grant; access arrives only with explicit scoped grants
   (Batch 2.8).
+
+## Phase 2 Batch 2.7 implementation clarifications (2026-11-06, for review)
+
+Batch 2.7 implements the approved P21, P33, P41 and P45. The following interpretations go beyond
+their exact wording and await review with the PR (details in
+`docs/phase-2/BATCH-2.7-NOTES.md`, "Implementation clarifications"):
+
+- P33 eligibility also applies to oversight designations, and is checked when a relationship is
+  created; nothing ends automatically when a supervisor's engagement ends, and a Person with open
+  relationships or designations cannot be deactivated until they are ended explicitly.
+- At most one ACTIVE PRIMARY relationship per target on any date; no overlapping duplicate from
+  the same supervisor.
+- Ending an assignment ends its supervision on the same day (refused if a relationship would
+  start later); cancelling it cancels its supervision; a program with current or upcoming
+  oversight cannot be deactivated.
+- Reasons are kept in revisions and audit events only (no `reason` column).
+- Age-protected supervisors are not named on `GET /me/assignments` to callers without
+  `workforce.read_minors`.
+

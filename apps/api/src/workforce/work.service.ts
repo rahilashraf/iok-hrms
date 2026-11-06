@@ -37,6 +37,8 @@ import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ageProtectedSql } from './age-protection.js';
 import { type PersonAccess, PeopleService, type PersonRow } from './people.service.js';
+import { assignmentSupervisedBySql, primarySupervisors } from './supervision-projection.js';
+import { SupervisionService } from './supervision.service.js';
 import {
   ASSIGNMENT_FROM,
   ASSIGNMENT_SELECT,
@@ -111,6 +113,7 @@ export class WorkService {
     private readonly people: PeopleService,
     private readonly idempotency: IdempotencyService,
     private readonly clock: Clock,
+    private readonly supervision: SupervisionService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -164,7 +167,8 @@ export class WorkService {
       today,
     );
     if (!assignment) throw notFound(NOT_FOUND_ASSIGNMENT);
-    return assignment;
+    const primary = await primarySupervisors(this.prisma, [id], today, access.readMinors);
+    return { ...assignment, primarySupervisor: primary.get(id) ?? null };
   }
 
   /**
@@ -195,6 +199,9 @@ export class WorkService {
     if (query.workLocationId)
       conditions.push(Prisma.sql`a.work_location_id = ${query.workLocationId}::uuid`);
     if (query.kind) conditions.push(Prisma.sql`a.kind = ${query.kind}::assignment_kind`);
+    if (query.supervisedByMe === 'true') {
+      conditions.push(assignmentSupervisedBySql(await this.ownPersonId(auth), today));
+    }
     const where = Prisma.join(conditions, ' AND ');
     const direction = query.order === 'desc' ? Prisma.raw('DESC') : Prisma.raw('ASC');
     const column =
@@ -215,8 +222,17 @@ export class WorkService {
         { total: bigint }[]
       >`SELECT count(*) AS total FROM ${from} WHERE ${where}`,
     ]);
+    const primary = await primarySupervisors(
+      this.prisma,
+      rows.map((r) => r.id),
+      today,
+      access.readMinors,
+    );
     return {
-      items: rows.map((r) => toAssignment(r, today)),
+      items: rows.map((r) => ({
+        ...toAssignment(r, today),
+        primarySupervisor: primary.get(r.id) ?? null,
+      })),
       page: query.page,
       pageSize: query.pageSize,
       total: Number(counted[0]?.total ?? 0n),
@@ -478,9 +494,22 @@ export class WorkService {
         );
       }
       const ended: string[] = [];
+      const endedSupervision: string[] = [];
       for (const a of assignments) {
         const aEnd = iso(a.end_date);
         if (aEnd !== null && aEnd <= input.endDate) continue;
+        // Its supervision ends with it (Batch 2.7), before the assignment row changes.
+        endedSupervision.push(
+          ...(await this.supervision.cascadeForAssignment(
+            tx,
+            auth,
+            a.id,
+            person,
+            { op: 'end', endDate: input.endDate },
+            input.reason,
+            today,
+          )),
+        );
         await tx.assignment.update({
           where: { id: a.id },
           data: {
@@ -523,8 +552,9 @@ export class WorkService {
         personId: person.id,
         endReasonCategory: input.endReasonCategory,
         endedAssignmentIds: ended,
+        endedSupervisionIds: endedSupervision,
       });
-      return { engagement, endedAssignmentIds: ended, endedSupervisionIds: [] };
+      return { engagement, endedAssignmentIds: ended, endedSupervisionIds: endedSupervision };
     });
   }
 
@@ -552,7 +582,19 @@ export class WorkService {
         );
       }
       const now = this.clock.now();
+      const cancelledSupervision: string[] = [];
       for (const a of assignments) {
+        cancelledSupervision.push(
+          ...(await this.supervision.cascadeForAssignment(
+            tx,
+            auth,
+            a.id,
+            person,
+            { op: 'cancel' },
+            input.reason,
+            today,
+          )),
+        );
         await tx.assignment.update({
           where: { id: a.id },
           data: {
@@ -599,6 +641,7 @@ export class WorkService {
         {
           personId: person.id,
           cancelledAssignmentIds: assignments.map((a) => a.id),
+          cancelledSupervisionIds: cancelledSupervision,
         },
       );
       return engagement;
@@ -796,6 +839,11 @@ export class WorkService {
         workLocationId: fields.includes('workLocationId') ? next.workLocationId : null,
       });
       this.assertWithin(e, next.startDate, next.endDate);
+      // Its ACTIVE supervision must still fit (Batch 2.7); a transfer is re-checked for
+      // same-program mutual supervision by the database guard (P41), answered with 409.
+      if (fields.includes('startDate') || fields.includes('endDate')) {
+        await this.supervision.assertAssignmentContains(tx, id, next.startDate, next.endDate);
+      }
       // A change to any matching field (kind, position, program, dates) re-evaluates exact
       // duplicates from scratch. A justification stored earlier is never reused: any duplicate
       // after the correction needs a fresh justification in this request.
@@ -824,23 +872,25 @@ export class WorkService {
           }
         }
       }
-      await tx.assignment.update({
-        where: { id },
-        data: {
-          kind: next.kind,
-          positionId: next.positionId,
-          programId: next.programId,
-          workLocationId: next.workLocationId,
-          startDate: toDbDate(next.startDate),
-          endDate: next.endDate === null ? null : toDbDate(next.endDate),
-          ...(next.endDate === null ? { endReasonCategory: null } : {}),
-          ...(justification !== null
-            ? { duplicateJustification: redactFreeText(justification) }
-            : {}),
-          updatedById: auth.user.id,
-          version: { increment: 1 },
-        },
-      });
+      await this.supervision.guardedAssignmentWrite(
+        tx.assignment.update({
+          where: { id },
+          data: {
+            kind: next.kind,
+            positionId: next.positionId,
+            programId: next.programId,
+            workLocationId: next.workLocationId,
+            startDate: toDbDate(next.startDate),
+            endDate: next.endDate === null ? null : toDbDate(next.endDate),
+            ...(next.endDate === null ? { endReasonCategory: null } : {}),
+            ...(justification !== null
+              ? { duplicateJustification: redactFreeText(justification) }
+              : {}),
+            updatedById: auth.user.id,
+            version: { increment: 1 },
+          },
+        }),
+      );
       const assignment = await this.reloadAssignment(tx, id, today);
       await this.reviseAssignment(
         tx,
@@ -903,6 +953,15 @@ export class WorkService {
         );
       }
       this.assertWithin(e, fromDbDate(a.start_date), input.endDate);
+      const endedSupervisionIds = await this.supervision.cascadeForAssignment(
+        tx,
+        auth,
+        id,
+        person,
+        { op: 'end', endDate: input.endDate },
+        input.reason,
+        today,
+      );
       await tx.assignment.update({
         where: { id },
         data: {
@@ -918,8 +977,9 @@ export class WorkService {
         personId: person.id,
         engagementId: e.id,
         endReasonCategory: input.endReasonCategory,
+        endedSupervisionIds,
       });
-      return { assignment, endedSupervisionIds: [] };
+      return { assignment, endedSupervisionIds };
     });
   }
 
@@ -933,6 +993,15 @@ export class WorkService {
         throw new AccessRefusal('CONFLICT', 'The assignment is already cancelled.');
       if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       await this.assertProgramCovered(auth, grants, a.program_id, 'cancel');
+      const cancelledSupervisionIds = await this.supervision.cascadeForAssignment(
+        tx,
+        auth,
+        id,
+        person,
+        { op: 'cancel' },
+        input.reason,
+        today,
+      );
       await tx.assignment.update({
         where: { id },
         data: {
@@ -954,6 +1023,7 @@ export class WorkService {
         {
           personId: person.id,
           engagementId: e.id,
+          cancelledSupervisionIds,
         },
       );
       return assignment;
@@ -966,6 +1036,13 @@ export class WorkService {
 
   private async access(auth: AuthContext): Promise<PersonAccess> {
     return this.people.accessFrom(auth, await this.authz.grantsFor(auth));
+  }
+
+  /** The caller's own linked Person (current value; null when unlinked). */
+  private async ownPersonId(auth: AuthContext): Promise<string | null> {
+    const rows = await this.prisma.$queryRaw<{ person_id: string | null }[]>`
+      SELECT person_id FROM users WHERE id = ${auth.user.id}::uuid`;
+    return rows[0]?.person_id ?? null;
   }
 
   /** Visible assignment rows (alias `a`, person `p`, details `d` must be joinable). */

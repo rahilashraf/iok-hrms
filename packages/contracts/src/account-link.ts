@@ -101,11 +101,23 @@ export type UnlinkAccountResponse = z.infer<typeof unlinkAccountResponseSchema>;
 
 /**
  * `GET /me/assignments`: the caller's own current and upcoming assignments, each with the
- * kind and dates of its engagement. Supervisors' names arrive with Batch 2.7. No pay or
+ * kind and dates of its engagement and (Batch 2.7) the names of its current supervisors: the
+ * assignment's own (`scope: 'assignment'`) and the caller's general supervisors
+ * (`scope: 'general'`). Supervisors protected by age classification are not named. No pay or
  * compensation field exists.
  */
+export const mySupervisorSchema = z
+  .object({
+    displayName: z.string(),
+    kind: z.enum(['PRIMARY', 'SECONDARY']),
+    scope: z.enum(['assignment', 'general']),
+  })
+  .strict();
+export type MySupervisor = z.infer<typeof mySupervisorSchema>;
+
 export const myAssignmentSchema = assignmentSchema
   .extend({
+    supervisors: z.array(mySupervisorSchema),
     engagement: z
       .object({
         id: z.uuid(),

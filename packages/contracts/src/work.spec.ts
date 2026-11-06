@@ -141,9 +141,13 @@ describe('assignment contracts (P20)', () => {
     ).toBe(true);
   });
 
-  it('rejects supervisedByMe until Batch 2.7 and bounds the page size', () => {
+  it('accepts supervisedByMe (Batch 2.7) as true or false only, and bounds the page size', () => {
     expect(assignmentListQuerySchema.parse({})).toMatchObject({ phase: 'current', pageSize: 25 });
-    expect(assignmentListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(false);
+    expect(assignmentListQuerySchema.parse({})).not.toHaveProperty('supervisedByMe');
+    expect(assignmentListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(true);
+    expect(assignmentListQuerySchema.safeParse({ supervisedByMe: 'false' }).success).toBe(true);
+    expect(assignmentListQuerySchema.safeParse({ supervisedByMe: 'yes' }).success).toBe(false);
+    expect(assignmentListQuerySchema.safeParse({ supervisedByMe: '1' }).success).toBe(false);
     expect(assignmentListQuerySchema.safeParse({ pageSize: '101' }).success).toBe(false);
   });
 

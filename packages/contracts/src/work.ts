@@ -14,8 +14,9 @@ import { calendarDateSchema, effectivePhaseSchema, recordStatusSchema } from './
  *   records (entered in error), which are kept but never current.
  * - All of this is tier-1 data. No compensation, schedule or attendance data exists in Phase 2.
  *
- * Staged (see BATCH-2.4-NOTES.md): `supervisedByMe` and `primarySupervisor` (Batch 2.7),
- * `GET /me/assignments` (Batch 2.5), PROGRAM and ASSIGNED_PEOPLE narrowing (Batch 2.8).
+ * Batch 2.7 adds `supervisedByMe`, `primarySupervisor` and the supervision ended with an
+ * assignment or engagement (`endedSupervisionIds`). Staged: PROGRAM and ASSIGNED_PEOPLE
+ * narrowing (Batch 2.8).
  */
 
 /** Routes are relative to {@link API_BASE_PATH}. */
@@ -103,6 +104,16 @@ export const assignmentSchema = z
     phase: effectivePhaseSchema.nullable(),
     status: effectiveStatusSchema,
     endReasonCategory: endReasonCategorySchema.nullable(),
+    /**
+     * Batch 2.7, on `GET /assignments` and `GET /assignments/:id` only (absent elsewhere): the
+     * current (started, not ended) PRIMARY assignment supervisor, or null. Omitted (null) when
+     * that Person is hidden from the caller by age protection.
+     */
+    primarySupervisor: z
+      .object({ personId: z.uuid(), displayName: z.string() })
+      .strict()
+      .nullable()
+      .optional(),
     createdAt: isoDateTime,
     updatedAt: isoDateTime,
     version,
@@ -145,8 +156,8 @@ export const engagementEndResponseSchema = z
   .object({
     engagement: engagementSchema,
     endedAssignmentIds: z.array(z.uuid()),
-    /** Supervision arrives in Batch 2.7; always empty until then. */
-    endedSupervisionIds: z.array(z.uuid()).max(0),
+    /** Assignment supervision ended (or shortened) with those assignments (Batch 2.7). */
+    endedSupervisionIds: z.array(z.uuid()),
   })
   .strict();
 export type EngagementEndResponse = z.infer<typeof engagementEndResponseSchema>;
@@ -155,8 +166,8 @@ export type EngagementEndResponse = z.infer<typeof engagementEndResponseSchema>;
 export const assignmentEndResponseSchema = z
   .object({
     assignment: assignmentSchema,
-    /** Supervision arrives in Batch 2.7; always empty until then. */
-    endedSupervisionIds: z.array(z.uuid()).max(0),
+    /** Its supervision relationships ended (or shortened) on the same day (Batch 2.7). */
+    endedSupervisionIds: z.array(z.uuid()),
   })
   .strict();
 export type AssignmentEndResponse = z.infer<typeof assignmentEndResponseSchema>;
@@ -166,8 +177,9 @@ export const ASSIGNMENT_PHASE_FILTERS = ['current', 'upcoming', 'ended'] as cons
 export const ASSIGNMENT_SORT_FIELDS = ['startDate', 'person', 'program'] as const;
 
 /**
- * `GET /assignments`. `supervisedByMe` (Batch 2.7) is rejected (`400`) until it exists, never
- * silently ignored. Cancelled assignments are never listed.
+ * `GET /assignments`. Cancelled assignments are never listed. `supervisedByMe=true` (Batch 2.7)
+ * keeps the assignments the caller's own linked Person currently supervises (the assignment
+ * itself, or its holder generally); without a linked Person it matches nothing.
  */
 export const assignmentListQuerySchema = z
   .object({
@@ -175,6 +187,7 @@ export const assignmentListQuerySchema = z
     positionId: z.uuid().optional(),
     workLocationId: z.uuid().optional(),
     kind: assignmentKindSchema.optional(),
+    supervisedByMe: z.enum(['true', 'false']).optional(),
     phase: z.enum(ASSIGNMENT_PHASE_FILTERS).default('current'),
     sort: z.enum(ASSIGNMENT_SORT_FIELDS).default('startDate'),
     order: z.enum(['asc', 'desc']).default('asc'),

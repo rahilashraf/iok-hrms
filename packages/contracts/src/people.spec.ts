@@ -145,7 +145,8 @@ describe('people contracts: requests', () => {
     ).toBe(true);
     expect(personListQuerySchema.safeParse({ hasAccount: 'true' }).success).toBe(true);
     expect(personListQuerySchema.safeParse({ hasAccount: 'yes' }).success).toBe(false);
-    expect(personListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(false);
+    expect(personListQuerySchema.safeParse({ supervisedByMe: 'true' }).success).toBe(true);
+    expect(personListQuerySchema.safeParse({ supervisedByMe: 'mine' }).success).toBe(false);
   });
 
   it('normalizes work contacts on creation', () => {

@@ -272,6 +272,19 @@ export class StructureService {
             `The program is still in use: ${usage.openWorkLocationLinks} open work-location link(s), ${usage.unrevokedProgramGrants} program-scoped role grant(s) and ${usage.currentOrUpcomingAssignments} current or upcoming assignment(s). End or revoke them first.`,
           );
         }
+        // Batch 2.7: current or upcoming oversight designations (informational) also block it.
+        const today = await this.today(tx);
+        const oversight = await tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM program_oversight
+          WHERE program_id = ${id}::uuid AND status = 'ACTIVE'
+            AND (end_date IS NULL OR end_date >= ${today}::date)`;
+        const n = Number(oversight[0]?.n ?? 0n);
+        if (n > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `The program has ${n} current or upcoming oversight designation(s). End or cancel them first.`,
+          );
+        }
       }
       const updated = await withDatabaseGuard(
         tx.program.update({

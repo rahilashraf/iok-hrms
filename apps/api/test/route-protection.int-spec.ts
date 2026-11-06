@@ -183,6 +183,19 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/me/person': 'resource:workforce.read',
   'GET /api/v1/me/person/protected-details': 'resource:workforce.read_protected',
   'GET /api/v1/me/assignments': 'resource:workforce.read',
+  // Phase 2, Batch 2.7: supervision and program oversight. Assignment supervision needs
+  // assignments.manage covering the program (the service checks the program); person-level
+  // supervision and oversight need it organization-wide. None of these confers access.
+  'GET /api/v1/assignments/:id/supervision': 'resource:workforce.read',
+  'POST /api/v1/assignments/:id/supervision': 'perm:assignments.manage',
+  'GET /api/v1/people/:id/supervision': 'resource:workforce.read',
+  'POST /api/v1/people/:id/supervision': 'perm:assignments.manage',
+  'POST /api/v1/supervision/:id/end': 'perm:assignments.manage',
+  'POST /api/v1/supervision/:id/cancel': 'perm:assignments.manage',
+  'GET /api/v1/organization/programs/:id/oversight': 'any:organization.read|workforce.read',
+  'POST /api/v1/organization/programs/:id/oversight': 'perm:assignments.manage',
+  'POST /api/v1/oversight/:id/end': 'perm:assignments.manage',
+  'POST /api/v1/oversight/:id/cancel': 'perm:assignments.manage',
 };
 
 describe('route protection', () => {

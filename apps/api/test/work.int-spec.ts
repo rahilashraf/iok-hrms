@@ -855,8 +855,10 @@ describe('engagements and assignments (PostgreSQL)', () => {
       expect((await list(admin, `&workLocationId=${site}`)).total).toBe(1);
       expect((await list(payroll, '&kind=REGULAR')).total).toBe(1);
       expect((await list(employee, '')).total).toBe(0);
+      // supervisedByMe arrived with Batch 2.7 (supervision.int-spec.ts): malformed values are
+      // still refused, never ignored.
       w.problem(
-        await w.call(admin, 'get', '/assignments?supervisedByMe=true'),
+        await w.call(admin, 'get', '/assignments?supervisedByMe=yes'),
         400,
         'VALIDATION_FAILED',
       );

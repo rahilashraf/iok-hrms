@@ -152,3 +152,22 @@ The profile (`GET /people/:id`) reports `account: {hasAccount}` to every reader 
 account's id, display name and status only to `users.read` organization-wide holders; the
 directory reports `hasAccount` and filters on it. Age protection never hides a Person's own
 record from themselves, and nothing else.
+
+## Supervision and program oversight (Batch 2.7)
+
+Who supervises whom, and who coordinates or supervises a program, as effective-dated records
+that **confer no access** (P21, P33, P41, P45). Details, rules and tests:
+[`phase-2/BATCH-2.7-NOTES.md`](phase-2/BATCH-2.7-NOTES.md).
+
+| Method and route                                  | Requirement                                                        | Notes                                                                 |
+| ------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `GET`/`POST /assignments/:id/supervision`         | `workforce.read` / `assignments.manage` covering the assignment    | Assignment supervision; same-program mutual supervision refused (P41) |
+| `GET`/`POST /people/:id/supervision`              | `workforce.read` / `assignments.manage` organization-wide          | General supervision; overlapping cycles refused (P41)                 |
+| `POST /supervision/:id/end`, `/cancel`            | As creation                                                        | Never extended; cancelled rows kept                                   |
+| `GET`/`POST /organization/programs/:id/oversight` | `organization.read` or `workforce.read` / `assignments.manage` Org | COORDINATOR or SUPERVISOR designations (informational)                |
+| `POST /oversight/:id/end`, `/cancel`              | `assignments.manage` organization-wide                             | As above                                                              |
+
+Nobody records, ends or cancels a relationship or designation involving their own linked
+Person (`403`, audited). Supervisors and designated Persons must be ACTIVE with a current
+engagement (P33). Ending or cancelling an assignment ends or cancels its supervision in the
+same transaction; a Person with open relationships cannot be deactivated.
