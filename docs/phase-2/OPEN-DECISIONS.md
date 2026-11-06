@@ -13,7 +13,7 @@ exactly as recommended, with the Batch 2.8 authorization; the PR #21 review amen
 (history program context, transfer-reason redaction, deactivation refused while supervisor grants
 are anchored, coverage-extension audit marker, recording) and security finding F4 (Option 1) were
 **approved on 2026-11-06** and are recorded in `DECISIONS.md`, as are R1 (previous-program
-supervision hidden from unit scopes) and R7 (supervisor-Person visibility), approved the same day. Every other decision (including P10,
+supervision hidden from unit scopes) R7 (supervisor-Person visibility) and L2 (supervision ending on the transfer day hidden from the following day), approved the same day. Every other decision (including P10,
 P14 and P16) remains **open** until its batch gate.
 
 - **Nothing is implemented on the strength of a recommendation.**

@@ -286,6 +286,13 @@ and `docs/phase-2/BATCH-2.8-SECURITY-REVIEW.md`.
   latest does not record the current program), every ended relationship is hidden from unit
   scopes (fail closed). A database trigger now refuses any program change committed without its
   transfer revision.
+- **Supervision ending on the transfer day (L2, approved 2026-11-06):** for PROGRAM and
+  ASSIGNED_PEOPLE readers, an assignment-supervision relationship ending on the assignment's
+  transfer date stays visible on that date (inclusive end dates) and is hidden from the
+  following America/Toronto calendar day. It uses the same verified transfer cutoff and
+  request-local date as R1, still fails closed where the history is untrustworthy, and changes
+  no record, audit history or effective-date semantics; organization-wide readers keep complete
+  history; current and upcoming relationships stay, subject to R7 and age protection.
 - **Supervisor-Person visibility (R7, fix required, 2026-11-06):** a unit-scope reader is given
   another Person's name or id in a supervision or oversight projection only when their
   `workforce.read` covers that Person (and `workforce.read_minors` when age-protected), or when
