@@ -153,6 +153,55 @@ Scoped list timings in this run: org 16–20 ms, program 20–28 ms, supervisor 
 - Against `fe908cf`: the R2 (reinstatement marker) and R4 (expired grant revival) tests failed;
   both pass on `623004d`.
 
+## Re-verification after R1 and R7 (2026-11-06)
+
+R1 (previous-program supervision) and R7 (supervisor-Person visibility), approved in the second
+PR #21 review, and the fixes from their independent re-review, verified with the same 15 checks.
+
+| Item            | Value                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Commit verified | `5067c42d2f9ddc50bde773cb99c872c0538d9511` (branch head at the time of the run; it changes a test fixture only). The final **application code** commit is `a6aeffe`; this report is docs only |
+| Working tree    | clean before and after the run; HEAD unchanged                                                                                                                                                |
+| Commits added   | `fa4a0cd` decisions; `802e227` R1/R7; `f924a9c`, `01ce900` trigger list; `a6aeffe` re-review fixes; `e7fe43f` notes; `5067c42` race fixture                                                   |
+
+| #   | Check                   | Exit | Duration | Result                                                                                       |
+| --- | ----------------------- | ---- | -------- | -------------------------------------------------------------------------------------------- |
+| 1   | Formatting              | 0    | 8 s      | All matched files use Prettier code style                                                    |
+| 2   | Linting                 | 0    | 31 s     | No errors, no warnings                                                                       |
+| 3   | Typechecking            | 0    | 11 s     | All packages pass                                                                            |
+| 4   | Unit tests              | 0    | 10 s     | contracts **122/122**; web **77/77**; API **432/432** (37 files)                             |
+| 5   | Prisma schema           | 0    | 1 s      | Schema valid                                                                                 |
+| 6   | Fresh database          | 0    | <1 s     | Recreated empty                                                                              |
+| 7   | Migrations              | 0    | 2 s      | All **21** migrations applied (`20261112120000_assignment_transfer_revision_guard` included) |
+| 8   | Schema drift            | 0    | 1 s      | No difference detected                                                                       |
+| 9   | Migration status        | 0    | 1 s      | 21 migrations found; database schema is up to date                                           |
+| 10  | API integration         | 0    | 252 s    | **694/694** tests, **60/60** files, 0 skipped (previous run: 678/59)                         |
+| 11  | Production builds       | 0    | 10 s     | All three built                                                                              |
+| 12  | Browser + accessibility | 0    | 175 s    | **86/86** passed, 0 failed, 0 skipped, 0 flaky (frontend unchanged)                          |
+| 13  | Dependency audit        | 0    | <1 s     | No known vulnerabilities                                                                     |
+| 14  | Secret scan             | 0    | 1 s      | 77 commits scanned; no leaks found                                                           |
+| 15  | Backup and restore      | 0    | 4 s      | All 9 checks PASS                                                                            |
+
+New tests (+16 integration): `scoped-supervision-visibility.int-spec.ts` (16). Scoped list
+timings in this run: org 15–20 ms, program 19–26 ms, supervisor 15–23 ms.
+
+### Intermediate failures in this round
+
+| Where                                       | Failure                                                                                            | Cause                                                                                                                                                                                                                         | Correction                                                                                                     |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `scoped-supervision-visibility` (first run) | API transfers returned `500`                                                                       | Code: the new trigger matched the revision by `recorded_at = now()`, but Prisma sets `recorded_at` from the application                                                                                                       | The trigger matches the revision written by the same transaction (`xmin`)                                      |
+| `scoped-supervision-visibility` (first run) | `400` on end/cancel                                                                                | Test helper: read the created id from the wrong field                                                                                                                                                                         | Parses the create response schema                                                                              |
+| Full integration (after R1/R7)              | `work-migration`: trigger list mismatch (1 of 690)                                                 | The test pins the triggers on `assignments`; the new guard is one                                                                                                                                                             | Guard added to the list (as Batch 2.7 did), in name order after a first misordered attempt                     |
+| Full 15-check run on `e7fe43f`              | Check 10 exit 1: `scoped-concurrency`, concurrent transfers (1 of 694); the 14 other checks passed | Test fixture (Batch 2.8): with the Weekend Teacher position, the Weekend transfer was an exact duplicate of T's Weekend assignment whenever it ran first (`409 POSSIBLE_DUPLICATE`), so the outcome depended on request order | The test uses its own position; passed three consecutive runs, then the full rerun above. No assertion changed |
+
+### Negative controls in this round
+
+- Against the code before `802e227` (without the new migration): **10 of the first 12** R1/R7
+  tests failed. The 2 that passed pin behaviour that already held (an age-protected supervisor
+  is not named without `read_minors`; `/me/assignments` names the worker's supervisors).
+- Against `802e227`: the L1 (untrustworthy legacy history) and L3 (replayed create) tests failed;
+  both pass on `a6aeffe`.
+
 ## Integrity statements
 
 - No test was skipped, disabled, retried or weakened; no threshold or axe rule was changed. The
