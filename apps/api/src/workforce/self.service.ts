@@ -12,7 +12,8 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { fromDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { type PersonRow, PeopleService } from './people.service.js';
-import { currentSupervisorsOf } from './supervision-projection.js';
+import { currentSupervisorsOf, minorFilter } from './supervision-projection.js';
+import { NO_COVERAGE } from './scope-coverage.js';
 import { loadAssignments, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
@@ -101,7 +102,9 @@ export class SelfService {
         person.id,
         items.map((a) => a.id),
         today,
-        readMinors,
+        // Own record: a protected supervisor is named only to an organization-wide
+        // `workforce.read_minors` holder (unchanged from Batch 2.7).
+        minorFilter({ ...NO_COVERAGE, org: readMinors }, today),
       );
       return {
         items: items.flatMap((a) => {

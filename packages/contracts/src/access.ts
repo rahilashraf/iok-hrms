@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ACTIVE_SCOPE_TYPES,
+  GRANTABLE_SCOPE_TYPES,
   PERMISSION_KEYS,
   type PermissionKey,
   SCOPE_TYPES,
@@ -20,8 +21,10 @@ export const ACCESS_ROUTES = {
 } as const;
 
 export const scopeTypeSchema = z.enum(SCOPE_TYPES);
-/** Scopes accepted when granting a role or defining a custom role (Phase 1: decision Q7). */
+/** Scopes accepted in invitations (decision Q7; P11: never PROGRAM or ASSIGNED_PEOPLE). */
 export const activeScopeTypeSchema = z.enum(ACTIVE_SCOPE_TYPES);
+/** Scopes accepted when granting a role or defining a custom role (Batch 2.8; not DEPARTMENT). */
+export const grantableScopeTypeSchema = z.enum(GRANTABLE_SCOPE_TYPES);
 export const permissionKeySchema = z.enum(PERMISSION_KEYS as [PermissionKey, ...PermissionKey[]]);
 
 const isoDateTime = z.iso.datetime({ offset: true });
@@ -77,7 +80,7 @@ const permissionKeys = z
   .max(PERMISSION_KEYS.length)
   .refine((keys) => new Set(keys).size === keys.length, 'must not contain duplicates');
 const grantableScopes = z
-  .array(activeScopeTypeSchema)
+  .array(grantableScopeTypeSchema)
   .min(1)
   .refine((scopes) => new Set(scopes).size === scopes.length, 'must not contain duplicates');
 
@@ -139,6 +142,11 @@ export const grantSchema = z
      * its Person (Phase 2, Batch 2.5).
      */
     revocationReason: z.enum(['REVOKED', 'ACCOUNT_DEACTIVATED', 'ACCOUNT_UNLINKED']).nullable(),
+    /**
+     * Batch 2.8, unit scopes only: the program's name, or "People they supervise" for
+     * ASSIGNED_PEOPLE. Omitted for ORGANIZATION and SELF.
+     */
+    scopeLabel: z.string().optional(),
   })
   .strict();
 export type Grant = z.infer<typeof grantSchema>;
@@ -146,18 +154,36 @@ export type Grant = z.infer<typeof grantSchema>;
 export const grantListResponseSchema = z.object({ grants: z.array(grantSchema) }).strict();
 
 /**
- * Grant a role. Phase 1 scopes (ORGANIZATION, SELF) take no `scopeId`.
- * `validUntil` (optional) makes the grant temporary.
+ * Grant a role. `validUntil` (optional) makes the grant temporary.
+ *
+ * - ORGANIZATION and SELF take no `scopeId`.
+ * - PROGRAM (Batch 2.8) requires `scopeId`: an ACTIVE program.
+ * - ASSIGNED_PEOPLE (Batch 2.8): the API derives the anchor from the grantee's own linked
+ *   Person; `scopeId` may be omitted and, if sent, must equal it (never an arbitrary Person).
+ * - DEPARTMENT is refused (inert, decision P35).
  */
 export const createGrantRequestSchema = z
   .object({
     userId: z.uuid(),
     roleId: z.uuid(),
-    scopeType: activeScopeTypeSchema,
+    scopeType: grantableScopeTypeSchema,
+    scopeId: z.uuid().optional(),
     validUntil: isoDateTime.optional(),
     reason: reason.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((body, ctx) => {
+    if (body.scopeType === 'PROGRAM' && body.scopeId === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['scopeId'], message: 'required for PROGRAM grants' });
+    }
+    if ((body.scopeType === 'ORGANIZATION' || body.scopeType === 'SELF') && body.scopeId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['scopeId'],
+        message: 'not allowed for ORGANIZATION and SELF grants',
+      });
+    }
+  });
 export type CreateGrantRequest = z.infer<typeof createGrantRequestSchema>;
 
 export const revokeGrantRequestSchema = z.object({ reason }).strict();
@@ -180,6 +206,8 @@ export const effectiveAccessResponseSchema = z
           name: z.string(),
           scopeType: scopeTypeSchema,
           scopeId: z.uuid().nullable(),
+          /** Batch 2.8, unit scopes only: the program's name, or "People they supervise". */
+          scopeLabel: z.string().optional(),
         })
         .strict(),
     ),

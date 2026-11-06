@@ -129,19 +129,30 @@ export interface EngagementRow {
 /**
  * Engagements matching `where` (an SQL condition over alias `e`) with their assignments
  * (cancelled ones only when `includeCancelled`), newest start first.
+ *
+ * `narrow` (Batch 2.8, unit scopes): an SQL condition over assignment alias `a`. Only matching
+ * assignments are returned, and an engagement with none is omitted entirely, so a program
+ * manager sees a shared engagement only through their own program's assignments
+ * (ARCHITECTURE §8.3). `null` means no narrowing (organization-wide readers).
  */
 export async function loadEngagements(
   reader: Reader,
   where: Prisma.Sql,
   today: string,
   includeCancelled: boolean,
+  narrow: Prisma.Sql | null = null,
 ): Promise<Engagement[]> {
+  const narrowed =
+    narrow === null
+      ? Prisma.empty
+      : Prisma.sql`AND EXISTS (SELECT 1 FROM assignments a WHERE a.engagement_id = e.id AND ${narrow})`;
   const rows = await reader.$queryRaw<EngagementRow[]>`
     SELECT e.id, e.person_id, e.kind, e.legal_employer_id, le.legal_name::text AS legal_name,
            e.employment_category, e.start_date, e.end_date, e.end_reason_category,
            e.concurrent_justification, e.status, e.created_at, e.updated_at, e.version
     FROM engagements e LEFT JOIN legal_employers le ON le.id = e.legal_employer_id
     WHERE ${where} ${includeCancelled ? Prisma.empty : Prisma.sql`AND e.status = 'ACTIVE'`}
+      ${narrowed}
     ORDER BY e.start_date DESC, e.created_at DESC, e.id`;
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
@@ -149,7 +160,7 @@ export async function loadEngagements(
     reader,
     Prisma.sql`a.engagement_id = ANY(${ids}::uuid[]) ${
       includeCancelled ? Prisma.empty : Prisma.sql`AND a.status = 'ACTIVE'`
-    }`,
+    } ${narrow === null ? Prisma.empty : Prisma.sql`AND ${narrow}`}`,
     today,
   );
   return rows.map((row) =>
@@ -204,6 +215,8 @@ export async function assignmentSummaries(
   reader: Reader,
   personIds: readonly string[],
   today: string,
+  /** Batch 2.8: only assignments matching this condition over alias `a` (covered only). */
+  narrow: Prisma.Sql | null = null,
 ): Promise<Map<string, PersonAssignmentSummary[]>> {
   const result = new Map<string, PersonAssignmentSummary[]>();
   if (personIds.length === 0) return result;
@@ -227,6 +240,7 @@ export async function assignmentSummaries(
       JOIN programs pr ON pr.id = a.program_id
       JOIN positions po ON po.id = a.position_id
       WHERE a.person_id = ANY(${[...personIds]}::uuid[]) AND ${openOnSql(Prisma.raw('a'), today)}
+        ${narrow === null ? Prisma.empty : Prisma.sql`AND ${narrow}`}
     ) x WHERE x.n <= ${SUMMARY_LIMIT}
     ORDER BY x.person_id, x.n`;
   for (const r of rows) {

@@ -140,6 +140,12 @@ export const programOversightSchema = z
     createdAt: isoDateTime,
     updatedAt: isoDateTime,
     version,
+    /**
+     * Batch 2.8, `grants.read` organization-wide holders only (omitted otherwise): whether the
+     * designated Person's linked account holds an effective PROGRAM grant for this program.
+     * A reconciliation hint: the designation itself never confers access (P45).
+     */
+    hasProgramGrant: z.boolean().optional(),
   })
   .strict();
 export type ProgramOversight = z.infer<typeof programOversightSchema>;

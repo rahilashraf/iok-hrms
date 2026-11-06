@@ -119,6 +119,7 @@ export class AccessService {
       orderBy: { grantedAt: 'desc' },
       include: { role: { select: { key: true, name: true } } },
     });
+    const labels = await this.scopeLabels(rows);
     return rows.map((row) => ({
       id: row.id,
       userId: row.userId,
@@ -134,11 +135,13 @@ export class AccessService {
       revokedAt: row.revokedAt?.toISOString() ?? null,
       revokedById: row.revokedById,
       revocationReason: row.revocationReason,
+      ...this.labelOf(labels, row.scopeType, row.scopeId),
     }));
   }
 
   async effectiveAccess(auth: AuthContext): Promise<EffectiveAccessResponse> {
     const grants = await this.authz.grantsFor(auth);
+    const labels = await this.scopeLabels(grants);
     return {
       roles: grants.map((g) => ({
         roleId: g.roleId,
@@ -146,6 +149,7 @@ export class AccessService {
         name: g.roleName,
         scopeType: g.scopeType,
         scopeId: g.scopeId,
+        ...this.labelOf(labels, g.scopeType, g.scopeId),
       })),
       permissions: summarizePermissions(grants),
     };
@@ -375,13 +379,14 @@ export class AccessService {
       }
 
       this.assertDelegation(auth, actorGrants, input.userId, role, input.scopeType, 'grant');
+      const scopeId = await this.resolveScopeId(tx, input);
 
       const duplicate = await tx.userRoleGrant.findFirst({
         where: {
           userId: input.userId,
           roleId: role.id,
           scopeType: input.scopeType,
-          scopeId: null,
+          scopeId,
           revokedAt: null,
         },
         select: { id: true },
@@ -395,7 +400,7 @@ export class AccessService {
           userId: input.userId,
           roleId: role.id,
           scopeType: input.scopeType,
-          scopeId: null,
+          scopeId,
           validFrom: now,
           validUntil,
           grantedAt: now,
@@ -414,6 +419,7 @@ export class AccessService {
             roleId: role.id,
             roleKey: role.key,
             scopeType: input.scopeType,
+            ...(scopeId ? { scopeId } : {}),
             temporary: validUntil !== null,
           },
         },
@@ -523,6 +529,94 @@ export class AccessService {
     const grant = grants.find((g) => g.id === grantId);
     if (!grant) throw new AppException('NOT_FOUND');
     return grant;
+  }
+
+  /**
+   * The grant's `scope_id` (Batch 2.8), validated under the exclusive access-control lock
+   * (lock order: users → persons → programs → user_role_grants). The database trigger
+   * `user_role_grants_scope_ref` enforces the same rules on every path.
+   *
+   * - ORGANIZATION, SELF: none.
+   * - PROGRAM: the given program, which must exist (`400`) and be ACTIVE (`409`).
+   * - ASSIGNED_PEOPLE: derived from the grantee's own live account link (`409` when the
+   *   account is unlinked or the Person inactive); a different `scopeId` is refused (`400`):
+   *   nobody chooses an arbitrary Person as the anchor.
+   */
+  private async resolveScopeId(
+    tx: Prisma.TransactionClient,
+    input: CreateGrantRequest,
+  ): Promise<string | null> {
+    if (input.scopeType === 'PROGRAM') {
+      const rows = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status::text FROM programs WHERE id = ${input.scopeId ?? null}::uuid FOR SHARE`;
+      if (!rows[0])
+        throw new AccessRefusal(
+          'VALIDATION_FAILED',
+          'The request body is invalid.',
+          undefined,
+          scopeError('no program with this ID'),
+        );
+      if (rows[0].status !== 'ACTIVE') {
+        throw new AccessRefusal('CONFLICT', 'The program is inactive. Choose an active program.');
+      }
+      return input.scopeId ?? null;
+    }
+    if (input.scopeType === 'ASSIGNED_PEOPLE') {
+      const rows = await tx.$queryRaw<{ person_id: string | null; person_status: string | null }[]>`
+        SELECT u.person_id, p.status::text AS person_status
+        FROM users u LEFT JOIN persons p ON p.id = u.person_id
+        WHERE u.id = ${input.userId}::uuid
+        FOR SHARE OF u`;
+      const anchor = rows[0]?.person_id ?? null;
+      if (anchor === null) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'The account is not linked to a person. An ASSIGNED_PEOPLE grant is anchored to the grantee’s own linked person; link the account first.',
+        );
+      }
+      if (input.scopeId !== undefined && input.scopeId !== anchor) {
+        throw new AccessRefusal(
+          'VALIDATION_FAILED',
+          'The request body is invalid.',
+          undefined,
+          scopeError("must be the grantee's own linked person (or omitted)"),
+        );
+      }
+      if (rows[0]?.person_status !== 'ACTIVE') {
+        throw new AccessRefusal('CONFLICT', 'The grantee’s linked person is not active.');
+      }
+      return anchor;
+    }
+    return null;
+  }
+
+  /** Labels for unit-scope grants: the program's name, or "People they supervise". */
+  private async scopeLabels(
+    grants: readonly { scopeType: ScopeType; scopeId: string | null }[],
+  ): Promise<Map<string, string>> {
+    const programIds = [
+      ...new Set(
+        grants
+          .filter((g) => g.scopeType === 'PROGRAM' && g.scopeId)
+          .map((g) => g.scopeId as string),
+      ),
+    ];
+    const labels = new Map<string, string>();
+    if (programIds.length > 0) {
+      const rows = await this.prisma.$queryRaw<{ id: string; name: string }[]>`
+        SELECT id, name::text AS name FROM programs WHERE id = ANY(${programIds}::uuid[])`;
+      for (const row of rows) labels.set(`PROGRAM:${row.id}`, row.name);
+    }
+    return labels;
+  }
+
+  private labelOf(labels: Map<string, string>, scopeType: ScopeType, scopeId: string | null) {
+    if (scopeType === 'ASSIGNED_PEOPLE') return { scopeLabel: 'People they supervise' };
+    if (scopeType === 'PROGRAM' && scopeId) {
+      const name = labels.get(`PROGRAM:${scopeId}`);
+      return name ? { scopeLabel: name } : {};
+    }
+    return {};
   }
 
   private async loadCustomRole(tx: Prisma.TransactionClient, roleId: string) {
@@ -635,4 +729,8 @@ function validation(path: string, message: string): AppException {
     detail: 'The request body is invalid.',
     errors: [{ location: 'body', path, code: 'invalid', message }],
   });
+}
+
+function scopeError(message: string) {
+  return { errors: [{ location: 'body' as const, path: 'scopeId', code: 'invalid', message }] };
 }

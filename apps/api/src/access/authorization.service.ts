@@ -5,12 +5,13 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { AuditThrottle } from '../auth/audit-throttle.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   type EffectiveGrant,
   type ResourceTarget,
   SCOPE_RESOLVERS,
+  type ScopeFacts,
   type ScopeResolver,
 } from './authorization.types.js';
 
@@ -32,7 +33,9 @@ type Reader = Pick<PrismaService, '$queryRaw'> | Prisma.TransactionClient;
  * - Only active, unexpired grants of active roles count, at a scope the role may be granted
  *   at, and only for permissions allowed at that scope.
  * - A grant authorises a target only if its scope's resolver says it covers that target.
- *   Scopes without a resolver (Phase 1: DEPARTMENT, PROGRAM, ASSIGNED_PEOPLE) cover nothing.
+ *   Scopes without a resolver (DEPARTMENT) cover nothing. PROGRAM and ASSIGNED_PEOPLE
+ *   (Batch 2.8) are decided from the target's {@link ScopeFacts}, loaded once per check in one
+ *   statement, with "today" from the API clock in the organization's time zone.
  * - Grants are read fresh for every request (one statement) and cached only for that
  *   request, so revocations and role changes apply from the next request without signing
  *   out.
@@ -107,19 +110,109 @@ export class AuthorizationService {
     return this.grantsCover(await this.grantsFor(auth), auth, permission, target);
   }
 
-  /** Same check over an explicit set of grants (e.g. re-read inside a transaction). */
+  /**
+   * Same check over an explicit set of grants (e.g. re-read inside a transaction). Pass the
+   * transaction as `reader` so unit-scope facts are read under its locks and snapshot.
+   */
   async grantsCover(
     grants: readonly EffectiveGrant[],
     auth: AuthContext,
     permission: PermissionKey,
     target: ResourceTarget,
+    reader: Reader = this.prisma,
   ): Promise<boolean> {
+    let facts: Promise<ScopeFacts> | null = null;
     for (const grant of grants) {
       if (!grant.permissions.has(permission)) continue;
       const resolver = this.resolverFor(grant.scopeType);
-      if (resolver && (await resolver.covers(grant, target, auth))) return true;
+      if (!resolver) continue;
+      if (resolver.needsFacts) {
+        facts ??= this.loadFacts(reader, auth, target, grants);
+        if (await resolver.covers(grant, target, auth, await facts)) return true;
+      } else if (await resolver.covers(grant, target, auth)) {
+        return true;
+      }
     }
     return false;
+  }
+
+  /**
+   * The {@link ScopeFacts} of one target, in ONE statement (ARCHITECTURE §8.4): the actor's
+   * live link, which granted programs are active, and the target's current or upcoming
+   * programs and current supervisors. Never cached beyond the call.
+   */
+  async loadFacts(
+    reader: Reader,
+    auth: AuthContext,
+    target: ResourceTarget,
+    grants: readonly EffectiveGrant[],
+  ): Promise<ScopeFacts> {
+    const programIds = grants
+      .filter((g) => g.scopeType === 'PROGRAM' && g.scopeId !== null)
+      .map((g) => g.scopeId as string);
+    const asOf = 'asOf' in target && target.asOf ? target.asOf : null;
+    const open = (alias: string) =>
+      Prisma.raw(
+        `${alias}.status = 'ACTIVE' AND (${alias}.end_date IS NULL OR ${alias}.end_date >= d.today)`,
+      );
+    const inEffect = Prisma.raw(
+      `sr.status = 'ACTIVE' AND sr.start_date <= d.today AND (sr.end_date IS NULL OR sr.end_date >= d.today)`,
+    );
+    let programs: Prisma.Sql = Prisma.sql`ARRAY[]::uuid[]`;
+    let supervisors: Prisma.Sql = Prisma.sql`ARRAY[]::uuid[]`;
+    if (target.type === 'person') {
+      programs = Prisma.sql`ARRAY(SELECT DISTINCT a.program_id FROM assignments a
+        WHERE a.person_id = ${target.personId}::uuid AND ${open('a')})`;
+      supervisors = Prisma.sql`ARRAY(SELECT DISTINCT sr.supervisor_person_id
+        FROM supervision_relationships sr LEFT JOIN assignments sa ON sa.id = sr.assignment_id
+        WHERE ${inEffect}
+          AND (sr.supervisee_person_id = ${target.personId}::uuid
+               OR (sa.person_id = ${target.personId}::uuid AND ${open('sa')})))`;
+    } else if (target.type === 'assignment') {
+      programs = Prisma.sql`ARRAY(SELECT a.program_id FROM assignments a
+        WHERE a.id = ${target.assignmentId}::uuid AND ${open('a')})`;
+      supervisors = Prisma.sql`ARRAY(SELECT DISTINCT sr.supervisor_person_id
+        FROM assignments a JOIN supervision_relationships sr
+          ON sr.assignment_id = a.id OR sr.supervisee_person_id = a.person_id
+        WHERE a.id = ${target.assignmentId}::uuid AND ${open('a')} AND ${inEffect})`;
+    } else if (target.type === 'program') {
+      programs = Prisma.sql`ARRAY[${target.programId}::uuid]`;
+    }
+    const rows = await reader.$queryRaw<
+      {
+        today: string;
+        actor_person_id: string | null;
+        actor_person_active: boolean;
+        active_programs: string[];
+        programs: string[];
+        supervisors: string[];
+      }[]
+    >`
+      WITH d AS (
+        SELECT coalesce(${asOf}::date,
+          (${this.clock.now()}::timestamptz AT TIME ZONE coalesce(
+            (SELECT timezone FROM organizations LIMIT 1), 'America/Toronto'))::date) AS today),
+      actor AS (
+        SELECT u.person_id, (p.status = 'ACTIVE') AS active
+        FROM users u LEFT JOIN persons p ON p.id = u.person_id
+        WHERE u.id = ${auth.user.id}::uuid)
+      SELECT d.today::text AS today,
+             (SELECT person_id FROM actor) AS actor_person_id,
+             coalesce((SELECT active FROM actor), false) AS actor_person_active,
+             ARRAY(SELECT id FROM programs WHERE id = ANY(${programIds}::uuid[]) AND status = 'ACTIVE')
+               AS active_programs,
+             ${programs} AS programs,
+             ${supervisors} AS supervisors
+      FROM d`;
+    const row = rows[0];
+    return {
+      today: row?.today ?? '',
+      actorPersonId: row?.actor_person_id ?? null,
+      actorPersonActive: row?.actor_person_active === true,
+      activePrograms: new Set(row?.active_programs ?? []),
+      programs: new Set(row?.programs ?? []),
+      supervisors: new Set(row?.supervisors ?? []),
+    };
   }
 
   /**

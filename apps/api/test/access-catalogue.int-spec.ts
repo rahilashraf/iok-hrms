@@ -122,9 +122,14 @@ describe('access-control catalogue and database rules (PostgreSQL)', () => {
 
     it('enforces scope ids, built-in role activity and one active grant per role and scope', async () => {
       const user = await createTestUser(app);
+      // DEPARTMENT is inert: refused by the scope-reference trigger (Batch 2.8) before the
+      // scope check is even reached; with a scope id it is refused the same way.
       await expect(grantRole(app, user.id, 'ADMIN', 'DEPARTMENT')).rejects.toThrow(
-        /user_role_grants_scope_check/,
+        /DEPARTMENT scope cannot be granted/,
       );
+      await expect(
+        grantRole(app, user.id, 'ADMIN', 'DEPARTMENT', { scopeId: randomUUID() }),
+      ).rejects.toThrow(/DEPARTMENT scope cannot be granted/);
       await expect(
         grantRole(app, user.id, 'ADMIN', 'ORGANIZATION', { scopeId: randomUUID() }),
       ).rejects.toThrow(/user_role_grants_scope_check/);

@@ -35,9 +35,13 @@ import { effectivePhase, fromDbDate, toDbDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ageProtectedSql } from './age-protection.js';
 import { type PersonAccess, PeopleService, type PersonRow } from './people.service.js';
-import { assignmentSupervisedBySql, primarySupervisors } from './supervision-projection.js';
+import { assertReaches, assignmentVisibleSql, nonSelf } from './scope-coverage.js';
+import {
+  assignmentSupervisedBySql,
+  minorFilter,
+  primarySupervisors,
+} from './supervision-projection.js';
 import { SupervisionService } from './supervision.service.js';
 import {
   ASSIGNMENT_FROM,
@@ -128,13 +132,21 @@ export class WorkService {
     const access = await this.access(auth);
     const today = await this.people.today(this.prisma);
     const person = await this.people.loadPerson(this.prisma, personId, today);
-    if (!person || !this.people.canSee(access, person)) throw notFound(NOT_FOUND_PERSON);
+    if (!person || !(await this.people.canSee(access, person))) throw notFound(NOT_FOUND_PERSON);
+    // Cancelled records are organization-wide only (API-CONTRACTS §5); unit scopes see only
+    // engagements with a covered assignment, and only those assignments (Batch 2.8).
+    if (query.includeCancelled === 'true' && !access.scope.read.org) {
+      throw new AppException('FORBIDDEN', {
+        detail: 'Cancelled records are available to organization-wide readers only.',
+      });
+    }
     return {
       items: await loadEngagements(
         this.prisma,
         Prisma.sql`e.person_id = ${personId}::uuid`,
         today,
         query.includeCancelled === 'true',
+        this.narrow(access, today),
       ),
     };
   }
@@ -147,15 +159,25 @@ export class WorkService {
     const person = owner[0]
       ? await this.people.loadPerson(this.prisma, owner[0].person_id, today)
       : null;
-    if (!person || !this.people.canSee(access, person)) throw notFound(NOT_FOUND_ENGAGEMENT);
+    if (!person || !(await this.people.canSee(access, person)))
+      throw notFound(NOT_FOUND_ENGAGEMENT);
+    // Organization-wide readers see every engagement (cancelled ones too); unit scopes only
+    // an engagement with a covered assignment, narrowed to those assignments.
+    const narrow = this.narrow(access, today);
     const [engagement] = await loadEngagements(
       this.prisma,
       Prisma.sql`e.id = ${id}::uuid`,
       today,
-      true,
+      narrow === null,
+      narrow,
     );
     if (!engagement) throw notFound(NOT_FOUND_ENGAGEMENT);
     return engagement;
+  }
+
+  /** Assignment narrowing for callers without organization-wide read (null: none). */
+  private narrow(access: PersonAccess, today: string): Prisma.Sql | null {
+    return access.scope.read.org ? null : this.visibleSql(access, today);
   }
 
   async getAssignment(auth: AuthContext, id: string): Promise<Assignment> {
@@ -167,7 +189,12 @@ export class WorkService {
       today,
     );
     if (!assignment) throw notFound(NOT_FOUND_ASSIGNMENT);
-    const primary = await primarySupervisors(this.prisma, [id], today, access.readMinors);
+    const primary = await primarySupervisors(
+      this.prisma,
+      [id],
+      today,
+      minorFilter(access.scope.readMinors, today),
+    );
     return { ...assignment, primarySupervisor: primary.get(id) ?? null };
   }
 
@@ -226,7 +253,7 @@ export class WorkService {
       this.prisma,
       rows.map((r) => r.id),
       today,
-      access.readMinors,
+      minorFilter(access.scope.readMinors, today),
     );
     return {
       items: rows.map((r) => ({
@@ -658,12 +685,15 @@ export class WorkService {
     input: CreateAssignmentRequest,
     key: string | null,
   ): Promise<IdempotentResult<Assignment>> {
+    // Batch 2.8: `assignments.manage` may be PROGRAM-scoped, so no organization-wide guard;
+    // the new program's coverage is checked before any replay, inside the transaction.
     return this.forEngagement(
       auth,
-      ['assignments.manage'],
+      [],
       engagementId,
-      (tx, person, e, today, grants) =>
-        this.idempotency.run(
+      async (tx, person, e, today, grants) => {
+        await this.assertProgramCovered(auth, grants, input.programId, 'create', tx);
+        return this.idempotency.run(
           tx,
           {
             actorUserId: auth.user.id,
@@ -676,7 +706,8 @@ export class WorkService {
             status: 201,
             body: await this.createAssignmentIn(tx, auth, grants, person, e, input, today),
           }),
-        ),
+        );
+      },
       { requireRead: true },
     );
   }
@@ -692,7 +723,7 @@ export class WorkService {
   ): Promise<Assignment> {
     if (e.status === 'CANCELLED')
       throw new AccessRefusal('CONFLICT', 'A cancelled engagement cannot get assignments.');
-    await this.assertProgramCovered(auth, grants, input.programId, 'create');
+    await this.assertProgramCovered(auth, grants, input.programId, 'create', tx);
     await this.assertReferences(tx, {
       programId: input.programId,
       positionId: input.positionId,
@@ -819,8 +850,10 @@ export class WorkService {
         grants,
         a.program_id,
         transferred ? 'transfer' : 'correct',
+        tx,
       );
-      if (transferred) await this.assertProgramCovered(auth, grants, next.programId, 'transfer');
+      if (transferred)
+        await this.assertProgramCovered(auth, grants, next.programId, 'transfer', tx);
       // Reinstating an ended assignment (outside every unit scope) needs organization scope.
       const wasEnded = a.end_date !== null && fromDbDate(a.end_date) < today;
       if (wasEnded && (next.endDate === null || next.endDate >= today)) {
@@ -942,7 +975,7 @@ export class WorkService {
       if (a.status === 'CANCELLED')
         throw new AccessRefusal('CONFLICT', 'A cancelled assignment cannot be ended.');
       if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-      await this.assertProgramCovered(auth, grants, a.program_id, 'end');
+      await this.assertProgramCovered(auth, grants, a.program_id, 'end', tx);
       if (input.endDate < fromDbDate(a.start_date))
         throw validation('endDate', 'must not be before the start date');
       const current = iso(a.end_date);
@@ -992,7 +1025,7 @@ export class WorkService {
       if (a.status === 'CANCELLED')
         throw new AccessRefusal('CONFLICT', 'The assignment is already cancelled.');
       if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-      await this.assertProgramCovered(auth, grants, a.program_id, 'cancel');
+      await this.assertProgramCovered(auth, grants, a.program_id, 'cancel', tx);
       const cancelledSupervisionIds = await this.supervision.cascadeForAssignment(
         tx,
         auth,
@@ -1045,13 +1078,13 @@ export class WorkService {
     return rows[0]?.person_id ?? null;
   }
 
-  /** Visible assignment rows (alias `a`, person `p`, details `d` must be joinable). */
+  /**
+   * Visible assignment rows (alias `a`): covered by `workforce.read` (organization; or current
+   * or upcoming in a covered program; or supervised by the caller's anchor, Batch 2.8) and the
+   * holder satisfies age protection. The `listPredicate()` side of the parity invariant.
+   */
   private visibleSql(access: PersonAccess, today: string): Prisma.Sql {
-    if (!access.read) return Prisma.sql`FALSE`;
-    if (access.readMinors) return Prisma.sql`TRUE`;
-    return Prisma.sql`NOT EXISTS (
-      SELECT 1 FROM persons vp LEFT JOIN person_protected_details vd ON vd.person_id = vp.id
-      WHERE vp.id = a.person_id AND ${ageProtectedSql(Prisma.raw('vp'), Prisma.raw('vd'), today)})`;
+    return assignmentVisibleSql(access.scope.read, access.scope.readMinors, 'a', today);
   }
 
   /**
@@ -1077,11 +1110,20 @@ export class WorkService {
       auth,
       permissions,
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
+        if (requireRead) {
+          assertReaches(access.scope.manageAssignments, 'assignments.manage', 'transaction');
+        }
         const today = await this.people.today(tx);
         const person = await this.people.loadPerson(tx, personId, today, 'update');
+        // Assignment changes (`requireRead`): the Person must be visible to the caller under
+        // its scopes (Batch 2.8), re-evaluated under the Person row lock. Engagement changes
+        // need organization-wide `workforce.manage`, so organization-wide age rules apply.
         const hidden =
-          !person || (person.age_protected && !access.readMinors) || (requireRead && !access.read);
+          !person ||
+          (requireRead
+            ? !(await this.people.canSee(access, person))
+            : person.age_protected && !access.readMinors);
         if (hidden) throw new AccessRefusal('NOT_FOUND', notFoundDetail);
         if (person.status === 'MERGED')
           throw new AccessRefusal('CONFLICT', 'A merged person cannot be changed.');
@@ -1143,9 +1185,12 @@ export class WorkService {
     const owner = await this.prisma.$queryRaw<{ engagement_id: string }[]>`
       SELECT engagement_id FROM assignments WHERE id = ${assignmentId}::uuid`;
     const engagementId = owner[0]?.engagement_id ?? '00000000-0000-0000-0000-000000000000';
+    // Batch 2.8: no organization-wide guard; each operation checks the program(s) involved,
+    // and the assignment itself must be visible (covered) to the caller, or it is a 404:
+    // ended and cancelled assignments are outside every unit scope (P22).
     return this.forEngagement(
       auth,
-      ['assignments.manage'],
+      [],
       engagementId,
       async (tx, person, e, today, grants) => {
         const [a] = await this.lockAssignments(
@@ -1153,6 +1198,19 @@ export class WorkService {
           Prisma.sql`id = ${assignmentId}::uuid AND engagement_id = ${e.id}::uuid`,
         );
         if (!a) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_ASSIGNMENT);
+        const access = await this.people.accessFrom(auth, grants, tx);
+        if (
+          !access.scope.read.org &&
+          !(await this.authz.grantsCover(
+            nonSelf(grants),
+            auth,
+            'workforce.read',
+            { type: 'assignment', assignmentId, asOf: today },
+            tx,
+          ))
+        ) {
+          throw new AccessRefusal('NOT_FOUND', NOT_FOUND_ASSIGNMENT);
+        }
         return work(tx, grants, person, e, a, today);
       },
       { requireRead: true },
@@ -1279,18 +1337,24 @@ export class WorkService {
     );
   }
 
-  /** `assignments.manage` must cover the program (organization-wide until Batch 2.8). */
+  /** `assignments.manage` must cover the program (organization or PROGRAM scope, Batch 2.8). */
   private async assertProgramCovered(
     auth: AuthContext,
     grants: Grants,
     programId: string,
     operation: 'create' | 'correct' | 'transfer' | 'end' | 'cancel',
+    tx: Tx,
   ): Promise<void> {
+    // ORGANIZATION, or a PROGRAM grant naming this (ACTIVE) program; read under the
+    // transaction's locks (ARCHITECTURE §8.5). SELF never covers a program.
     if (
-      await this.authz.grantsCover(grants, auth, 'assignments.manage', {
-        type: 'program',
-        programId,
-      })
+      await this.authz.grantsCover(
+        grants,
+        auth,
+        'assignments.manage',
+        { type: 'program', programId },
+        tx,
+      )
     )
       return;
     throw new AccessRefusal(
