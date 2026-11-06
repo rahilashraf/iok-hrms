@@ -184,7 +184,10 @@ Details, rules and tests: [`phase-2/BATCH-2.8-NOTES.md`](phase-2/BATCH-2.8-NOTES
   covered assignments; an anchor's own general relationships), oversight (programs the reader
   covers) and history (Person, work contacts and covered work only; assignment and assignment
   supervision revisions only in the assignment's current program context, and a transfer's
-  reason withheld: Batch 2.8 review Q1, Q2). Cancelled records stay organization-only.
+  reason withheld: Batch 2.8 review Q1, Q2). Supervisors and designated Persons are named only
+  when the reader covers them (or they are the reader's own Person), and supervision that ended
+  before the assignment's latest transfer is hidden (review R1, R7). Cancelled records stay
+  organization-only.
 - **Age protection:** an age-protected Person needs `read_minors` covering them as well.
 - **Protected details:** readable with `read_protected` covering the Person (audited); writes
   stay organization-wide.

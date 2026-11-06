@@ -39,7 +39,7 @@ import { type PersonAccess, PeopleService, type PersonRow } from './people.servi
 import { assertReaches, assignmentVisibleSql, nonSelf } from './scope-coverage.js';
 import {
   assignmentSupervisedBySql,
-  minorFilter,
+  nameFilter,
   primarySupervisors,
 } from './supervision-projection.js';
 import { SupervisionService } from './supervision.service.js';
@@ -193,7 +193,8 @@ export class WorkService {
       this.prisma,
       [id],
       today,
-      minorFilter(access.scope.readMinors, today),
+      // Batch 2.8 review R7: named only when the caller may name the supervisor.
+      nameFilter(access.scope.read, access.scope.readMinors, auth.user.id, today),
     );
     return { ...assignment, primarySupervisor: primary.get(id) ?? null };
   }
@@ -253,7 +254,8 @@ export class WorkService {
       this.prisma,
       rows.map((r) => r.id),
       today,
-      minorFilter(access.scope.readMinors, today),
+      // Batch 2.8 review R7: named only when the caller may name the supervisor.
+      nameFilter(access.scope.read, access.scope.readMinors, auth.user.id, today),
     );
     return {
       items: rows.map((r) => ({

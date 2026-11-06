@@ -67,7 +67,11 @@ import {
   personVisibleSql,
   reaches,
 } from './scope-coverage.js';
-import { personSupervisedBySql } from './supervision-projection.js';
+import {
+  keptAfterTransferSql,
+  nameFilter,
+  personSupervisedBySql,
+} from './supervision-projection.js';
 import { assignmentSummaries, loadEngagements, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
@@ -1294,6 +1298,10 @@ export class PeopleService {
       const unitScope = !access.scope.read.org;
       if (unitScope) {
         const narrow = this.assignmentNarrowSql(access, today, 'ha');
+        // Batch 2.8 review R7 and R1: a supervision revision names its supervisor
+        // (`supervisorPersonId`), so it is shown only when the caller may name them, and not
+        // for a relationship that ended before the assignment's last transfer.
+        const names = nameFilter(access.scope.read, access.scope.readMinors, auth.user.id, today);
         conditions.push(Prisma.sql`(
           r.entity_type IN ('person', 'person_contact_point')
           OR (r.entity_type = 'assignment' AND EXISTS (
@@ -1303,7 +1311,9 @@ export class PeopleService {
                 SELECT 1 FROM assignments ha WHERE ha.engagement_id = r.entity_id AND ${narrow}))
           OR (r.entity_type = 'supervision_relationship' AND EXISTS (
                 SELECT 1 FROM supervision_relationships hs JOIN assignments ha ON ha.id = hs.assignment_id
-                WHERE hs.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow})))`);
+                WHERE hs.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow}
+                  AND ${names(Prisma.raw('hs.supervisor_person_id'))}
+                  AND ${keptAfterTransferSql('hs', 'ha', today)})))`);
       }
       if (query.entityType) conditions.push(Prisma.sql`r.entity_type = ${query.entityType}`);
       if (cursor) {

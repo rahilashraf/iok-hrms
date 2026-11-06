@@ -33,9 +33,12 @@ import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { type PersonAccess, PeopleService, type PersonRow } from './people.service.js';
 import {
+  keptAfterTransferSql,
   loadOversight,
   loadSupervision,
+  type MinorFilter,
   minorFilter,
+  nameFilter,
   personProtectedSql,
   REVEAL_ALL,
 } from './supervision-projection.js';
@@ -188,7 +191,7 @@ export class SupervisionService {
         Prisma.sql`r.assignment_id = ${assignmentId}::uuid ${statusFilter(query)}
           AND ${this.rowScopeSql(access, today)}`,
         today,
-        minorFilter(access.scope.readMinors, today),
+        this.names(access, today),
       ),
     };
   }
@@ -205,7 +208,8 @@ export class SupervisionService {
     if (!person || !(await this.people.canSee(access, person))) throw notFound(NOT_FOUND_PERSON);
     this.assertCancelledAllowed(access, query);
     const status = Prisma.sql`${statusFilter(query)} AND ${this.rowScopeSql(access, today)}`;
-    const minors = minorFilter(access.scope.readMinors, today);
+    // Batch 2.8 review R7: both parties must be nameable to the caller (see nameFilter).
+    const minors = this.names(access, today);
     const [general, assignments, asSupervisor] = await Promise.all([
       loadSupervision(
         this.prisma,
@@ -238,17 +242,28 @@ export class SupervisionService {
    */
   private rowScopeSql(access: PersonAccess, today: string): Prisma.Sql {
     if (access.scope.read.org) return Prisma.sql`TRUE`;
+    // Batch 2.8 review R1: not assignment supervision that ended before the assignment's most
+    // recent transfer into its current program (previous-program history).
     const assignmentRows = Prisma.sql`(r.assignment_id IS NOT NULL AND ${assignmentVisibleSql(
       access.scope.read,
       access.scope.readMinors,
       'sa',
       today,
-    )})`;
+    )} AND ${keptAfterTransferSql('r', 'sa', today)})`;
     const anchor = access.scope.read.anchor;
     if (anchor === null) return assignmentRows;
     return Prisma.sql`(${assignmentRows} OR (r.assignment_id IS NULL
       AND r.supervisor_person_id = ${anchor}::uuid
       AND ${personVisibleSql(access.scope.read, access.scope.readMinors, Prisma.raw('r.supervisee_person_id'), today)}))`;
+  }
+
+  /**
+   * Batch 2.8 review R7: the Persons a caller may see named in a supervision projection
+   * (organization-wide: age protection only, as before; unit scopes: covered Persons and the
+   * caller's own Person).
+   */
+  private names(access: PersonAccess, today: string): MinorFilter {
+    return nameFilter(access.scope.read, access.scope.readMinors, access.auth.user.id, today);
   }
 
   /** Cancelled relationships are listed to organization-wide readers only. */
@@ -303,7 +318,10 @@ export class SupervisionService {
         this.prisma,
         Prisma.sql`o.program_id = ${programId}::uuid ${status}`,
         today,
-        minorFilter(access.scope.readMinors, today),
+        // Batch 2.8 review R7: a reader admitted only through PROGRAM-scoped `workforce.read`
+        // sees designations of Persons they may name; `organization.read` and organization-wide
+        // `workforce.read` holders keep the Batch 2.7 behaviour (age protection only).
+        orgRead ? minorFilter(access.scope.readMinors, today) : this.names(access, today),
         grantsRead ? this.clock.now() : null,
       ),
     };
@@ -1258,9 +1276,11 @@ export class SupervisionService {
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
         }
         const unitAssignment = facts.program_id !== null && !access.scope.read.org;
+        // Batch 2.8 review R1, R7: for unit scopes, exactly as listed: the supervisor nameable
+        // (covered by `workforce.read`, or the caller's own Person) and the relationship not
+        // ended before the assignment's last transfer. Otherwise a 404 like an unknown id.
         const supervisorVisible = unitAssignment
-          ? !supervisor.age_protected ||
-            (await this.people.covered(access, 'workforce.read_minors', supervisor.id))
+          ? await this.listable(tx, access, id, today)
           : await this.people.canSee(access, supervisor);
         if (!supervisorVisible) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
         const rows = await tx.$queryRaw<SupervisionLock[]>`
@@ -1354,6 +1374,22 @@ export class SupervisionService {
       },
       { lock: 'shared' },
     );
+  }
+
+  /** Would this assignment-supervision row be listed to the (unit-scope) caller? */
+  private async listable(
+    tx: Tx,
+    access: PersonAccess,
+    id: string,
+    today: string,
+  ): Promise<boolean> {
+    const names = this.names(access, today);
+    const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT (${names(Prisma.raw('r.supervisor_person_id'))}
+              AND ${keptAfterTransferSql('r', 'sa', today)}) AS ok
+      FROM supervision_relationships r JOIN assignments sa ON sa.id = r.assignment_id
+      WHERE r.id = ${id}::uuid`;
+    return rows[0]?.ok === true;
   }
 
   private async reloadSupervision(

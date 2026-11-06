@@ -158,6 +158,37 @@ lock was added. Tested with held transactions (`test/scoped-concurrency.int-spec
 Tests: `test/scoped-review.int-spec.ts` (15: history, reason, anchor, races, coverage marker and
 P22 timing) and a third `scoped-migration` test (pre-flight refusal and apply).
 
+### R1 and R7 (approved 2026-11-06, second PR #21 review)
+
+**R1 cutoff, verified before implementation.** Every program change goes through
+`WorkService` (the only writer of `assignments.program_id`), which writes a `transferred`
+revision recording the new program in the same transaction; revisions are append-only
+(trigger since Batch 2.3) and record their program (Batch 2.4). So the most recent transfer into
+the current program is the latest `transferred` revision, and its organization-local date is the
+cutoff. Two limits, handled without approximating:
+
+- `recorded_at` is the API server's time when the revision was written (Prisma sets it), not the
+  database's; both are the production clock. The cutoff is a calendar date in the
+  organization's time zone, as every other P22 date is.
+- Data written outside the API could change a program without a revision. Existing rows: the
+  read is fail-closed (no revision, or the latest revision not recording the current program,
+  hides every ended relationship from unit scopes). From now on: migration
+  `20261112120000_assignment_transfer_revision_guard` adds a deferred constraint trigger that
+  refuses, at commit, a program change without its `transferred` revision written by the same
+  transaction (matched by `xmin`; the API uses no savepoints).
+
+| Rule               | Implementation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1                 | `keptAfterTransferSql` (supervision-projection): for unit scopes, an assignment-supervision row is kept when it has not ended (end date null or on/after today) or its end date is on or after the cutoff. Applied to both supervision lists, the end/cancel lookup (`404` otherwise) and supervision history. Organization-wide readers: unchanged. No row is altered                                                                                                                                                |
+| R7                 | `nameFilter` (supervision-projection): organization-wide readers keep the age-protection filter; unit scopes name a Person only if `personVisibleSql` (non-SELF `workforce.read`, plus `read_minors` when age-protected) holds or it is the reader's own linked Person. Applied to both supervision lists (both parties), `primarySupervisor` (assignment detail and list), supervision history revisions (`supervisorPersonId`), the end/cancel lookup, and oversight listed through PROGRAM-scoped `workforce.read` |
+| Audited, unchanged | `/me/assignments` supervisor names (self-service, Batch 2.7); oversight for `organization.read` holders (Batch 2.7); mutation responses (only reachable for relationships the caller can list, or by organization-wide authority); directory items carry no supervisor data                                                                                                                                                                                                                                           |
+
+Tests: `test/scoped-supervision-visibility.int-spec.ts` (12: cross-program supervisors,
+overlapping scopes, own Person, age-protected supervisors, ASSIGNED_PEOPLE co-supervisors,
+end/cancel `404`, oversight, `/me/assignments`, loss of coverage, transferred assignments with
+ended, ending-today and current supervision, fail-closed legacy data, the trigger, and a held
+transfer race); 10 of them fail against the previous code.
+
 ## Known limitations
 
 - Security review finding 4, accepted (Option 1): creating an assignment in a covered program
@@ -168,8 +199,8 @@ P22 timing) and a third `scoped-migration` test (pre-flight refusal and apply).
   next request. Audited: the creation (or transfer) event, with `coverageExtended` when it
   widened the actor's coverage, and every protected-details read.
 - An expired (unrevoked) supervisor grant does not block deactivation; expiry is permanent.
-- Re-review R1 (owner decision): after a transfer, supervision relationships recorded in the
-  previous program are still listed (as current rows) to destination readers.
+- R1 is date-based: a relationship recorded after a transfer but dated to end before it is
+  hidden from unit scopes like any other ended before the transfer.
 - The administration UI cannot yet create or show PROGRAM or ASSIGNED_PEOPLE grants (Batch
   2.9); editing a role's scopes in the current role editor shows only ORGANIZATION and SELF and
   would drop unit scopes when saved. Use the API until Batch 2.9.

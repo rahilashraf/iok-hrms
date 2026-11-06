@@ -3,7 +3,7 @@ import { personDisplayName } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { type Coverage, minorOkSql } from './scope-coverage.js';
+import { type Coverage, minorOkSql, personVisibleSql } from './scope-coverage.js';
 import { phaseOf } from './work-projection.js';
 
 type Reader = Prisma.TransactionClient | PrismaService;
@@ -27,6 +27,57 @@ export const REVEAL_ALL: MinorFilter = () => Prisma.sql`TRUE`;
 /** Named when not age-protected, or when `workforce.read_minors` covers them (Batch 2.8). */
 export function minorFilter(minors: Coverage, today: string): MinorFilter {
   return (personId) => minorOkSql(minors, personId, today);
+}
+
+/**
+ * Batch 2.8 review R7: who a reader may NAME in a supervision or oversight projection.
+ *
+ * - Organization-wide `workforce.read`: anyone not hidden by age protection (unchanged).
+ * - Unit scopes (PROGRAM, ASSIGNED_PEOPLE): only a Person their `workforce.read` covers (and,
+ *   when age-protected, `workforce.read_minors` covers), or the reader's own linked Person.
+ *   Supervising an assignment the reader can see does not make the supervisor visible.
+ *
+ * SELF grants are never used here (`read` and `readMinors` come from non-SELF grants); the
+ * own-Person clause only lets a reader see relationships that name themselves.
+ */
+export function nameFilter(
+  read: Coverage,
+  readMinors: Coverage,
+  userId: string,
+  today: string,
+): MinorFilter {
+  if (read.org) return minorFilter(readMinors, today);
+  return (personId) => Prisma.sql`(${personVisibleSql(read, readMinors, personId, today)}
+    OR ${personId} = (SELECT u.person_id FROM users u WHERE u.id = ${userId}::uuid))`;
+}
+
+/**
+ * Batch 2.8 review R1: SQL over a supervision row `rAlias` and its assignment `aAlias` (for unit
+ * scopes): FALSE for assignment supervision that ended (before `today`) before the assignment's
+ * most recent transfer into its current program.
+ *
+ * The cutoff is the organization-local date of the latest `transferred` revision of the
+ * assignment (written in the same transaction as every program change; append-only). It is
+ * only trusted when the assignment's latest revision records its current program; otherwise
+ * (no revision, or a program change without one) every ended relationship is hidden (fail
+ * closed). No transfer: nothing hidden. Current and upcoming relationships are always kept.
+ */
+export function keptAfterTransferSql(rAlias: string, aAlias: string, today: string): Prisma.Sql {
+  const r = Prisma.raw(rAlias);
+  const a = Prisma.raw(aAlias);
+  return Prisma.sql`(${r}.assignment_id IS NULL OR ${r}.end_date IS NULL
+    OR ${r}.end_date >= ${today}::date
+    OR ${r}.end_date >= coalesce((
+      SELECT CASE WHEN lw.program_id = ${a}.program_id THEN coalesce((
+               SELECT (max(tw.recorded_at) AT TIME ZONE coalesce(
+                         (SELECT og.timezone FROM organizations og LIMIT 1), 'America/Toronto'))::date
+               FROM workforce_revisions tw
+               WHERE tw.entity_type = 'assignment' AND tw.entity_id = ${a}.id
+                 AND tw.change_kind = 'transferred'), '-infinity'::date)
+             ELSE 'infinity'::date END
+      FROM (SELECT w.program_id FROM workforce_revisions w
+            WHERE w.entity_type = 'assignment' AND w.entity_id = ${a}.id
+            ORDER BY w.revision DESC LIMIT 1) lw), 'infinity'::date))`;
 }
 
 /** SQL: the Person `alias` is age-protected on `today` (its details joined inline). */

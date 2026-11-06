@@ -581,6 +581,10 @@ A worker in School, Weekend School and Masjid is visible to each program's manag
   supervision revisions appear only in the assignment's current program context (each
   revision's recorded program equals the assignment's program now), and a transfer's reason is
   withheld [Batch 2.8 review Q1, Q2].
+- **Supervision and oversight names:** a unit-scope reader sees a supervisor or designated
+  Person named only when their `workforce.read` covers that Person (with `read_minors` for
+  age-protected Persons) or it is their own Person; assignment supervision that ended before the
+  assignment's latest transfer is hidden from them [Batch 2.8 review R1, R7].
 - **Documents:** a document may be linked to an assignment (optional `assignmentId`).
   - Program-scoped readers see documents linked to covered assignments, plus person-level
     documents of non-restricted categories marked `programVisible`.
