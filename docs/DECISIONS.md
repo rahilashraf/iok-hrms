@@ -243,3 +243,38 @@ authorization backend). Implementation notes: `docs/phase-2/BATCH-2.8-NOTES.md`.
 - **Custom roles (P24):** the recommended HR Officer, Safeguarding Officer, Program Manager,
   Supervisor and Records Reconciler roles are documented, not seeded; an Owner creates them.
 
+## Phase 2 Batch 2.8 review amendments (approved by IOK 2026-11-06, PR #21 review)
+
+Decided during the review of PR #21, before merge. They narrow access or add audit detail only;
+no approved rule is widened. Details: `docs/phase-2/BATCH-2.8-NOTES.md` ("Review amendments")
+and `docs/phase-2/BATCH-2.8-SECURITY-REVIEW.md`.
+
+- **History program context (Q1):** narrows ARCHITECTURE §8.3 and PERMISSIONS-AND-SCOPES
+  ("revisions filtered by entity coverage"). Every unit-scope reader (PROGRAM and
+  ASSIGNED_PEOPLE alike) sees an assignment's revisions, and those of supervision on it, only
+  when the program each revision recorded equals the assignment's current program. After a
+  transfer, the destination program does not see the history written in the previous program.
+  Organization-wide readers keep complete history. Person, work-contact and engagement revisions
+  are not program-specific and are unchanged.
+- **Transfer reason (Q2):** the free-text reason of a `transferred` assignment revision is
+  withheld (`null`) from unit-scope readers; the revision itself is shown. Organization-wide
+  readers see the reason.
+- **Deactivating a supervisor anchor (Q3):** amends the Batch 2.5 contract ("the account is not
+  changed" on Person deactivation) only in that deactivation is now **refused** (`409
+  CONFLICT`) while an unrevoked, unexpired ASSIGNED_PEOPLE grant is anchored to the Person.
+  Nothing is revoked automatically: an authorized account administrator revokes the grants first
+  through the access API (Phase 1 account-control rules unchanged). A database trigger enforces
+  the same rule (also for a change to `MERGED`), so reactivation can never restore supervisor
+  access by itself. The account itself is still not changed by deactivation.
+- **Coverage extension audit marker (Q4):** when an assignment creation or transfer gives the
+  actor coverage of the Person (`workforce.read`, `read_minors` or `read_protected`) that they
+  did not have before, the audit event carries `coverageExtended: true` and
+  `extendedPermissions`; otherwise neither field is present.
+- **Recording (Q5):** these amendments are recorded here, beside the Batch 2.8 decisions; the
+  earlier Batch 2.5 text is left as written and amended by this entry.
+- **F4 (security review finding 4): Option 1, accept and document.** Creating an assignment in a
+  covered program for a Person the caller can already see extends the caller's PROGRAM-scoped
+  coverage, including `read_protected` held at PROGRAM scope, from the moment of creation (P22
+  counts upcoming assignments, however far ahead they start). Audited by the creation event (with
+  the Q4 marker) and by every protected-details read.
+
