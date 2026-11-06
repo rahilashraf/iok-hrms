@@ -102,6 +102,57 @@ Recorded as required. Each run after the correction passed; none was resolved by
 - **Security-review regressions:** the tests for findings 1–3 were run against the code before
   `594293b` and failed, then passed after it.
 
+## Re-verification after the PR #21 review amendments (2026-11-06)
+
+The approved review amendments (Q1–Q5, F4 Option 1) and the fixes from the independent
+re-review were verified with the same 15 checks, on the same environment.
+
+| Item            | Value                                                                                                                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Commit verified | `42e9d9118621b5538d0c4085481008a048ecf608` (branch head at the time of the run). The final **code** commit is `623004d`; `42e9d91` and this report are docs only |
+| Working tree    | clean before and after the run; HEAD unchanged                                                                                                                   |
+| Commits added   | `80841fb` decisions; `fe908cf` amendments; `623004d` re-review fixes; `42e9d91` notes                                                                            |
+
+| #   | Check                   | Exit | Duration | Result                                                                              |
+| --- | ----------------------- | ---- | -------- | ----------------------------------------------------------------------------------- |
+| 1   | Formatting              | 0    | 10 s     | All matched files use Prettier code style                                           |
+| 2   | Linting                 | 0    | 36 s     | No errors, no warnings                                                              |
+| 3   | Typechecking            | 0    | 13 s     | All packages pass                                                                   |
+| 4   | Unit tests              | 0    | 10 s     | contracts **122/122**; web **77/77**; API **432/432** (37 files)                    |
+| 5   | Prisma schema           | 0    | 1 s      | Schema valid                                                                        |
+| 6   | Fresh database          | 0    | <1 s     | Recreated empty                                                                     |
+| 7   | Migrations              | 0    | 2 s      | All **20** migrations applied (`20261111120000_anchor_deactivation_guard` included) |
+| 8   | Schema drift            | 0    | 2 s      | No difference detected                                                              |
+| 9   | Migration status        | 0    | 1 s      | 20 migrations found; database schema is up to date                                  |
+| 10  | API integration         | 0    | 247 s    | **678/678** tests, **59/59** files, 0 skipped (previous run: 662/58)                |
+| 11  | Production builds       | 0    | 17 s     | All three built                                                                     |
+| 12  | Browser + accessibility | 0    | 180 s    | **86/86** passed, 0 failed, 0 skipped, 0 flaky (frontend unchanged)                 |
+| 13  | Dependency audit        | 0    | 1 s      | No known vulnerabilities                                                            |
+| 14  | Secret scan             | 0    | 4 s      | 69 commits scanned; no leaks found                                                  |
+| 15  | Backup and restore      | 0    | 4 s      | All 9 checks PASS                                                                   |
+
+New tests (+16 integration): `scoped-review.int-spec.ts` (15) and one `scoped-migration` test.
+Scoped list timings in this run: org 16–20 ms, program 20–28 ms, supervisor 16–22 ms.
+
+### Intermediate failures in this round
+
+| Where                                   | Failure                                                                           | Cause                                                                            | Correction                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `scoped-review` (first run)             | A supervisor grant created during a concurrent Person deactivation returned `500` | Code (Batch 2.8): the anchor Person was read without a lock; the trigger refused | Grant creation reads the anchor Person `FOR SHARE`; now `409`       |
+| `scoped-review` (first run)             | Creating assignment supervision returned `400`                                    | Test fixture: open-ended supervision on an assignment with an end date           | The fixture gives the supervision an end date within the assignment |
+| `scoped-review`, history race (rewrite) | `ECONNREFUSED`                                                                    | Test harness: supertest requests created but not started until later             | Requests are started immediately                                    |
+| Full integration (before the re-review) | None: **677/677** in 59 files                                                     | —                                                                                | —                                                                   |
+
+### Negative controls in this round
+
+- Against the code and schema before `fe908cf`: **9 of the 14** original review tests failed
+  (history context, transfer reason, deactivation refusal and database guard, both deactivation
+  races, both coverage markers). The other 5 pin behaviour that already held (a revocation
+  committed first lets deactivation proceed; back-dated creation widens nothing; organization
+  creators unmarked; the minor stays hidden; reactivation after an explicit revocation).
+- Against `fe908cf`: the R2 (reinstatement marker) and R4 (expired grant revival) tests failed;
+  both pass on `623004d`.
+
 ## Integrity statements
 
 - No test was skipped, disabled, retried or weakened; no threshold or axe rule was changed. The
