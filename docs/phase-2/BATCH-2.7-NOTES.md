@@ -147,6 +147,23 @@ with `409`, and the "today"-dependent ones join the Batch 2.4 midnight-retry han
 
 ## Concurrency
 
+**Merge-review audit (2026-11-06): overlapping oversight and mutual supervision.** The guards'
+row locks on programs and Persons are SHARED, so two concurrent transactions could each pass an
+overlap check before the other committed. Reproduced in plain PostgreSQL before the fix:
+two overlapping FINITE designations of one Person, program and role both committed (the
+partial unique index covers only open-ended ones), and so did a same-program mutual pair of
+assignment supervision. The API was not affected (its Person row locks serialize both cases;
+tested). Fixed by migration `20261109130000_program_oversight_overlap_lock`, which only
+replaces three guard functions: an insert takes a transaction advisory lock on (program, Person,
+role) for oversight, and on (the unordered pair of Persons, program) for assignment supervision,
+before the check; a program transfer takes the pair locks for the new program. A second insert
+for the same key now waits, then is refused when the first commits or proceeds when it rolls
+back. Unrelated programs, Persons and roles never wait. No rule, column, constraint, index or
+row changes. Tests: `test/supervision-concurrency.int-spec.ts` (oversight via the API and via
+SQL with controlled interleavings, rollback, non-conflicting keys, program and Person
+deactivation and cancellation during an uncommitted insert; the SQL mutual pair). The two SQL
+oversight tests failed before the fix (the second insert did not wait).
+
 Every mutation: access-control lock (shared) → session and grants re-read → the Persons
 involved `FOR UPDATE` in ascending id order → the assignment `FOR SHARE` (creation) or the
 relationship row `FOR UPDATE` → idempotency key. Person-level inserts additionally take a
@@ -222,6 +239,33 @@ These follow from the approved design but go beyond its exact wording. Each is e
    program-scoped `workforce.read` and `hasProgramGrant` (`grants.read`) wait for Batch 2.8.
 10. **Cancel** is allowed at any time (entered in error), as for assignments; ending can be
     backdated to any day on or after the start.
+11. **Self-designation covers cancel too.** ARCHITECTURE §7.3 says "create, change or end"; a
+    cancellation is a change, so it is refused the same way (stricter, never wider).
+12. **A hidden Person named in a request** (supervisor or designated Person) gives the same
+    `400` as an unknown id, so a request cannot probe for age-protected Persons.
+13. **The oversight list uses the `any` access mode** (`organization.read` or `workforce.read`),
+    previously used only for reference data. The requirement itself is the one API-CONTRACTS §6
+    states; the decorator's comment records the new use.
+14. **Database-level serialization of overlap checks** (above): advisory locks inside the
+    guards, rather than an exclusion constraint (which would need the `btree_gist` extension).
+
+## Permission review (merge review, 2026-11-06)
+
+No clarification changes an approved permission. Checked against PERMISSIONS-AND-SCOPES §4 and
+API-CONTRACTS §6:
+
+| Area                               | Approved requirement                                          | Implemented                                                                 |
+| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Supervision reads                  | `workforce.read` Cov(assignment or person)                    | Same (organization-wide until Batch 2.8); age protection applied            |
+| Assignment supervision create, end | `assignments.manage` Cov(assignment); own Person not involved | Same; the program is checked through the Batch 2.4 program target           |
+| Person supervision create, end     | `assignments.manage` Org; same safeguards                     | Same                                                                        |
+| Program oversight create, end      | `assignments.manage` Org; own Person not involved (P45)       | Same                                                                        |
+| Oversight list                     | `organization.read` Org, or `workforce.read` Cov(program)     | Same (program-scoped `workforce.read` waits for Batch 2.8)                  |
+| Roles, permissions, grants         | Designations confer no access (P21, P45)                      | No permission, role or grant row is added, changed or read; pinned by tests |
+
+The clarifications only add refusals (self-designation on cancel, P33 for designations, one
+PRIMARY, deactivation guards, hidden supervisors) or describe response shapes; none grants a
+caller anything the matrix does not.
 
 ## Not in this batch
 

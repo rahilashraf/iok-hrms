@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
-import { problemDetailsSchema } from '@iok/contracts';
+import { problemDetailsSchema, programOversightSchema } from '@iok/contracts';
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -157,6 +157,42 @@ describe('supervision concurrency (PostgreSQL)', () => {
     expect(results.map(codeOf).sort()).toEqual(['201', 'CONFLICT']);
   });
 
+  it('PostgreSQL: a same-program mutual pair inserted concurrently waits, then the second is refused', async () => {
+    const x = await worker();
+    const y = await worker();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let inserted!: () => void;
+    const ready = new Promise<void>((resolve) => (inserted = resolve));
+    const held = prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`
+          INSERT INTO supervision_relationships (id, supervisor_person_id, assignment_id, kind, start_date)
+          VALUES (gen_random_uuid(), ${y.person}::uuid, ${x.assignments[0]!}::uuid, 'SECONDARY', ${today}::date)`;
+        inserted();
+        await gate;
+      },
+      { timeout: 20_000 },
+    );
+    await ready;
+    // The reverse direction, in SQL on another connection (no API Person locks).
+    const racing = prisma.$executeRaw`
+      INSERT INTO supervision_relationships (id, supervisor_person_id, assignment_id, kind, start_date)
+      VALUES (gen_random_uuid(), ${x.person}::uuid, ${y.assignments[0]!}::uuid, 'SECONDARY', ${today}::date)`.then(
+      () => 'committed',
+      () => 'refused',
+    );
+    expect(await settlesWithin(racing, 1_000)).toBe(false);
+    release();
+    await held;
+    expect(await racing).toBe('refused');
+    expect(
+      await prisma.supervisionRelationship.count({
+        where: { assignmentId: { in: [x.assignments[0]!, y.assignments[0]!] } },
+      }),
+    ).toBe(1);
+  });
+
   it('simultaneous cross-program mutual supervision: both are created (P41)', async () => {
     const x = await worker([program]);
     const y = await worker([other]);
@@ -224,5 +260,245 @@ describe('supervision concurrency (PostgreSQL)', () => {
       expect(deactivated.status).toBe(409);
       expect(open).toBe(1);
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // Program oversight: overlapping finite designations of one Person, program and role.
+  // The open-ended case is also covered by the partial unique index; finite dates are not, so
+  // the guard itself must serialize concurrent inserts (API and direct SQL alike).
+  // -------------------------------------------------------------------------
+  describe('program oversight', () => {
+    const designate = (programId: string, personId: string, body: Record<string, unknown>) =>
+      w.call(
+        hr,
+        'post',
+        `/organization/programs/${programId}/oversight`,
+        { personId, role: 'COORDINATOR', reason: 'Race (synthetic)', ...body },
+        randomUUID(),
+      );
+
+    const insertSql = (
+      tx: Pick<PrismaService, '$executeRaw'>,
+      programId: string,
+      personId: string,
+      role: 'COORDINATOR' | 'SUPERVISOR',
+      start: string,
+      end: string,
+    ) => tx.$executeRaw`
+      INSERT INTO program_oversight (id, program_id, person_id, role, start_date, end_date)
+      VALUES (gen_random_uuid(), ${programId}::uuid, ${personId}::uuid, ${role}::oversight_role,
+              ${start}::date, ${end}::date)`;
+
+    /** Open a transaction that inserts a designation and stays open until released. */
+    async function holdInsert(
+      programId: string,
+      personId: string,
+      role: 'COORDINATOR' | 'SUPERVISOR',
+      start: string,
+      end: string,
+    ) {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let inserted!: () => void;
+      const ready = new Promise<void>((resolve) => (inserted = resolve));
+      const done = prisma.$transaction(
+        async (tx) => {
+          await insertSql(tx, programId, personId, role, start, end);
+          inserted();
+          await gate;
+        },
+        { timeout: 20_000 },
+      );
+      await ready;
+      return { release, done };
+    }
+
+    const countFor = async (programId: string, personId: string) =>
+      prisma.programOversight.count({ where: { programId, personId, status: 'ACTIVE' } });
+
+    it('API: two simultaneous overlapping finite designations: exactly one is created', async () => {
+      const programId = await w.program(owner);
+      const c = await worker();
+      for (let round = 0; round < 3; round += 1) {
+        const start = addDays(today, 100 * round);
+        const results = await Promise.all([
+          designate(programId, c.person, { startDate: start, endDate: addDays(start, 30) }),
+          designate(programId, c.person, {
+            startDate: addDays(start, 10),
+            endDate: addDays(start, 40),
+          }),
+        ]);
+        expect(results.map(codeOf).sort()).toEqual(['201', 'CONFLICT']);
+      }
+      expect(await countFor(programId, c.person)).toBe(3);
+    });
+
+    it('PostgreSQL: a second overlapping finite insert waits for the first, then is refused', async () => {
+      const programId = await w.program(owner);
+      const c = await worker();
+      const held = await holdInsert(programId, c.person, 'COORDINATOR', today, addDays(today, 30));
+      // Another connection, directly in SQL, bypassing the API's Person row lock.
+      const racing = insertSql(
+        prisma,
+        programId,
+        c.person,
+        'COORDINATOR',
+        addDays(today, 10),
+        addDays(today, 40),
+      ).then(
+        () => 'committed',
+        () => 'refused',
+      );
+      expect(await settlesWithin(racing, 1_000)).toBe(false);
+      held.release();
+      await held.done;
+      expect(await racing).toBe('refused');
+      expect(await countFor(programId, c.person)).toBe(1);
+    });
+
+    it('PostgreSQL: when the first transaction rolls back, the waiting insert succeeds', async () => {
+      const programId = await w.program(owner);
+      const c = await worker();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let inserted!: () => void;
+      const ready = new Promise<void>((resolve) => (inserted = resolve));
+      const first = prisma
+        .$transaction(
+          async (tx) => {
+            await insertSql(tx, programId, c.person, 'COORDINATOR', today, addDays(today, 30));
+            inserted();
+            await gate;
+            throw new Error('roll back (synthetic)');
+          },
+          { timeout: 20_000 },
+        )
+        .catch(() => 'rolled back');
+      await ready;
+      const racing = insertSql(
+        prisma,
+        programId,
+        c.person,
+        'COORDINATOR',
+        addDays(today, 10),
+        addDays(today, 40),
+      ).then(
+        () => 'committed',
+        () => 'refused',
+      );
+      expect(await settlesWithin(racing, 1_000)).toBe(false);
+      release();
+      expect(await first).toBe('rolled back');
+      expect(await racing).toBe('committed');
+      expect(await countFor(programId, c.person)).toBe(1);
+    });
+
+    it('PostgreSQL: disjoint dates, another role, Person or program never wait or conflict', async () => {
+      const programId = await w.program(owner);
+      const otherProgram = await w.program(owner);
+      const c = await worker();
+      const d = await worker();
+      const held = await holdInsert(programId, c.person, 'COORDINATOR', today, addDays(today, 30));
+      try {
+        const independent = [
+          insertSql(
+            prisma,
+            programId,
+            c.person,
+            'COORDINATOR',
+            addDays(today, 31),
+            addDays(today, 60),
+          ),
+          insertSql(prisma, programId, c.person, 'SUPERVISOR', today, addDays(today, 30)),
+          insertSql(prisma, programId, d.person, 'COORDINATOR', today, addDays(today, 30)),
+          insertSql(prisma, otherProgram, c.person, 'COORDINATOR', today, addDays(today, 30)),
+        ];
+        // Disjoint dates wait for the same key (they are checked against it), the others not.
+        expect(await settlesWithin(Promise.all(independent.slice(1)), 3_000)).toBe(true);
+        held.release();
+        await held.done;
+        await Promise.all(independent);
+      } finally {
+        held.release();
+      }
+      expect(await countFor(programId, c.person)).toBe(3);
+    });
+
+    it('program deactivation during an uncommitted designation waits, then is refused', async () => {
+      const programId = await w.program(owner);
+      const c = await worker();
+      const held = await holdInsert(programId, c.person, 'COORDINATOR', today, addDays(today, 30));
+      const deactivating = w.call(owner, 'post', `/organization/programs/${programId}/deactivate`, {
+        version: 1,
+        reason: 'Closed (synthetic)',
+      });
+      expect(await settlesWithin(deactivating, 1_000)).toBe(false);
+      held.release();
+      await held.done;
+      expect(codeOf(await deactivating)).toBe('CONFLICT');
+      expect((await prisma.program.findUniqueOrThrow({ where: { id: programId } })).status).toBe(
+        'ACTIVE',
+      );
+    });
+
+    it('Person deactivation racing a designation: never an inactive Person with open oversight', async () => {
+      const programId = await w.program(owner);
+      // A Person without engagements may be deactivated; P33 makes the API refuse to designate
+      // them, so the race is exercised against the database guard directly.
+      const p = await w.person(owner);
+      const held = await holdInsert(programId, p, 'SUPERVISOR', today, addDays(today, 30));
+      const deactivating = w.call(hr, 'post', `/people/${p}/deactivate`, {
+        version: 1,
+        reason: 'Left (synthetic)',
+      });
+      expect(await settlesWithin(deactivating, 1_000)).toBe(false);
+      held.release();
+      await held.done;
+      expect(codeOf(await deactivating)).toBe('CONFLICT');
+      expect((await prisma.person.findUniqueOrThrow({ where: { id: p } })).status).toBe('ACTIVE');
+    });
+
+    it('cancelling a designation frees its dates; an uncommitted cancel is not relied on', async () => {
+      const programId = await w.program(owner);
+      const c = await worker();
+      const first = programOversightSchema.parse(
+        (await designate(programId, c.person, { startDate: today, endDate: addDays(today, 30) }))
+          .body,
+      );
+      // Cancel held open: a concurrent overlapping create sees the committed ACTIVE row and is
+      // refused (conservative), never both active.
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let cancelled!: () => void;
+      const ready = new Promise<void>((resolve) => (cancelled = resolve));
+      const cancelling = prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`
+            UPDATE program_oversight SET status = 'CANCELLED', cancelled_at = now(), version = version + 1
+            WHERE id = ${first.id}::uuid`;
+          cancelled();
+          await gate;
+        },
+        { timeout: 20_000 },
+      );
+      await ready;
+      const during = await designate(programId, c.person, {
+        startDate: addDays(today, 5),
+        endDate: addDays(today, 20),
+      });
+      expect(codeOf(during)).toBe('CONFLICT');
+      release();
+      await cancelling;
+      // Once the cancellation is committed, the dates are free.
+      expect(
+        codeOf(
+          await designate(programId, c.person, {
+            startDate: addDays(today, 5),
+            endDate: addDays(today, 20),
+          }),
+        ),
+      ).toBe('201');
+      expect(await countFor(programId, c.person)).toBe(1);
+    });
   });
 });
