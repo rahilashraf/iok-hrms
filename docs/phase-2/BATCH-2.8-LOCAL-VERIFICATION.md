@@ -202,6 +202,51 @@ timings in this run: org 15–20 ms, program 19–26 ms, supervisor 15–23 ms.
 - Against `802e227`: the L1 (untrustworthy legacy history) and L3 (replayed create) tests failed;
   both pass on `a6aeffe`.
 
+## Re-verification after L2 (2026-11-06)
+
+L2 (supervision ending on the transfer day hidden from the following day), approved in the third
+PR #21 review, and the tests added after its focused re-review, verified with the same 15 checks.
+
+| Item            | Value                                                                                                                                                                                        |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Commit verified | `ec5adf7dc37fdcddbc1a914ec8736b398e5afe15` (branch head at the time of the run). The final **application code** commit is `e38186c`; `ec5adf7` adds tests and docs; this report is docs only |
+| Working tree    | clean before and after the run; HEAD unchanged                                                                                                                                               |
+| Commits added   | `0918c4d` decision; `e38186c` L2 (one comparison, `>=` → `>`) and tests; `ec5adf7` re-review tests and report                                                                                |
+
+| #   | Check                   | Exit | Duration | Result                                                               |
+| --- | ----------------------- | ---- | -------- | -------------------------------------------------------------------- |
+| 1   | Formatting              | 0    | 7 s      | All matched files use Prettier code style                            |
+| 2   | Linting                 | 0    | 29 s     | No errors, no warnings                                               |
+| 3   | Typechecking            | 0    | 10 s     | All packages pass                                                    |
+| 4   | Unit tests              | 0    | 9 s      | contracts **122/122**; web **77/77**; API **432/432** (37 files)     |
+| 5   | Prisma schema           | 0    | 1 s      | Schema valid                                                         |
+| 6   | Fresh database          | 0    | <1 s     | Recreated empty                                                      |
+| 7   | Migrations              | 0    | 2 s      | All **21** migrations applied (no new migration)                     |
+| 8   | Schema drift            | 0    | 1 s      | No difference detected                                               |
+| 9   | Migration status        | 0    | 1 s      | 21 migrations found; database schema is up to date                   |
+| 10  | API integration         | 0    | 250 s    | **697/697** tests, **61/61** files, 0 skipped (previous run: 694/60) |
+| 11  | Production builds       | 0    | 11 s     | All three built                                                      |
+| 12  | Browser + accessibility | 0    | 172 s    | **86/86** passed, 0 failed, 0 skipped, 0 flaky (frontend unchanged)  |
+| 13  | Dependency audit        | 0    | <1 s     | No known vulnerabilities                                             |
+| 14  | Secret scan             | 0    | 1 s      | 81 commits scanned; no leaks found                                   |
+| 15  | Backup and restore      | 0    | 4 s      | All 9 checks PASS                                                    |
+
+New tests (+3 integration): `scoped-transfer-day.int-spec.ts` (controlled clock). Focused suites
+before the full run: 110/110 in 8 files (transfer day, supervision visibility, review amendments,
+scoped access, parity, concurrency, dates, supervision), then 19/19 after the re-review additions.
+
+### Intermediate failures in this round
+
+| Where                                          | Failure                                                                                                                                                                                                  | Cause                                                                                                                                                                                                                                             | Correction                                                                                                                                        |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scoped-transfer-day` (first run)              | `409` creating supervision                                                                                                                                                                               | Test fixture: one supervisor had overlapping relationships on the same assignment (correctly refused, Batch 2.7)                                                                                                                                  | One supervisor per relationship                                                                                                                   |
+| Full 15-check run on `ec5adf7` (first attempt) | Check 10 exit 1 with **697/697 tests passing**: the `work-migration` suite's `afterAll` could not drop its scratch database (`42501 permission denied to terminate process`); the 14 other checks passed | Environment: `DROP DATABASE … WITH (FORCE)` cannot terminate a backend owned by another role (most likely an autovacuum worker on the freshly created scratch database). The cleanup helper predates this batch; no test or product code involved | Rerun unchanged on the same commit: all 15 checks passed (above). Not reproduced; if it recurs, the scratch-database helper should retry the drop |
+
+### Negative control in this round
+
+With the previous comparison (`end_date >= cutoff`), the following-day and subsequent-transfer
+tests fail; the transfer-day test passes with both (no change on the transfer day itself).
+
 ## Integrity statements
 
 - No test was skipped, disabled, retried or weakened; no threshold or axe rule was changed. The
