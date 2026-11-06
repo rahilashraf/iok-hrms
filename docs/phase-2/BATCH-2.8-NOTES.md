@@ -1,0 +1,166 @@
+# Phase 2, Batch 2.8 — Implementation Notes
+
+Scope: the PROGRAM and ASSIGNED_PEOPLE scoped authorization backend (authorized 2026-11-06),
+on the merged Batch 2.7 baseline (`fc7a652`). Decisions P40, P22, P11 and P24 were approved
+exactly as recommended (`docs/DECISIONS.md`). **No frontend work**, no new supervision model,
+no DEPARTMENT activation. Security review: [`BATCH-2.8-SECURITY-REVIEW.md`](BATCH-2.8-SECURITY-REVIEW.md).
+
+## Already approved, newly approved, clarifications, deferred
+
+| Kind                          | Items                                                                                                                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Already approved              | Scope model and coverage rules (ARCHITECTURE §8, PERMISSIONS-AND-SCOPES §1, §4); SELF limited to `/me/*` (Batch 2.5); designations confer nothing (P21, P45); `workforce.manage` organization-only (P32); DEPARTMENT inert (P35)           |
+| Newly approved 2026-11-06     | P40 (general supervision covers the Person and all current/upcoming assignments), P22 (current and upcoming only; nothing from the day after the inclusive end), P11 (no scoped grants in invitations), P24 (roles documented, not seeded) |
+| Implementation clarifications | Listed below, for review                                                                                                                                                                                                                   |
+| Deferred / for decision       | Security review finding 4 (assignment creation widens program-scoped coverage); the suspected items listed in the security review                                                                                                          |
+
+## Architecture: one coverage model, two independent evaluators
+
+- **`covers()`** (single records, mutations): `AuthorizationService.grantsCover` with the new
+  `ProgramScopeResolver` and `AssignedPeopleScopeResolver`. For a person, assignment or
+  program target it loads the target's **scope facts** once per check in ONE statement: the
+  actor's live `users.person_id` and whether that Person is ACTIVE; which programs named by the
+  actor's PROGRAM grants are ACTIVE; the target's current or upcoming programs; and the Persons
+  currently supervising it. "Today" is the API clock's organization date (passed as `asOf` by
+  the services so every check in a request uses one date).
+- **`listPredicate()`** (lists, narrowing): parameterized SQL in
+  `apps/api/src/workforce/scope-coverage.ts` (`personCoveredSql`, `assignmentCoveredSql`,
+  `minorOkSql`, `personVisibleSql`, `assignmentVisibleSql`), built from a per-permission
+  `Coverage {org, programs, anchor}` validated against the database (live link, active
+  programs). Grants are OR-ed; age protection is AND-ed. Nothing is filtered in memory.
+- **Parity** (`test/scope-parity.int-spec.ts`): 12 seeded random worlds; for every actor,
+  Person and assignment, `covers()` equals list membership. A deliberately broken predicate
+  makes every seed fail (negative control, recorded in the verification report).
+- **SELF** never counts outside `/me/*` (`nonSelf`). **DEPARTMENT** has no resolver and cannot
+  be granted. **Organization** grants keep their behaviour.
+
+## Coverage rules as implemented
+
+| Scope (`scope_id`)                        | Person covered when                                                                                      | Assignment covered when                                                                              |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| PROGRAM (ACTIVE program)                  | They hold a current or upcoming ACTIVE assignment in the program                                         | It is in the program and current or upcoming and ACTIVE                                              |
+| ASSIGNED_PEOPLE (own live, ACTIVE Person) | The anchor supervises them now: generally, or through one of their current or upcoming assignments (P40) | It is current or upcoming and the anchor supervises it now, or supervises its holder generally (P40) |
+
+"Now" = ACTIVE, `start_date <= today`, `end_date` null or `>= today`; future supervision grants
+nothing yet, ended or cancelled supervision nothing any more. Age-protected Persons need
+`workforce.read_minors` coverage as well. Expired and revoked grants are ignored from the next
+request (grants are re-read per request and inside every mutation).
+
+## Narrowing (every read)
+
+- **Directory:** rows, totals, `q` search and summaries use the predicate; work filters
+  (`programId`, `positionId`, `workLocationId`, `engagementKind`) match covered work only.
+- **Profile and engagements:** an engagement appears only with covered assignments, and only
+  those (a shared multi-program engagement shows each manager their own program's part);
+  `includeCancelled` is organization-only (`403`).
+- **Assignments:** list and detail use the predicate; `phase=ended` is empty for unit scopes;
+  `primarySupervisor` respects age protection.
+- **Supervision:** unit scopes see assignment supervision of covered assignments and, for an
+  anchor, their own general relationships with a visible Person; general relationships are not
+  program data. Cancelled rows organization-only.
+- **Oversight:** listed to `organization.read` or `workforce.read` holders covering the program;
+  `hasProgramGrant` (does the designated Person's account hold an effective PROGRAM grant for
+  the program?) only for `grants.read` organization-wide holders.
+- **History:** unit scopes see Person and work-contact revisions and those of covered
+  assignments, their engagements and their supervision; oversight and general-supervision
+  history stay organization-only; protected snapshots stay organization-only.
+- **Protected details:** readable with `workforce.read_protected` covering the Person (audited);
+  writes organization-wide.
+- **`/users/:id`** names the linked Person only when `workforce.read` covers them;
+  **`/access/me`** and grant lists add `scopeLabel`.
+
+## Changes under PROGRAM scope
+
+| Operation                                                           | Requirement                                                                                                                                |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Create an assignment                                                | `assignments.manage` covering the new program (checked before any replay) + the Person visible (incl. age protection)                      |
+| Correct, end, cancel                                                | The assignment visible and, without organization-wide authority, `assignments.manage` covering the assignment itself (current or upcoming) |
+| Transfer                                                            | Both the old and the new program covered (`403` audited `cross_program_transfer` otherwise)                                                |
+| Reinstate ended work                                                | Organization-wide only (ended work is outside every unit scope)                                                                            |
+| Assignment supervision create / end / cancel                        | The assignment visible and covered as above; the named supervisor visible to the caller                                                    |
+| Persons, engagements, general supervision, oversight, account links | Organization-wide only (unchanged)                                                                                                         |
+
+Routes: assignment and assignment-supervision mutations use the resource guard
+(`RequirePermissionsForResource('assignments.manage')`); the services re-read grants and
+coverage under the shared access-control lock and refuse an actor who no longer holds the
+permission anywhere (`403`) before any lookup.
+
+## Grants
+
+- `POST /access/grants`: `PROGRAM` needs `scopeId` (an ACTIVE program, `400` unknown, `409`
+  inactive); `ASSIGNED_PEOPLE` derives the anchor from the grantee's live link (`409` unlinked,
+  `400` for a different `scopeId`, `409` inactive Person); `DEPARTMENT` and a `scopeId` on
+  ORGANIZATION/SELF are `400`. Delegation, organization-wide `roles.assign`, no self-grant,
+  account control and audit unchanged. Duplicate detection includes the scope id.
+- Roles may list `PROGRAM` and `ASSIGNED_PEOPLE`; permissions are effective only at scopes they
+  allow; a role whose permissions are usable at none of its scopes is refused.
+- Invitations unchanged: `ORGANIZATION` and `SELF` only (P11). The current administration UI
+  offers only those scopes too (frontend unchanged; Batch 2.9).
+
+## Migration `20261110120000_scoped_authorization` (forward-only)
+
+- Pre-flight: refuses to apply (changing nothing) while unrevoked PROGRAM, ASSIGNED_PEOPLE or
+  DEPARTMENT grants exist (inert rows never silently become access). Tested, including revoking
+  and re-applying.
+- `user_role_grants_scope_ref`: DEPARTMENT refused; PROGRAM needs an ACTIVE program (FOR
+  SHARE); ASSIGNED_PEOPLE must equal the grantee's own linked Person (FOR SHARE) and that Person
+  ACTIVE; a revoked grant is never reinstated; revocation always allowed.
+- `user_person_link_guard` extended: unlinking or re-pointing is refused while an unrevoked
+  ASSIGNED_PEOPLE grant is anchored to the current Person (the API revokes first, reason
+  `ACCOUNT_UNLINKED`), so relinking revives nothing.
+- Existing: program deactivation refused while unrevoked PROGRAM grants reference it; index
+  `user_role_grants_scope_active_idx (scope_type, scope_id) WHERE revoked_at IS NULL`.
+- No column, index, permission, role or existing grant changes (upgrade test).
+
+## Concurrency
+
+Mutations: shared access-control lock → session and grants re-read → Person rows → engagement
+→ assignments; coverage re-evaluated with the transaction (facts read under its locks and
+snapshot). Grant, role and link changes hold the lock exclusively, so a revocation, role edit or
+unlink either commits first (the mutation sees it and is refused) or waits. Batch 2.7 advisory
+locks (supervision target, pair and cycle; oversight) are unchanged and compatible: no new row
+lock was added. Tested with held transactions (`test/scoped-concurrency.int-spec.ts`).
+
+## Implementation clarifications (for review)
+
+1. **SELF excluded on scoped routes** (Batch 2.5 decision carried forward): a SELF grant never
+   adds coverage to `/people`, `/assignments`, `/engagements` or supervision routes.
+2. **Engagement narrowing:** an engagement with no covered assignment is hidden (`404`) for unit
+   scopes; `includeCancelled` (engagements, supervision, oversight) is organization-only.
+3. **General supervision is not program data:** PROGRAM readers do not see general
+   relationships; an ASSIGNED_PEOPLE anchor sees only their own. Ending or cancelling one the
+   caller cannot list is `404` (found by the scope suite; was `403`).
+4. **History** for unit scopes follows the entities' current coverage (an assignment
+   transferred into the program shows its earlier snapshots; see the security review).
+5. **The named supervisor must be visible** to a scoped manager creating assignment
+   supervision (no probing of Persons outside the scope).
+6. **Organization-only permissions in scoped roles** are refused at definition when the role
+   has no scope where they apply, and are never effective at a unit scope.
+7. **Revoked or expired last grant:** the next request is `403` at the route guard (no
+   permission held anywhere), not an empty list.
+8. **`hasProgramGrant`** checks effective (unrevoked, unexpired) PROGRAM grants of the
+   designated Person's linked account for that program.
+9. **The anchor's own general relationships** are listed to the anchor in any phase (ended or
+   upcoming) as long as the supervisee is visible.
+
+## Known limitations
+
+- Security review finding 4 (owner decision): creating an assignment in a covered program for a
+  Person the caller can already see extends that caller's PROGRAM-scoped coverage (including
+  `read_protected` held at PROGRAM scope) to the Person. It follows the approved
+  Cov(program) + Cov(person) rule; options are listed in the security review.
+- Deactivating an anchor Person leaves their ASSIGNED_PEOPLE grants unrevoked (they cover
+  nothing while the Person is inactive and apply again on reactivation).
+- The administration UI cannot yet create or show PROGRAM or ASSIGNED_PEOPLE grants (Batch
+  2.9); editing a role's scopes in the current role editor shows only ORGANIZATION and SELF and
+  would drop unit scopes when saved. Use the API until Batch 2.9.
+- The supervisor directory scan uses the supervisor index per Person on a sequential scan of
+  `persons` (5,000 rows: ~15 ms locally); revisit at larger scale.
+
+## Tests
+
+`src/access/scope-resolvers.spec.ts` (unit); integration: `scoped-access` (A9–A11, isolation,
+matrix, grants, escalation, review regressions), `scope-parity`, `scoped-concurrency`,
+`scoped-dates` (DST midnights), `scoped-migration`, `scoped-performance`; existing suites
+updated where they pinned the inert DEPARTMENT/unit-scope behaviour or the organization-only
+route guards. Results: `BATCH-2.8-LOCAL-VERIFICATION.md`.
