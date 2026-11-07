@@ -233,8 +233,9 @@ export async function downloadDocument(path: string, fallbackName: string): Prom
     anchor.click();
     anchor.remove();
   } finally {
-    // The browser has taken the bytes; release them.
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Released shortly after (some browsers cancel a download whose URL is revoked at once);
+    // the bytes stay in memory only until then.
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   }
 }
 

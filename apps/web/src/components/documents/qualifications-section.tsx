@@ -12,7 +12,7 @@ import {
   type VerificationDecision,
 } from '@iok/contracts';
 import { Award, ListChecks, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -54,10 +54,13 @@ type Dialog =
 export function QualificationsSection({
   person,
   onChanged,
+  documentsRevision = 0,
 }: {
   person: PersonDetail;
   /** Called after any change (eligibility is derived from qualifications). */
   onChanged?: () => void;
+  /** Changes when documents change (upload, version, archive): refresh evidence choices. */
+  documentsRevision?: number;
 }) {
   const { perms, userId, csrfToken } = useSession();
   const canManage = perms.hasUnit('documents.manage');
@@ -74,6 +77,10 @@ export function QualificationsSection({
     `/people/${person.id}/documents${queryString({ status: 'ACTIVE', pageSize: 100 })}`,
     documentListResponseSchema,
   );
+  const reloadDocs = docs.reload;
+  useEffect(() => {
+    if (documentsRevision > 0) reloadDocs();
+  }, [documentsRevision, reloadDocs]);
   const evidenceName = new Map(
     (docs.data?.items ?? []).map((d) => [
       d.currentVersion.id,
@@ -174,7 +181,11 @@ export function QualificationsSection({
                                 key={d}
                                 variant={d === 'VERIFIED' ? 'primary' : 'secondary'}
                                 aria-label={`${DECISION_ACTION[d]}: ${q.qualificationType.name}`}
-                                onClick={() => setDialog({ kind: 'decide', q, decision: d })}
+                                onClick={() => {
+                                  // Review M2: fresh evidence choices for each decision.
+                                  docs.reload();
+                                  setDialog({ kind: 'decide', q, decision: d });
+                                }}
                               >
                                 {DECISION_ACTION[d]}
                               </Button>
@@ -242,7 +253,9 @@ export function QualificationsSection({
                                   Evidence you can see:{' '}
                                   {v.evidenceVersionIds
                                     .map(
-                                      (id) => evidenceName.get(id) ?? 'an earlier document version',
+                                      (id) =>
+                                        evidenceName.get(id) ??
+                                        'another document version you can see',
                                     )
                                     .join('; ')}
                                 </p>
@@ -676,7 +689,9 @@ function QualificationDecision({
             ))}
           </ul>
         )}
-        <p className="text-xs text-ink-muted">Only documents you are allowed to see are listed.</p>
+        <p className="text-xs text-ink-muted">
+          Only documents you are allowed to see are listed (their current versions, up to 100).
+        </p>
       </fieldset>
     </DecisionDialog>
   );

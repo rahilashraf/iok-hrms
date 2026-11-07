@@ -68,7 +68,7 @@ export function ExpiringView() {
         </div>
         <div className="p-4">
           {storageUnavailable(list.error) && list.error ? (
-            <StorageUnavailable detail={list.error.detail} />
+            <StorageUnavailable detail={list.error.detail} includesQualifications />
           ) : list.error ? (
             <ApiErrorAlert error={list.error} title="The report could not be loaded" />
           ) : !list.data ? (
@@ -93,8 +93,10 @@ export function ExpiringView() {
                     </Link>
                     <p className="break-words text-ink">{row.title}</p>
                     <p className="text-xs text-ink-muted">
-                      {row.kind === 'document' ? 'Document' : 'Qualification'} · expires{' '}
-                      {formatCalendarDate(row.expiresOn)}
+                      {row.kind === 'document'
+                        ? `Document${row.category ? ` · ${row.category.name}` : ''}`
+                        : 'Qualification'}{' '}
+                      · expires {formatCalendarDate(row.expiresOn)}
                     </p>
                     <StatusBadge tone={row.daysRemaining <= 7 ? 'danger' : 'warning'}>
                       {row.daysRemaining === 0
@@ -199,6 +201,7 @@ export function ExpiringView() {
 export function MyDocumentsView() {
   const list = useApiQuery('/me/documents', myDocumentListResponseSchema);
   const download = useAction();
+  const [downloading, setDownloading] = useState<string | null>(null);
   return (
     <div className="space-y-6">
       <PageHeading
@@ -263,16 +266,17 @@ export function MyDocumentsView() {
                     <Button
                       variant="secondary"
                       icon={<Download aria-hidden className="size-4" />}
-                      loading={download.busy}
+                      loading={download.busy && downloading === d.id}
                       aria-label={`Download ${d.title}`}
-                      onClick={() =>
+                      onClick={() => {
+                        setDownloading(d.id);
                         void download.run(() =>
                           downloadDocument(
                             `/me/documents/${d.id}/versions/${v.id}/content`,
                             v.filename,
                           ),
-                        )
-                      }
+                        );
+                      }}
                     >
                       Download
                     </Button>

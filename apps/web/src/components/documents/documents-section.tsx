@@ -44,11 +44,20 @@ import { AddVersionDialog, UploadDocumentDialog } from './upload-dialogs';
 const PAGE_SIZE = 25;
 
 /** Shown when the API answers 503 for documents (decision P43). */
-export function StorageUnavailable({ detail }: { detail: string }) {
+export function StorageUnavailable({
+  detail,
+  includesQualifications = false,
+}: {
+  detail: string;
+  /** The expiring report also lists qualifications, so they are unavailable there too. */
+  includesQualifications?: boolean;
+}) {
   return (
     <Alert tone="info" title="Document storage has not been activated">
       {detail} Documents cannot be uploaded or downloaded until IOK approves and enables storage.
-      Qualifications and configuration are not affected.
+      {includesQualifications
+        ? 'This report also lists qualifications, so it is unavailable too; qualifications remain available on each person’s profile.'
+        : 'Qualifications and configuration are not affected.'}
     </Alert>
   );
 }
@@ -75,7 +84,14 @@ export function DocumentBadges({ doc }: { doc: WorkforceDocument }) {
  * (restricted categories, program visibility, transfers and age protection are applied in
  * SQL there); nothing wider is ever loaded. Controls are conveniences; the API decides.
  */
-export function DocumentsSection({ person }: { person: PersonDetail }) {
+export function DocumentsSection({
+  person,
+  onChanged,
+}: {
+  person: PersonDetail;
+  /** Called after an upload, new version, decision or archive. */
+  onChanged?: () => void;
+}) {
   const { perms } = useSession();
   const canManage = perms.hasUnit('documents.manage');
   const [status, setStatus] = useState<'ACTIVE' | 'ARCHIVED' | ''>('ACTIVE');
@@ -106,13 +122,22 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
   // about them is useful to anyone else, who never sees such documents).
   const seesRestricted =
     perms.hasOrg('documents.read_restricted') && perms.hasOrg('documents.read');
+  // Readers without the options list choose among categories they have seen (review L2).
+  const [seen, setSeen] = useState<{ source: unknown; map: ReadonlyMap<string, string> }>({
+    source: null,
+    map: new Map(),
+  });
+  if (list.data && seen.source !== list.data) {
+    const map = new Map(seen.map);
+    for (const d of list.data.items) map.set(d.category.id, d.category.name);
+    setSeen({ source: list.data, map });
+  }
+  const seenCategories = seen.map;
   const categoryChoices = options.data
     ? options.data.categories
         .filter((c) => seesRestricted || !c.restricted)
         .map((c) => ({ value: c.id, label: c.name }))
-    : [...new Map(items.map((d) => [d.category.id, d.category.name])).entries()].map(
-        ([value, label]) => ({ value, label }),
-      );
+    : [...seenCategories.entries()].map(([value, label]) => ({ value, label }));
   const open = items.find((d) => d.id === openId) ?? null;
   const assignmentLabel = (id: string | null) => {
     if (!id) return null;
@@ -314,6 +339,7 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
           onClose={() => setUploading(false)}
           onUploaded={(doc, replayed) => {
             setUploading(false);
+            onChanged?.();
             setNotice(
               replayed
                 ? `“${doc.title}” was already uploaded; nothing was stored twice.`
@@ -340,6 +366,7 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
           onChanged={(text) => {
             setNotice(text);
             list.reload();
+            onChanged?.();
           }}
         />
       ) : null}
@@ -451,10 +478,19 @@ export function DocumentDetailDialog({
   const [archiveReason, setArchiveReason] = useState('');
   const [reasonError, setReasonError] = useState<string | null>(null);
   const download = useAction();
+  const [downloading, setDownloading] = useState<string | null>(null);
   const current = doc.currentVersion;
   const latest = current.verification?.decision ?? null;
   const ownUpload = current.uploadedById === userId;
-  const all = [...(versions.data?.items ?? []), ...older, ...(more.data?.items ?? [])];
+  const all = [
+    ...new Map(
+      [
+        ...(versions.data?.items ?? []),
+        ...older,
+        ...(more.loading ? [] : (more.data?.items ?? [])),
+      ].map((v) => [v.id, v]),
+    ).values(),
+  ];
   const nextCursor = more.data ? more.data.nextCursor : (versions.data?.nextCursor ?? null);
   const unavailable = storageUnavailable(versions.error) || storageUnavailable(download.error);
 
@@ -588,17 +624,18 @@ export function DocumentDetailDialog({
                       <Button
                         variant="secondary"
                         icon={<Download aria-hidden className="size-4" />}
-                        loading={download.busy}
+                        loading={download.busy && downloading === v.id}
                         disabled={unavailable}
                         aria-label={`Download version ${v.versionNumber} of ${doc.title}`}
-                        onClick={() =>
+                        onClick={() => {
+                          setDownloading(v.id);
                           void download.run(() =>
                             downloadDocument(
                               `/documents/${doc.id}/versions/${v.id}/content`,
                               v.filename,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       >
                         Download
                       </Button>

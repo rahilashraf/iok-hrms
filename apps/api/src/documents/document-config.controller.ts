@@ -60,8 +60,8 @@ export class DocumentConfigController {
    */
   @Get('document-options')
   @RequireAnyPermission('organization.read', 'documents.manage')
-  options(): Promise<DocumentOptionsResponse> {
-    return this.config.options();
+  options(@CurrentAuth() auth: AuthContext): Promise<DocumentOptionsResponse> {
+    return this.config.options(auth);
   }
 
   // Document categories -------------------------------------------------------

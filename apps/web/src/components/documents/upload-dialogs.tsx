@@ -254,7 +254,10 @@ export function UploadDocumentDialog({
   /** Reload the person's documents (after an uncertain result or a conflict). */
   onCheck: () => void;
 }) {
-  const { csrfToken } = useSession();
+  const { csrfToken, perms } = useSession();
+  // Review M3: program and supervisor-scoped managers reach person-level documents only in
+  // program-visible categories; otherwise the document must belong to an assignment.
+  const unitOnly = perms.hasUnitOnly('documents.manage');
   const operation = useIdempotentOperation();
   const upload = useUpload();
   const [step, setStep] = useState<'form' | 'review'>('form');
@@ -269,6 +272,10 @@ export function UploadDocumentDialog({
   const errors = {
     categoryId: categoryId ? undefined : 'Choose a category.',
     title: title.trim() ? undefined : 'Enter a title.',
+    assignmentId:
+      unitOnly && category && !category.programVisible && !assignmentId
+        ? 'For this category, choose the assignment the document belongs to.'
+        : undefined,
     file: file ? undefined : 'Choose a file.',
     ...dateErrors(dates, category?.requiresExpiry ?? false),
   };
@@ -396,8 +403,14 @@ export function UploadDocumentDialog({
             label="Assignment (optional)"
             value={assignmentId}
             onChange={(e) => setAssignmentId(e.target.value)}
-            error={apiField('assignmentId')}
-            hint="Link the document to one piece of work, or leave it on the person."
+            error={
+              touched ? (errors.assignmentId ?? apiField('assignmentId')) : apiField('assignmentId')
+            }
+            hint={
+              unitOnly
+                ? 'Your access covers documents through the work you manage. Person-level documents are possible only in categories visible to programs.'
+                : 'Link the document to one piece of work, or leave it on the person.'
+            }
             options={[
               { value: '', label: 'Not linked to an assignment' },
               ...assignments.map((a) => ({ value: a.id, label: a.label })),

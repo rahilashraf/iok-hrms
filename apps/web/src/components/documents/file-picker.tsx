@@ -1,7 +1,7 @@
 'use client';
 
 import { FileUp, X } from 'lucide-react';
-import { type DragEvent, useId, useRef, useState } from 'react';
+import { type DragEvent, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { cx } from '@/lib/cx';
 import { ACCEPTED_FILE_TYPES, checkFile, formatBytes, MEDIA_TYPE_LABEL } from '@/lib/documents';
@@ -34,6 +34,14 @@ export function FilePicker({
   const input = useRef<HTMLInputElement>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  const choose = useRef<HTMLButtonElement>(null);
+  const focusChoose = useRef(false);
+  useEffect(() => {
+    if (value === null && focusChoose.current) {
+      focusChoose.current = false;
+      choose.current?.focus();
+    }
+  }, [value]);
   const shown = problem ?? error ?? null;
 
   async function take(file: File | undefined) {
@@ -42,6 +50,8 @@ export function FilePicker({
     if (!check.ok) {
       setProblem(check.message);
       onChange(null);
+      // Let the same file be chosen again after it is fixed.
+      if (input.current) input.current.value = '';
       return;
     }
     setProblem(null);
@@ -76,7 +86,7 @@ export function FilePicker({
             onClick={() => {
               onChange(null);
               if (input.current) input.current.value = '';
-              input.current?.focus();
+              focusChoose.current = true;
             }}
           >
             <X aria-hidden className="size-4" />
@@ -98,6 +108,7 @@ export function FilePicker({
         >
           <FileUp aria-hidden className="size-6 text-ink-subtle" />
           <Button
+            ref={choose}
             variant="secondary"
             disabled={disabled}
             onClick={() => input.current?.click()}

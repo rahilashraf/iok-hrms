@@ -14,7 +14,7 @@ import {
   qualificationTypeSchema,
 } from '@iok/contracts';
 import { FolderCog, Pencil, Plus, Power } from 'lucide-react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import type { z } from 'zod';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Alert } from '@/components/ui/alert';
@@ -168,6 +168,7 @@ function Checkbox({
   disabled?: boolean;
   hint?: ReactNode;
 }) {
+  const hintId = useId();
   return (
     <div className="space-y-1">
       <label className="flex items-start gap-2 text-sm font-medium text-ink">
@@ -176,11 +177,16 @@ function Checkbox({
           className="mt-1 size-4"
           checked={checked}
           disabled={disabled}
+          aria-describedby={hint ? hintId : undefined}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span>{label}</span>
       </label>
-      {hint ? <div className="pl-6 text-xs text-ink-muted">{hint}</div> : null}
+      {hint ? (
+        <div id={hintId} className="pl-6 text-xs text-ink-muted">
+          {hint}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -549,6 +555,8 @@ function CategoryDialog({
           onChange={(v) => {
             setRestricted(v);
             if (v) setProgramVisible(false);
+            // Review L6: a self-visible restricted category needs restricted authority.
+            if (v && !canRestricted) setSelfVisible(false);
           }}
           hint="Only people with organization-wide restricted-document access can see these documents. Never visible through program or supervisor access."
         />

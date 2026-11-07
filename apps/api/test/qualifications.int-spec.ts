@@ -207,6 +207,24 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
       };
       expect(options.categories.map((c) => c.id)).toContain(category);
       expect(options.qualificationTypes.map((t) => t.id)).toContain(type);
+      // Restricted category names never reach a manager without restricted or configuration
+      // access (review M1); an organization.read holder still sees them.
+      const restricted = (
+        w.ok(
+          await w.call(owner, 'post', '/organization/document-categories', {
+            name: `Restricted option ${w.letters()}`,
+            restricted: true,
+          }),
+          201,
+        ).body as { id: string }
+      ).id;
+      const managerView = w.ok(await w.call(hr, 'get', '/organization/document-options'), 200)
+        .body as { categories: { id: string; restricted: boolean }[] };
+      expect(managerView.categories.map((c) => c.id)).not.toContain(restricted);
+      expect(managerView.categories.every((c) => !c.restricted)).toBe(true);
+      const ownerView = w.ok(await w.call(owner, 'get', '/organization/document-options'), 200)
+        .body as { categories: { id: string }[] };
+      expect(ownerView.categories.map((c) => c.id)).toContain(restricted);
       // Only active records; nothing for someone holding neither permission.
       const reader = await actorWithPermissions(
         app,

@@ -53,6 +53,7 @@ export function PersonProfile({ id }: { id: string }) {
   // Review M4: any change on the profile (work, supervision, lifecycle) refreshes the
   // Supervisors and History sections too, which do not depend on the Person's version alone.
   const [revision, setRevision] = useState(0);
+  const [docsRevision, setDocsRevision] = useState(0);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(
     params.get('created') ? { tone: 'success', text: 'Person added.' } : null,
   );
@@ -128,11 +129,16 @@ export function PersonProfile({ id }: { id: string }) {
       {/* Batch 2.11: keyed by Person, so nothing from another record is ever shown here. */}
       {perms.hasUnit('documents.read') ? (
         <>
-          <DocumentsSection key={`docs-${p.id}`} person={p} />
+          <DocumentsSection
+            key={`docs-${p.id}`}
+            person={p}
+            onChanged={() => setDocsRevision((n) => n + 1)}
+          />
           <QualificationsSection
             key={`quals-${p.id}`}
             person={p}
             onChanged={() => setRevision((n) => n + 1)}
+            documentsRevision={docsRevision}
           />
           <EligibilitySection key={`elig-${p.id}-${revision}`} person={p} />
         </>
