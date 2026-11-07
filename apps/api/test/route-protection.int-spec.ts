@@ -79,6 +79,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/me/documents': 'resource:documents.read',
   'GET /api/v1/me/documents/:id/versions/:versionId/content': 'resource:documents.read',
   'GET /api/v1/organization/document-categories': 'perm:organization.read',
+  'GET /api/v1/organization/document-options': 'any:organization.read|documents.manage',
   'GET /api/v1/organization/document-categories/:id': 'perm:organization.read',
   'GET /api/v1/organization/eligibility-requirements': 'perm:organization.read',
   'GET /api/v1/organization/eligibility-requirements/:id': 'perm:organization.read',

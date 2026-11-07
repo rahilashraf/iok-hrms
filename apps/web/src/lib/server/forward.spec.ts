@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { clientAddress, forward, MAX_BODY_BYTES, targetPath } from './forward';
+import {
+  bodyLimitFor,
+  clientAddress,
+  forward,
+  MAX_BODY_BYTES,
+  MAX_UPLOAD_BYTES,
+  targetPath,
+} from './forward';
 
 // Unit tests replace the network with a stub `fetch` passed to `forward()`. The real
 // forwarding to a running API is covered end to end by e2e/proxy.e2e.ts.
@@ -160,6 +167,70 @@ describe('forward', () => {
     );
     expect(res.status).toBe(413);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('allows larger bodies only for multipart document uploads (Batch 2.11)', async () => {
+    const id = '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d';
+    const multipart = 'multipart/form-data; boundary=x';
+    expect(bodyLimitFor('POST', ['people', id, 'documents'], multipart)).toBe(MAX_UPLOAD_BYTES);
+    expect(bodyLimitFor('POST', ['documents', id, 'versions'], multipart)).toBe(MAX_UPLOAD_BYTES);
+    // Not multipart, not POST, or another route: the ordinary limit.
+    expect(bodyLimitFor('POST', ['people', id, 'documents'], 'application/json')).toBe(
+      MAX_BODY_BYTES,
+    );
+    expect(bodyLimitFor('PATCH', ['documents', id, 'versions'], multipart)).toBe(MAX_BODY_BYTES);
+    expect(bodyLimitFor('POST', ['auth', 'login'], multipart)).toBe(MAX_BODY_BYTES);
+    expect(bodyLimitFor('POST', ['people', 'x', 'documents'], multipart)).toBe(MAX_BODY_BYTES);
+    // A 5 MB upload is relayed; anything above the upload limit is refused unsent.
+    const fetchImpl = stubFetch(new Response('{}', { status: 201 }));
+    const ok = await forward(
+      new Request(`http://localhost:3000/api/v1/people/${id}/documents`, {
+        method: 'POST',
+        headers: { 'content-type': multipart },
+        body: 'x'.repeat(5 * 1024 * 1024),
+      }),
+      ['people', id, 'documents'],
+      API,
+      fetchImpl,
+    );
+    expect(ok.status).toBe(201);
+    const big = await forward(
+      new Request(`http://localhost:3000/api/v1/people/${id}/documents`, {
+        method: 'POST',
+        headers: { 'content-type': multipart },
+        body: 'x'.repeat(MAX_UPLOAD_BYTES + 1),
+      }),
+      ['people', id, 'documents'],
+      API,
+      fetchImpl,
+    );
+    expect(big.status).toBe(413);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('relays the download headers of a document (attachment, size, sandbox)', async () => {
+    const fetchImpl = stubFetch(
+      new Response('%PDF', {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': 'attachment; filename="a.pdf"',
+          'content-length': '4',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+        },
+      }),
+    );
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/documents/x/versions/y/content'),
+      ['documents', 'x', 'versions', 'y', 'content'],
+      API,
+      fetchImpl,
+    );
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="a.pdf"');
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox");
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('cache-control')).toBe('no-store');
   });
 
   it('answers 503 problem+json without revealing the internal address when the API is down', async () => {

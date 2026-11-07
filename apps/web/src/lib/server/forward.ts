@@ -31,6 +31,10 @@ const REQUEST_HEADERS = [
 /** Response headers relayed to the browser (Set-Cookie handled separately). */
 const RESPONSE_HEADERS = [
   'cache-control',
+  // Document downloads (Batch 2.11): the API's attachment name, size and sandboxing policy.
+  'content-disposition',
+  'content-length',
+  'content-security-policy',
   'content-type',
   'idempotency-replayed',
   'retry-after',
@@ -68,6 +72,29 @@ export interface ForwardOptions {
 
 export const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE']);
 export const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Document uploads (Batch 2.11): one file of at most 10 MB plus the multipart framing and the
+ * small metadata part, only for `multipart/form-data` POSTs to the two upload routes. The API
+ * enforces the real limits (decision P29) and refuses anything else.
+ */
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024 + 64 * 1024;
+const UPLOAD_ROUTES = [
+  /^people\/[0-9a-f-]{36}\/documents$/,
+  /^documents\/[0-9a-f-]{36}\/versions$/,
+] as const;
+
+/** The body limit for this request: larger only for a multipart document upload. */
+export function bodyLimitFor(
+  method: string,
+  segments: readonly string[],
+  contentType: string | null,
+): number {
+  const path = segments.join('/');
+  const multipart = (contentType ?? '').toLowerCase().startsWith('multipart/form-data');
+  return method === 'POST' && multipart && UPLOAD_ROUTES.some((r) => r.test(path))
+    ? MAX_UPLOAD_BYTES
+    : MAX_BODY_BYTES;
+}
 const SEGMENT = /^[A-Za-z0-9._~-]+$/;
 
 /** The validated target path, or null for anything that is not a plain API path. */
@@ -123,8 +150,9 @@ export async function forward(
 
   let body: ArrayBuffer | undefined;
   if (method !== 'GET' && method !== 'HEAD') {
+    const limit = bodyLimitFor(method, segments, request.headers.get('content-type'));
     const declared = Number(request.headers.get('content-length') ?? '0');
-    if (declared > MAX_BODY_BYTES) {
+    if (declared > limit) {
       return problem(
         413,
         'PAYLOAD_TOO_LARGE',
@@ -133,7 +161,7 @@ export async function forward(
       );
     }
     body = await request.arrayBuffer();
-    if (body.byteLength > MAX_BODY_BYTES) {
+    if (body.byteLength > limit) {
       return problem(
         413,
         'PAYLOAD_TOO_LARGE',

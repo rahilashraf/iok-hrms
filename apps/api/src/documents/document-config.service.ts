@@ -6,6 +6,7 @@ import {
   type CreateQualificationTypeRequest,
   type DocumentCategory,
   type DocumentCategoryListResponse,
+  type DocumentOptionsResponse,
   documentCategorySchema,
   type EligibilityRequirement,
   type EligibilityRequirementListQuery,
@@ -111,6 +112,31 @@ export class DocumentConfigService {
     private readonly idempotency: IdempotencyService,
     private readonly authz: AuthorizationService,
   ) {}
+
+  /** Active categories and qualification types for pickers (Batch 2.11). */
+  async options(): Promise<DocumentOptionsResponse> {
+    const [categories, types] = await this.prisma.$transaction([
+      this.prisma.documentCategory.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          restricted: true,
+          programVisible: true,
+          requiresExpiry: true,
+        },
+        take: 500,
+      }),
+      this.prisma.qualificationType.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, requiresExpiry: true, defaultValidityMonths: true },
+        take: 500,
+      }),
+    ]);
+    return { categories, qualificationTypes: types };
+  }
 
   // -------------------------------------------------------------------------
   // Document categories

@@ -27,6 +27,11 @@ import { AGE_CATEGORY } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { fieldErrorsOf } from '@/lib/workforce';
+import { DocumentsSection } from '@/components/documents/documents-section';
+import {
+  EligibilitySection,
+  QualificationsSection,
+} from '@/components/documents/qualifications-section';
 import { AccountLinkSection } from './account-link-section';
 import { EngagementsSection } from './engagements-section';
 import { HistorySection } from './history-section';
@@ -120,9 +125,14 @@ export function PersonProfile({ id }: { id: string }) {
       <ProtectedSection key={p.id} person={p} />
       <AccountLinkSection person={p} onChanged={changed} />
       <HistorySection key={`${p.id}-${p.version}-${revision}`} personId={p.id} />
-      <p className="text-xs text-ink-subtle">
-        Documents and qualifications are added in later Phase 2 releases.
-      </p>
+      {/* Batch 2.11: keyed by Person, so nothing from another record is ever shown here. */}
+      {perms.hasUnit('documents.read') ? (
+        <>
+          <DocumentsSection key={`docs-${p.id}`} person={p} />
+          <QualificationsSection key={`quals-${p.id}`} person={p} />
+          <EligibilitySection key={`elig-${p.id}`} person={p} />
+        </>
+      ) : null}
     </div>
   );
 }

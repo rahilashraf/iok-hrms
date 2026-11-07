@@ -10,6 +10,7 @@ import {
   createQualificationTypeRequestSchema,
   type DocumentCategory,
   type DocumentCategoryListResponse,
+  type DocumentOptionsResponse,
   type EligibilityRequirement,
   type EligibilityRequirementListQuery,
   eligibilityRequirementListQuerySchema,
@@ -27,7 +28,7 @@ import {
   updateQualificationTypeRequestSchema,
 } from '@iok/contracts';
 import type { Response } from 'express';
-import { RequirePermissions } from '../access/access-decorators.js';
+import { RequireAnyPermission, RequirePermissions } from '../access/access-decorators.js';
 import { type AuthContext, CurrentAuth } from '../auth/auth-context.js';
 import {
   IDEMPOTENCY_REPLAYED_HEADER,
@@ -51,6 +52,17 @@ type Id = { id: string };
 @Controller('organization')
 export class DocumentConfigController {
   constructor(private readonly config: DocumentConfigService) {}
+
+  /**
+   * Picker options (Batch 2.11): active category and qualification type names for upload and
+   * qualification forms. Program-scoped document managers hold `documents.manage` but not
+   * `organization.read`, so they need this to use those forms at all.
+   */
+  @Get('document-options')
+  @RequireAnyPermission('organization.read', 'documents.manage')
+  options(): Promise<DocumentOptionsResponse> {
+    return this.config.options();
+  }
 
   // Document categories -------------------------------------------------------
 
