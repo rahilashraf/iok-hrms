@@ -356,6 +356,23 @@ API responses only.
   system and the related safeguards are reviewed and approved. Batch 2.10 implements no malware
   scanning; every version records the explicit scan status `NOT_SCANNED`.
 
+## Phase 2 Batch 2.10 review decisions (approved by IOK 2026-11-07, PR #23)
+
+- **Decision 12 (approved):** changes that declassify a restricted category or change its
+  self-service or program visibility require organization-wide `documents.read_restricted` in
+  addition to `organization.manage`. The security fix (H1) and its regression test stay.
+- **Decision 13 (approved):** qualifications are person-level records. PROGRAM and
+  ASSIGNED_PEOPLE readers with effective `documents.read` coverage of a Person may view that
+  Person's qualifications. Eligibility remains narrowed to assignments the reader covers.
+  Evidence document ids, metadata, version details and downloads must independently satisfy
+  document authorization; restricted or otherwise inaccessible evidence is never exposed merely
+  because its qualification is visible.
+- **Decision 14 (approved):** person-level documents in categories explicitly configured with
+  `programVisible` may be accessible across the Person's covered programs without a
+  transfer-date cut-off. Assignment-linked documents keep their transfer-history protections.
+  Restricted-document and age-protection rules are unchanged. The Batch 2.11 category UI must
+  explain the privacy implications of enabling program visibility.
+
 ## Phase 2 Batch 2.10 implementation clarifications (2026-11-07, for review)
 
 Details in `docs/phase-2/BATCH-2.10-NOTES.md` (clarifications 1–14) and

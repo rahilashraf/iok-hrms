@@ -138,13 +138,41 @@ authorized on the **document**: a version ID from another document is `404`.
     the self-service or program visibility of a restricted category, and creating a
     self-visible restricted category, need organization-wide `documents.read_restricted` in
     addition to `organization.manage`. API-CONTRACTS §8 named only `organization.manage`;
-    without this, ADMIN (P12c: no restricted access) could declassify a category. **For IOK
-    review.**
+    without this, ADMIN (P12c: no restricted access) could declassify a category. **Approved by IOK 2026-11-07 (Decision 12).**
 13. **Qualifications are person-level.** Program and supervisor readers covering a Person see
     that Person's qualifications (evidence ids filtered to documents they can see); eligibility
-    is narrowed to the assignments they cover. **For IOK review.**
+    is narrowed to the assignments they cover. **Approved by IOK 2026-11-07 (Decision 13).**
 14. **Person-level `programVisible` documents have no transfer cut-off** (they belong to the
-    Person, not to a program); assignment-linked documents do. **For IOK review.**
+    Person, not to a program); assignment-linked documents do. **Approved by IOK 2026-11-07 (Decision 14).**
+
+### Decisions 12–14 (approved 2026-11-07)
+
+- **12, restricted-category policy:** declassifying a restricted category, or changing its
+  self-service or program visibility, needs organization-wide `documents.read_restricted` in
+  addition to `organization.manage` (security fix H1 and its regression test kept).
+- **13, qualifications are person-level:** PROGRAM and ASSIGNED_PEOPLE readers whose effective
+  `documents.read` covers a Person see that Person's qualifications. Eligibility stays narrowed
+  to the assignments the reader covers. Evidence is authorized independently: document version
+  ids, metadata, versions and downloads each satisfy document authorization, so restricted or
+  otherwise inaccessible evidence is never exposed because its qualification is visible
+  (evidence ids are filtered per reader; citing evidence the verifier cannot see is refused).
+- **14, program-visible person-level documents:** documents in a category explicitly set to
+  `programVisible` are visible across every program that covers the Person, with **no
+  transfer-date cut-off**. Assignment-linked documents keep the transfer protection; restricted
+  and age-protection rules are unchanged.
+
+**For the Batch 2.11 category configuration UI (privacy implication of `programVisible`):**
+enabling it lets every program manager or supervisor whose access covers the Person, now or
+later (for example after a transfer or a new assignment), see **all** person-level documents of
+that category, including ones filed earlier under other programs. The UI should explain this
+next to the setting, keep it off by default, warn when turning it on for a category that already
+holds documents, and note that restricted categories can never be program-visible.
+
+Tests for these decisions: `documents.int-spec.ts` "Decision 13" (per-role evidence filtering,
+no hidden ids in responses, hidden evidence unreachable through document routes, program
+verifier cannot cite restricted or other-program evidence, eligibility narrowing) and the
+transfer test (assignment-linked document hidden from the new program, person-level
+program-visible document filed before the transfer visible to it, downloads alike).
 
 ## Consistency: Drive and PostgreSQL are never atomic
 

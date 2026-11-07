@@ -3,6 +3,8 @@ import type { INestApplication } from '@nestjs/common';
 import {
   documentCategorySchema,
   documentListResponseSchema,
+  eligibilityResponseSchema,
+  qualificationListResponseSchema,
   documentVersionListResponseSchema,
   expiringDocumentsResponseSchema,
   myDocumentListResponseSchema,
@@ -364,8 +366,16 @@ describe('Batch 2.10 documents (PostgreSQL)', () => {
       const linked = await upload(owner, world.people.V, cat.hidden, {
         assignmentId: world.assignments.vWeekend,
       });
+      // Decision 14: a person-level document in a programVisible category, filed before the
+      // transfer, has no transfer cut-off.
+      const personLevel = await upload(owner, world.people.V, cat.programVisible, {
+        expiresOn: addDays(today, 300),
+      });
       const before = await ids(a.weekendDocs as Actor, world.people.V);
       expect(before).toContain(linked.id);
+      expect(before).toContain(personLevel.id);
+      // The School manager does not cover V before the transfer.
+      expect(await ids(a.schoolDocs as Actor, world.people.V)).toBe(404);
       const row = await prisma.assignment.findUniqueOrThrow({
         where: { id: world.assignments.vWeekend },
       });
@@ -380,6 +390,15 @@ describe('Batch 2.10 documents (PostgreSQL)', () => {
       // The School manager now covers the assignment but not the earlier document.
       const school = await ids(a.schoolDocs as Actor, world.people.V);
       expect(school).not.toContain(linked.id);
+      // ...but follows the approved category setting for the person-level document.
+      expect(school).toContain(personLevel.id);
+      // Its content is reachable too, while the transferred-away document's is not.
+      expect(
+        (await d.download(a.schoolDocs as Actor, personLevel.id, personLevel.versionId)).status,
+      ).toBe(200);
+      expect((await d.download(a.schoolDocs as Actor, linked.id, linked.versionId)).status).toBe(
+        404,
+      );
       // The Weekend manager no longer covers the assignment either.
       const weekend = await ids(a.weekendDocs as Actor, world.people.V);
       expect(Array.isArray(weekend) ? weekend : []).not.toContain(linked.id);
@@ -390,6 +409,162 @@ describe('Batch 2.10 documents (PostgreSQL)', () => {
         assignmentId: world.assignments.vWeekend,
       });
       expect(await ids(a.schoolDocs as Actor, world.people.V)).toContain(after.id);
+    });
+  });
+
+  describe('Decision 13: qualification visibility is not evidence visibility', () => {
+    let typeId: string;
+    let qualificationId: string;
+
+    const qualificationsOf = async (actor: Actor) => {
+      const res = await w.call(actor, 'get', `/people/${world.people.T}/qualifications`);
+      w.ok(res, 200);
+      return { body: qualificationListResponseSchema.parse(res.body), text: res.text };
+    };
+
+    beforeAll(async () => {
+      const owner = a.owner as Actor;
+      typeId = (
+        w.ok(
+          await w.call(owner, 'post', '/organization/qualification-types', {
+            name: `Evidence check ${w.letters()}`,
+          }),
+          201,
+        ).body as { id: string }
+      ).id;
+      // A requirement for Weekend work only (eligibility narrowing).
+      w.ok(
+        await w.call(owner, 'post', '/organization/eligibility-requirements', {
+          qualificationTypeId: typeId,
+          programId: world.programs.weekend,
+          startDate: addDays(today, -30),
+        }),
+        201,
+      );
+      qualificationId = (
+        w.ok(
+          await w.call(owner, 'post', `/people/${world.people.T}/qualifications`, {
+            qualificationTypeId: typeId,
+            expiresOn: addDays(today, 400),
+          }),
+          201,
+        ).body as { id: string }
+      ).id;
+      // Verified by someone who may see everything, citing restricted, Weekend-linked and
+      // person-level (program-visible) evidence.
+      w.ok(
+        await w.call(
+          a.safeguardingOfficer as Actor,
+          'post',
+          `/qualifications/${qualificationId}/verifications`,
+          {
+            qualificationVersion: 1,
+            decision: 'VERIFIED',
+            method: 'ORIGINAL_SIGHTED',
+            evidenceVersionIds: [
+              doc.restricted!.versionId,
+              doc.weekend!.versionId,
+              doc.pv!.versionId,
+            ],
+          },
+        ),
+        201,
+      );
+    });
+
+    it('each reader sees the qualification but only the evidence they may see', async () => {
+      const expectations: [string, string[]][] = [
+        ['safeguardingOfficer', ['restricted', 'weekend', 'pv']],
+        ['owner', ['restricted', 'weekend', 'pv']],
+        ['admin', ['weekend', 'pv']],
+        ['hrOfficer', ['weekend', 'pv']],
+        ['weekendDocs', ['weekend', 'pv']],
+        ['supervisorDocs', ['weekend', 'pv']],
+        ['schoolDocs', ['pv']],
+      ];
+      for (const [actor, visible] of expectations) {
+        const { body, text } = await qualificationsOf(a[actor] as Actor);
+        const q = body.items.find((i) => i.id === qualificationId);
+        expect({ actor, found: q !== undefined }).toEqual({ actor, found: true });
+        expect({
+          actor,
+          evidence: [...(q?.currentVerification?.evidenceVersionIds ?? [])].sort(),
+        }).toEqual({
+          actor,
+          evidence: visible.map((n) => doc[n]!.versionId).sort(),
+        });
+        // Hidden evidence ids appear nowhere in the response.
+        for (const name of ['restricted', 'weekend', 'pv'].filter((n) => !visible.includes(n))) {
+          expect({ actor, leaked: text.includes(doc[name]!.versionId) }).toEqual({
+            actor,
+            leaked: false,
+          });
+        }
+      }
+    });
+
+    it('hidden evidence stays unreachable through document routes', async () => {
+      const school = a.schoolDocs as Actor;
+      for (const name of ['restricted', 'weekend']) {
+        const target = doc[name]!;
+        expect((await d.download(school, target.id, target.versionId)).status).toBe(404);
+        expect((await w.call(school, 'get', `/documents/${target.id}/versions`)).status).toBe(404);
+      }
+      const weekend = a.weekendDocs as Actor;
+      expect(
+        (await d.download(weekend, doc.restricted!.id, doc.restricted!.versionId)).status,
+      ).toBe(404);
+    });
+
+    it('a program verifier cannot cite restricted or other-program evidence', async () => {
+      const owner = a.owner as Actor;
+      const fresh = w.ok(
+        await w.call(owner, 'post', `/people/${world.people.T}/qualifications`, {
+          qualificationTypeId: typeId,
+          expiresOn: addDays(today, 500),
+        }),
+        201,
+      ).body as { id: string };
+      const path = `/qualifications/${fresh.id}/verifications`;
+      for (const name of ['restricted', 'weekend']) {
+        w.problem(
+          await w.call(a.schoolDocs as Actor, 'post', path, {
+            qualificationVersion: 1,
+            decision: 'VERIFIED',
+            method: 'COPY_REVIEWED',
+            evidenceVersionIds: [doc[name]!.versionId],
+          }),
+          400,
+          'VALIDATION_FAILED',
+        );
+      }
+      expect(
+        await prisma.qualificationVerification.count({ where: { qualificationId: fresh.id } }),
+      ).toBe(0);
+      const ok = w.ok(
+        await w.call(a.schoolDocs as Actor, 'post', path, {
+          qualificationVersion: 1,
+          decision: 'VERIFIED',
+          method: 'COPY_REVIEWED',
+          evidenceVersionIds: [doc.pv!.versionId],
+        }),
+        201,
+      ).body as { evidenceVersionIds: string[] };
+      expect(ok.evidenceVersionIds).toEqual([doc.pv!.versionId]);
+    });
+
+    it('eligibility stays narrowed to the assignments the reader covers', async () => {
+      const eligibility = async (actor: Actor) =>
+        eligibilityResponseSchema
+          .parse(
+            w.ok(await w.call(actor, 'get', `/people/${world.people.T}/eligibility`), 200).body,
+          )
+          .items.filter((i) => i.qualificationType.id === typeId);
+      expect(await eligibility(a.weekendDocs as Actor)).toEqual([
+        expect.objectContaining({ assignmentIds: [world.assignments.tWeekend], state: 'MET' }),
+      ]);
+      // The School manager sees the qualification, but no Weekend requirement through it.
+      expect(await eligibility(a.schoolDocs as Actor)).toEqual([]);
     });
   });
 

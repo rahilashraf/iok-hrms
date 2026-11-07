@@ -13,7 +13,7 @@ exactly as recommended, with the Batch 2.8 authorization; the PR #21 review amen
 (history program context, transfer-reason redaction, deactivation refused while supervisor grants
 are anchored, coverage-extension audit marker, recording) and security finding F4 (Option 1) were
 **approved on 2026-11-06** and are recorded in `DECISIONS.md`, as are R1 (previous-program
-supervision hidden from unit scopes), R7 (supervisor-Person visibility) and L2 (supervision ending on the transfer day hidden from the following day), approved the same day. The Batch 2.10 decisions P12c, P23, P26, P29, P43 and P44, EMPLOYEE SELF `documents.read`, the Google Drive service-account identity and orphan handling were **approved on 2026-11-07** (`DECISIONS.md`); P28 is partly decided (Google Drive) and P30 stays open. Every other decision (including P10,
+supervision hidden from unit scopes), R7 (supervisor-Person visibility) and L2 (supervision ending on the transfer day hidden from the following day), approved the same day. The Batch 2.10 decisions P12c, P23, P26, P29, P43 and P44, EMPLOYEE SELF `documents.read`, the Google Drive service-account identity and orphan handling were **approved on 2026-11-07** (`DECISIONS.md`); P28 is partly decided (Google Drive) and P30 stays open. The PR #23 review decisions 12 (restricted-category policy changes), 13 (person-level qualifications; evidence authorized independently) and 14 (program-visible person-level documents without a transfer cut-off) were **approved on 2026-11-07**. Every other decision (including P10,
 P14 and P16) remains **open** until its batch gate.
 
 - **Nothing is implemented on the strength of a recommendation.**
