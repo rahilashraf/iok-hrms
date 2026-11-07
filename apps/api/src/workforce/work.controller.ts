@@ -47,9 +47,10 @@ type Id = { id: string };
  * - Reads declare `workforce.read` for a resource; coverage (organization-wide in this batch)
  *   and age protection are decided in SQL, and hidden Persons' records are `404`.
  * - Engagement changes need organization-wide `workforce.manage` (P32).
- * - Assignment changes need `assignments.manage` (organization-wide guard here; the service
- *   also requires coverage of each program involved, ready for PROGRAM scope in Batch 2.8)
- *   and a visible Person (`workforce.read`).
+ * - Assignment changes need `assignments.manage` at an evaluable scope (Batch 2.8: the
+ *   organization or a PROGRAM); the service requires coverage of each program involved (both
+ *   for a transfer), organization scope to reinstate an ended assignment, and the Person and
+ *   assignment visible to the caller (`workforce.read`).
  *
  * The caller's own assignments are `GET /me/assignments` (Batch 2.5, `SelfController`).
  */
@@ -130,7 +131,7 @@ export class WorkController {
   }
 
   @Post('engagements/:id/assignments')
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   async createAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -151,7 +152,7 @@ export class WorkController {
   }
 
   @Patch('assignments/:id')
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   updateAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -162,7 +163,7 @@ export class WorkController {
 
   @Post('assignments/:id/end')
   @HttpCode(200)
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   endAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -173,7 +174,7 @@ export class WorkController {
 
   @Post('assignments/:id/cancel')
   @HttpCode(200)
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   cancelAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,

@@ -13,7 +13,7 @@ tables below were generated from that file.
 | `permissions`      | The catalogue: stable `resource.action` keys, the scopes each is meaningful at, sensitivity, whether it is delegable, and status (`active` = enforced by an endpoint today; `reserved` = used by a later module).                                                                                |
 | `roles`            | Built-in roles (`kind = SYSTEM`, stable `key`) and Owner-defined custom roles (`kind = CUSTOM`, `key` null). `grantable_scopes` lists the scopes a role may be granted at. Custom roles can be deactivated (they keep their grants but confer nothing) and reactivated. Roles are never deleted. |
 | `role_permissions` | Which permissions a role contains.                                                                                                                                                                                                                                                               |
-| `user_role_grants` | A user holds a role at a scope (`ORGANIZATION`, `SELF`; later `DEPARTMENT`, `PROGRAM`, `ASSIGNED_PEOPLE` with `scope_id`), from `valid_from`, optionally until `valid_until`. Grants are revoked, never deleted. A user may hold several roles.                                                  |
+| `user_role_grants` | A user holds a role at a scope (`ORGANIZATION`, `SELF`; from Batch 2.8 `PROGRAM` and `ASSIGNED_PEOPLE` with `scope_id`; `DEPARTMENT` refused), from `valid_from`, optionally until `valid_until`. Grants are revoked, never deleted. A user may hold several roles.                              |
 
 Database protections (migration `20261103200000_access_control`):
 
@@ -125,11 +125,17 @@ Deliberate exclusions:
 
 4. A grant authorises a target only if its scope's **resolver** covers it:
 
-   | Scope                                      | Phase 1 behaviour                                                                                                                                                     |
-   | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `ORGANIZATION`                             | Covers every resource (IOK is one organisation).                                                                                                                      |
-   | `SELF`                                     | Covers only the actor's own user account (Phase 2: also their own Person record).                                                                                     |
-   | `DEPARTMENT`, `PROGRAM`, `ASSIGNED_PEOPLE` | **No resolver yet: cover nothing.** Never treated as organisation-wide. They cannot be granted through the API until Phase 2 registers their resolvers (decision Q7). |
+   | Scope                         | Behaviour                                                                                                                                                                                                             |
+   | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `ORGANIZATION`                | Covers every resource (IOK is one organisation).                                                                                                                                                                      |
+   | `SELF`                        | Covers only the actor's own user account and (Batch 2.5) their own linked Person, through `/me/*` only.                                                                                                               |
+   | `PROGRAM` (Batch 2.8)         | `scope_id` = an ACTIVE program. Covers that program, Persons with a current or upcoming ACTIVE assignment in it, and those assignments only (P22: nothing after the inclusive end date).                              |
+   | `ASSIGNED_PEOPLE` (Batch 2.8) | `scope_id` = the grantee's own live, ACTIVE linked Person. Covers what that Person supervises now: the supervised assignment, or (general supervision, P40) the Person and all their current or upcoming assignments. |
+   | `DEPARTMENT`                  | **Inert (decision P35): no resolver, covers nothing**, and cannot be granted (API `400`, database trigger).                                                                                                           |
+
+   Unit-scope resolvers decide from the target's scope facts, loaded once per check in one SQL
+   statement; lists use parameterized SQL predicates that must agree with them (parity test).
+   Program oversight designations and supervision without a grant confer nothing.
 
 5. Failures return the standard `403 FORBIDDEN` problem. Denials are audited as
    `access.denied`, throttled to once per actor and route per 5 minutes.
@@ -228,9 +234,12 @@ refused) or waits until the change commits.
 
 ### People: coverage and age protection (Phase 2, Batch 2.3)
 
-- **Coverage.** In Batch 2.3 only ORGANIZATION grants cover Persons. SELF covers one's own
-  Person from Batch 2.5 (account link); PROGRAM and ASSIGNED_PEOPLE from Batch 2.8. Until then
-  those grants cover no Person (fail closed): an Employee's directory is empty.
+- **Coverage.** ORGANIZATION grants cover every Person. From Batch 2.8, PROGRAM and
+  ASSIGNED_PEOPLE grants cover Persons as in the table above, and every read is narrowed to the
+  covered assignments (engagements, supervision and history included; `PEOPLE.md`). SELF covers
+  one's own Person through `/me/*` only: an Employee's directory is empty.
+- **Age protection under scopes (Batch 2.8).** An age-protected Person is visible only when
+  `workforce.read_minors` covers them too (organization, or the same kind of unit coverage).
 - **Age protection.** One SQL function, `person_age_protected(category, date_of_birth, today)`,
   decides whether a Person is age-protected; `today` is the organization's date
   (America/Toronto) computed by the API. Every list, detail, history and mutation uses it,
@@ -292,8 +301,31 @@ so they are never lost.
   **Decided for Batch 2.5:** SELF reaches the own Person only through `/me/*`; the
   `/people…`, `/engagements…` and `/assignments…` routes stay organization-scoped
   (`DECISIONS.md`).
-- Unlinking revokes identity-dependent grants (ASSIGNED_PEOPLE, from Batch 2.8) with the
-  revocation reason `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched.
+- Unlinking revokes identity-dependent grants (ASSIGNED_PEOPLE) with the revocation reason
+  `ACCOUNT_UNLINKED`, in the same transaction. Other grants are untouched. From Batch 2.8 the
+  database refuses to unlink while such a grant is unrevoked, and a revoked grant is never
+  revived, so relinking restores nothing.
+- Deactivating (or merging) a Person is refused (`409`, and by a database trigger) while an
+  unrevoked, unexpired ASSIGNED_PEOPLE grant is anchored to them. Nothing is revoked
+  automatically: an account administrator revokes the grant first (Phase 1 account-control
+  rules apply), so reactivation restores nothing (Batch 2.8 review Q3).
+
+## Scoped grants (Phase 2, Batch 2.8)
+
+- `POST /access/grants` accepts `ORGANIZATION`, `SELF`, `PROGRAM` (with `scopeId`, an ACTIVE
+  program) and `ASSIGNED_PEOPLE` (the anchor is derived from the grantee's own live link; a
+  different `scopeId` is `400`, an unlinked account `409`). `DEPARTMENT` is `400`.
+- Unchanged: organization-wide `roles.assign`, the delegation rules (the actor must hold every
+  permission of the role, effective at the grant scope, organization-wide), no self-grants,
+  account control, last-Owner protection, audit, revocation. MFA is required for any non-SELF
+  grant.
+- Custom roles may list `PROGRAM` and `ASSIGNED_PEOPLE` in `grantableScopes`; a permission is
+  effective only at scopes it allows, so organization-only permissions never apply at a unit
+  scope. Invitations still offer only `ORGANIZATION` and `SELF` (decision P11).
+- `user_role_grants_scope_ref` (database) enforces the same anchors on every path; program
+  deactivation is refused while an unrevoked PROGRAM grant names the program.
+- `/access/me` and the user grant list carry `scopeLabel` (program name, or "People they
+  supervise"). The recommended custom roles are documented, not seeded (decision P24).
 - The P12b exception (built-in EMPLOYEE at SELF may carry `workforce.read_protected`) is
   unchanged; it is what lets an Admin link and unlink Employee accounts.
 

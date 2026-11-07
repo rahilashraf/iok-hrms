@@ -71,6 +71,8 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
       'assignments_no_truncate',
       // Batch 2.7: an assignment change re-validates its supervision.
       'assignments_supervision_guard',
+      // Batch 2.8 review R1: a program change commits only with its transfer revision.
+      'assignments_transfer_revision_guard',
       'engagements_containment_guard',
       'engagements_lifecycle_guard',
       'engagements_no_delete',

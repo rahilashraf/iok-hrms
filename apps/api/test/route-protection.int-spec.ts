@@ -168,12 +168,12 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'PATCH /api/v1/engagements/:id': 'perm:workforce.manage',
   'POST /api/v1/engagements/:id/end': 'perm:workforce.manage',
   'POST /api/v1/engagements/:id/cancel': 'perm:workforce.manage',
-  'POST /api/v1/engagements/:id/assignments': 'perm:assignments.manage',
+  'POST /api/v1/engagements/:id/assignments': 'resource:assignments.manage',
   'GET /api/v1/assignments': 'resource:workforce.read',
   'GET /api/v1/assignments/:id': 'resource:workforce.read',
-  'PATCH /api/v1/assignments/:id': 'perm:assignments.manage',
-  'POST /api/v1/assignments/:id/end': 'perm:assignments.manage',
-  'POST /api/v1/assignments/:id/cancel': 'perm:assignments.manage',
+  'PATCH /api/v1/assignments/:id': 'resource:assignments.manage',
+  'POST /api/v1/assignments/:id/end': 'resource:assignments.manage',
+  'POST /api/v1/assignments/:id/cancel': 'resource:assignments.manage',
   // Phase 2, Batch 2.5: account linking (organization-wide; the service adds account control,
   // the self-link ban and Person visibility) and the caller's own Person (resource-scoped:
   // the service requires the permission to cover the linked Person; 404 when unlinked).
@@ -183,15 +183,17 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/me/person': 'resource:workforce.read',
   'GET /api/v1/me/person/protected-details': 'resource:workforce.read_protected',
   'GET /api/v1/me/assignments': 'resource:workforce.read',
+  // Batch 2.8: assignment and assignment-supervision changes accept PROGRAM-scoped
+  // assignments.manage (resource guard; the service checks each program involved).
   // Phase 2, Batch 2.7: supervision and program oversight. Assignment supervision needs
   // assignments.manage covering the program (the service checks the program); person-level
   // supervision and oversight need it organization-wide. None of these confers access.
   'GET /api/v1/assignments/:id/supervision': 'resource:workforce.read',
-  'POST /api/v1/assignments/:id/supervision': 'perm:assignments.manage',
+  'POST /api/v1/assignments/:id/supervision': 'resource:assignments.manage',
   'GET /api/v1/people/:id/supervision': 'resource:workforce.read',
   'POST /api/v1/people/:id/supervision': 'perm:assignments.manage',
-  'POST /api/v1/supervision/:id/end': 'perm:assignments.manage',
-  'POST /api/v1/supervision/:id/cancel': 'perm:assignments.manage',
+  'POST /api/v1/supervision/:id/end': 'resource:assignments.manage',
+  'POST /api/v1/supervision/:id/cancel': 'resource:assignments.manage',
   'GET /api/v1/organization/programs/:id/oversight': 'any:organization.read|workforce.read',
   'POST /api/v1/organization/programs/:id/oversight': 'perm:assignments.manage',
   'POST /api/v1/oversight/:id/end': 'perm:assignments.manage',

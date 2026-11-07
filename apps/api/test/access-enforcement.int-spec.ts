@@ -169,8 +169,12 @@ describe('permission enforcement (PostgreSQL)', () => {
           permissions: { create: [{ permissionKey: 'reports.read' }] },
         },
       });
-      // Simulates a Phase 2 grant that Phase 1 cannot evaluate (the API refuses to create one).
-      await grantRole(app, user.id, { id: role.id }, 'DEPARTMENT', { scopeId: randomUUID() });
+      // Batch 2.8: the database now refuses DEPARTMENT grants outright (inert scope, P35)...
+      await expect(
+        grantRole(app, user.id, { id: role.id }, 'DEPARTMENT', { scopeId: randomUUID() }),
+      ).rejects.toThrow(/DEPARTMENT scope cannot be granted/);
+      // ...and a DEPARTMENT grant that somehow existed would still confer nothing: there is no
+      // resolver for it (fails closed), evaluated here on an in-memory grant.
       const session = await signIn(app, user);
       const authz = app.get(AuthorizationService);
       const auth = {
@@ -178,10 +182,25 @@ describe('permission enforcement (PostgreSQL)', () => {
         session: session.body.session,
         token: 'not-used',
       } as unknown as AuthContext;
-
-      expect(await authz.can(auth, 'reports.read', { type: 'organization' })).toBe(false);
+      const department = [
+        {
+          grantId: randomUUID(),
+          roleId: role.id,
+          roleKey: null,
+          roleName: role.name,
+          scopeType: 'DEPARTMENT' as const,
+          scopeId: randomUUID(),
+          permissions: new Set(['reports.read']),
+        },
+      ];
       expect(
-        await authz.can(auth, 'reports.read', { type: 'department', departmentId: randomUUID() }),
+        await authz.grantsCover(department, auth, 'reports.read', { type: 'organization' }),
+      ).toBe(false);
+      expect(
+        await authz.grantsCover(department, auth, 'reports.read', {
+          type: 'department',
+          departmentId: randomUUID(),
+        }),
       ).toBe(false);
       expect(await authz.holdsAnywhere(auth, 'reports.read')).toBe(false);
     });

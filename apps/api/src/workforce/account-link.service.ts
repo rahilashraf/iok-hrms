@@ -90,7 +90,7 @@ export class AccountLinkService {
     const access = await this.people.accessFrom(auth, await this.authz.grantsFor(auth));
     const today = await this.people.today(this.prisma);
     const person = await this.people.loadPerson(this.prisma, personId, today);
-    if (!person || !this.people.canSee(access, person)) {
+    if (!person || !(await this.people.canSee(access, person))) {
       throw new AppException('NOT_FOUND', { detail: PERSON_NOT_FOUND });
     }
     const purposes = access.readProtected ? ['WORK', 'PERSONAL'] : ['WORK'];
@@ -290,14 +290,14 @@ export class AccountLinkService {
     grants: readonly EffectiveGrant[],
     personId: string,
   ): Promise<PersonRow> {
-    const access = await this.people.accessFrom(auth, grants);
+    const access = await this.people.accessFrom(auth, grants, tx);
     const person = await this.people.loadPerson(
       tx,
       personId,
       await this.people.today(tx),
       'update',
     );
-    if (!person || !this.people.canSee(access, person)) {
+    if (!person || !(await this.people.canSee(access, person))) {
       throw new AccessRefusal('NOT_FOUND', PERSON_NOT_FOUND);
     }
     return person;

@@ -226,3 +226,80 @@ their exact wording and await review with the PR (details in
 - Age-protected supervisors are not named on `GET /me/assignments` to callers without
   `workforce.read_minors`.
 
+## Phase 2 Batch 2.8 decisions (approved by IOK 2026-11-06)
+
+Approved exactly as recommended, with the Batch 2.8 authorization (program and supervisor scope
+authorization backend). Implementation notes: `docs/phase-2/BATCH-2.8-NOTES.md`.
+
+- **Person-level supervision access (P40):** an ASSIGNED_PEOPLE grant covers a general
+  supervisee's profile and all of their current and upcoming assignments. General supervision
+  still confers nothing without an independent access grant, and only organization-wide
+  `assignments.manage` can establish general supervision.
+- **Effective-date access (P22):** PROGRAM coverage includes current and upcoming assignments.
+  After an assignment's inclusive end date it confers no scoped coverage, beginning the
+  following calendar day (America/Toronto). Organization-wide readers keep history.
+- **Invitations (P11):** scoped grants cannot be assigned through invitations; they are
+  configured after account activation. The Phase 1 invitation tables are unchanged.
+- **Custom roles (P24):** the recommended HR Officer, Safeguarding Officer, Program Manager,
+  Supervisor and Records Reconciler roles are documented, not seeded; an Owner creates them.
+
+## Phase 2 Batch 2.8 review amendments (approved by IOK 2026-11-06, PR #21 review)
+
+Decided during the review of PR #21, before merge. They narrow access or add audit detail only;
+no approved rule is widened. Details: `docs/phase-2/BATCH-2.8-NOTES.md` ("Review amendments")
+and `docs/phase-2/BATCH-2.8-SECURITY-REVIEW.md`.
+
+- **History program context (Q1):** narrows ARCHITECTURE §8.3 and PERMISSIONS-AND-SCOPES
+  ("revisions filtered by entity coverage"). Every unit-scope reader (PROGRAM and
+  ASSIGNED_PEOPLE alike) sees an assignment's revisions, and those of supervision on it, only
+  when the program each revision recorded equals the assignment's current program. After a
+  transfer, the destination program does not see the history written in the previous program.
+  Organization-wide readers keep complete history. Person, work-contact and engagement revisions
+  are not program-specific and are unchanged.
+- **Transfer reason (Q2):** the free-text reason of a `transferred` assignment revision is
+  withheld (`null`) from unit-scope readers; the revision itself is shown. Organization-wide
+  readers see the reason.
+- **Deactivating a supervisor anchor (Q3):** amends the Batch 2.5 contract ("the account is not
+  changed" on Person deactivation) only in that deactivation is now **refused** (`409
+  CONFLICT`) while an unrevoked, unexpired ASSIGNED_PEOPLE grant is anchored to the Person.
+  Nothing is revoked automatically: an authorized account administrator revokes the grants first
+  through the access API (Phase 1 account-control rules unchanged). A database trigger enforces
+  the same rule (also for a change to `MERGED`), so reactivation can never restore supervisor
+  access by itself. The account itself is still not changed by deactivation.
+- **Coverage extension audit marker (Q4):** when an assignment creation or transfer gives the
+  actor coverage of the Person (`workforce.read`, `read_minors` or `read_protected`) that they
+  did not have before, the audit event carries `coverageExtended: true` and
+  `extendedPermissions`; otherwise neither field is present.
+- **Recording (Q5):** these amendments are recorded here, beside the Batch 2.8 decisions; the
+  earlier Batch 2.5 text is left as written and amended by this entry.
+- **F4 (security review finding 4): Option 1, accept and document.** Creating an assignment in a
+  covered program for a Person the caller can already see extends the caller's PROGRAM-scoped
+  coverage, including `read_protected` held at PROGRAM scope, from the moment of creation (P22
+  counts upcoming assignments, however far ahead they start). Audited by the creation event (with
+  the Q4 marker) and by every protected-details read.
+- **Previous-program supervision (R1, approved 2026-11-06):** PROGRAM and ASSIGNED_PEOPLE readers
+  do not see assignment-supervision relationships that ended before the assignment's most recent
+  transfer into its current program (lists, end/cancel lookups and history). Current and upcoming
+  relationships stay, subject to the other checks. Organization-wide readers see everything; no
+  relationship record is altered or deleted. The cutoff is the organization-local date of the
+  latest `transferred` revision; when an assignment's revisions cannot support it (none, or the
+  latest does not record the current program), every ended relationship is hidden from unit
+  scopes (fail closed). A database trigger now refuses any program change committed without its
+  transfer revision.
+- **Supervision ending on the transfer day (L2, approved 2026-11-06):** for PROGRAM and
+  ASSIGNED_PEOPLE readers, an assignment-supervision relationship ending on the assignment's
+  transfer date stays visible on that date (inclusive end dates) and is hidden from the
+  following America/Toronto calendar day. It uses the same verified transfer cutoff and
+  request-local date as R1, still fails closed where the history is untrustworthy, and changes
+  no record, audit history or effective-date semantics; organization-wide readers keep complete
+  history; current and upcoming relationships stay, subject to R7 and age protection.
+- **Supervisor-Person visibility (R7, fix required, 2026-11-06):** a unit-scope reader is given
+  another Person's name or id in a supervision or oversight projection only when their
+  `workforce.read` covers that Person (and `workforce.read_minors` when age-protected), or when
+  it is the reader's own linked Person. Applies to `GET /assignments/:id/supervision`,
+  `GET /people/:id/supervision`, `primarySupervisor`, supervision history revisions, supervision
+  end/cancel lookups (`404` otherwise) and program oversight listed through PROGRAM-scoped
+  `workforce.read`. Unchanged: organization-wide readers, `organization.read` holders on
+  oversight (Batch 2.7), and `/me/assignments` (self-service supervisor names, Batch 2.7); SELF
+  grants are not used.
+

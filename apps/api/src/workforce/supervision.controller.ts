@@ -47,9 +47,9 @@ type Id = { id: string };
  * - Reads declare `workforce.read` for a resource (organization-wide in this batch; the
  *   service decides visibility and age protection in SQL). The oversight list also accepts
  *   `organization.read` (either permission, organization-wide).
- * - Assignment supervision changes need `assignments.manage` (organization-wide guard here;
- *   the service also requires coverage of the assignment's program, ready for Batch 2.8).
- *   Person-level supervision and oversight need it organization-wide.
+ * - Assignment supervision changes need `assignments.manage` covering the assignment's
+ *   program (organization or PROGRAM scope, Batch 2.8; resource guard here, checked in the
+ *   service). Person-level supervision and oversight need it organization-wide.
  * - **None of these routes creates, changes or implies a role grant.**
  */
 @Controller()
@@ -67,7 +67,7 @@ export class SupervisionController {
   }
 
   @Post('assignments/:id/supervision')
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   async createForAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -103,7 +103,7 @@ export class SupervisionController {
 
   @Post('supervision/:id/end')
   @HttpCode(200)
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   end(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -114,7 +114,7 @@ export class SupervisionController {
 
   @Post('supervision/:id/cancel')
   @HttpCode(200)
-  @RequirePermissions('assignments.manage')
+  @RequirePermissionsForResource('assignments.manage')
   cancel(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,

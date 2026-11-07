@@ -18,11 +18,23 @@ export const SCOPE_TYPES = [
 export type ScopeType = (typeof SCOPE_TYPES)[number];
 
 /**
- * Scopes that can be granted and evaluated now (decision Q7). DEPARTMENT, PROGRAM and
- * ASSIGNED_PEOPLE arrive with the Phase 2 workforce model; until then they cannot be
- * granted, and any such grant found in the database grants nothing (fails closed).
+ * Scopes offered by invitations (decision Q7; Phase 2 decision P11: scoped grants are never
+ * part of an invitation, they are configured after activation) and by the current
+ * administration UI.
  */
 export const ACTIVE_SCOPE_TYPES = ['ORGANIZATION', 'SELF'] as const satisfies readonly ScopeType[];
+
+/**
+ * Scopes a role may be granted at, or defined for, through the access API (Phase 2, Batch
+ * 2.8): ACTIVE_SCOPE_TYPES plus PROGRAM (an active program) and ASSIGNED_PEOPLE (the
+ * grantee's own linked Person). DEPARTMENT stays inert and is refused (decision P35).
+ */
+export const GRANTABLE_SCOPE_TYPES = [
+  'ORGANIZATION',
+  'SELF',
+  'PROGRAM',
+  'ASSIGNED_PEOPLE',
+] as const satisfies readonly ScopeType[];
 
 export type PermissionSensitivity = 'STANDARD' | 'SENSITIVE' | 'RESTRICTED';
 

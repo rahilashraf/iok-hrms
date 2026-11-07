@@ -577,13 +577,25 @@ A worker in School, Weekend School and Masjid is visible to each program's manag
 - **Engagement views:** an engagement is shown only with its covered assignments, and is
   omitted if it has none in scope.
 - **Record history:** shows revisions only for entities the reader covers. Person-level
-  revisions show tier-1 fields only.
+  revisions show tier-1 fields only. For unit-scope readers, assignment and assignment
+  supervision revisions appear only in the assignment's current program context (each
+  revision's recorded program equals the assignment's program now), and a transfer's reason is
+  withheld [Batch 2.8 review Q1, Q2].
+- **Supervision and oversight names:** a unit-scope reader sees a supervisor or designated
+  Person named only when their `workforce.read` covers that Person (with `read_minors` for
+  age-protected Persons) or it is their own Person; assignment supervision that ended before the
+  assignment's latest transfer is hidden from them [Batch 2.8 review R1, R7].
 - **Documents:** a document may be linked to an assignment (optional `assignmentId`).
   - Program-scoped readers see documents linked to covered assignments, plus person-level
     documents of non-restricted categories marked `programVisible`.
   - Restricted categories never pass through unit scopes [Decision P23].
 
-### 8.4 Implementation [Proposal]
+### 8.4 Implementation [Implemented in Batch 2.8]
+
+Implemented as designed, with the clarifications recorded in `BATCH-2.8-NOTES.md`: `covers()`
+is `AuthorizationService.grantsCover` with the PROGRAM and ASSIGNED_PEOPLE resolvers and the
+target's facts; `listPredicate()` is the SQL in `apps/api/src/workforce/scope-coverage.ts`; the
+parity test is `apps/api/test/scope-parity.int-spec.ts`.
 
 1. **Single resource:** `authz.assert(auth, permission, target)` loads the target's _scope
    facts_ once per request in one SQL statement:

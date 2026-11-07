@@ -32,7 +32,22 @@ import { fromDbDate, toDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { type PersonAccess, PeopleService, type PersonRow } from './people.service.js';
-import { loadOversight, loadSupervision, personProtectedSql } from './supervision-projection.js';
+import {
+  keptAfterTransferSql,
+  loadOversight,
+  loadSupervision,
+  type MinorFilter,
+  minorFilter,
+  nameFilter,
+  personProtectedSql,
+  REVEAL_ALL,
+} from './supervision-projection.js';
+import {
+  assertReaches,
+  assignmentVisibleSql,
+  nonSelf,
+  personVisibleSql,
+} from './scope-coverage.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -156,13 +171,27 @@ export class SupervisionService {
     const person = owner[0]
       ? await this.people.loadPerson(this.prisma, owner[0].person_id, today)
       : null;
-    if (!person || !this.people.canSee(access, person)) throw notFound(NOT_FOUND_ASSIGNMENT);
+    if (!person || !(await this.people.canSee(access, person)))
+      throw notFound(NOT_FOUND_ASSIGNMENT);
+    // Batch 2.8: unit scopes must cover the assignment itself (current or upcoming, P22).
+    if (
+      !access.scope.read.org &&
+      !(await this.authz.grantsCover(nonSelf(access.grants), auth, 'workforce.read', {
+        type: 'assignment',
+        assignmentId,
+        asOf: today,
+      }))
+    ) {
+      throw notFound(NOT_FOUND_ASSIGNMENT);
+    }
+    this.assertCancelledAllowed(access, query);
     return {
       items: await loadSupervision(
         this.prisma,
-        Prisma.sql`r.assignment_id = ${assignmentId}::uuid ${statusFilter(query)}`,
+        Prisma.sql`r.assignment_id = ${assignmentId}::uuid ${statusFilter(query)}
+          AND ${this.rowScopeSql(access, today)}`,
         today,
-        access.readMinors,
+        this.names(access, today),
       ),
     };
   }
@@ -176,35 +205,82 @@ export class SupervisionService {
     const access = await this.access(auth);
     const today = await this.people.today(this.prisma);
     const person = await this.people.loadPerson(this.prisma, personId, today);
-    if (!person || !this.people.canSee(access, person)) throw notFound(NOT_FOUND_PERSON);
-    const status = statusFilter(query);
+    if (!person || !(await this.people.canSee(access, person))) throw notFound(NOT_FOUND_PERSON);
+    this.assertCancelledAllowed(access, query);
+    const status = Prisma.sql`${statusFilter(query)} AND ${this.rowScopeSql(access, today)}`;
+    // Batch 2.8 review R7: both parties must be nameable to the caller (see nameFilter).
+    const minors = this.names(access, today);
     const [general, assignments, asSupervisor] = await Promise.all([
       loadSupervision(
         this.prisma,
         Prisma.sql`r.supervisee_person_id = ${personId}::uuid ${status}`,
         today,
-        access.readMinors,
+        minors,
       ),
       loadSupervision(
         this.prisma,
         Prisma.sql`r.assignment_id IS NOT NULL AND sa.person_id = ${personId}::uuid ${status}`,
         today,
-        access.readMinors,
+        minors,
       ),
       loadSupervision(
         this.prisma,
         Prisma.sql`r.supervisor_person_id = ${personId}::uuid ${status}`,
         today,
-        access.readMinors,
+        minors,
       ),
     ]);
     return { asSupervisee: { general, assignments }, asSupervisor };
   }
 
   /**
-   * `GET /organization/programs/:id/oversight`: `organization.read` or `workforce.read`,
-   * organization-wide (program-scoped `workforce.read` arrives with Batch 2.8).
-   * `hasProgramGrant` (API-CONTRACTS §6) is not returned: PROGRAM grants arrive in Batch 2.8.
+   * Which relationships a caller may see (Batch 2.8, ARCHITECTURE §8.3), over aliases `r` and
+   * `sa` (its assignment). Organization-wide readers: all. Unit scopes: assignment supervision
+   * of an assignment they cover (current or upcoming; PROGRAM: "their supervision"), and, for
+   * an ASSIGNED_PEOPLE anchor, their own general relationships with a Person they can see. No
+   * relationship names a worker outside the caller's coverage.
+   */
+  private rowScopeSql(access: PersonAccess, today: string): Prisma.Sql {
+    if (access.scope.read.org) return Prisma.sql`TRUE`;
+    // Batch 2.8 review R1: not assignment supervision that ended before the assignment's most
+    // recent transfer into its current program (previous-program history).
+    const assignmentRows = Prisma.sql`(r.assignment_id IS NOT NULL AND ${assignmentVisibleSql(
+      access.scope.read,
+      access.scope.readMinors,
+      'sa',
+      today,
+    )} AND ${keptAfterTransferSql('r', 'sa', today)})`;
+    const anchor = access.scope.read.anchor;
+    if (anchor === null) return assignmentRows;
+    return Prisma.sql`(${assignmentRows} OR (r.assignment_id IS NULL
+      AND r.supervisor_person_id = ${anchor}::uuid
+      AND ${personVisibleSql(access.scope.read, access.scope.readMinors, Prisma.raw('r.supervisee_person_id'), today)}))`;
+  }
+
+  /**
+   * Batch 2.8 review R7: the Persons a caller may see named in a supervision projection
+   * (organization-wide: age protection only, as before; unit scopes: covered Persons and the
+   * caller's own Person).
+   */
+  private names(access: PersonAccess, today: string): MinorFilter {
+    return nameFilter(access.scope.read, access.scope.readMinors, access.auth.user.id, today);
+  }
+
+  /** Cancelled relationships are listed to organization-wide readers only. */
+  private assertCancelledAllowed(access: PersonAccess, query: SupervisionListQuery): void {
+    if (query.includeCancelled === 'true' && !access.scope.read.org) {
+      throw new AppException('FORBIDDEN', {
+        detail: 'Cancelled records are available to organization-wide readers only.',
+      });
+    }
+  }
+
+  /**
+   * `GET /organization/programs/:id/oversight`: `organization.read` or `workforce.read`
+   * organization-wide, or `workforce.read` covering the program (PROGRAM scope, Batch 2.8).
+   * `hasProgramGrant` (does the designated Person's linked account hold an effective PROGRAM
+   * grant for this program?) only for `grants.read` organization-wide holders: a hint for
+   * reconciling designations with access, never access itself (P45).
    */
   async listOversight(
     auth: AuthContext,
@@ -212,10 +288,14 @@ export class SupervisionService {
     query: SupervisionListQuery,
   ): Promise<ProgramOversightListResponse> {
     const grants = await this.authz.grantsFor(auth);
-    const [orgRead, workRead, readMinors] = await Promise.all([
+    const [orgRead, workRead, grantsRead, access] = await Promise.all([
       this.authz.grantsCover(grants, auth, 'organization.read', ORGANIZATION_TARGET),
-      this.authz.grantsCover(grants, auth, 'workforce.read', ORGANIZATION_TARGET),
-      this.authz.grantsCover(grants, auth, 'workforce.read_minors', ORGANIZATION_TARGET),
+      this.authz.grantsCover(nonSelf(grants), auth, 'workforce.read', {
+        type: 'program',
+        programId,
+      }),
+      this.authz.grantsCover(grants, auth, 'grants.read', ORGANIZATION_TARGET),
+      this.people.accessFrom(auth, grants),
     ]);
     if (!orgRead && !workRead) {
       throw new AppException('FORBIDDEN', {
@@ -226,6 +306,11 @@ export class SupervisionService {
     const program = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT id FROM programs WHERE id = ${programId}::uuid`;
     if (!program[0]) throw notFound(NOT_FOUND_PROGRAM);
+    if (query.includeCancelled === 'true' && !orgRead && !access.scope.read.org) {
+      throw new AppException('FORBIDDEN', {
+        detail: 'Cancelled records are available to organization-wide readers only.',
+      });
+    }
     const status =
       query.includeCancelled === 'true' ? Prisma.empty : Prisma.sql`AND o.status = 'ACTIVE'`;
     return {
@@ -233,7 +318,11 @@ export class SupervisionService {
         this.prisma,
         Prisma.sql`o.program_id = ${programId}::uuid ${status}`,
         today,
-        readMinors,
+        // Batch 2.8 review R7: a reader admitted only through PROGRAM-scoped `workforce.read`
+        // sees designations of Persons they may name; `organization.read` and organization-wide
+        // `workforce.read` holders keep the Batch 2.7 behaviour (age protection only).
+        orgRead ? minorFilter(access.scope.readMinors, today) : this.names(access, today),
+        grantsRead ? this.clock.now() : null,
       ),
     };
   }
@@ -251,9 +340,12 @@ export class SupervisionService {
   ): Promise<IdempotentResult<SupervisionCreateResponse>> {
     return this.mutations.run(
       auth,
-      ['assignments.manage'],
+      // Batch 2.8: PROGRAM-scoped `assignments.manage` suffices; checked below for the
+      // assignment's program, before any replay.
+      [],
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
+        assertReaches(access.scope.manageAssignments, 'assignments.manage', 'transaction');
         const today = await this.people.today(tx);
         const facts = await this.assignmentFacts(tx, assignmentId);
         const holderId = facts?.person_id ?? NIL;
@@ -263,11 +355,19 @@ export class SupervisionService {
           input.supervisorPersonId,
           today,
         );
-        if (!facts || !holder || !this.people.canSee(access, holder))
+        if (!facts || !holder || !(await this.people.canSee(access, holder)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_ASSIGNMENT);
         const a = await this.lockAssignment(tx, assignmentId);
+        // Security review finding 3: the assignment itself must be visible (covered) to the
+        // caller, or it is a 404 exactly like an unknown id; then, without organization-wide
+        // `assignments.manage`, that authority must cover this (current or upcoming) assignment.
+        await this.assertAssignmentInScope(tx, auth, grants, access, assignmentId, today, 'create');
         // Authority over the program is checked before any replay (API-CONTRACTS §1).
-        await this.assertProgramCovered(auth, grants, a.program_id, 'create');
+        await this.assertProgramCovered(auth, grants, a.program_id, 'create', tx);
+        // R7 re-review L3: a replayed response names the supervisor, so the supervisor must
+        // still be visible to the caller before any replay too (re-checked below on first run).
+        if (!supervisor || !(await this.people.canSee(access, supervisor)))
+          throw validation('supervisorPersonId', 'no person with this ID');
         return this.idempotency.run(
           tx,
           {
@@ -278,7 +378,7 @@ export class SupervisionService {
           },
           (stored) => supervisionCreateResponseSchema.parse(stored),
           async () => {
-            if (!supervisor || !this.people.canSee(access, supervisor))
+            if (!supervisor || !(await this.people.canSee(access, supervisor)))
               throw validation('supervisorPersonId', 'no person with this ID');
             await this.assertNotSelf(tx, auth, 'create', {
               supervisorPersonId: supervisor.id,
@@ -386,7 +486,7 @@ export class SupervisionService {
       auth,
       ['assignments.manage'],
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
         const today = await this.people.today(tx);
         const [supervisee, supervisor] = await this.lockPersons(
           tx,
@@ -394,7 +494,7 @@ export class SupervisionService {
           input.supervisorPersonId,
           today,
         );
-        if (!supervisee || !this.people.canSee(access, supervisee))
+        if (!supervisee || !(await this.people.canSee(access, supervisee)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_PERSON);
         return this.idempotency.run(
           tx,
@@ -406,7 +506,7 @@ export class SupervisionService {
           },
           (stored) => supervisionCreateResponseSchema.parse(stored),
           async () => {
-            if (!supervisor || !this.people.canSee(access, supervisor))
+            if (!supervisor || !(await this.people.canSee(access, supervisor)))
               throw validation('supervisorPersonId', 'no person with this ID');
             await this.assertNotSelf(tx, auth, 'create', {
               supervisorPersonId: supervisor.id,
@@ -603,7 +703,7 @@ export class SupervisionService {
       auth,
       ['assignments.manage'],
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
         const today = await this.people.today(tx);
         const person = await this.people.loadPerson(tx, input.personId, today, 'update');
         const program = await tx.$queryRaw<{ id: string; status: string }[]>`
@@ -620,7 +720,7 @@ export class SupervisionService {
           },
           (stored) => programOversightSchema.parse(stored),
           async () => {
-            if (!person || !this.people.canSee(access, person))
+            if (!person || !(await this.people.canSee(access, person)))
               throw validation('personId', 'no person with this ID');
             await this.assertNotSelf(tx, auth, 'create', {
               overseerPersonId: person.id,
@@ -917,18 +1017,63 @@ export class SupervisionService {
     return rows[0];
   }
 
+  /**
+   * The assignment is in the caller's scope for a supervision change (Batch 2.8 security
+   * review findings 1 and 3): visible through `workforce.read` (else `404`, indistinguishable
+   * from a missing one) and, without organization-wide `assignments.manage`, covered by that
+   * authority as an assignment (current or upcoming in a covered program; else `403`).
+   */
+  private async assertAssignmentInScope(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    access: PersonAccess,
+    assignmentId: string,
+    today: string,
+    operation: 'create' | 'end' | 'cancel',
+  ): Promise<void> {
+    const target = { type: 'assignment', assignmentId, asOf: today } as const;
+    if (
+      !access.scope.read.org &&
+      !(await this.authz.grantsCover(nonSelf(grants), auth, 'workforce.read', target, tx))
+    ) {
+      throw new AccessRefusal(
+        'NOT_FOUND',
+        operation === 'create' ? NOT_FOUND_ASSIGNMENT : NOT_FOUND_SUPERVISION,
+      );
+    }
+    if (
+      !access.scope.manageAssignments.org &&
+      !(await this.authz.grantsCover(grants, auth, 'assignments.manage', target, tx))
+    ) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'Only current or upcoming assignments in your programs can be supervised.',
+        {
+          action: 'access.denied',
+          subject: { type: 'assignment', id: assignmentId },
+          details: { required: ['assignments.manage'], where: `supervision:${operation}` },
+        },
+      );
+    }
+  }
+
   /** `assignments.manage` must cover the program (organization-wide until Batch 2.8). */
   private async assertProgramCovered(
     auth: AuthContext,
     grants: readonly EffectiveGrant[],
     programId: string,
     operation: 'create' | 'end' | 'cancel',
+    tx: Tx,
   ): Promise<void> {
     if (
-      await this.authz.grantsCover(grants, auth, 'assignments.manage', {
-        type: 'program',
-        programId,
-      })
+      await this.authz.grantsCover(
+        grants,
+        auth,
+        'assignments.manage',
+        { type: 'program', programId },
+        tx,
+      )
     )
       return;
     throw new AccessRefusal(
@@ -1094,11 +1239,15 @@ export class SupervisionService {
       today: string,
     ) => Promise<T>,
   ): Promise<T> {
+    // Batch 2.8: assignment supervision may be changed under PROGRAM scope (the assignment's
+    // program); general supervision needs organization-wide `assignments.manage` (checked
+    // below once the relationship's type is known).
     return this.mutations.run(
       auth,
-      ['assignments.manage'],
+      [],
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
+        assertReaches(access.scope.manageAssignments, 'assignments.manage', 'transaction');
         const today = await this.people.today(tx);
         const peek = await tx.$queryRaw<
           { supervisor_person_id: string; target_person_id: string; program_id: string | null }[]
@@ -1115,21 +1264,77 @@ export class SupervisionService {
           facts.supervisor_person_id,
           today,
         );
-        if (
-          !target ||
-          !supervisor ||
-          !this.people.canSee(access, target) ||
-          !this.people.canSee(access, supervisor)
-        )
+        if (!target || !supervisor || !(await this.people.canSee(access, target)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
+        // The relationship must be visible to the caller exactly as it is listed: for unit
+        // scopes, the supervised assignment covered (current or upcoming) and the supervisor
+        // not hidden by age protection; otherwise the supervisor visible too.
+        // General relationships are listed to unit scopes only as the anchor's own (see
+        // rowScopeSql); any other is hidden, so it is a 404 like an unknown id (no 403 that
+        // would reveal it exists).
+        if (
+          facts.program_id === null &&
+          !access.scope.read.org &&
+          access.scope.read.anchor !== facts.supervisor_person_id
+        ) {
+          throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
+        }
+        const unitAssignment = facts.program_id !== null && !access.scope.read.org;
+        // Batch 2.8 review R1, R7: for unit scopes, exactly as listed: the supervisor nameable
+        // (covered by `workforce.read`, or the caller's own Person) and the relationship not
+        // ended before the assignment's last transfer. Otherwise a 404 like an unknown id.
+        const supervisorVisible = unitAssignment
+          ? await this.listable(tx, access, id, today)
+          : await this.people.canSee(access, supervisor);
+        if (!supervisorVisible) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
         const rows = await tx.$queryRaw<SupervisionLock[]>`
           SELECT id, supervisor_person_id, assignment_id, supervisee_person_id, kind, start_date,
                  end_date, status, version
           FROM supervision_relationships WHERE id = ${id}::uuid FOR UPDATE`;
         const r = rows[0];
         if (!r) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
-        if (facts.program_id !== null)
-          await this.assertProgramCovered(auth, grants, facts.program_id, operation);
+        if (
+          unitAssignment &&
+          r.assignment_id !== null &&
+          !(await this.authz.grantsCover(
+            nonSelf(grants),
+            auth,
+            'workforce.read',
+            { type: 'assignment', assignmentId: r.assignment_id, asOf: today },
+            tx,
+          ))
+        )
+          throw new AccessRefusal('NOT_FOUND', NOT_FOUND_SUPERVISION);
+        if (facts.program_id !== null && r.assignment_id !== null) {
+          await this.assertProgramCovered(auth, grants, facts.program_id, operation, tx);
+          await this.assertAssignmentInScope(
+            tx,
+            auth,
+            grants,
+            access,
+            r.assignment_id,
+            today,
+            operation,
+          );
+        } else if (
+          !(await this.authz.grantsCover(
+            grants,
+            auth,
+            'assignments.manage',
+            ORGANIZATION_TARGET,
+            tx,
+          ))
+        ) {
+          throw new AccessRefusal(
+            'FORBIDDEN',
+            'General supervision is managed with organization-wide authority only.',
+            {
+              action: 'access.denied',
+              subject: { type: 'supervision', id },
+              details: { required: ['assignments.manage'], where: `supervision:${operation}` },
+            },
+          );
+        }
         await this.assertNotSelf(tx, auth, operation, {
           supervisorPersonId: supervisor.id,
           targetPersonId: target.id,
@@ -1152,13 +1357,13 @@ export class SupervisionService {
       auth,
       ['assignments.manage'],
       async (tx, grants) => {
-        const access = await this.people.accessFrom(auth, grants);
+        const access = await this.people.accessFrom(auth, grants, tx);
         const today = await this.people.today(tx);
         const peek = await tx.$queryRaw<{ person_id: string }[]>`
           SELECT person_id FROM program_oversight WHERE id = ${id}::uuid`;
         if (!peek[0]) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_OVERSIGHT);
         const person = await this.people.loadPerson(tx, peek[0].person_id, today, 'update');
-        if (!person || !this.people.canSee(access, person))
+        if (!person || !(await this.people.canSee(access, person)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_OVERSIGHT);
         const rows = await tx.$queryRaw<OversightLock[]>`
           SELECT id, program_id, person_id, role, start_date, end_date, status, version
@@ -1175,18 +1380,34 @@ export class SupervisionService {
     );
   }
 
+  /** Would this assignment-supervision row be listed to the (unit-scope) caller? */
+  private async listable(
+    tx: Tx,
+    access: PersonAccess,
+    id: string,
+    today: string,
+  ): Promise<boolean> {
+    const names = this.names(access, today);
+    const rows = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT (${names(Prisma.raw('r.supervisor_person_id'))}
+              AND ${keptAfterTransferSql('r', 'sa', today)}) AS ok
+      FROM supervision_relationships r JOIN assignments sa ON sa.id = r.assignment_id
+      WHERE r.id = ${id}::uuid`;
+    return rows[0]?.ok === true;
+  }
+
   private async reloadSupervision(
     tx: Tx,
     id: string,
     today: string,
   ): Promise<SupervisionRelationship> {
-    const [row] = await loadSupervision(tx, Prisma.sql`r.id = ${id}::uuid`, today, true);
+    const [row] = await loadSupervision(tx, Prisma.sql`r.id = ${id}::uuid`, today, REVEAL_ALL);
     if (!row) throw new Error('supervision disappeared inside its transaction');
     return row;
   }
 
   private async reloadOversight(tx: Tx, id: string, today: string): Promise<ProgramOversight> {
-    const [row] = await loadOversight(tx, Prisma.sql`o.id = ${id}::uuid`, today, true);
+    const [row] = await loadOversight(tx, Prisma.sql`o.id = ${id}::uuid`, today, REVEAL_ALL, null);
     if (!row) throw new Error('oversight disappeared inside its transaction');
     return row;
   }

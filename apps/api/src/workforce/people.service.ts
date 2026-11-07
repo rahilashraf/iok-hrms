@@ -41,6 +41,7 @@ import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import {
   DAY_BOUNDARY_RETRY,
+  ANCHOR_GRANT_GUARD,
   OPEN_WORK_GUARDS,
   withDatabaseGuard,
 } from '../common/errors/database-guard.js';
@@ -58,13 +59,32 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { ageProtectedSql, hasAgeConflict } from './age-protection.js';
 import { DUPLICATE_TOKEN_TTL_MS, DuplicateTokens, sha256Hex } from './duplicate-token.js';
 import { personNameKey } from './person-name.js';
-import { personSupervisedBySql } from './supervision-projection.js';
+import {
+  assignmentVisibleSql,
+  type Coverage,
+  coverageFor,
+  nonSelf,
+  personVisibleSql,
+  reaches,
+} from './scope-coverage.js';
+import {
+  keptAfterTransferSql,
+  nameFilter,
+  personSupervisedBySql,
+} from './supervision-projection.js';
 import { assignmentSummaries, loadEngagements, openOnSql } from './work-projection.js';
 
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
 
 /** What the caller holds ORGANIZATION-wide (the scope these routes evaluate). */
+/**
+ * A caller's workforce authority for one request or transaction. The booleans are the
+ * ORGANIZATION-wide holdings (used where the design requires organization scope: management,
+ * cancelled and ended records, protected snapshots in history). `scope` adds PROGRAM and
+ * ASSIGNED_PEOPLE coverage (Batch 2.8); visibility always goes through {@link
+ * PeopleService.canSee} (covers) or the SQL predicates in `scope-coverage.ts` (lists).
+ */
 export interface PersonAccess {
   readonly read: boolean;
   readonly readProtected: boolean;
@@ -72,6 +92,16 @@ export interface PersonAccess {
   readonly manage: boolean;
   /** `users.read` organization-wide: may see which account a Person is linked to (2.5). */
   readonly readUsers: boolean;
+  readonly scope: {
+    readonly read: Coverage;
+    readonly readMinors: Coverage;
+    readonly readProtected: Coverage;
+    readonly manageAssignments: Coverage;
+  };
+  readonly auth: AuthContext;
+  readonly grants: readonly EffectiveGrant[];
+  /** The reader the access was evaluated with (the transaction for mutations). */
+  readonly reader: Reader;
 }
 
 export interface PersonRow {
@@ -166,18 +196,47 @@ export class PeopleService {
   // Access
   // -------------------------------------------------------------------------
 
-  /** Organization-wide holdings of the four people permissions, from the given grants. */
-  async accessFrom(auth: AuthContext, grants: readonly EffectiveGrant[]): Promise<PersonAccess> {
+  /**
+   * The caller's workforce authority from the given grants: organization-wide holdings, and
+   * (Batch 2.8) PROGRAM and ASSIGNED_PEOPLE coverage validated against the database (live
+   * account link, active programs). Pass the transaction as `reader` inside mutations.
+   */
+  async accessFrom(
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    reader: Reader = this.prisma,
+  ): Promise<PersonAccess> {
     const has = (permission: PermissionKey) =>
       this.authz.grantsCover(grants, auth, permission, ORGANIZATION_TARGET);
-    const [read, readProtected, readMinors, manage, readUsers] = await Promise.all([
+    const [read, readProtected, readMinors, manage, readUsers, cov] = await Promise.all([
       has('workforce.read'),
       has('workforce.read_protected'),
       has('workforce.read_minors'),
       has('workforce.manage'),
       has('users.read'),
+      coverageFor(reader, auth.user.id, nonSelf(grants), [
+        'workforce.read',
+        'workforce.read_minors',
+        'workforce.read_protected',
+        'assignments.manage',
+      ] as const),
     ]);
-    return { read, readProtected, readMinors, manage, readUsers };
+    return {
+      read,
+      readProtected,
+      readMinors,
+      manage,
+      readUsers,
+      scope: {
+        read: cov['workforce.read'],
+        readMinors: cov['workforce.read_minors'],
+        readProtected: cov['workforce.read_protected'],
+        manageAssignments: cov['assignments.manage'],
+      },
+      auth,
+      grants,
+      reader,
+    };
   }
 
   private async requestAccess(auth: AuthContext): Promise<PersonAccess> {
@@ -185,13 +244,23 @@ export class PeopleService {
   }
 
   /**
-   * The ONE visibility predicate for reads: `workforce.read` organization-wide, and either
-   * the Person is not age-protected or the caller holds `workforce.read_minors`.
+   * The ONE visibility predicate for directory reads (alias `p`, details `d`): `workforce.read`
+   * covers the Person (organization, program or supervision, Batch 2.8), and either the
+   * Person is not age-protected or `workforce.read_minors` covers them too.
    */
   private visibleSql(access: PersonAccess, today: string): Prisma.Sql {
-    if (!access.read) return Prisma.sql`FALSE`;
-    if (access.readMinors) return Prisma.sql`TRUE`;
-    return Prisma.sql`NOT ${ageProtectedSql(Prisma.raw('p'), Prisma.raw('d'), today)}`;
+    return personVisibleSql(
+      access.scope.read,
+      access.scope.readMinors,
+      Prisma.raw('p.id'),
+      today,
+      ageProtectedSql(Prisma.raw('p'), Prisma.raw('d'), today),
+    );
+  }
+
+  /** SQL over assignment alias `a`: the caller may see this assignment (narrowing). */
+  assignmentNarrowSql(access: PersonAccess, today: string, alias = 'a'): Prisma.Sql {
+    return assignmentVisibleSql(access.scope.read, access.scope.readMinors, alias, today);
   }
 
   /** The organization's date today (America/Toronto), from the injected clock. */
@@ -226,13 +295,23 @@ export class PeopleService {
     if (query.positionId) work.push(Prisma.sql`a.position_id = ${query.positionId}::uuid`);
     if (query.workLocationId)
       work.push(Prisma.sql`a.work_location_id = ${query.workLocationId}::uuid`);
+    // Batch 2.8 (security review finding 2): for unit scopes, work filters match only work the
+    // caller covers, so a filter can never reveal another program's assignments or an
+    // engagement the caller cannot see.
+    const covered = access.scope.read.org
+      ? Prisma.sql`TRUE`
+      : this.assignmentNarrowSql(access, today, 'a');
     if (work.length > 0) {
       conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM assignments a WHERE a.person_id = p.id
-        AND ${openOnSql(Prisma.raw('a'), today)} AND ${Prisma.join(work, ' AND ')})`);
+        AND ${openOnSql(Prisma.raw('a'), today)} AND ${Prisma.join(work, ' AND ')} AND ${covered})`);
     }
     if (query.engagementKind) {
+      const engagementCovered = access.scope.read.org
+        ? Prisma.sql`TRUE`
+        : Prisma.sql`EXISTS (SELECT 1 FROM assignments a WHERE a.engagement_id = e.id AND ${covered})`;
       conditions.push(Prisma.sql`EXISTS (SELECT 1 FROM engagements e WHERE e.person_id = p.id
-        AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind)`);
+        AND ${openOnSql(Prisma.raw('e'), today)} AND e.kind = ${query.engagementKind}::engagement_kind
+        AND ${engagementCovered})`);
     }
     // Batch 2.5: whether an account is linked (users.person_id is unique and indexed).
     if (query.hasAccount) {
@@ -286,6 +365,7 @@ export class PeopleService {
       this.prisma,
       rows.map((r) => r.id),
       today,
+      access.scope.read.org ? null : this.assignmentNarrowSql(access, today),
     );
     return {
       items: rows.map((r) => ({
@@ -310,7 +390,7 @@ export class PeopleService {
     const access = await this.requestAccess(auth);
     const today = await this.today(this.prisma);
     const person = await this.loadPerson(this.prisma, id, today);
-    if (!person || !this.canSee(access, person)) throw notFound();
+    if (!person || !(await this.canSee(access, person))) throw notFound();
     return this.toDetail(this.prisma, person, access);
   }
 
@@ -327,7 +407,7 @@ export class PeopleService {
       auth,
       ['workforce.manage'],
       async (tx, grants) => {
-        const access = await this.accessFrom(auth, grants);
+        const access = await this.accessFrom(auth, grants, tx);
         return this.idempotency.run(
           tx,
           { actorUserId: auth.user.id, key, scope: 'POST /people', body: input },
@@ -713,14 +793,24 @@ export class PeopleService {
             `The person has ${m} current or upcoming supervision relationship(s) or oversight designation(s). End or cancel them first.`,
           );
         }
+        // Batch 2.8 review (Q3): nothing is revoked automatically. Grants anchored to this
+        // Person (ASSIGNED_PEOPLE, unrevoked, unexpired) are revoked first by an account
+        // administrator, so reactivation never restores supervisor access by itself. A
+        // database trigger enforces it too (20261111120000_anchor_deactivation_guard).
+        const anchored = await this.anchoredGrantCount(tx, id);
+        if (anchored > 0) throw anchoredGrantsConflict(anchored);
       }
       await withDatabaseGuard(
-        tx.person.update({
-          where: { id },
-          data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
-        }),
-        OPEN_WORK_GUARDS.person,
-        () => new AccessRefusal('CONFLICT', `The person ${DAY_BOUNDARY_RETRY}`),
+        withDatabaseGuard(
+          tx.person.update({
+            where: { id },
+            data: { status: target, updatedById: auth.user.id, version: { increment: 1 } },
+          }),
+          OPEN_WORK_GUARDS.person,
+          () => new AccessRefusal('CONFLICT', `The person ${DAY_BOUNDARY_RETRY}`),
+        ),
+        ANCHOR_GRANT_GUARD,
+        () => anchoredGrantsConflict(null),
       );
       const updated = await this.reload(tx, id);
       await this.revise(tx, auth, {
@@ -750,6 +840,16 @@ export class PeopleService {
     });
   }
 
+  /** Unrevoked, unexpired ASSIGNED_PEOPLE grants anchored to the Person (any account). */
+  private async anchoredGrantCount(tx: Tx, personId: string): Promise<number> {
+    const now = this.clock.now();
+    const rows = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM user_role_grants
+      WHERE scope_type = 'ASSIGNED_PEOPLE' AND scope_id = ${personId}::uuid
+        AND revoked_at IS NULL AND (valid_until IS NULL OR valid_until > ${now}::timestamptz)`;
+    return Number(rows[0]?.n ?? 0n);
+  }
+
   // -------------------------------------------------------------------------
   // Protected details (tier 2)
   // -------------------------------------------------------------------------
@@ -760,12 +860,16 @@ export class PeopleService {
    * transaction, so nothing is returned if it cannot be recorded.
    */
   async protectedDetails(auth: AuthContext, id: string): Promise<ProtectedDetails> {
-    const access = await this.requestAccess(auth);
+    const grants = await this.authz.grantsFor(auth);
     return this.prisma.$transaction(async (tx) => {
+      // Batch 2.8: coverage is evaluated with the transaction (its snapshot and connection).
+      const access = await this.accessFrom(auth, grants, tx);
       const today = await this.today(tx);
       const person = await this.loadPerson(tx, id, today, 'share');
-      if (!person || !this.canSee(access, person)) throw notFound();
-      if (!access.readProtected) {
+      if (!person || !(await this.canSee(access, person))) throw notFound();
+      // Batch 2.8: `workforce.read_protected` covering this Person (organization, program or
+      // supervision). Writes stay organization-wide.
+      if (!(await this.covered(access, 'workforce.read_protected', person.id))) {
         await this.authz.recordDenied(
           auth,
           ['workforce.read_protected'],
@@ -1170,15 +1274,47 @@ export class PeopleService {
     id: string,
     query: PersonHistoryQuery,
   ): Promise<PersonHistoryResponse> {
-    const access = await this.requestAccess(auth);
+    const grants = await this.authz.grantsFor(auth);
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
     return this.prisma.$transaction(async (tx) => {
+      const access = await this.accessFrom(auth, grants, tx);
       const today = await this.today(tx);
       const person = await this.loadPerson(tx, id, today, 'share');
-      if (!person || !this.canSee(access, person)) throw notFound();
+      if (!person || !(await this.canSee(access, person))) throw notFound();
       const conditions: Prisma.Sql[] = [Prisma.sql`r.person_id = ${id}::uuid`];
       if (!access.readProtected) conditions.push(Prisma.sql`r.protected_snapshot IS NULL`);
-      if (!access.readMinors) conditions.push(Prisma.sql`NOT r.subject_age_protected`);
+      const minorsCovered = await this.covered(access, 'workforce.read_minors', id);
+      if (!minorsCovered) conditions.push(Prisma.sql`NOT r.subject_age_protected`);
+      // Batch 2.8 (ARCHITECTURE §8.3): without organization-wide read, only revisions of
+      // entities the caller covers: the Person and work contacts (tier 1), and engagements,
+      // assignments and assignment supervision through a covered assignment. Oversight and
+      // general-supervision history stay organization-only.
+      // Batch 2.8 review (Q1): assignment and assignment-supervision revisions are shown to
+      // unit-scope readers only in the assignment's CURRENT program context: the program each
+      // revision recorded when written (`r.program_id`) must equal the assignment's program
+      // now. After a transfer, the destination program's readers do not see the revisions
+      // written while the assignment belonged to the previous program. A revision without a
+      // program is never shown to them (fail closed).
+      const unitScope = !access.scope.read.org;
+      if (unitScope) {
+        const narrow = this.assignmentNarrowSql(access, today, 'ha');
+        // Batch 2.8 review R7 and R1: a supervision revision names its supervisor
+        // (`supervisorPersonId`), so it is shown only when the caller may name them, and not
+        // for a relationship that ended before the assignment's last transfer.
+        const names = nameFilter(access.scope.read, access.scope.readMinors, auth.user.id, today);
+        conditions.push(Prisma.sql`(
+          r.entity_type IN ('person', 'person_contact_point')
+          OR (r.entity_type = 'assignment' AND EXISTS (
+                SELECT 1 FROM assignments ha
+                WHERE ha.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow}))
+          OR (r.entity_type = 'engagement' AND EXISTS (
+                SELECT 1 FROM assignments ha WHERE ha.engagement_id = r.entity_id AND ${narrow}))
+          OR (r.entity_type = 'supervision_relationship' AND EXISTS (
+                SELECT 1 FROM supervision_relationships hs JOIN assignments ha ON ha.id = hs.assignment_id
+                WHERE hs.id = r.entity_id AND ha.program_id = r.program_id AND ${narrow}
+                  AND ${names(Prisma.raw('hs.supervisor_person_id'))}
+                  AND ${keptAfterTransferSql('hs', 'ha', today)})))`);
+      }
       if (query.entityType) conditions.push(Prisma.sql`r.entity_type = ${query.entityType}`);
       if (cursor) {
         conditions.push(
@@ -1219,8 +1355,13 @@ export class PeopleService {
           r.actor_user_id && r.actor_name
             ? { id: r.actor_user_id, displayName: r.actor_name }
             : null,
-        reason: r.reason,
-        snapshot: projectSnapshot(r.entity_type, r.snapshot, access),
+        // Batch 2.8 review (Q2): a transfer's free-text reason may describe the previous
+        // program, so unit-scope readers get the transfer revision without it.
+        reason:
+          unitScope && r.entity_type === 'assignment' && r.change_kind === 'transferred'
+            ? null
+            : r.reason,
+        snapshot: projectSnapshot(r.entity_type, r.snapshot, minorsCovered),
         ...(r.protected_snapshot !== null && access.readProtected
           ? { protectedSnapshot: projectProtected(r.entity_type, r.protected_snapshot) }
           : {}),
@@ -1268,7 +1409,7 @@ export class PeopleService {
       auth,
       permissions,
       async (tx, grants) => {
-        const access = await this.accessFrom(auth, grants);
+        const access = await this.accessFrom(auth, grants, tx);
         const today = await this.today(tx);
         const person = await this.loadPerson(tx, id, today, 'update');
         if (!person || (person.age_protected && !access.readMinors)) {
@@ -1339,13 +1480,7 @@ export class PeopleService {
 
   /** The caller's own profile (`GET /me/person`, Batch 2.5): tier 1, no age fields. */
   selfDetail(reader: Reader, person: PersonRow, readUsers: boolean): Promise<PersonDetail> {
-    return this.toDetail(reader, person, {
-      read: true,
-      readProtected: false,
-      readMinors: false,
-      manage: false,
-      readUsers,
-    });
+    return this.renderDetail(reader, person, { ageFields: false, readUsers, narrow: null });
   }
 
   /** The caller's own protected details (`GET /me/person/protected-details`): not audited. */
@@ -1353,9 +1488,41 @@ export class PeopleService {
     return this.toProtected(tx, person, today);
   }
 
-  /** Read visibility: `workforce.read` and, if age-protected, `workforce.read_minors`. */
-  canSee(access: PersonAccess, person: PersonRow): boolean {
-    return access.read && (!person.age_protected || access.readMinors);
+  /**
+   * Read visibility of one Person (`covers()`): `workforce.read` covers them and, if they
+   * are age-protected, `workforce.read_minors` covers them too. Organization grants decide
+   * without a query; PROGRAM and ASSIGNED_PEOPLE grants through the scope resolvers and the
+   * Person's facts, read with `access.reader` (the transaction inside mutations).
+   */
+  async canSee(access: PersonAccess, person: PersonRow): Promise<boolean> {
+    if (!(await this.covered(access, 'workforce.read', person.id))) return false;
+    return !person.age_protected || this.covered(access, 'workforce.read_minors', person.id);
+  }
+
+  /** Whether `permission` covers the Person (`covers()`, SELF excluded). */
+  async covered(
+    access: PersonAccess,
+    permission: 'workforce.read' | 'workforce.read_minors' | 'workforce.read_protected',
+    personId: string,
+  ): Promise<boolean> {
+    const c =
+      permission === 'workforce.read'
+        ? access.scope.read
+        : permission === 'workforce.read_minors'
+          ? access.scope.readMinors
+          : access.scope.readProtected;
+    if (c.org) return true;
+    if (!reaches(c)) return false;
+    // The same organization date as the caller's list and mutation paths (security review
+    // finding 6): never a second "now" computed separately in SQL.
+    const asOf = await this.today(access.reader);
+    return this.authz.grantsCover(
+      nonSelf(access.grants),
+      access.auth,
+      permission,
+      { type: 'person', personId, asOf },
+      access.reader,
+    );
   }
 
   /** One Person with its effective age protection (optionally row-locked). */
@@ -1406,7 +1573,7 @@ export class PeopleService {
   private async accountSummary(
     reader: Reader,
     personId: string,
-    access: PersonAccess,
+    readUsers: boolean,
   ): Promise<PersonDetail['account']> {
     const rows = await reader.$queryRaw<
       { id: string; display_name: string; status: (typeof USER_STATUSES)[number] }[]
@@ -1416,16 +1583,34 @@ export class PeopleService {
     if (!user) return { hasAccount: false };
     return {
       hasAccount: true,
-      ...(access.readUsers
+      ...(readUsers
         ? { user: { id: user.id, displayName: user.display_name, status: user.status } }
         : {}),
     };
   }
 
+  /**
+   * The profile as `access` may see it (Batch 2.8): age fields only when `read_minors` covers
+   * the Person; engagements narrowed to the assignments `workforce.read` covers (an engagement
+   * without a covered assignment is omitted) for callers without organization-wide read.
+   */
   private async toDetail(
     reader: Reader,
     person: PersonRow,
     access: PersonAccess,
+  ): Promise<PersonDetail> {
+    const today = await this.today(reader);
+    return this.renderDetail(reader, person, {
+      ageFields: await this.covered(access, 'workforce.read_minors', person.id),
+      readUsers: access.readUsers,
+      narrow: access.scope.read.org ? null : this.assignmentNarrowSql(access, today),
+    });
+  }
+
+  private async renderDetail(
+    reader: Reader,
+    person: PersonRow,
+    view: { ageFields: boolean; readUsers: boolean; narrow: Prisma.Sql | null },
   ): Promise<PersonDetail> {
     const contacts = await reader.$queryRaw<ContactRow[]>`
       SELECT id, person_id, kind, purpose, value, is_primary, status, version
@@ -1443,7 +1628,7 @@ export class PeopleService {
         preferredName: person.preferred_name,
       }),
       status: person.status,
-      ...(access.readMinors
+      ...(view.ageFields
         ? { ageCategory: person.age_category, ageProtected: person.age_protected }
         : {}),
       workContacts: contacts.map((c) => ({
@@ -1458,8 +1643,9 @@ export class PeopleService {
         Prisma.sql`e.person_id = ${person.id}::uuid`,
         await this.today(reader),
         false,
+        view.narrow,
       ),
-      account: await this.accountSummary(reader, person.id, access),
+      account: await this.accountSummary(reader, person.id, view.readUsers),
       createdAt: person.created_at.toISOString(),
       updatedAt: person.updated_at.toISOString(),
       version: person.version,
@@ -1617,6 +1803,9 @@ export class PeopleService {
         subjectAgeProtected: entry.subjectAgeProtected,
         reason: entry.reason ? redactFreeText(entry.reason) : null,
         actorUserId: auth.user.id,
+        // R1 re-review L4: the same clock as the API's "today" (the transfer cutoff is read
+        // from it), not the database driver's.
+        recordedAt: this.clock.now(),
         correlationId: getRequestContext()?.correlationId ?? null,
       },
     });
@@ -1764,6 +1953,17 @@ function displayNameOf(person: PersonRow): string {
   });
 }
 
+/**
+ * `409` for deactivating a Person who anchors supervisor-scope grants (Batch 2.8 review, Q3).
+ * The count is omitted when only the database guard saw them (a grant committed meanwhile).
+ */
+function anchoredGrantsConflict(n: number | null): AccessRefusal {
+  return new AccessRefusal(
+    'CONFLICT',
+    `The person anchors ${n ?? 'one or more'} unrevoked supervisor-scope (ASSIGNED_PEOPLE) role grant(s) on their linked account. An account administrator must revoke them before the person can be deactivated.`,
+  );
+}
+
 function personSnapshot(person: PersonRow): Record<string, unknown> {
   return {
     legalGivenNames: person.legal_given_names,
@@ -1850,10 +2050,10 @@ function pick(
 function projectSnapshot(
   entityType: RevisionEntityType,
   snapshot: Record<string, unknown>,
-  access: PersonAccess,
+  ageFields: boolean,
 ) {
   const keys = [...SNAPSHOT_KEYS[entityType]];
-  if (entityType === 'person' && access.readMinors) keys.push('ageCategory');
+  if (entityType === 'person' && ageFields) keys.push('ageCategory');
   return pick(snapshot, keys);
 }
 
