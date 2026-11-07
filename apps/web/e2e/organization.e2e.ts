@@ -63,7 +63,8 @@ async function count(sql: string, params: unknown[]): Promise<number> {
 
 // 16 -------------------------------------------------------------------------------
 test('empty state is shown when no programs exist', async ({ page }) => {
-  // The e2e database is recreated for each CI run (prepare-db.ts).
+  // The e2e database is recreated for each CI run (prepare-db.ts); files run in name order,
+  // so suites that create programs (scoped-ui, workforce-*) must sort after this one.
   expect(await count('SELECT count(*) AS n FROM programs', [])).toBe(0);
   await open(page, owner, '/organization/programs');
   await expect(page.getByRole('heading', { level: 1, name: 'Programs' })).toBeVisible();

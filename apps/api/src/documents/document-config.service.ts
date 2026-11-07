@@ -6,6 +6,7 @@ import {
   type CreateQualificationTypeRequest,
   type DocumentCategory,
   type DocumentCategoryListResponse,
+  type DocumentOptionsResponse,
   documentCategorySchema,
   type EligibilityRequirement,
   type EligibilityRequirementListQuery,
@@ -111,6 +112,39 @@ export class DocumentConfigService {
     private readonly idempotency: IdempotencyService,
     private readonly authz: AuthorizationService,
   ) {}
+
+  /** Active categories and qualification types for pickers (Batch 2.11). */
+  async options(auth: AuthContext): Promise<DocumentOptionsResponse> {
+    // Review M1 (Batch 2.11): restricted category names only for callers who may read
+    // restricted documents or the configuration itself (organization-wide); never through
+    // program or supervisor scopes alone (P23).
+    const [readRestricted, readConfig] = await Promise.all([
+      this.authz.can(auth, 'documents.read_restricted', ORGANIZATION_TARGET),
+      this.authz.can(auth, 'organization.read', ORGANIZATION_TARGET),
+    ]);
+    const showRestricted = readRestricted || readConfig;
+    const [categories, types] = await this.prisma.$transaction([
+      this.prisma.documentCategory.findMany({
+        where: { status: 'ACTIVE', ...(showRestricted ? {} : { restricted: false }) },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          restricted: true,
+          programVisible: true,
+          requiresExpiry: true,
+        },
+        take: 500,
+      }),
+      this.prisma.qualificationType.findMany({
+        where: { status: 'ACTIVE' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, requiresExpiry: true, defaultValidityMonths: true },
+        take: 500,
+      }),
+    ]);
+    return { categories, qualificationTypes: types };
+  }
 
   // -------------------------------------------------------------------------
   // Document categories

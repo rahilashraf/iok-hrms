@@ -20,6 +20,7 @@ export const DOCUMENT_ROUTES = {
   category: (id: string) => `/organization/document-categories/${id}`,
   qualificationTypes: '/organization/qualification-types',
   qualificationType: (id: string) => `/organization/qualification-types/${id}`,
+  options: '/organization/document-options',
   requirements: '/organization/eligibility-requirements',
   requirement: (id: string) => `/organization/eligibility-requirements/${id}`,
   endRequirement: (id: string) => `/organization/eligibility-requirements/${id}/end`,
@@ -677,3 +678,40 @@ export const eligibilityResponseSchema = z
   })
   .strict();
 export type EligibilityResponse = z.infer<typeof eligibilityResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Picker options (Batch 2.11): ACTIVE categories and qualification types, minimal fields
+// ---------------------------------------------------------------------------
+
+/**
+ * `GET /organization/document-options` (Batch 2.11): the active categories and qualification
+ * types, for upload and qualification forms. Open to organization-wide `organization.read`
+ * or `documents.manage` at any scope (program-scoped managers cannot read the configuration
+ * pages). Names and form rules only: no descriptions, counts or documents.
+ */
+export const documentOptionsResponseSchema = z
+  .object({
+    categories: z.array(
+      z
+        .object({
+          id: z.uuid(),
+          name: z.string(),
+          restricted: z.boolean(),
+          programVisible: z.boolean(),
+          requiresExpiry: z.boolean(),
+        })
+        .strict(),
+    ),
+    qualificationTypes: z.array(
+      z
+        .object({
+          id: z.uuid(),
+          name: z.string(),
+          requiresExpiry: z.boolean(),
+          defaultValidityMonths: z.number().int().nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+export type DocumentOptionsResponse = z.infer<typeof documentOptionsResponseSchema>;

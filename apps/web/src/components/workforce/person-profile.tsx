@@ -27,6 +27,11 @@ import { AGE_CATEGORY } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { fieldErrorsOf } from '@/lib/workforce';
+import { DocumentsSection } from '@/components/documents/documents-section';
+import {
+  EligibilitySection,
+  QualificationsSection,
+} from '@/components/documents/qualifications-section';
 import { AccountLinkSection } from './account-link-section';
 import { EngagementsSection } from './engagements-section';
 import { HistorySection } from './history-section';
@@ -48,6 +53,7 @@ export function PersonProfile({ id }: { id: string }) {
   // Review M4: any change on the profile (work, supervision, lifecycle) refreshes the
   // Supervisors and History sections too, which do not depend on the Person's version alone.
   const [revision, setRevision] = useState(0);
+  const [docsRevision, setDocsRevision] = useState(0);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(
     params.get('created') ? { tone: 'success', text: 'Person added.' } : null,
   );
@@ -120,9 +126,23 @@ export function PersonProfile({ id }: { id: string }) {
       <ProtectedSection key={p.id} person={p} />
       <AccountLinkSection person={p} onChanged={changed} />
       <HistorySection key={`${p.id}-${p.version}-${revision}`} personId={p.id} />
-      <p className="text-xs text-ink-subtle">
-        Documents and qualifications are added in later Phase 2 releases.
-      </p>
+      {/* Batch 2.11: keyed by Person, so nothing from another record is ever shown here. */}
+      {perms.hasUnit('documents.read') ? (
+        <>
+          <DocumentsSection
+            key={`docs-${p.id}`}
+            person={p}
+            onChanged={() => setDocsRevision((n) => n + 1)}
+          />
+          <QualificationsSection
+            key={`quals-${p.id}`}
+            person={p}
+            onChanged={() => setRevision((n) => n + 1)}
+            documentsRevision={docsRevision}
+          />
+          <EligibilitySection key={`elig-${p.id}-${revision}`} person={p} />
+        </>
+      ) : null}
     </div>
   );
 }

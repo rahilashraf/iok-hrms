@@ -1,16 +1,21 @@
 import type { EffectiveAccessResponse } from '@iok/contracts';
 import {
   BarChart3,
+  Award,
   Briefcase,
+  CalendarClock,
   Building2,
   CalendarDays,
   ClipboardList,
+  FileText,
+  FolderCog,
   Clock,
   HandHeart,
   IdCard,
   Landmark,
   LayoutDashboard,
   Layers,
+  ListChecks,
   MailPlus,
   MapPin,
   UserCog,
@@ -125,6 +130,24 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'workforce',
     visible: (p) => p.has('workforce.read'),
   },
+  // Batch 2.11: documents. My Documents reads /me/documents (own records in self-visible
+  // categories); the expiring report lists what the caller's document access covers.
+  {
+    key: 'my-documents',
+    label: 'My Documents',
+    icon: FileText,
+    href: '/my-documents',
+    section: 'workforce',
+    visible: (p) => p.has('documents.read'),
+  },
+  {
+    key: 'expiring-documents',
+    label: 'Expiring Documents',
+    icon: CalendarClock,
+    href: '/documents/expiring',
+    section: 'workforce',
+    visible: (p) => p.hasUnit('documents.read'),
+  },
   {
     key: 'scheduling',
     label: 'Scheduling',
@@ -209,6 +232,31 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'admin',
     visible: (p) => p.hasOrg('organization.read'),
   },
+  // Batch 2.11: document and qualification configuration (organisation-wide).
+  {
+    key: 'document-categories',
+    label: 'Document Categories',
+    icon: FolderCog,
+    href: '/organization/document-categories',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'qualification-types',
+    label: 'Qualification Types',
+    icon: Award,
+    href: '/organization/qualification-types',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
+  {
+    key: 'eligibility-requirements',
+    label: 'Eligibility Requirements',
+    icon: ListChecks,
+    href: '/organization/eligibility-requirements',
+    section: 'admin',
+    visible: (p) => p.hasOrg('organization.read'),
+  },
   {
     key: 'users',
     label: 'Users',
@@ -274,6 +322,20 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
   }
   if (pathname === '/workforce/assignments') return [{ label: 'Engagements & assignments' }];
   if (pathname === '/my-record') return [{ label: 'My record' }];
+  if (pathname === '/my-documents') return [{ label: 'My documents' }];
+  if (pathname === '/documents/expiring') return [{ label: 'Expiring documents' }];
+  if (pathname === '/organization/document-categories') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Document categories' }];
+  }
+  if (pathname === '/organization/qualification-types') {
+    return [{ label: 'Organization', href: '/organization' }, { label: 'Qualification types' }];
+  }
+  if (pathname === '/organization/eligibility-requirements') {
+    return [
+      { label: 'Organization', href: '/organization' },
+      { label: 'Eligibility requirements' },
+    ];
+  }
   if (pathname === '/team') return [{ label: 'My team' }];
   if (pathname === '/users') return [{ label: 'Users' }];
   if (pathname.startsWith('/users/')) {

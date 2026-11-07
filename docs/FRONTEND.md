@@ -928,6 +928,16 @@ change. Details, the authorization table and limitations:
   non-SELF `workforce.read`, and their back link and breadcrumb lead to My Team for readers
   without organisation-wide access.
 
+## Documents, qualifications and eligibility (Phase 2, Batch 2.11)
+
+Profile sections (Documents, Qualifications, Eligibility), My Documents, the expiring report and
+the document and qualification configuration pages. Details, privacy rules and workflows:
+`docs/phase-2/BATCH-2.11-NOTES.md`. Key rules: the API decides every list and action; no
+document data in browser storage (downloads are in-memory object URLs revoked at once); upload
+progress is the real transfer and success only the API's answer; a `503` from document routes
+shows that document storage is not activated and hides upload/download; screenshots in
+`docs/screenshots/phase-2/batch-2.11/`.
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo

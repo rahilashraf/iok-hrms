@@ -39,4 +39,7 @@ export const API_ENV: Record<string, string> = {
   // As in production: the API trusts exactly one hop, the web app's forwarder, which sends at
   // most one validated address (none here: no edge proxy in front of the test web server).
   TRUST_PROXY_HOPS: '1',
+  // Batch 2.11: synthetic documents only, in the API's in-memory test store (never production).
+  DOCUMENT_STORAGE: 'memory',
+  DOCUMENT_UPLOAD_RATE_LIMIT: '1000',
 };
