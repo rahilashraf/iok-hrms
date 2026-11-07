@@ -31,6 +31,7 @@ import { AccountLinkSection } from './account-link-section';
 import { EngagementsSection } from './engagements-section';
 import { HistorySection } from './history-section';
 import { ProtectedSection } from './protected-section';
+import { SupervisionSection } from './supervision-section';
 import { Detail, FormDialog, PersonStatusBadge, useAction } from './ui';
 
 /**
@@ -109,25 +110,31 @@ export function PersonProfile({ id }: { id: string }) {
         onReload={person.reload}
       />
       <EngagementsSection person={p} onChanged={changed} onReload={person.reload} />
+      {/* Batch 2.9: keyed by Person, so another record never shows this one's list. */}
+      <SupervisionSection key={`sup-${p.id}`} person={p} onChanged={changed} />
       {/* Keyed by Person: another record never shows what was revealed for this one. */}
       <ProtectedSection key={p.id} person={p} />
       <AccountLinkSection person={p} onChanged={changed} />
       <HistorySection key={`${p.id}-${p.version}`} personId={p.id} />
       <p className="text-xs text-ink-subtle">
-        Supervisors, documents and qualifications are added in later Phase 2 releases.
+        Documents and qualifications are added in later Phase 2 releases.
       </p>
     </div>
   );
 }
 
 function BackLink() {
+  // Program and supervisor-scoped readers reach profiles from My Team (Batch 2.9); the
+  // organisation-wide directory is not theirs.
+  const { perms } = useSession();
+  const team = !perms.hasOrg('workforce.read');
   return (
     <Link
-      href="/workforce"
+      href={team ? '/team' : '/workforce'}
       className="inline-flex items-center gap-1 text-sm font-medium text-brand-700 hover:underline"
     >
       <ArrowLeft aria-hidden className="size-4" />
-      Workforce directory
+      {team ? 'My team' : 'Workforce directory'}
     </Link>
   );
 }

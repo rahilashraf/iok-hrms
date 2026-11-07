@@ -48,6 +48,7 @@ import {
   SCOPE_SHORT,
   USER_STATUS,
 } from '@/lib/labels';
+import { grantScopeText } from '@/lib/access-logic';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { OneTimeLinkResult } from './one-time-link';
@@ -389,7 +390,7 @@ export function UserDetailView({ id }: { id: string }) {
           open
           onClose={() => setOpen(null)}
           title={`Revoke ${open.revokeGrant.roleName}?`}
-          description={`${user.displayName} · ${SCOPE_LABEL[open.revokeGrant.scopeType]}`}
+          description={`${user.displayName} · ${grantScopeText(open.revokeGrant, (s) => SCOPE_LABEL[s])}`}
           confirmLabel="Revoke role"
           onConfirm={async (reason) => {
             const grant = await post(
@@ -633,7 +634,8 @@ function RolesCard({
                   <div className="min-w-0 flex-1">
                     <p className="font-medium text-ink">{grant.roleName}</p>
                     <p className="text-sm text-ink-muted">
-                      {SCOPE_LABEL[grant.scopeType]} · since {formatDateTime(grant.validFrom)}
+                      {grantScopeText(grant, (s) => SCOPE_LABEL[s])} · since{' '}
+                      {formatDateTime(grant.validFrom)}
                       {grant.validUntil ? ` · ends ${formatDateTime(grant.validUntil)}` : ''}
                     </p>
                   </div>
@@ -753,7 +755,10 @@ function GrantHistoryCard({
                   <p className="font-medium text-ink">
                     {grant.roleName}{' '}
                     <span className="font-normal text-ink-muted">
-                      · {SCOPE_SHORT[grant.scopeType]}
+                      ·{' '}
+                      {grant.scopeLabel
+                        ? grantScopeText(grant, (s) => SCOPE_SHORT[s])
+                        : SCOPE_SHORT[grant.scopeType]}
                     </span>
                   </p>
                   <p className="text-ink-muted">

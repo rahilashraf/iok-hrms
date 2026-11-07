@@ -26,8 +26,8 @@ export const SCOPE_LABEL: Record<ScopeType, string> = {
   ORGANIZATION: 'Whole organisation',
   SELF: 'Own records only',
   DEPARTMENT: 'Department',
-  PROGRAM: 'Program',
-  ASSIGNED_PEOPLE: 'Assigned people',
+  PROGRAM: 'A program',
+  ASSIGNED_PEOPLE: 'People they supervise',
 };
 
 /** Short form for badges. */
@@ -36,7 +36,32 @@ export const SCOPE_SHORT: Record<ScopeType, string> = {
   SELF: 'own records',
   DEPARTMENT: 'department',
   PROGRAM: 'program',
-  ASSIGNED_PEOPLE: 'assigned people',
+  ASSIGNED_PEOPLE: 'people they supervise',
+};
+
+/** What each grantable scope means, for the role editor and the grant dialog (Batch 2.9). */
+export const SCOPE_HELP: Partial<Record<ScopeType, string>> = {
+  ORGANIZATION: 'Everyone and everything in IOK.',
+  SELF: 'Only the account holder’s own records.',
+  PROGRAM: 'People and work in one program, chosen when the role is granted.',
+  ASSIGNED_PEOPLE:
+    'People the account’s own linked person currently supervises. HRMS works this out; it is never chosen by hand.',
+};
+
+/** Supervision kinds and program oversight roles (Batch 2.7). */
+export const SUPERVISION_KIND: Record<string, { label: string; tone: Tone }> = {
+  PRIMARY: { label: 'Primary', tone: 'info' },
+  SECONDARY: { label: 'Secondary', tone: 'neutral' },
+};
+
+export const OVERSIGHT_ROLE: Record<string, string> = {
+  COORDINATOR: 'Coordinator',
+  SUPERVISOR: 'Program supervisor',
+};
+
+export const SUPERVISION_WARNING: Record<string, string> = {
+  cross_program_mutual_supervision:
+    'These two people also supervise each other in another program over overlapping dates. This is allowed, but check it is intended.',
 };
 
 /** Functional groups of the permission catalogue, in display order. */
