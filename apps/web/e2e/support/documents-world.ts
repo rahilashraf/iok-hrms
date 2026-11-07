@@ -187,7 +187,9 @@ export async function buildDocumentsWorld(): Promise<DocumentsWorld> {
     work: { key: string; program: string; position: string }[],
     ageCategory: 'KNOWN_ADULT' | 'KNOWN_MINOR' = 'KNOWN_ADULT',
   ) {
-    const family = `Docs${tag().replace(/[^a-f]/g, 'x')}`;
+    // Letters only (names reject digits); each hex digit maps to its own letter, so names stay
+    // unique across reruns and never trip duplicate detection.
+    const family = `Docs${tag().replace(/[0-9]/g, (d) => 'ghijklmnop'[Number(d)] ?? 'x')}`;
     const created = await call<{ id: string }>(owner, 'POST', '/people', {
       legalGivenNames: given,
       legalFamilyName: family,

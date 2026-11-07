@@ -485,7 +485,8 @@ test.describe('upload, versions, verification, archive', () => {
     await again.getByRole('button', { name: 'Archive' }).click();
     await expect(page.getByText('“Doubtful scan” was archived.')).toBeVisible();
     await documents(page).getByLabel('Status').selectOption('ARCHIVED');
-    expect(await listedTitles(page)).toContain('Doubtful scan');
+    // Wait for the reload with the new filter before reading the list.
+    await expect.poll(() => listedTitles(page)).toContain('Doubtful scan');
   });
 });
 
@@ -716,6 +717,7 @@ test.describe('expiring report and navigation', () => {
     await expect(page.getByRole('table').getByText(w.docs.certificate.title)).toBeVisible();
     await expect(page.getByText(w.docs.minorCert.title)).toHaveCount(0);
     await page.getByLabel('Expiring within').selectOption('7');
+    await expect(page.getByText(/expiring in the next 7 days/)).toBeVisible();
     await expect(
       page.getByText('Nothing expires in this period.').or(page.getByRole('table')),
     ).toBeVisible();
