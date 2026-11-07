@@ -7,6 +7,9 @@ import {
   type StoredObject,
 } from './document-store.js';
 
+/** Let other work run first, as a real store's I/O would. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 interface Entry {
   readonly objectKey: string;
   bytes: Buffer;
@@ -24,6 +27,7 @@ export class MemoryDocumentStore implements DocumentStore {
   readonly calls: { op: string; objectKey: string }[] = [];
 
   async put(request: PutRequest): Promise<StoredObject> {
+    await settle();
     assertObjectKey(request.objectKey);
     this.calls.push({ op: 'put', objectKey: request.objectKey });
     this.maybeFail('put');
@@ -38,12 +42,14 @@ export class MemoryDocumentStore implements DocumentStore {
   }
 
   async get(ref: string, objectKey: string): Promise<Buffer> {
+    await settle();
     this.calls.push({ op: 'get', objectKey });
     this.maybeFail('get');
     return Buffer.from(this.entry(ref, objectKey).bytes);
   }
 
   async stat(ref: string, objectKey: string): Promise<StoredObject> {
+    await settle();
     this.calls.push({ op: 'stat', objectKey });
     this.maybeFail('get');
     this.entry(ref, objectKey);
@@ -51,6 +57,7 @@ export class MemoryDocumentStore implements DocumentStore {
   }
 
   async find(objectKey: string): Promise<StoredObject | null> {
+    await settle();
     for (const [ref, entry] of this.entries) {
       if (entry.objectKey === objectKey) return this.describe(ref);
     }
@@ -58,6 +65,7 @@ export class MemoryDocumentStore implements DocumentStore {
   }
 
   async *list(): AsyncIterable<StoredObject> {
+    await settle();
     for (const ref of [...this.entries.keys()]) yield this.describe(ref);
   }
 

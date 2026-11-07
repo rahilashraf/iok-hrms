@@ -355,3 +355,14 @@ API responses only.
 - **P30 (open):** no real employee document may be uploaded to production until a scanning
   system and the related safeguards are reviewed and approved. Batch 2.10 implements no malware
   scanning; every version records the explicit scan status `NOT_SCANNED`.
+
+## Phase 2 Batch 2.10 implementation clarifications (2026-11-07, for review)
+
+Details in `docs/phase-2/BATCH-2.10-NOTES.md` (clarifications 1–14) and
+`BATCH-2.10-SECURITY-REVIEW.md`. In short: self-service document reads at `/me/documents`
+(SELF reaches `/me/*` only); restricted documents need organization-wide `documents.read` **and**
+`documents.read_restricted`; changing who may see a restricted category also needs
+`documents.read_restricted` (security review H1); a new document must be visible to its uploader;
+assignment-linked documents follow R1-style transfer protection; a qualification decision is never
+made by its creator or the author of the decided version; orphans replace the earlier
+"compensating delete"; the EMPLOYEE/SELF delegation exception also covers `documents.read`.

@@ -1,4 +1,13 @@
-import { Body, Controller, Get, HttpCode, Post, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  Res,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
 import {
   type ArchiveRecordRequest,
   archiveRecordRequestSchema,
@@ -35,7 +44,11 @@ import {
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
 import { attachmentDisposition } from './storage/upload-validation.js';
-import { type DocumentContent, DocumentsService, type UploadedFile as File } from './documents.service.js';
+import {
+  type DocumentContent,
+  DocumentsService,
+  type UploadedFile as File,
+} from './documents.service.js';
 import { DocumentFile, UploadGate } from './upload.js';
 
 type Id = { id: string };

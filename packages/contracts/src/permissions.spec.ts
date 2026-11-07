@@ -111,7 +111,9 @@ describe('documents (Batch 2.10)', () => {
   });
 
   it('gives EMPLOYEE documents.read only (SELF), and Payroll Staff no documents', () => {
-    const employeeDocs = SYSTEM_ROLES.EMPLOYEE.permissions.filter((p) => p.startsWith('documents.'));
+    const employeeDocs = SYSTEM_ROLES.EMPLOYEE.permissions.filter((p) =>
+      p.startsWith('documents.'),
+    );
     expect(employeeDocs).toEqual(['documents.read']);
     expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions.some((p) => p.startsWith('documents.'))).toBe(
       false,

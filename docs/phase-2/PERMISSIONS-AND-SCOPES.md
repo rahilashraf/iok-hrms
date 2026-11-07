@@ -115,6 +115,8 @@ These are documented, not seeded [Decision P24].
 | Supervisor           | ASSIGNED_PEOPLE | `workforce.read`; optional `documents.read`                                                                                                |
 | Records Reconciler   | ORGANIZATION    | `workforce.read`, `workforce.read_minors`, `workforce.merge`                                                                               |
 
+The `documents.*` permissions and the ADMIN and EMPLOYEE additions above were **applied in Batch 2.10** (P12c and EMPLOYEE SELF read approved 2026-11-07). Restricted categories need organization-wide `documents.read_restricted`, which is also required to change a restricted category's visibility (security review H1). Self-service document reads use `/me/documents`.
+
 Each requires MFA, because each is a non-SELF grant **[Existing]**. Delegation stays unchanged:
 only someone who holds every permission of the role organization-wide can grant it.
 

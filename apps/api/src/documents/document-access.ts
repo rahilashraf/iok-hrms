@@ -1,4 +1,4 @@
-import { AuthorizationService } from '../access/authorization.service.js';
+import type { AuthorizationService } from '../access/authorization.service.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Prisma } from '../generated/prisma/client.js';

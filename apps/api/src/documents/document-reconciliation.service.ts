@@ -13,7 +13,11 @@ export interface ReconciliationReport {
   /** Orphaned objects whose provider reference was recovered from the store by key. */
   readonly referencesRecovered: readonly string[];
   /** Orphaned objects awaiting a Shared Drive administrator (storage object ids). */
-  readonly orphansAwaitingReview: readonly { id: string; providerRef: string | null; failure: string | null }[];
+  readonly orphansAwaitingReview: readonly {
+    id: string;
+    providerRef: string | null;
+    failure: string | null;
+  }[];
   /** Store objects with the HRMS marker that no database row knows (e.g. after a restore). */
   readonly unknownStoreObjects: readonly { objectKey: string; ref: string }[];
   /** Committed versions whose object is missing, outside the boundary or altered. */
@@ -40,10 +44,14 @@ export class DocumentReconciliationService {
     @Inject(DOCUMENT_STORE) private readonly store: DocumentStore | null,
   ) {}
 
-  async reconcile(options: { staleMinutes?: number; verify?: boolean } = {}): Promise<ReconciliationReport> {
+  async reconcile(
+    options: { staleMinutes?: number; verify?: boolean } = {},
+  ): Promise<ReconciliationReport> {
     const store = this.store;
     if (store === null) throw new Error('Document storage is not configured');
-    const staleBefore = new Date(this.clock.now().getTime() - (options.staleMinutes ?? 60) * 60_000);
+    const staleBefore = new Date(
+      this.clock.now().getTime() - Math.max(15, options.staleMinutes ?? 60) * 60_000,
+    );
     let incomplete = false;
 
     // 1. Interrupted requests: PENDING too long. Mark them ORPHANED (never COMMITTED later:
@@ -81,7 +89,8 @@ export class DocumentReconciliationService {
     const unknown: { objectKey: string; ref: string }[] = [];
     try {
       const keys: { objectKey: string; ref: string }[] = [];
-      for await (const object of store.list()) keys.push({ objectKey: object.objectKey, ref: object.ref });
+      for await (const object of store.list())
+        keys.push({ objectKey: object.objectKey, ref: object.ref });
       for (let i = 0; i < keys.length; i += 500) {
         const batch = keys.slice(i, i + 500);
         const known = await this.prisma.documentStorageObject.findMany({
@@ -100,7 +109,14 @@ export class DocumentReconciliationService {
     if (options.verify) {
       const committed = await this.prisma.documentStorageObject.findMany({
         where: { state: 'COMMITTED' },
-        select: { id: true, provider: true, providerRef: true, objectKey: true, sha256: true, sizeBytes: true },
+        select: {
+          id: true,
+          provider: true,
+          providerRef: true,
+          objectKey: true,
+          sha256: true,
+          sizeBytes: true,
+        },
         orderBy: { createdAt: 'asc' },
       });
       for (const row of committed) {
@@ -110,7 +126,10 @@ export class DocumentReconciliationService {
         }
         try {
           const meta = await store.stat(row.providerRef, row.objectKey);
-          if (meta.sizeBytes !== row.sizeBytes || (meta.sha256 !== null && meta.sha256 !== row.sha256)) {
+          if (
+            meta.sizeBytes !== row.sizeBytes ||
+            (meta.sha256 !== null && meta.sha256 !== row.sha256)
+          ) {
             problems.push({ storageObjectId: row.id, failure: 'altered' });
           }
         } catch (error) {
@@ -158,7 +177,11 @@ export class DocumentReconciliationService {
    * or kept it deliberately). HRMS itself never deletes it. The operator account must exist
    * and be active; the reason is audited.
    */
-  async resolveOrphan(storageObjectId: string, operatorUserId: string, reason: string): Promise<void> {
+  async resolveOrphan(
+    storageObjectId: string,
+    operatorUserId: string,
+    reason: string,
+  ): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       const operator = await tx.user.findUnique({
         where: { id: operatorUserId },
@@ -175,8 +198,11 @@ export class DocumentReconciliationService {
         {
           action: 'workforce.document.orphan_resolved',
           outcome: 'SUCCESS',
-          actor: { type: 'USER', userId: operatorUserId },
+          // Security review L7: run by an operator at the CLI, so the actor is the system; the
+          // named administrator is recorded as a claim, not as the authenticated actor.
+          actor: { type: 'SYSTEM', label: 'documents-resolve-orphan' },
           subject: { type: 'document_storage_object', id: storageObjectId },
+          details: { statedOperatorUserId: operatorUserId },
           reason,
         },
         tx,

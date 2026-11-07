@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AccessRefusal } from '../../access/access-mutation.js';
+import { AppException } from '../errors/app-exception.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { Clock } from '../clock.js';
 import { IDEMPOTENCY_WINDOW_MS, requestHash } from './idempotency.js';
@@ -65,10 +66,10 @@ export class IdempotencyService {
     });
     if (!existing || existing.expiresAt <= this.clock.now()) return null;
     if (!Buffer.from(existing.requestHash).equals(requestHash(request.scope, request.body))) {
-      throw new AccessRefusal(
-        'CONFLICT',
-        'This Idempotency-Key was already used for a different request. Use a new key.',
-      );
+      // Outside a transaction runner: an application error, not an AccessRefusal.
+      throw new AppException('CONFLICT', {
+        detail: 'This Idempotency-Key was already used for a different request. Use a new key.',
+      });
     }
     return {
       status: existing.responseStatus,

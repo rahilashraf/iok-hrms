@@ -27,8 +27,18 @@ import { fromDbDate, toDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { type PersonRow, PeopleService } from '../workforce/people.service.js';
 import { assignmentCoveredSql, reaches } from '../workforce/scope-coverage.js';
-import { type DocumentAccess, documentAccess, personReachSql } from './document-access.js';
-import { addDays, assertDecisionOrder, DocumentsService, expiryState } from './documents.service.js';
+import {
+  type DocumentAccess,
+  documentAccess,
+  documentVisibleSql,
+  personReachSql,
+} from './document-access.js';
+import {
+  addDays,
+  assertDecisionOrder,
+  DocumentsService,
+  expiryState,
+} from './documents.service.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -103,7 +113,7 @@ export class QualificationsService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 200,
       });
-      return { items: await this.render(tx, rows, today) };
+      return { items: await this.render(tx, rows, today, access) };
     });
   }
 
@@ -116,8 +126,8 @@ export class QualificationsService {
     return this.mutations.run(
       auth,
       [],
-      (tx, grants) =>
-        this.idempotency.run(
+      async (tx, grants) => {
+        const result = await this.idempotency.run(
           tx,
           {
             actorUserId: auth.user.id,
@@ -130,7 +140,14 @@ export class QualificationsService {
             const access = await documentAccess(this.authz, tx, auth, grants);
             const today = await this.people.today(tx);
             const person = await this.visiblePerson(tx, access, personId, today, 'update');
-            await this.assertCovers(tx, access.manage, access, person.id, today, 'documents.manage');
+            await this.assertCovers(
+              tx,
+              access.manage,
+              access,
+              person.id,
+              today,
+              'documents.manage',
+            );
             if (person.status === 'MERGED') {
               throw new AccessRefusal('CONFLICT', 'A merged person cannot be changed.');
             }
@@ -168,11 +185,18 @@ export class QualificationsService {
             await this.record(tx, auth, 'added', row, {
               qualificationTypeId: row.qualificationTypeId,
             });
-            const [rendered] = await this.render(tx, [row], today);
+            const [rendered] = await this.render(tx, [row], today, access);
             if (!rendered) throw new Error('qualification disappeared inside its transaction');
             return { status: 201, body: rendered };
           },
-        ),
+        );
+        if (result.replayed) {
+          // Security review M2: a stored response is replayed only while still visible.
+          const access = await documentAccess(this.authz, tx, auth, grants);
+          await this.visiblePerson(tx, access, personId, await this.people.today(tx));
+        }
+        return result;
+      },
       { lock: 'shared' },
     );
   }
@@ -182,7 +206,7 @@ export class QualificationsService {
     id: string,
     input: UpdateQualificationRequest,
   ): Promise<PersonQualification> {
-    return this.change(auth, id, input.version, async (tx, row, today) => {
+    return this.change(auth, id, input.version, async (tx, row, today, access) => {
       const current = {
         issuer: row.issuer,
         issuedOn: row.issuedOn ? fromDbDate(row.issuedOn) : null,
@@ -197,7 +221,7 @@ export class QualificationsService {
         (k) => next[k] !== current[k],
       );
       if (changed.length === 0) {
-        const [rendered] = await this.render(tx, [row], today);
+        const [rendered] = await this.render(tx, [row], today, access);
         if (!rendered) throw new Error('qualification disappeared');
         return rendered;
       }
@@ -223,14 +247,18 @@ export class QualificationsService {
       });
       await this.revise(tx, auth, updated, 'corrected');
       await this.record(tx, auth, 'updated', updated, { changedFields: changed }, input.reason);
-      const [rendered] = await this.render(tx, [updated], today);
+      const [rendered] = await this.render(tx, [updated], today, access);
       if (!rendered) throw new Error('qualification disappeared');
       return rendered;
     });
   }
 
-  archive(auth: AuthContext, id: string, input: ArchiveRecordRequest): Promise<PersonQualification> {
-    return this.change(auth, id, input.version, async (tx, _row, today) => {
+  archive(
+    auth: AuthContext,
+    id: string,
+    input: ArchiveRecordRequest,
+  ): Promise<PersonQualification> {
+    return this.change(auth, id, input.version, async (tx, _row, today, access) => {
       const updated = await tx.personQualification.update({
         where: { id },
         data: {
@@ -244,7 +272,7 @@ export class QualificationsService {
       });
       await this.revise(tx, auth, updated, 'archived');
       await this.record(tx, auth, 'archived', updated, {}, input.reason);
-      const [rendered] = await this.render(tx, [updated], today);
+      const [rendered] = await this.render(tx, [updated], today, access);
       if (!rendered) throw new Error('qualification disappeared');
       return rendered;
     });
@@ -407,7 +435,7 @@ export class QualificationsService {
         const existing = byRequirement.get(m.requirement_id);
         if (existing) {
           if (!existing.assignmentIds.includes(m.assignment_id)) {
-            (existing.assignmentIds as string[]).push(m.assignment_id);
+            existing.assignmentIds.push(m.assignment_id);
           }
           continue;
         }
@@ -459,7 +487,7 @@ export class QualificationsService {
     auth: AuthContext,
     id: string,
     version: number,
-    work: (tx: Tx, row: QualificationRow, today: string) => Promise<T>,
+    work: (tx: Tx, row: QualificationRow, today: string, access: DocumentAccess) => Promise<T>,
   ): Promise<T> {
     return this.mutations.run(
       auth,
@@ -473,7 +501,7 @@ export class QualificationsService {
         if (row.status === 'ARCHIVED') {
           throw new AccessRefusal('CONFLICT', 'An archived qualification cannot be changed.');
         }
-        return work(tx, row, today);
+        return work(tx, row, today, access);
       },
       { lock: 'shared' },
     );
@@ -585,6 +613,7 @@ export class QualificationsService {
     tx: Tx,
     rows: readonly QualificationRow[],
     today: string,
+    access: DocumentAccess,
   ): Promise<PersonQualification[]> {
     if (rows.length === 0) return [];
     const ids = rows.map((r) => r.id);
@@ -597,10 +626,25 @@ export class QualificationsService {
       FROM qualification_verifications v
       WHERE v.qualification_id = ANY(${ids}::uuid[])
       ORDER BY v.decided_at DESC, v.id DESC`;
+    // Security review L3: evidence is listed only where the reader can see its document.
+    const allEvidence = [...new Set(verifications.flatMap((v) => v.evidence))];
+    const visible =
+      allEvidence.length === 0
+        ? new Set<string>()
+        : new Set(
+            (
+              await tx.$queryRaw<{ id: string }[]>`
+                SELECT v.id::text AS id FROM workforce_document_versions v
+                JOIN workforce_documents d ON d.id = v.document_id
+                JOIN document_categories c ON c.id = d.category_id
+                WHERE v.id = ANY(${allEvidence}::uuid[])
+                  AND ${documentVisibleSql(access, 'd', 'c', today)}`
+            ).map((r) => r.id),
+          );
     return rows.map((row) => {
       const history = verifications
         .filter((v) => v.qualification_id === row.id)
-        .map(toVerification);
+        .map((v) => toVerification({ ...v, evidence: v.evidence.filter((e) => visible.has(e)) }));
       const expiresOn = row.expiresOn ? fromDbDate(row.expiresOn) : null;
       return {
         id: row.id,

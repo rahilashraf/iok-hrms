@@ -1,4 +1,5 @@
 import { createSign, randomBytes } from 'node:crypto';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { DOCUMENT_MAX_BYTES } from '@iok/contracts';
 import {
   assertObjectKey,
@@ -61,6 +62,7 @@ const FIELDS = 'id,name,size,sha256Checksum,mimeType,parents,driveId,trashed,app
 const MARKER = 'iokHrms';
 const MARKER_VALUE = '1';
 const MAX_DELAY_MS = 8000;
+const UPLOAD_DEADLINE_MS = 3 * 60_000;
 
 interface DriveFile {
   id?: string;
@@ -107,7 +109,11 @@ export class GoogleDriveDocumentStore implements DocumentStore {
       name: request.objectKey,
       parents: [this.parent],
       mimeType: request.mediaType,
-      appProperties: { [MARKER]: MARKER_VALUE, objectKey: request.objectKey, sha256: request.sha256 },
+      appProperties: {
+        [MARKER]: MARKER_VALUE,
+        objectKey: request.objectKey,
+        sha256: request.sha256,
+      },
     });
     const body = Buffer.concat([
       Buffer.from(
@@ -124,6 +130,8 @@ export class GoogleDriveDocumentStore implements DocumentStore {
     // Never repeat a create blindly: after a failure that may have created the file anyway
     // (timeout, 5xx), look the key up before trying again.
     let created: DriveFile | null = null;
+    // An overall deadline keeps an upload well inside the reconciliation threshold (15 min).
+    const deadline = this.runtime.now() + UPLOAD_DEADLINE_MS;
     for (let attempt = 1; created === null; attempt++) {
       try {
         created = await this.json<DriveFile>('POST', url, {
@@ -132,7 +140,12 @@ export class GoogleDriveDocumentStore implements DocumentStore {
           retry: false,
         });
       } catch (error) {
-        if (!(error instanceof StorageError) || !error.retryable || attempt >= this.maxAttempts) {
+        if (
+          !(error instanceof StorageError) ||
+          !error.retryable ||
+          attempt >= this.maxAttempts ||
+          this.runtime.now() > deadline
+        ) {
           throw error;
         }
         await this.backoff(attempt);
@@ -160,11 +173,9 @@ export class GoogleDriveDocumentStore implements DocumentStore {
       `${DRIVE_API}/files/${encodeURIComponent(ref)}?alt=media&supportsAllDrives=true`,
       { retry: true },
     );
-    const buffer = Buffer.from(await bytes.arrayBuffer());
-    if (buffer.length > DOCUMENT_MAX_BYTES) {
-      throw new StorageError('INTEGRITY', 'The stored object is larger than any upload.');
-    }
-    return buffer;
+    // Read with a running byte count: the file may have been edited since `stat` (security
+    // review L6), so the size is never trusted until the bytes are counted.
+    return readBounded(bytes, DOCUMENT_MAX_BYTES);
   }
 
   async stat(ref: string, objectKey: string): Promise<StoredObject> {
@@ -271,7 +282,11 @@ export class GoogleDriveDocumentStore implements DocumentStore {
     try {
       return (await response.json()) as T;
     } catch {
-      throw new StorageError('UNAVAILABLE', 'The document store returned an invalid response.', true);
+      throw new StorageError(
+        'UNAVAILABLE',
+        'The document store returned an invalid response.',
+        true,
+      );
     }
   }
 
@@ -338,7 +353,9 @@ export class GoogleDriveDocumentStore implements DocumentStore {
     })}`;
     let signature: string;
     try {
-      signature = createSign('RSA-SHA256').update(unsigned).sign(this.settings.privateKey, 'base64url');
+      signature = createSign('RSA-SHA256')
+        .update(unsigned)
+        .sign(this.settings.privateKey, 'base64url');
     } catch {
       throw new StorageError('AUTH', 'The document store credentials are invalid.');
     }
@@ -381,6 +398,24 @@ export class GoogleDriveDocumentStore implements DocumentStore {
   }
 }
 
+/** The response body, aborting as soon as it exceeds `limit` bytes. */
+async function readBounded(response: Response, limit: number): Promise<Buffer> {
+  const body = response.body as unknown as NodeReadableStream<Uint8Array> | null;
+  if (!body) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const value of body) {
+    total += value.byteLength;
+    // Leaving the loop cancels the stream; nothing more is read.
+    if (total > limit) break;
+    chunks.push(Buffer.from(value));
+  }
+  if (total > limit) {
+    throw new StorageError('INTEGRITY', 'The stored object is larger than any upload.');
+  }
+  return Buffer.concat(chunks, total);
+}
+
 /** Map an unsuccessful Drive response to a failure (reading only the error reason). */
 async function classify(response: Response): Promise<StorageError> {
   const status = response.status;
@@ -401,6 +436,7 @@ async function classify(response: Response): Promise<StorageError> {
     }
     return new StorageError('AUTH', 'The document store refused access.');
   }
-  if (status === 401) return new StorageError('AUTH', 'The document store refused the credentials.');
+  if (status === 401)
+    return new StorageError('AUTH', 'The document store refused the credentials.');
   return new StorageError('UNAVAILABLE', 'The document store rejected the request.');
 }

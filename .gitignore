@@ -33,3 +33,6 @@ Thumbs.db
 # Local API walkthrough artefacts (docs/LOCAL-SETUP.md)
 .cookies
 .csrf
+
+# Local development document store (Batch 2.10); never committed.
+.document-store/

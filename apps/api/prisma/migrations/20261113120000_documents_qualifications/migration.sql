@@ -366,7 +366,9 @@ ALTER TABLE "document_storage_objects"
   ADD CONSTRAINT "document_storage_objects_sha256_check" CHECK ("sha256" ~ '^[0-9a-f]{64}$'),
   ADD CONSTRAINT "document_storage_objects_size_check" CHECK ("size_bytes" BETWEEN 1 AND 10485760),
   ADD CONSTRAINT "document_storage_objects_media_check" CHECK ("media_type" IN ('application/pdf', 'image/jpeg', 'image/png')),
-  ADD CONSTRAINT "document_storage_objects_resolved_check" CHECK (("state" = 'RESOLVED') = ("resolved_at" IS NOT NULL AND "resolved_by_id" IS NOT NULL));
+  ADD CONSTRAINT "document_storage_objects_resolved_check" CHECK (("state" = 'RESOLVED') = ("resolved_at" IS NOT NULL AND "resolved_by_id" IS NOT NULL)),
+  -- A committed object always records where it is (security review L4).
+  ADD CONSTRAINT "document_storage_objects_committed_ref_check" CHECK ("state" <> 'COMMITTED' OR "provider_ref" IS NOT NULL);
 
 ALTER TABLE "workforce_documents"
   ADD CONSTRAINT "workforce_documents_title_check" CHECK (char_length("title") BETWEEN 1 AND 200),

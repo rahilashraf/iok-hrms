@@ -269,9 +269,7 @@ export const eligibilityRequirementListQuerySchema = z
     pageSize: queryInt(1, 100, 25),
   })
   .strict();
-export type EligibilityRequirementListQuery = z.infer<
-  typeof eligibilityRequirementListQuerySchema
->;
+export type EligibilityRequirementListQuery = z.infer<typeof eligibilityRequirementListQuerySchema>;
 
 export const eligibilityRequirementListResponseSchema = z
   .object({ items: z.array(eligibilityRequirementSchema), ...pageFields })
@@ -378,9 +376,7 @@ export const workforceDocumentSchema = z
   .object({
     id: z.uuid(),
     personId: z.uuid(),
-    category: z
-      .object({ id: z.uuid(), name: z.string(), restricted: z.boolean() })
-      .strict(),
+    category: z.object({ id: z.uuid(), name: z.string(), restricted: z.boolean() }).strict(),
     assignmentId: z.uuid().nullable(),
     title: z.string(),
     status: archiveStatusSchema,
@@ -530,9 +526,7 @@ export const myDocumentSchema = z
   .strict();
 export type MyDocument = z.infer<typeof myDocumentSchema>;
 
-export const myDocumentListResponseSchema = z
-  .object({ items: z.array(myDocumentSchema) })
-  .strict();
+export const myDocumentListResponseSchema = z.object({ items: z.array(myDocumentSchema) }).strict();
 export type MyDocumentListResponse = z.infer<typeof myDocumentListResponseSchema>;
 
 // ---------------------------------------------------------------------------

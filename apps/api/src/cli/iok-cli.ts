@@ -194,7 +194,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
 const reconcileArgs = z
   .object({
     verify: z.boolean().default(false),
-    'stale-minutes': z.coerce.number().int().min(5).max(10_080).default(60),
+    'stale-minutes': z.coerce.number().int().min(15).max(10_080).default(60),
   })
   .strict();
 const resolveArgs = z

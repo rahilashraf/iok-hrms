@@ -59,7 +59,8 @@ export interface DocumentStore {
  * - UNAVAILABLE: the provider failed or throttled beyond the retry budget.
  * - CONFLICT: the object key already exists (never overwritten).
  */
-export type StorageFailure = 'NOT_FOUND' | 'INTEGRITY' | 'BOUNDARY' | 'AUTH' | 'UNAVAILABLE' | 'CONFLICT';
+export type StorageFailure =
+  'NOT_FOUND' | 'INTEGRITY' | 'BOUNDARY' | 'AUTH' | 'UNAVAILABLE' | 'CONFLICT';
 
 export class StorageError extends Error {
   constructor(

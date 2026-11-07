@@ -129,9 +129,11 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(id::text || status::text || version::text || age_category::text, ',' ORDER BY id)) FROM persons) AS persons,
         (SELECT md5(string_agg(id::text || change_kind, ',' ORDER BY id)) FROM workforce_revisions) AS revisions,
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
-           FROM role_permissions rp JOIN roles r ON r.id = rp.role_id) AS role_permissions,
+           FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
+           WHERE rp.permission_key NOT LIKE 'documents.%') AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
-           FROM permissions WHERE key <> 'assignments.manage') AS other_permissions,
+           FROM permissions WHERE key <> 'assignments.manage' AND key NOT LIKE 'documents.%')
+           AS other_permissions,
         (SELECT md5(string_agg(key::text || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles`;
     const before = await fingerprint();
     const statusOf = async () =>

@@ -11,7 +11,9 @@ export type Detection =
   | { readonly ok: false; readonly reason: 'unsupported' | 'truncated' | 'empty' };
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const PNG_IEND = Buffer.from([0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+const PNG_IEND = Buffer.from([
+  0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+]);
 
 /** Trailing bytes a writer may add after the end marker (whitespace or zero padding). */
 function trimTrailing(bytes: Buffer, max = 64): Buffer {
@@ -40,7 +42,9 @@ export function detectMediaType(bytes: Buffer): Detection {
   }
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     const trimmed = trimTrailing(bytes);
-    return trimmed.length >= 4 && trimmed[trimmed.length - 2] === 0xff && trimmed[trimmed.length - 1] === 0xd9
+    return trimmed.length >= 4 &&
+      trimmed[trimmed.length - 2] === 0xff &&
+      trimmed[trimmed.length - 1] === 0xd9
       ? { ok: true, mediaType: 'image/jpeg' }
       : { ok: false, reason: 'truncated' };
   }
@@ -57,7 +61,10 @@ const EXTENSION: Record<DocumentMediaType, string> = {
  * A safe download name: the last path segment only, letters, digits and `._()-` plus spaces,
  * at most 100 characters, with the extension of the DETECTED type. Never used as a path.
  */
-export function sanitizeFilename(original: string | undefined, mediaType: DocumentMediaType): string {
+export function sanitizeFilename(
+  original: string | undefined,
+  mediaType: DocumentMediaType,
+): string {
   const last = (original ?? '').split(/[/\\]/).pop() ?? '';
   const base = last
     .normalize('NFKC')
@@ -70,11 +77,15 @@ export function sanitizeFilename(original: string | undefined, mediaType: Docume
 }
 
 /** Whether a declared Content-Type is consistent with the detected one. */
-export function declaredTypeAccepted(declared: string | undefined, detected: DocumentMediaType): boolean {
+export function declaredTypeAccepted(
+  declared: string | undefined,
+  detected: DocumentMediaType,
+): boolean {
   if (!declared) return true;
   const type = declared.split(';')[0]?.trim().toLowerCase() ?? '';
   if (type === '' || type === 'application/octet-stream') return true;
-  if (detected === 'image/jpeg') return type === 'image/jpeg' || type === 'image/jpg' || type === 'image/pjpeg';
+  if (detected === 'image/jpeg')
+    return type === 'image/jpeg' || type === 'image/jpg' || type === 'image/pjpeg';
   return type === detected;
 }
 

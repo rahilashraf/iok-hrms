@@ -53,7 +53,11 @@ import {
 import { type DocumentStore, StorageError } from './storage/document-store.js';
 import type { DocumentScanner } from './storage/scanner.js';
 import { DOCUMENT_SCANNER, DOCUMENT_STORE } from './storage/store-factory.js';
-import { declaredTypeAccepted, detectMediaType, sanitizeFilename } from './storage/upload-validation.js';
+import {
+  declaredTypeAccepted,
+  detectMediaType,
+  sanitizeFilename,
+} from './storage/upload-validation.js';
 
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
@@ -213,7 +217,11 @@ export class DocumentsService {
   // Reads
   // -------------------------------------------------------------------------
 
-  list(auth: AuthContext, personId: string, query: DocumentListQuery): Promise<DocumentListResponse> {
+  list(
+    auth: AuthContext,
+    personId: string,
+    query: DocumentListQuery,
+  ): Promise<DocumentListResponse> {
     this.assertAvailable();
     return this.read(auth, async (tx, access, today) => {
       await this.visiblePerson(tx, access, personId, today);
@@ -232,7 +240,11 @@ export class DocumentsService {
         SELECT count(*) AS total FROM workforce_documents d
         JOIN document_categories c ON c.id = d.category_id WHERE ${where}`;
       return {
-        items: await this.render(tx, page.map((r) => r.id), today),
+        items: await this.render(
+          tx,
+          page.map((r) => r.id),
+          today,
+        ),
         page: query.page,
         pageSize: query.pageSize,
         total: Number(counted[0]?.total ?? 0n),
@@ -265,8 +277,7 @@ export class DocumentsService {
           ...toVersion(v, today),
           history: v.verifications.map(toVerification),
         })),
-        nextCursor:
-          rows.length > query.limit && last ? encodeCursor(last.versionNumber) : null,
+        nextCursor: rows.length > query.limit && last ? encodeCursor(last.versionNumber) : null,
       };
     });
   }
@@ -276,7 +287,11 @@ export class DocumentsService {
    * grants nothing); the bytes are checked against the recorded SHA-256 and size before they
    * are released, and every successful download is audited first.
    */
-  async content(auth: AuthContext, documentId: string, versionId: string): Promise<DocumentContent> {
+  async content(
+    auth: AuthContext,
+    documentId: string,
+    versionId: string,
+  ): Promise<DocumentContent> {
     const store = this.assertAvailable();
     const target = await this.read(auth, async (tx, access, today) => {
       await this.visibleDocument(tx, access, documentId, today);
@@ -339,8 +354,7 @@ export class DocumentsService {
             versionId: r.version_id,
             person: {
               id: r.person_id,
-              displayName:
-                r.preferred ?? [r.given, r.family].filter((x) => x !== null).join(' '),
+              displayName: r.preferred ?? [r.given, r.family].filter((x) => x !== null).join(' '),
             },
             title: r.title,
             category:
@@ -370,7 +384,11 @@ export class DocumentsService {
         WHERE d.person_id = ${personId}::uuid AND d.status = 'ACTIVE'
           AND c.self_service_visibility = 'VISIBLE'
         ORDER BY d.created_at DESC, d.id DESC LIMIT 200`;
-      const docs = await this.render(tx, ids.map((r) => r.id), today);
+      const docs = await this.render(
+        tx,
+        ids.map((r) => r.id),
+        today,
+      );
       return {
         items: docs.map((d) => ({
           id: d.id,
@@ -393,7 +411,11 @@ export class DocumentsService {
     });
   }
 
-  async myContent(auth: AuthContext, documentId: string, versionId: string): Promise<DocumentContent> {
+  async myContent(
+    auth: AuthContext,
+    documentId: string,
+    versionId: string,
+  ): Promise<DocumentContent> {
     const store = this.assertAvailable();
     const target = await this.own(auth, async (tx, personId) => {
       const rows = await tx.$queryRaw<{ id: string }[]>`
@@ -426,24 +448,27 @@ export class DocumentsService {
       scope: `POST /people/${personId}/documents`,
       body: { metadata, sha256: prepared.sha256, size: prepared.bytes.length },
     };
-    // A replay never writes the bytes again.
-    const replay = await this.idempotency.peek(this.prisma, request, parseDocument);
-    if (replay) return replay;
-    // Authorize before any byte reaches the store (re-checked under locks below).
-    await this.mutations.run(
+    // Authorize before any byte reaches the store (re-checked under locks below). A replay
+    // never writes the bytes again, and is answered only while the caller can still see the
+    // document (security review M2: a revoked grant must not replay a stored response).
+    const replay = await this.mutations.run(
       auth,
       [],
       async (tx, grants) => {
+        const stored = await this.idempotency.peek(tx, request, parseDocument);
+        if (stored) return this.stillVisible(tx, auth, grants, stored);
         await this.checkNewDocument(tx, auth, grants, personId, metadata, null);
+        return null;
       },
       { lock: 'shared' },
     );
+    if (replay) return replay;
     return this.withStoredObject(store, auth, prepared, (objectId) =>
       this.mutations.run(
         auth,
         [],
-        (tx, grants) =>
-          this.idempotency.run(tx, request, parseDocument, async () => {
+        async (tx, grants) => {
+          const result = await this.idempotency.run(tx, request, parseDocument, async () => {
             const { person, category } = await this.checkNewDocument(
               tx,
               auth,
@@ -462,7 +487,16 @@ export class DocumentsService {
                 updatedById: auth.user.id,
               },
             });
-            const version = await this.insertVersion(tx, auth, document.id, person.id, 1, objectId, prepared, metadata);
+            const version = await this.insertVersion(
+              tx,
+              auth,
+              document.id,
+              person.id,
+              1,
+              objectId,
+              prepared,
+              metadata,
+            );
             await tx.workforceDocument.update({
               where: { id: document.id },
               data: { versionCount: 1 },
@@ -490,7 +524,9 @@ export class DocumentsService {
             const [rendered] = await this.render(tx, [document.id], await this.people.today(tx));
             if (!rendered) throw new Error('document disappeared inside its transaction');
             return { status: 201, body: rendered };
-          }),
+          });
+          return result.replayed ? this.stillVisible(tx, auth, grants, result) : result;
+        },
         { lock: 'shared' },
       ),
     );
@@ -512,25 +548,44 @@ export class DocumentsService {
       scope: `POST /documents/${documentId}/versions`,
       body: { metadata, sha256: prepared.sha256, size: prepared.bytes.length },
     };
-    const replay = await this.idempotency.peek(this.prisma, request, parseDocument);
-    if (replay) return replay;
-    await this.mutations.run(
+    const replay = await this.mutations.run(
       auth,
       [],
       async (tx, grants) => {
+        const stored = await this.idempotency.peek(tx, request, parseDocument);
+        if (stored) return this.stillVisible(tx, auth, grants, stored);
         await this.checkNewVersion(tx, auth, grants, documentId, metadata, prepared, null);
+        return null;
       },
       { lock: 'shared' },
     );
+    if (replay) return replay;
     return this.withStoredObject(store, auth, prepared, (objectId) =>
       this.mutations.run(
         auth,
         [],
-        (tx, grants) =>
-          this.idempotency.run(tx, request, parseDocument, async () => {
-            const doc = await this.checkNewVersion(tx, auth, grants, documentId, metadata, prepared, 'lock');
+        async (tx, grants) => {
+          const result = await this.idempotency.run(tx, request, parseDocument, async () => {
+            const doc = await this.checkNewVersion(
+              tx,
+              auth,
+              grants,
+              documentId,
+              metadata,
+              prepared,
+              'lock',
+            );
             const number = doc.version_count + 1;
-            const version = await this.insertVersion(tx, auth, doc.id, doc.person_id, number, objectId, prepared, metadata);
+            const version = await this.insertVersion(
+              tx,
+              auth,
+              doc.id,
+              doc.person_id,
+              number,
+              objectId,
+              prepared,
+              metadata,
+            );
             await tx.workforceDocument.update({
               where: { id: doc.id },
               data: { versionCount: number, updatedById: auth.user.id, version: { increment: 1 } },
@@ -555,7 +610,9 @@ export class DocumentsService {
             const [rendered] = await this.render(tx, [doc.id], await this.people.today(tx));
             if (!rendered) throw new Error('document disappeared inside its transaction');
             return { status: 201, body: rendered };
-          }),
+          });
+          return result.replayed ? this.stillVisible(tx, auth, grants, result) : result;
+        },
         { lock: 'shared' },
       ),
     );
@@ -737,6 +794,18 @@ export class DocumentsService {
   // Internals
   // -------------------------------------------------------------------------
 
+  /** A stored idempotent response, returned only if the caller can still see the document. */
+  private async stillVisible(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    stored: IdempotentResult<WorkforceDocument>,
+  ): Promise<IdempotentResult<WorkforceDocument>> {
+    const access = await documentAccess(this.authz, tx, auth, grants);
+    await this.visibleDocument(tx, access, stored.body.id, await this.people.today(tx));
+    return stored;
+  }
+
   /** A read under the shared access-control lock, with the session and grants re-read. */
   private read<T>(
     auth: AuthContext,
@@ -771,7 +840,13 @@ export class DocumentsService {
         }
         const self: AuthContext = { ...auth, user: { ...auth.user, personId } };
         if (
-          !(await this.authz.grantsCover(grants, self, 'documents.read', { type: 'person', personId }, tx))
+          !(await this.authz.grantsCover(
+            grants,
+            self,
+            'documents.read',
+            { type: 'person', personId },
+            tx,
+          ))
         ) {
           throw forbidden('documents.read', 'self:documents');
         }
@@ -867,17 +942,34 @@ export class DocumentsService {
     lock: 'lock' | null,
   ): Promise<{
     person: PersonRow;
-    category: { id: string; restricted: boolean; program_visible: boolean; requires_expiry: boolean };
+    category: {
+      id: string;
+      restricted: boolean;
+      program_visible: boolean;
+      requires_expiry: boolean;
+    };
   }> {
     const access = await documentAccess(this.authz, tx, auth, grants);
     if (!reaches(access.manage)) throw forbidden('documents.manage', 'documents:upload');
     const today = await this.people.today(tx);
-    const person = await this.visiblePerson(tx, access, personId, today, lock ? 'update' : undefined);
+    const person = await this.visiblePerson(
+      tx,
+      access,
+      personId,
+      today,
+      lock ? 'update' : undefined,
+    );
     if (person.status === 'MERGED') {
       throw new AccessRefusal('CONFLICT', 'A merged person cannot be changed.');
     }
     const categories = await tx.$queryRaw<
-      { id: string; status: string; restricted: boolean; program_visible: boolean; requires_expiry: boolean }[]
+      {
+        id: string;
+        status: string;
+        restricted: boolean;
+        program_visible: boolean;
+        requires_expiry: boolean;
+      }[]
     >`
       SELECT id, status::text AS status, restricted, program_visible, requires_expiry
       FROM document_categories WHERE id = ${metadata.categoryId}::uuid
@@ -969,7 +1061,10 @@ export class DocumentsService {
     const committed = await tx.$executeRaw`
       UPDATE document_storage_objects SET state = 'COMMITTED', updated_at = now()
       WHERE id = ${objectId}::uuid AND state = 'PENDING' AND created_by_id = ${auth.user.id}::uuid`;
-    if (committed !== 1) throw new Error('storage object is not pending');
+    if (committed !== 1) {
+      // Reconciliation marked it ORPHANED meanwhile (an exceptionally slow upload).
+      throw new AccessRefusal('SERVICE_UNAVAILABLE', UNAVAILABLE);
+    }
     return tx.workforceDocumentVersion.create({
       data: {
         documentId,
@@ -1151,7 +1246,8 @@ export class DocumentsService {
       bytes = await store.get(target.ref, target.objectKey);
     } catch (error) {
       const failure = error instanceof StorageError ? error.failure : 'UNEXPECTED';
-      const integrity = failure === 'NOT_FOUND' || failure === 'INTEGRITY' || failure === 'BOUNDARY';
+      const integrity =
+        failure === 'NOT_FOUND' || failure === 'INTEGRITY' || failure === 'BOUNDARY';
       throw await fail(`store_get_failed:${failure}`, integrity ? 'integrity' : 'unavailable');
     }
     const digest = createHash('sha256').update(bytes).digest('hex');
@@ -1174,7 +1270,11 @@ export class DocumentsService {
   }
 
   /** Documents with their current version and its latest decision, in the given order. */
-  private async render(reader: Reader, ids: readonly string[], today: string): Promise<WorkforceDocument[]> {
+  private async render(
+    reader: Reader,
+    ids: readonly string[],
+    today: string,
+  ): Promise<WorkforceDocument[]> {
     if (ids.length === 0) return [];
     const rows = await reader.workforceDocument.findMany({
       where: { id: { in: [...ids] } },
@@ -1311,9 +1411,7 @@ export function addDays(date: string, days: number): string {
 }
 
 export function daysBetween(from: string, to: string): number {
-  return Math.round(
-    (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000,
-  );
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 }
 
 function encodeCursor(versionNumber: number): string {

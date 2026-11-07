@@ -21,6 +21,8 @@ import {
   type UpdateQualificationTypeRequest,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
+import { AuthorizationService } from '../access/authorization.service.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -107,6 +109,7 @@ export class DocumentConfigService {
     private readonly organization: OrganizationService,
     private readonly clock: Clock,
     private readonly idempotency: IdempotencyService,
+    private readonly authz: AuthorizationService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -136,7 +139,10 @@ export class DocumentConfigService {
       'POST /organization/document-categories',
       input,
       (b) => documentCategorySchema.parse(b),
-      async (tx) => {
+      async (tx, grants) => {
+        if (input.restricted && input.selfServiceVisibility === 'VISIBLE') {
+          await this.assertRestrictedAuthority(auth, grants, 'create');
+        }
         await this.assertUniqueName(tx, 'document_category', input.name);
         const row = await tx.documentCategory.create({
           data: {
@@ -167,7 +173,7 @@ export class DocumentConfigService {
     id: string,
     input: UpdateDocumentCategoryRequest,
   ): Promise<DocumentCategory> {
-    return this.write(auth, async (tx) => {
+    return this.write(auth, async (tx, grants) => {
       await this.lockRow(tx, 'document_category', id);
       const row = await tx.documentCategory.findUniqueOrThrow({ where: { id } });
       if (row.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
@@ -189,6 +195,17 @@ export class DocumentConfigService {
           'a restricted category cannot be visible to program or supervisor readers',
         );
       }
+      // Security review H1: who may see restricted documents is P23 policy. Any change of
+      // `restricted`, and any visibility change on a restricted category, needs
+      // organization-wide documents.read_restricted (organization.manage alone is not enough;
+      // ADMIN holds it but not read_restricted, P12c).
+      const accessTouched =
+        'restricted' in changes ||
+        'selfServiceVisibility' in changes ||
+        'programVisible' in changes;
+      if (accessTouched && (current.restricted || restricted)) {
+        await this.assertRestrictedAuthority(auth, grants, 'update');
+      }
       if (changes.name !== undefined) {
         await this.assertUniqueName(tx, 'document_category', changes.name, id);
       }
@@ -208,7 +225,10 @@ export class DocumentConfigService {
         'document_category',
         'updated',
         id,
-        { changedFields: Object.keys(changes), ...(Object.keys(accessChanges).length > 0 ? { accessChanges } : {}) },
+        {
+          changedFields: Object.keys(changes),
+          ...(Object.keys(accessChanges).length > 0 ? { accessChanges } : {}),
+        },
         input.reason,
       );
       return toCategory(updated);
@@ -512,29 +532,61 @@ export class DocumentConfigService {
     scope: string,
     body: unknown,
     parseStored: (stored: unknown) => T,
-    work: (tx: Tx) => Promise<T>,
+    work: (tx: Tx, grants: readonly EffectiveGrant[]) => Promise<T>,
   ): Promise<IdempotentResult<T>> {
-    return this.write(auth, (tx) =>
+    return this.write(auth, (tx, grants) =>
       this.idempotency.run(
         tx,
         { actorUserId: auth.user.id, key, scope, body },
         parseStored,
-        async () => ({ status: 201, body: await work(tx) }),
+        async () => ({ status: 201, body: await work(tx, grants) }),
       ),
     );
   }
 
-  private async write<T>(auth: AuthContext, work: (tx: Tx) => Promise<T>): Promise<T> {
+  private async write<T>(
+    auth: AuthContext,
+    work: (tx: Tx, grants: readonly EffectiveGrant[]) => Promise<T>,
+  ): Promise<T> {
     try {
-      return await this.mutations.run(auth, ['organization.manage'], (tx) => work(tx), {
-        lock: 'shared',
-      });
+      return await this.mutations.run(
+        auth,
+        ['organization.manage'],
+        (tx, grants) => work(tx, grants),
+        {
+          lock: 'shared',
+        },
+      );
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new AppException('CONFLICT', { detail: 'A record with this name already exists.' });
       }
       throw error;
     }
+  }
+
+  /** Organization-wide documents.read_restricted, or `403` (audited). */
+  private async assertRestrictedAuthority(
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    operation: 'create' | 'update',
+  ): Promise<void> {
+    if (
+      await this.authz.grantsCover(grants, auth, 'documents.read_restricted', ORGANIZATION_TARGET)
+    ) {
+      return;
+    }
+    throw new AccessRefusal(
+      'FORBIDDEN',
+      'Changing who can see restricted documents requires organization-wide restricted-document access.',
+      {
+        action: 'access.denied',
+        details: {
+          required: ['organization.manage', 'documents.read_restricted'],
+          where: `document_category:${operation}`,
+        },
+      },
+    );
   }
 
   private async today(reader: Tx | PrismaService): Promise<string> {

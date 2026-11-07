@@ -679,49 +679,90 @@ parity test is `apps/api/test/scope-parity.int-spec.ts`.
 | Verify, reject, revoke                          | `documents.verify` covering. Never the uploader of that version, never the Person themselves           |
 | Every download                                  | Audited (`workforce.document.downloaded`)                                                              |
 
-### 9.3 Storage and security [Proposal; Decisions P28–P30]
+### 9.3 Storage and security [Implemented in Batch 2.10; Decisions P28 (partly), P29, P30 (open), P43]
 
-| Environment       | Storage                                                                                                                      | Status                                                                                                                                                                                                                                       |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Local development | Local filesystem adapter (a git-ignored folder)                                                                              | Available in Batch 2.10                                                                                                                                                                                                                      |
-| Automated tests   | In-memory adapter                                                                                                            | Available in Batch 2.10                                                                                                                                                                                                                      |
-| Production        | An S3-compatible adapter **only after** IOK approves a provider, region and data residency, encryption, backups and scanning | **Not enabled.** Production configuration validation refuses to start with document storage set to local or memory. Without an approved provider, document endpoints return `503 SERVICE_UNAVAILABLE` ("Document storage is not configured") |
+**Principle:** Google Drive stores document bytes. PostgreSQL stores structured records and
+evidence. HRMS owns authorization and workflow. All access goes through the provider-independent
+`DocumentStore` (`apps/api/src/documents/storage/`); there are no manually pasted Drive links.
 
-**Production requirements, before any real personnel document is stored:**
+| Environment       | Storage (`DOCUMENT_STORAGE`)                              | Status                                                                                                                                                                                                                                                               |
+| ----------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Automated tests   | `memory` (`MemoryDocumentStore`) and a mocked Drive API   | Implemented                                                                                                                                                                                                                                                          |
+| Local development | `local` (`LocalDocumentStore`, a git-ignored folder)      | Implemented; refused in production                                                                                                                                                                                                                                   |
+| Production        | `google_drive` (`GoogleDriveDocumentStore`, Drive API v3) | Implemented, **not enabled**. Production refuses `memory` and `local` at startup; with `none` (the default) or without the Owner's approval **and** an approved malware scanner, every document route answers `503 SERVICE_UNAVAILABLE`. No scanner exists yet (P30) |
 
-- **Residency:** data in Canada [Decision P28].
-- **Encryption and versioning:**
-  - encryption at rest (provider-managed, plus optional application envelope encryption with a
-    key separate from `MFA_ENCRYPTION_KEY` [Decision P30]);
-  - bucket versioning or object lock.
-- **Access:** least-privileged credentials used by the API only; access logging.
-- **Backups:** an independent backup and retention plan, documented in `BACKUP-RECOVERY.md`.
-  The database backup does **not** include the files.
-- **Malware scanning:** required before production use with real documents [Decision P30].
-  Until then, versions record `scanStatus = NOT_SCANNED`.
+**Google Drive identity (approved 2026-11-07, subject to IOK's Workspace supporting it):**
+
+- a dedicated Google Cloud service account, a member of **one** HRMS Shared Drive as
+  **Contributor** (`writer`); no domain-wide delegation (the token request never names a user);
+- OAuth scope `drive.file` only, with **no automatic fallback** to a broader scope or a higher
+  Shared Drive role. Whether `drive.file` suffices must be verified against a synthetic test
+  Shared Drive (`docs/GOOGLE-WORKSPACE-SETUP.md`); a missing capability is reported for review;
+- Contributor can create but not move or delete; it **can still edit** existing files, so the
+  role alone does not make evidence immutable. The safeguards below compensate.
+
+**Safeguards implemented:**
+
+- one Drive file per document version, named by an opaque HRMS key (`doc-<uuid>`), never the
+  user's file name; `appProperties` carry the HRMS marker, the key and the SHA-256;
+- `supportsAllDrives=true` on every call; no delete, move, update, permission or sharing call
+  exists in the adapter (no public links);
+- a **storage-boundary check** on every read: the file must be in the configured Shared Drive
+  (and folder), not trashed, carry the HRMS marker and the expected key. A file ID alone is
+  never proof of authorization: content is only reachable through a version of a document the
+  caller is authorized to read;
+- SHA-256 and size are checked at upload (Drive's `sha256Checksum`) and on **every download**
+  against the database; a missing, altered, trashed or out-of-boundary file gives `503` and an
+  audited `workforce.document.content_unavailable` event, never the bytes;
+- retries with exponential backoff and jitter on 429, 5xx and Drive rate-limit 403s; a create
+  is never repeated blindly (the key is looked up first, so a lost response does not create a
+  duplicate file); revoked credentials (`invalid_grant`) fail fast as `503`;
+- errors carry fixed messages only: never provider bodies, tokens, keys, names or content.
+
+**Drive and PostgreSQL are never updated atomically.** The protocol:
+
+1. authorize first (no bytes are written for a caller who could not save the record);
+2. record a `PENDING` storage object (opaque key, digest, size) in its own committed write;
+3. write the bytes to the store;
+4. save the provider reference, then commit document, version and audit in one transaction
+   that re-checks authorization under locks and marks the object `COMMITTED`;
+5. on any failure after step 2, mark the object `ORPHANED` (best effort; stale `PENDING`
+   objects are found by reconciliation). Only a `COMMITTED` object can back a version
+   (database trigger), so an orphan is never readable as an HRMS document.
+
+Reconciliation (`iok-cli documents-reconcile [--verify]`) marks interrupted uploads, recovers
+lost references by key, reports orphans awaiting an administrator and Drive files no database
+row knows (for example after a database restore to an earlier point), and with `--verify`
+checks every committed object. It never deletes or moves anything; cleanup is a documented
+manual procedure for a separately authorized Shared Drive administrator, recorded with
+`iok-cli documents-resolve-orphan` (audited).
+
+**Production requirements still open before any real personnel document is stored** (P28
+partly decided, P30 open): Canadian data residency (not relaxed without IOK's explicit
+approval), Workspace edition capabilities, Shared Drive configuration, final authentication
+setup, retention and version protection, independent backups (the database backup does not
+include the files), credential management, recovery procedures, and a reviewed malware
+scanner. Until then versions record `scanStatus = NOT_SCANNED`.
 
 **Upload validation, a necessary but not sufficient safeguard:**
 
-- size limit 10 MB [Decision P29];
-- media type verified by magic bytes;
-- PDF, JPEG or PNG only;
-- filename sanitized; server-generated keys;
+- size limit 10 MB, enforced while streaming the multipart body (bounded memory) [P29];
+- media type verified by content signature **and** a complete-file trailer check (PDF
+  `%%EOF`, PNG `IEND`, JPEG `FFD9`); a declared type that disagrees is refused;
+- PDF, JPEG or PNG only; 30 uploads per user per 10 minutes [P29];
+- filename sanitized (last segment, safe characters, the detected extension); server-generated
+  keys; no user-supplied paths;
 - duplicate content (same SHA-256 as the current version) refused.
 
-**These checks do not make a file safe.** The design does not claim real documents are safe
-for production on the strength of them.
+**These checks do not make a file safe.** HRMS does not scan for malware.
 
-**Download:**
+**Download:** through the API only, after authorization and integrity checks;
+`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`
+and a sandboxing `Content-Security-Policy`; audited (`workforce.document.downloaded`).
 
-- streamed through the API;
-- `Content-Disposition: attachment`, `nosniff`, `no-store`;
-- never rendered inline.
-
-**Future storage migration:**
-
-- each version records `storageProvider` and `storageKey`;
-- migration copies objects, verifies SHA-256, then switches provider per version, in batches,
-  with no metadata loss.
+**Future storage migration:** each stored object records its provider and key; a migration
+copies objects, verifies SHA-256, then switches provider per object, in batches, with no
+metadata loss.
 
 ## 10. Qualifications and eligibility (spec deviation D4, revised)
 
