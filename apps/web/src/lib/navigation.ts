@@ -258,7 +258,12 @@ export interface Crumb {
 }
 
 /** Breadcrumb trail for the header (the last item is the current page). */
-export function crumbsFor(pathname: string): readonly Crumb[] {
+export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Crumb[] {
+  // Batch 2.9: program and supervisor-scoped readers reach profiles from My Team, not the
+  // organisation-wide directory they cannot open.
+  if (pathname.startsWith('/workforce/people/') && perms && !perms.hasOrg('workforce.read')) {
+    return [{ label: 'My team', href: '/team' }, { label: 'Person' }];
+  }
   if (pathname === '/') return [{ label: 'Dashboard' }];
   if (pathname === '/workforce') return [{ label: 'Workforce directory' }];
   if (pathname === '/workforce/new') {

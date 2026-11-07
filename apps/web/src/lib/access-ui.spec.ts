@@ -17,7 +17,7 @@ import {
   roleChanges,
 } from './access-logic';
 import { SCOPE_LABEL } from './labels';
-import { NAV_ITEMS, PermissionSet } from './navigation';
+import { crumbsFor, NAV_ITEMS, PermissionSet } from './navigation';
 import {
   canSeeCancelled,
   groupByAssignment,
@@ -91,6 +91,20 @@ describe('PermissionSet unit scopes', () => {
     expect(team?.visible(perms({ 'workforce.read': ['ORGANIZATION'] }))).toBe(false);
     expect(team?.visible(perms({ 'workforce.read': ['ORGANIZATION', 'PROGRAM'] }))).toBe(true);
     expect(team?.visible(perms({}))).toBe(false);
+  });
+});
+
+describe('breadcrumbs', () => {
+  it('lead program and supervisor readers back to My Team, organisation readers to the directory', () => {
+    const id = '/workforce/people/00000000-0000-4000-8000-000000000001';
+    expect(crumbsFor(id, perms({ 'workforce.read': ['PROGRAM'] }))[0]).toEqual({
+      label: 'My team',
+      href: '/team',
+    });
+    expect(crumbsFor(id, perms({ 'workforce.read': ['ORGANIZATION'] }))[0]?.href).toBe(
+      '/workforce',
+    );
+    expect(crumbsFor('/team')).toEqual([{ label: 'My team' }]);
   });
 });
 
