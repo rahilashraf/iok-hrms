@@ -225,6 +225,46 @@ export const PERMISSIONS = [
     module: 'Workforce: assignments (Phase 2, Batch 2.4; PROGRAM scope from 2.8)',
   },
 
+  // Documents and qualifications: Phase 2, Batch 2.10 (P12c, P23, EMPLOYEE SELF read).
+  {
+    key: 'documents.read',
+    description:
+      'View non-restricted documents, qualifications, verification history and eligibility (SELF: one’s own, self-visible categories only)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE', 'SELF'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Documents: tier 4 (Phase 2, Batch 2.10)',
+  },
+  {
+    key: 'documents.read_restricted',
+    description: 'View documents in restricted categories (organization-wide only)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Documents: tier 5 (Phase 2, Batch 2.10)',
+  },
+  {
+    key: 'documents.manage',
+    description: 'Upload documents and new versions, archive documents, record qualifications',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Documents (Phase 2, Batch 2.10)',
+  },
+  {
+    key: 'documents.verify',
+    description:
+      'Verify, reject or revoke documents and qualifications (never one’s own, one’s own upload or one’s own record)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Documents (Phase 2, Batch 2.10)',
+  },
+
   // Scheduling: Phase 3.
   {
     key: 'schedules.read',
@@ -460,6 +500,9 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'workforce.read',
       'workforce.manage',
       'assignments.manage',
+      // Decision P12c: non-restricted documents only (no verify, restricted, protected, minors).
+      'documents.read',
+      'documents.manage',
       'schedules.read',
       'schedules.manage',
       'attendance.read',
@@ -487,6 +530,8 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       // Admins may still grant this role without holding it: the narrow built-in EMPLOYEE/SELF
       // delegation exception (apps/api/src/access/delegation.ts; DECISIONS.md, P12b).
       'workforce.read_protected',
+      // Batch 2.10 (approved 2026-11-07): own documents of self-visible categories, read-only.
+      'documents.read',
       'schedules.read',
       'attendance.read',
       'volunteers.read',

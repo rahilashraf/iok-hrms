@@ -303,3 +303,83 @@ and `docs/phase-2/BATCH-2.8-SECURITY-REVIEW.md`.
   oversight (Batch 2.7), and `/me/assignments` (self-service supervisor names, Batch 2.7); SELF
   grants are not used.
 
+
+## Phase 2 Batch 2.10 decisions (approved by IOK 2026-11-07)
+
+Approved with the Batch 2.10 (documents, qualifications, eligibility and Google Drive
+integration, backend) authorization. Development uses synthetic files and mocked Google Drive
+API responses only.
+
+- **P12c (approved):** the built-in ADMIN role receives non-restricted `documents.read` and
+  `documents.manage`. ADMIN does **not** receive `documents.verify`, `documents.read_restricted`,
+  `workforce.read_protected`, `workforce.read_minors` or `workforce.merge` through this change.
+- **P23 (approved):** restricted document categories require organization-wide
+  `documents.read_restricted`. The only exception is explicitly permitted SELF access where the
+  category's self-service visibility allows it. Restricted documents are never reachable through
+  PROGRAM or ASSIGNED_PEOPLE scopes alone. A restricted category's self-service visibility
+  defaults to `HIDDEN`.
+- **P26 (approved):** no document categories or qualification types are seeded.
+- **P29 (approved):** at most 10 MB per upload; PDF, JPEG and PNG only (checked by content
+  signature, not by the declared type); 30 uploads per user per 10 minutes.
+- **P43 (approved):** production document endpoints stay unavailable (`503`) until approved
+  storage and the required safeguards are configured. Production never falls back to local or
+  memory storage; the API refuses to start in production with either configured.
+- **P44 (approved):** historical eligibility-decision snapshots are deferred to Phase 3 or 5.
+  All qualification verification evidence is preserved now (append-only, tied to an exact
+  qualification version and exact document versions).
+- **EMPLOYEE self-read (approved):** the built-in EMPLOYEE role receives `documents.read` at
+  SELF scope. It reaches only the caller's own linked Person, only for categories whose
+  self-service visibility is `VISIBLE`. It confers no document management, no verification, no
+  restricted organizational access and no access to other people's documents; protected-
+  information and age-protection rules still apply.
+- **Google Drive identity (approved, subject to IOK confirming its Workspace supports it):** a
+  dedicated Google Cloud service account, added to the HRMS Shared Drive as **Contributor**
+  (`writer`), not Content manager. Contributor can create files but cannot move or delete them;
+  it can still edit existing files, so the role alone does not make evidence immutable. Required
+  safeguards: one Drive file per version; SHA-256 integrity checks; no intentional overwriting;
+  restricted Shared Drive membership; detection of missing or altered files; audit records and
+  independent backups; no public sharing links; no document access that bypasses HRMS
+  authorization. The OAuth scope is `drive.file` only; whether it suffices for every required
+  operation must be verified against a synthetic test Shared Drive before use. There is no
+  automatic fallback to a broader scope or a higher Shared Drive role. Domain-wide delegation is
+  **not** approved.
+- **Orphaned Drive objects (approved):** durable, database-backed tracking and reconciliation.
+  When a Drive upload succeeds but the PostgreSQL transaction fails, HRMS records (or later
+  recovers) the object identifier, marks it for administrator review and never exposes it as an
+  HRMS document. Cleanup is a documented manual procedure performed by a separately authorized
+  Shared Drive administrator; HRMS performs no automatic quarantine move or deletion.
+- **P28 (partially decided):** Google Drive is the intended provider. Still open: Canadian data
+  residency (not to be relaxed without IOK's explicit approval), Workspace edition capabilities,
+  Shared Drive configuration, final authentication setup, retention and version protection,
+  independent backups, credential management and recovery procedures.
+- **P30 (open):** no real employee document may be uploaded to production until a scanning
+  system and the related safeguards are reviewed and approved. Batch 2.10 implements no malware
+  scanning; every version records the explicit scan status `NOT_SCANNED`.
+
+## Phase 2 Batch 2.10 review decisions (approved by IOK 2026-11-07, PR #23)
+
+- **Decision 12 (approved):** changes that declassify a restricted category or change its
+  self-service or program visibility require organization-wide `documents.read_restricted` in
+  addition to `organization.manage`. The security fix (H1) and its regression test stay.
+- **Decision 13 (approved):** qualifications are person-level records. PROGRAM and
+  ASSIGNED_PEOPLE readers with effective `documents.read` coverage of a Person may view that
+  Person's qualifications. Eligibility remains narrowed to assignments the reader covers.
+  Evidence document ids, metadata, version details and downloads must independently satisfy
+  document authorization; restricted or otherwise inaccessible evidence is never exposed merely
+  because its qualification is visible.
+- **Decision 14 (approved):** person-level documents in categories explicitly configured with
+  `programVisible` may be accessible across the Person's covered programs without a
+  transfer-date cut-off. Assignment-linked documents keep their transfer-history protections.
+  Restricted-document and age-protection rules are unchanged. The Batch 2.11 category UI must
+  explain the privacy implications of enabling program visibility.
+
+## Phase 2 Batch 2.10 implementation clarifications (2026-11-07, for review)
+
+Details in `docs/phase-2/BATCH-2.10-NOTES.md` (clarifications 1–14) and
+`BATCH-2.10-SECURITY-REVIEW.md`. In short: self-service document reads at `/me/documents`
+(SELF reaches `/me/*` only); restricted documents need organization-wide `documents.read` **and**
+`documents.read_restricted`; changing who may see a restricted category also needs
+`documents.read_restricted` (security review H1); a new document must be visible to its uploader;
+assignment-linked documents follow R1-style transfer protection; a qualification decision is never
+made by its creator or the author of the decided version; orphans replace the earlier
+"compensating delete"; the EMPLOYEE/SELF delegation exception also covers `documents.read`.

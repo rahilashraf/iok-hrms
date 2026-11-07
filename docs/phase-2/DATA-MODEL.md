@@ -616,6 +616,8 @@ model EligibilityRequirement {
 
 ### 4.7 Batch 2.10: documents and qualifications
 
+**As implemented** (migration `20261113120000_documents_qualifications`; `BATCH-2.10-NOTES.md`): the current version is the highest `version_number` (`workforce_documents.version_count`, deferred count check) rather than a `current_version_id`; bytes are tracked by `document_storage_objects` (PENDING → COMMITTED or ORPHANED → RESOLVED; a version needs a COMMITTED object with the same digest); qualification versions are snapshotted in the append-only `person_qualification_revisions`, and `qualification_verifications` reference them by composite key; evidence lives in `qualification_evidence` with same-Person composite keys; separation of duties (uploader, Person via account link, qualification creator and version author) and REVOKED-after-VERIFIED are enforced by triggers. The table below is the original design.
+
 | Object                                          | Rule                                                                                                                             |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `workforce_document_versions_immutable` trigger | UPDATE may change only `scan_status`. DELETE and TRUNCATE are rejected                                                           |

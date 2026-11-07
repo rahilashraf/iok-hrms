@@ -9,6 +9,8 @@ import { APP_LOGGER, type AppLogger } from './common/logging/logger.js';
 import type { AppConfig } from './config/app-config.js';
 import { ConfigModule } from './config/config.module.js';
 import { HealthModule } from './health/health.module.js';
+import { DocumentsModule } from './documents/documents.module.js';
+import type { DocumentStore } from './documents/storage/document-store.js';
 import { IdentityModule } from './identity/identity.module.js';
 import { OrganizationModule } from './organization/organization.module.js';
 import { UsersModule } from './users/users.module.js';
@@ -20,6 +22,8 @@ export interface AppModuleOptions {
   readonly clock: Clock;
   /** Test harness only: extra modules (e.g. probe controllers) mounted into the app. */
   readonly extraModules?: readonly Type[];
+  /** Test harness only: the document store to use instead of the configured one. */
+  readonly documentStore?: DocumentStore | null;
 }
 
 /** Process-wide infrastructure providers (logger, clock) available to every module. */
@@ -54,6 +58,9 @@ export class AppModule {
         UsersModule,
         OrganizationModule,
         WorkforceModule,
+        DocumentsModule.forRoot(
+          options.documentStore !== undefined ? { store: options.documentStore } : {},
+        ),
         HealthModule,
         ...(options.extraModules ?? []),
       ],

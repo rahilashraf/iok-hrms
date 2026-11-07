@@ -334,6 +334,21 @@ so they are never lost.
   only changed fields, which removes the Batch 2.8 limitation that saving a role dropped its
   unit scopes.
 
+## Documents and qualifications (Phase 2, Batch 2.10)
+
+- **Permissions:** `documents.read` (Org, Program, Assigned, Self), `documents.read_restricted`
+  (Org), `documents.manage` (Org, Program), `documents.verify` (Org, Program). OWNER holds all
+  four; ADMIN `documents.read` and `documents.manage` (P12c); EMPLOYEE `documents.read` (SELF,
+  through `/me/documents` only, `VISIBLE` categories). The built-in EMPLOYEE/SELF delegation
+  exception covers `documents.read` too.
+- **Coverage** is decided in SQL (`apps/api/src/documents/document-access.ts`): restricted
+  categories only organization-wide with `documents.read_restricted`; program and supervisor
+  scopes see assignment-linked documents through the assignment (transfer-protected) and
+  person-level documents only for `programVisible` categories; age protection applies.
+- **Separation of duties:** never the uploader, the Person, the qualification's creator or the
+  decided version's author (`access.escalation_blocked`, `self_verification`).
+- Details: `docs/phase-2/BATCH-2.10-NOTES.md`.
+
 ## Workforce pages (Phase 2, Batch 2.6)
 
 The workforce navigation and controls follow effective permissions only (never role names):

@@ -51,7 +51,11 @@ describe('permission catalogue', () => {
         .sort(),
     ).toEqual([
       'assignments.manage', // Phase 2 Batch 2.4: assignments (ORGANIZATION; PROGRAM from 2.8)
-      'audit.read', // Batch 9: GET /audit/events
+      'audit.read',
+      'documents.manage', // Phase 2 Batch 2.10 (ADMIN: P12c)
+      'documents.read', // Phase 2 Batch 2.10 (ADMIN: P12c; EMPLOYEE SELF: own, VISIBLE)
+      'documents.read_restricted', // Phase 2 Batch 2.10: restricted categories (P23)
+      'documents.verify', // Phase 2 Batch 2.10 (never ADMIN) // Batch 9: GET /audit/events
       'grants.read',
       'organization.manage', // Phase 2 Batch 2.1: /organization/*
       'organization.manage_identity', // Phase 2 Batch 2.1: protected legal identity (Owner only)
@@ -87,6 +91,54 @@ describe('permission catalogue', () => {
     expect(SYSTEM_ROLES.EMPLOYEE.permissions).not.toContain('workforce.read_minors');
     expect(SYSTEM_ROLES.OWNER.permissions).toEqual(
       expect.arrayContaining(['workforce.read_protected', 'workforce.read_minors']),
+    );
+  });
+});
+
+describe('documents (Batch 2.10)', () => {
+  it('gives ADMIN non-restricted read and manage only (P12c)', () => {
+    expect(SYSTEM_ROLES.ADMIN.permissions).toEqual(
+      expect.arrayContaining(['documents.read', 'documents.manage']),
+    );
+    for (const key of [
+      'documents.verify',
+      'documents.read_restricted',
+      'workforce.read_protected',
+      'workforce.read_minors',
+    ] as const) {
+      expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain(key);
+    }
+  });
+
+  it('gives EMPLOYEE documents.read only (SELF), and Payroll Staff no documents', () => {
+    const employeeDocs = SYSTEM_ROLES.EMPLOYEE.permissions.filter((p) =>
+      p.startsWith('documents.'),
+    );
+    expect(employeeDocs).toEqual(['documents.read']);
+    expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions.some((p) => p.startsWith('documents.'))).toBe(
+      false,
+    );
+  });
+
+  it('keeps restricted reading organization-wide and management off supervisor scope', () => {
+    expect(PERMISSION_BY_KEY.get('documents.read_restricted')?.allowedScopes).toEqual([
+      'ORGANIZATION',
+    ]);
+    expect(PERMISSION_BY_KEY.get('documents.manage')?.allowedScopes).toEqual([
+      'ORGANIZATION',
+      'PROGRAM',
+    ]);
+    expect(PERMISSION_BY_KEY.get('documents.verify')?.allowedScopes).toEqual([
+      'ORGANIZATION',
+      'PROGRAM',
+    ]);
+    expect(SYSTEM_ROLES.OWNER.permissions).toEqual(
+      expect.arrayContaining([
+        'documents.read',
+        'documents.read_restricted',
+        'documents.manage',
+        'documents.verify',
+      ]),
     );
   });
 });
