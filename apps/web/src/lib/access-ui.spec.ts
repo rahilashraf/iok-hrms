@@ -82,12 +82,14 @@ describe('PermissionSet unit scopes', () => {
     expect(perms({ 'workforce.read': ['ORGANIZATION'] }).hasUnitOnly('workforce.read')).toBe(false);
   });
 
-  it('offers My Team to program and supervisor readers, not to SELF-only or no access', () => {
+  it('offers My Team to program and supervisor readers only (not SELF-only, not org-only)', () => {
     const team = NAV_ITEMS.find((i) => i.key === 'my-team');
     expect(team?.href).toBe('/team');
     expect(team?.visible(perms({ 'workforce.read': ['ASSIGNED_PEOPLE'] }))).toBe(true);
     expect(team?.visible(perms({ 'workforce.read': ['PROGRAM'] }))).toBe(true);
     expect(team?.visible(perms({ 'workforce.read': ['SELF'] }))).toBe(false);
+    expect(team?.visible(perms({ 'workforce.read': ['ORGANIZATION'] }))).toBe(false);
+    expect(team?.visible(perms({ 'workforce.read': ['ORGANIZATION', 'PROGRAM'] }))).toBe(true);
     expect(team?.visible(perms({}))).toBe(false);
   });
 });

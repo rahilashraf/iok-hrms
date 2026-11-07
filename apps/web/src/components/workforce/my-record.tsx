@@ -138,6 +138,21 @@ export function MyRecord() {
                     {ENGAGEMENT_KIND[a.engagement.kind]?.label} engagement,{' '}
                     {formatPeriod(a.engagement.startDate, a.engagement.endDate).toLowerCase()}
                   </p>
+                  {/* Batch 2.9: the current supervisors the API names for one's own work
+                      (assignment and general; age-protected supervisors are not named). */}
+                  {a.supervisors.length > 0 ? (
+                    <p className="text-ink-muted">
+                      Supervised by{' '}
+                      {a.supervisors
+                        .map(
+                          (s) =>
+                            `${s.displayName} (${s.kind === 'PRIMARY' ? 'primary' : 'secondary'}${
+                              s.scope === 'general' ? ', general' : ''
+                            })`,
+                        )
+                        .join(', ')}
+                    </p>
+                  ) : null}
                 </li>
               ))}
             </ul>

@@ -235,11 +235,14 @@ test.describe('account administration', () => {
     await asAccount(page, owner.cookieValue, `/users/${user.id}`);
     await page.getByRole('button', { name: 'Assign role' }).click();
     const grant = dialog(page, 'Assign a role');
-    await grant.getByRole('button', { name: 'Assign role' }).click();
+    // Batch 2.9: a review step comes before the grant is made.
+    await grant.getByRole('button', { name: 'Review' }).click();
     await expect(grant.getByText('Choose a role.')).toBeVisible();
     await grant.getByLabel('Role').selectOption({ label: 'Administrator' });
     await expect(grant.getByText('Whole organisation')).toBeVisible();
     await grant.getByLabel('Reason (optional)').fill('Covering the office (synthetic)');
+    await grant.getByRole('button', { name: 'Review' }).click();
+    await expect(grant.getByText('Check before assigning')).toBeVisible();
     await grant.getByRole('button', { name: 'Assign role' }).click();
     await expect(page.getByText('Administrator assigned')).toBeVisible();
     await expect(
@@ -482,6 +485,11 @@ test.describe('roles and permissions', () => {
     await page.getByLabel('View attendance (SELF: one’s own)').uncheck();
     await page.getByLabel('View roles and the permission catalogue').check();
     await page.getByRole('button', { name: 'Save changes' }).click();
+    // Batch 2.9: a permission change is confirmed first, showing what is added and removed.
+    const confirm = dialog(page, /Change access for/);
+    await expect(confirm.getByText('Permissions added')).toBeVisible();
+    await expect(confirm.getByText('Permissions removed')).toBeVisible();
+    await confirm.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByText('Role saved')).toBeVisible();
     await expect(page.getByText('roles.read')).toBeVisible();
     await expect(page.getByText('attendance.read')).toHaveCount(0);

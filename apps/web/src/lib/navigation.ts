@@ -51,6 +51,11 @@ export class PermissionSet {
     );
   }
 
+  /** Held at a program or supervisor scope (whether or not also organisation-wide). */
+  hasScoped(key: string): boolean {
+    return (this.scopes.get(key) ?? []).some((s) => s === 'PROGRAM' || s === 'ASSIGNED_PEOPLE');
+  }
+
   /** Held only at unit scopes (PROGRAM or ASSIGNED_PEOPLE), not organisation-wide. */
   hasUnitOnly(key: string): boolean {
     return this.hasUnit(key) && !this.hasOrg(key);
@@ -102,14 +107,15 @@ export const NAV_ITEMS: readonly NavItem[] = [
     visible: (p) => p.hasOrg('workforce.read'),
   },
   // Batch 2.9: the people a program manager or supervisor may see (SQL-filtered by the API
-  // for the caller's grants). Organisation-wide readers see the people they supervise.
+  // for the caller's grants). Only for holders of a program or supervisor grant: an
+  // organisation-wide reader (e.g. Payroll Staff) uses the directory instead.
   {
     key: 'my-team',
     label: 'My Team',
     icon: UsersRound,
     href: '/team',
     section: 'workforce',
-    visible: (p) => p.hasUnit('workforce.read'),
+    visible: (p) => p.hasScoped('workforce.read'),
   },
   {
     key: 'my-record',
