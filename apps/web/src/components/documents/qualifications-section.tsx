@@ -51,7 +51,14 @@ type Dialog =
  * authorized separately: the API lists only evidence versions the reader may see, and the
  * evidence picker offers only documents the API returns for this reader.
  */
-export function QualificationsSection({ person }: { person: PersonDetail }) {
+export function QualificationsSection({
+  person,
+  onChanged,
+}: {
+  person: PersonDetail;
+  /** Called after any change (eligibility is derived from qualifications). */
+  onChanged?: () => void;
+}) {
   const { perms, userId, csrfToken } = useSession();
   const canManage = perms.hasUnit('documents.manage');
   const canVerify = perms.hasUnit('documents.verify');
@@ -77,6 +84,7 @@ export function QualificationsSection({ person }: { person: PersonDetail }) {
     setDialog(null);
     setNotice(text);
     list.reload();
+    onChanged?.();
   };
 
   return (

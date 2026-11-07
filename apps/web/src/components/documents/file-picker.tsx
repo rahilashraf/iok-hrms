@@ -72,7 +72,7 @@ export function FilePicker({
           <Button
             variant="ghost"
             disabled={disabled}
-            aria-label={`Remove the file ${value.file.name}`}
+            aria-label={`Change file (${value.file.name})`}
             onClick={() => {
               onChange(null);
               if (input.current) input.current.value = '';

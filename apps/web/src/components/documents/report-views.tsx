@@ -61,8 +61,8 @@ export function ExpiringView() {
           />
           {list.data ? (
             <p className="text-sm text-ink-muted" aria-live="polite">
-              {list.data.total} item{list.data.total === 1 ? '' : 's'} expiring between{' '}
-              {formatCalendarDate(list.data.asOf)} and the next {list.data.withinDays} days.
+              {list.data.total} item{list.data.total === 1 ? '' : 's'} expiring in the next{' '}
+              {list.data.withinDays} days (from {formatCalendarDate(list.data.asOf)}).
             </p>
           ) : null}
         </div>
@@ -82,7 +82,29 @@ export function ExpiringView() {
             </EmptyState>
           ) : (
             <div className="space-y-4">
-              <div className="overflow-x-auto rounded-control border border-line">
+              <ul className="divide-y divide-line rounded-control border border-line md:hidden">
+                {list.data.items.map((row) => (
+                  <li key={`${row.kind}-${row.id}`} className="space-y-1 px-3 py-3 text-sm">
+                    <Link
+                      href={`/workforce/people/${row.person.id}`}
+                      className="font-medium break-words text-brand-700 hover:underline"
+                    >
+                      {row.person.displayName}
+                    </Link>
+                    <p className="break-words text-ink">{row.title}</p>
+                    <p className="text-xs text-ink-muted">
+                      {row.kind === 'document' ? 'Document' : 'Qualification'} · expires{' '}
+                      {formatCalendarDate(row.expiresOn)}
+                    </p>
+                    <StatusBadge tone={row.daysRemaining <= 7 ? 'danger' : 'warning'}>
+                      {row.daysRemaining === 0
+                        ? 'Today'
+                        : `${row.daysRemaining} day${row.daysRemaining === 1 ? '' : 's'}`}
+                    </StatusBadge>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden overflow-x-auto rounded-control border border-line md:block">
                 <table className="w-full min-w-[40rem] text-left text-sm">
                   <caption className="sr-only">Expiring documents and qualifications</caption>
                   <thead className="bg-canvas text-xs text-ink-muted uppercase">
@@ -222,7 +244,7 @@ export function MyDocumentsView() {
                   >
                     <div className="min-w-0 space-y-1">
                       <p className="font-medium break-words text-ink">{d.title}</p>
-                      <p className="text-xs break-all text-ink-muted">
+                      <p className="text-xs [overflow-wrap:anywhere] text-ink-muted">
                         {d.category.name} · version {v.versionNumber} ·{' '}
                         {MEDIA_TYPE_LABEL[v.mediaType] ?? v.mediaType} · {formatBytes(v.sizeBytes)}{' '}
                         · uploaded {formatDateTime(v.uploadedAt)}

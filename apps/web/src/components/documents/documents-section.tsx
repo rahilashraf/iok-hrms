@@ -102,8 +102,14 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
   const unavailable = storageUnavailable(list.error);
   const items = list.data?.items ?? [];
   // Filter choices: the configured categories, or (readers without them) those in view.
+  // Restricted categories are offered only to organization-wide restricted readers (nothing
+  // about them is useful to anyone else, who never sees such documents).
+  const seesRestricted =
+    perms.hasOrg('documents.read_restricted') && perms.hasOrg('documents.read');
   const categoryChoices = options.data
-    ? options.data.categories.map((c) => ({ value: c.id, label: c.name }))
+    ? options.data.categories
+        .filter((c) => seesRestricted || !c.restricted)
+        .map((c) => ({ value: c.id, label: c.name }))
     : [...new Map(items.map((d) => [d.category.id, d.category.name])).entries()].map(
         ([value, label]) => ({ value, label }),
       );
@@ -195,7 +201,7 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
                 }
                 action={
                   canManage && !filtered ? (
-                    <Button onClick={() => setUploading(true)}>Upload document</Button>
+                    <Button onClick={() => setUploading(true)}>Upload the first document</Button>
                   ) : undefined
                 }
               >
@@ -205,7 +211,34 @@ export function DocumentsSection({ person }: { person: PersonDetail }) {
               </EmptyState>
             ) : (
               <>
-                <div className="overflow-x-auto rounded-control border border-line">
+                {/* Phones: one card per document (the table needs a wider screen). */}
+                <ul className="divide-y divide-line rounded-control border border-line md:hidden">
+                  {items.map((d) => (
+                    <li key={d.id} className="space-y-2 px-3 py-3">
+                      <div className="min-w-0">
+                        <p className="font-medium break-words text-ink">{d.title}</p>
+                        <p className="text-xs break-words text-ink-muted">
+                          {d.category.name}
+                          {d.category.restricted ? ' · Restricted' : ''}
+                          {d.assignmentId ? ` · ${assignmentLabel(d.assignmentId)}` : ''} · v
+                          {d.currentVersion.versionNumber}
+                          {d.currentVersion.expiresOn
+                            ? ` · expires ${formatCalendarDate(d.currentVersion.expiresOn)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <DocumentBadges doc={d} />
+                      <Button
+                        variant="secondary"
+                        aria-label={`Open ${d.title}`}
+                        onClick={() => setOpenId(d.id)}
+                      >
+                        Open
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="hidden overflow-x-auto rounded-control border border-line md:block">
                   <table className="w-full min-w-[42rem] text-left text-sm">
                     <caption className="sr-only">Documents of {person.displayName}</caption>
                     <thead className="bg-canvas text-xs text-ink-muted uppercase">
@@ -353,7 +386,11 @@ function UploadDialogLoader({
   onUploaded: (doc: WorkforceDocument, replayed: boolean) => void;
   onCheck: () => void;
 }) {
+  const { perms } = useSession();
   const options = useApiQuery('/organization/document-options', documentOptionsResponseSchema);
+  // Restricted categories need organization-wide management with restricted access (P23).
+  const restrictedOk =
+    perms.hasOrg('documents.read_restricted') && perms.hasOrg('documents.manage');
   if (options.error) {
     return (
       <Dialog open onClose={onClose} title="Upload a document">
@@ -366,7 +403,7 @@ function UploadDialogLoader({
     <UploadDocumentDialog
       open
       person={person}
-      categories={options.data.categories}
+      categories={options.data.categories.filter((c) => restrictedOk || !c.restricted)}
       onClose={onClose}
       onUploaded={onUploaded}
       onCheck={onCheck}
@@ -536,7 +573,7 @@ export function DocumentDetailDialog({
                           Version {v.versionNumber}
                           {v.id === current.id ? ' (current)' : ''}
                         </p>
-                        <p className="text-xs break-all text-ink-muted">
+                        <p className="text-xs [overflow-wrap:anywhere] text-ink-muted">
                           {v.filename} · {MEDIA_TYPE_LABEL[v.mediaType] ?? v.mediaType} ·{' '}
                           {formatBytes(v.sizeBytes)} · uploaded {formatDateTime(v.uploadedAt)}
                         </p>

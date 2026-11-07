@@ -14,7 +14,7 @@ import {
   qualificationTypeSchema,
 } from '@iok/contracts';
 import { FolderCog, Pencil, Plus, Power } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Alert } from '@/components/ui/alert';
@@ -418,6 +418,15 @@ function CategoryDialog({
   const [reason, setReason] = useState('');
   const [touched, setTouched] = useState(false);
   const [confirmWiden, setConfirmWiden] = useState(false);
+  const warning = useRef<HTMLDivElement>(null);
+  // The confirmation warning sits at the top of the dialog: bring it into view and focus it,
+  // so it is seen (and announced) before the confirming button is pressed.
+  useEffect(() => {
+    if (confirmWiden) {
+      warning.current?.scrollIntoView({ block: 'start' });
+      warning.current?.focus();
+    }
+  }, [confirmWiden]);
   // Restricted classification and its visibility need restricted-document authority (D12).
   const lockRestricted = !canRestricted && (category?.restricted ?? false);
   const enablingProgram = programVisible && !(category?.programVisible ?? false);
@@ -499,13 +508,15 @@ function CategoryDialog({
       onSubmit={submit}
       notice={
         confirmWiden ? (
-          <Alert tone="warning" title="Allow program visibility for existing documents?">
-            <p>{PROGRAM_VISIBILITY_EXPLANATION}</p>
-            <p className="mt-1">
-              This applies at once to any person-level documents already filed in this category, for
-              every program that covers the person now or later.
-            </p>
-          </Alert>
+          <div ref={warning} tabIndex={-1} className="outline-none">
+            <Alert tone="warning" title="Allow program visibility for existing documents?">
+              <p>{PROGRAM_VISIBILITY_EXPLANATION}</p>
+              <p className="mt-1">
+                This applies at once to any person-level documents already filed in this category,
+                for every program that covers the person now or later.
+              </p>
+            </Alert>
+          </div>
         ) : null
       }
     >

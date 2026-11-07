@@ -129,8 +129,12 @@ export function PersonProfile({ id }: { id: string }) {
       {perms.hasUnit('documents.read') ? (
         <>
           <DocumentsSection key={`docs-${p.id}`} person={p} />
-          <QualificationsSection key={`quals-${p.id}`} person={p} />
-          <EligibilitySection key={`elig-${p.id}`} person={p} />
+          <QualificationsSection
+            key={`quals-${p.id}`}
+            person={p}
+            onChanged={() => setRevision((n) => n + 1)}
+          />
+          <EligibilitySection key={`elig-${p.id}-${revision}`} person={p} />
         </>
       ) : null}
     </div>
