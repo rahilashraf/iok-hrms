@@ -893,6 +893,41 @@ authorization table and limitations: [`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATC
 - **Dialogs** hold one task each; the shared `Dialog` now also returns focus to its opener when
   a dialog is removed while open.
 
+## Supervision and scoped access (Phase 2, Batch 2.9)
+
+Pages for the Batch 2.7 supervision and Batch 2.8 scoped-authorization API, with no backend
+change. Details, the authorization table and limitations:
+[`phase-2/BATCH-2.9-NOTES.md`](phase-2/BATCH-2.9-NOTES.md).
+
+### Routes and sections
+
+| Where                                   | Guard (UX only)                                | Main API calls                                                                                             |
+| --------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `/team` (My Team)                       | `workforce.read` at PROGRAM or ASSIGNED_PEOPLE | `GET /people` (`q`, `programId`, `supervisedByMe`, server paging; SQL-filtered by the API)                 |
+| `/workforce/people/[id]` Supervisors    | `workforce.read` at any non-SELF scope + UUID  | `GET /people/:id/supervision`; `POST /people/:id/supervision`, `/assignments/:id/supervision`, end, cancel |
+| `/organization/programs/[id]` Oversight | `organization.read` organisation (the page)    | `GET/POST /organization/programs/:id/oversight`; `/oversight/:id/end`, `/cancel`                           |
+| `/users/[id]` Assign a role             | `roles.assign` (the API applies delegation)    | `GET /access/roles`, `GET /organization/programs?status=ACTIVE`, `POST /access/grants`                     |
+| `/roles/[id]` Edit role                 | `roles.manage` organisation                    | `PATCH /access/roles/:id` with only the changed fields                                                     |
+
+### Behaviour
+
+- **Lists are the API's.** Supervision, oversight and My Team show exactly what the API returns
+  for the caller (scope, age protection, transfer history R1/L2, supervisor visibility R7). The
+  person picker searches `GET /people`, so it offers only people the caller may see.
+- **No access from relationships.** The Supervisors card and the oversight card both state that
+  supervision and designations give no HRMS access; oversight shows "Holds a program grant" /
+  "No program grant" only when the API provides `hasProgramGrant`.
+- **Scoped grants.** The grant dialog offers the role's grantable scopes (never DEPARTMENT): an
+  active-program picker for PROGRAM; "People they supervise" only when the account's linked
+  Person is visible (the API derives the anchor; no Person is ever chosen). A review step shows
+  the role, scope and end date before the grant is made.
+- **Role editor.** All grantable scopes are shown and preserved; an edit sends only the fields
+  that changed (so an unrelated edit can no longer drop PROGRAM or ASSIGNED_PEOPLE); changes to
+  permissions or scopes are confirmed with the exact additions and removals.
+- **Navigation.** "My Team" appears for program and supervisor grants; profiles open for any
+  non-SELF `workforce.read`, and their back link and breadcrumb lead to My Team for readers
+  without organisation-wide access.
+
 ## Known limitations
 
 - **No real brand.** The brand mark and colours are placeholders until IOK supplies a logo
@@ -922,4 +957,7 @@ authorization table and limitations: [`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATC
 - **Workforce (Batch 2.6).** No assignment-kind filter in the directory (not in the API);
   organization filters need `organization.read`; cancelled records are not listed on the
   profile; no in-place edit of contact values; linking needs `users.read`. See the batch notes.
+- **Supervision and scoped access (Batch 2.9).** Program managers cannot create or change
+  assignments in the UI (organisation-wide only, as in Batch 2.6), and cannot open program pages
+  (they need `organization.read`). See the batch notes.
 - **Railway not verified.** The Railway topology is documented but not deployed or verified.

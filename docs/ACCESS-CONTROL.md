@@ -328,6 +328,11 @@ so they are never lost.
   supervise"). The recommended custom roles are documented, not seeded (decision P24).
 - The P12b exception (built-in EMPLOYEE at SELF may carry `workforce.read_protected`) is
   unchanged; it is what lets an Admin link and unlink Employee accounts.
+- **Administration UI (Batch 2.9).** The grant dialog offers PROGRAM (active-program picker)
+  and ASSIGNED_PEOPLE ("People they supervise", only for an account whose linked Person the
+  administrator can see); the role editor shows and preserves every grantable scope and saves
+  only changed fields, which removes the Batch 2.8 limitation that saving a role dropped its
+  unit scopes.
 
 ## Workforce pages (Phase 2, Batch 2.6)
 
