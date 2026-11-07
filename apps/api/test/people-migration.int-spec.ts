@@ -7,7 +7,11 @@ import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { TEST_ENV } from './helpers.js';
 import { deployMigrationsThrough } from './support/partial-migrations.js';
-import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
+import {
+  createScratchDatabase,
+  type ScratchDatabase,
+  dropDatabase,
+} from './support/scratch-database.js';
 
 const run = promisify(execFile);
 const LAST_BATCH_2_2 = '20261105130000_idempotency_keys';
@@ -133,7 +137,7 @@ describe('person core migration (PostgreSQL)', () => {
     const admin = client(base.toString());
     await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
     cleanups.push(async () => {
-      await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      await dropDatabase(admin, name);
     });
     cleanups.push(await deployMigrationsThrough(LAST_BATCH_2_2, env));
     const prisma = client(target.toString());
