@@ -191,6 +191,8 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 
 ### 2.11 Documents and qualifications UI
 
+**Status (2026-11-07): implemented and tested locally; PR open, not merged.** Production document storage remains unavailable (P43). See `BATCH-2.11-NOTES.md`.
+
 | Aspect        | Content                                                                                                                                                                       |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Scope         | Documents & qualifications section (upload with progress, versions, verification history, verify, reject or revoke); configuration pages; expiring items; My record documents |
