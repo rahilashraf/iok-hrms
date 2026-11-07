@@ -1,5 +1,43 @@
 # Phase 2, Batch 2.10 — Local Verification Report
 
+## Rerun after the PR #23 review decisions (2026-11-07)
+
+Decisions 12–14 were approved. The follow-up added tests and documentation only, with **no
+application code change**: commit `0e01a26`. The tests cover:
+
+- qualification visibility versus evidence visibility, including restricted and other-program
+  evidence, document-route reachability, verifier citation and eligibility narrowing;
+- person-level `programVisible` versus assignment-linked documents across a transfer.
+
+The new evidence test was mutation-checked: with the evidence filter removed it fails.
+
+All 15 checks completed with **exit code 0** on
+`0e01a26bdac40526e650d8dba7defea561c0d801`. The working tree was clean before and after the run,
+and HEAD was unchanged.
+
+| #   | Check                   | Exit | Duration | Result                                                 |
+| --- | ----------------------- | ---- | -------- | ------------------------------------------------------ |
+| 1   | Formatting              | 0    | 10 s     | All files use Prettier code style                      |
+| 2   | Linting                 | 0    | 37 s     | No errors, no warnings                                 |
+| 3   | Typechecking            | 0    | 13 s     | All packages pass                                      |
+| 4   | Unit tests              | 0    | 9 s      | contracts 125/125; web 93/93; API 451/451              |
+| 5   | Prisma schema           | 0    | 1 s      | Valid                                                  |
+| 6   | Fresh database          | 0    | <1 s     | Recreated                                              |
+| 7   | Migrations              | 0    | 2 s      | 22 applied                                             |
+| 8   | Schema drift            | 0    | 1 s      | No difference                                          |
+| 9   | Migration status        | 0    | 1 s      | Up to date                                             |
+| 10  | API integration         | 0    | 269 s    | **755/755** tests, 65/65 files (+4 tests: Decision 13) |
+| 11  | Production builds       | 0    | 12 s     | All built                                              |
+| 12  | Browser + accessibility | 0    | 193 s    | 105/105, 0 flaky                                       |
+| 13  | Dependency audit        | 0    | <1 s     | No known vulnerabilities                               |
+| 14  | Secret scan             | 0    | 2 s      | 96 commits; no leaks                                   |
+| 15  | Backup and restore      | 0    | 4 s      | 9/9 PASS                                               |
+
+No focused security re-review was required: the application code did not change. The behaviour
+these tests pin is the earlier security fix L3, which the independent review already covered.
+
+## Original verification (`10265f7`)
+
 **Why this report exists.** Under the approved local-verification policy, the full suite was run
 in the Claude Code development environment. **This is not GitHub CI**; commits are pushed with
 `[skip ci]`. GitHub Actions is optional and may be run on the PR head when available.
