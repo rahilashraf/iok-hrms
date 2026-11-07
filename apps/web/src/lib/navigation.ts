@@ -14,6 +14,7 @@ import {
   MailPlus,
   MapPin,
   UserCog,
+  UsersRound,
   type LucideIcon,
   Palmtree,
   ScrollText,
@@ -38,6 +39,26 @@ export class PermissionSet {
   /** Held organisation-wide (not only for one's own data). */
   hasOrg(key: string): boolean {
     return this.scopes.get(key)?.includes('ORGANIZATION') ?? false;
+  }
+
+  /**
+   * Held at a scope that reaches other people's records (Batch 2.8): organisation-wide, a
+   * program, or the people one supervises. SELF never counts (it reaches only `/me/*`).
+   */
+  hasUnit(key: string): boolean {
+    return (this.scopes.get(key) ?? []).some(
+      (s) => s === 'ORGANIZATION' || s === 'PROGRAM' || s === 'ASSIGNED_PEOPLE',
+    );
+  }
+
+  /** Held at a program or supervisor scope (whether or not also organisation-wide). */
+  hasScoped(key: string): boolean {
+    return (this.scopes.get(key) ?? []).some((s) => s === 'PROGRAM' || s === 'ASSIGNED_PEOPLE');
+  }
+
+  /** Held only at unit scopes (PROGRAM or ASSIGNED_PEOPLE), not organisation-wide. */
+  hasUnitOnly(key: string): boolean {
+    return this.hasUnit(key) && !this.hasOrg(key);
   }
 
   anyWithPrefix(prefix: string): boolean {
@@ -84,6 +105,17 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: '/workforce/assignments',
     section: 'workforce',
     visible: (p) => p.hasOrg('workforce.read'),
+  },
+  // Batch 2.9: the people a program manager or supervisor may see (SQL-filtered by the API
+  // for the caller's grants). Only for holders of a program or supervisor grant: an
+  // organisation-wide reader (e.g. Payroll Staff) uses the directory instead.
+  {
+    key: 'my-team',
+    label: 'My Team',
+    icon: UsersRound,
+    href: '/team',
+    section: 'workforce',
+    visible: (p) => p.hasScoped('workforce.read'),
   },
   {
     key: 'my-record',
@@ -226,7 +258,12 @@ export interface Crumb {
 }
 
 /** Breadcrumb trail for the header (the last item is the current page). */
-export function crumbsFor(pathname: string): readonly Crumb[] {
+export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Crumb[] {
+  // Batch 2.9: program and supervisor-scoped readers reach profiles from My Team, not the
+  // organisation-wide directory they cannot open.
+  if (pathname.startsWith('/workforce/people/') && perms && !perms.hasOrg('workforce.read')) {
+    return [{ label: 'My team', href: '/team' }, { label: 'Person' }];
+  }
   if (pathname === '/') return [{ label: 'Dashboard' }];
   if (pathname === '/workforce') return [{ label: 'Workforce directory' }];
   if (pathname === '/workforce/new') {
@@ -237,6 +274,7 @@ export function crumbsFor(pathname: string): readonly Crumb[] {
   }
   if (pathname === '/workforce/assignments') return [{ label: 'Engagements & assignments' }];
   if (pathname === '/my-record') return [{ label: 'My record' }];
+  if (pathname === '/team') return [{ label: 'My team' }];
   if (pathname === '/users') return [{ label: 'Users' }];
   if (pathname.startsWith('/users/')) {
     return [{ label: 'Users', href: '/users' }, { label: 'User details' }];

@@ -162,6 +162,9 @@ batches are not authorized.
 
 ### 2.9 Supervision and scoped-access UI
 
+Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
+[`BATCH-2.9-NOTES.md`](BATCH-2.9-NOTES.md). Awaiting UI review.
+
 | Aspect          | Content                                                                                                                                                                                            |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Scope           | Supervisors section on profiles; program oversight on program pages; the grant dialog with a program picker and "People they supervise" (enabled for linked accounts); role-editor scopes; My team |

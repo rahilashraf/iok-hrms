@@ -13,6 +13,8 @@ interface SessionInfo {
   readonly perms: PermissionSet;
   /** Holds the built-in Owner role (only an Owner can grant Owner). */
   readonly isOwner: boolean;
+  /** The caller's role grants with their scopes (Batch 2.9: My Team explains its coverage). */
+  readonly roles: EffectiveAccessResponse['roles'];
 }
 
 const SessionContext = createContext<SessionInfo | null>(null);
@@ -35,6 +37,7 @@ export function SessionProvider({
       csrfToken,
       perms: new PermissionSet(access),
       isOwner: access?.roles.some((r) => r.key === 'OWNER') ?? false,
+      roles: access?.roles ?? [],
     }),
     [userId, csrfToken, access],
   );

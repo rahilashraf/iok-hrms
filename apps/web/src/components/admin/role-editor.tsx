@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  ACTIVE_SCOPE_TYPES,
+  GRANTABLE_SCOPE_TYPES,
   type Permission,
   type Role,
   roleSchema,
@@ -13,11 +13,26 @@ import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
+import { Dialog } from '@/components/ui/dialog';
 import { StatusBadge } from '@/components/ui/feedback';
 import { Field } from '@/components/ui/field';
 import { TextArea } from '@/components/ui/textarea';
 import { type ApiError, apiRequest } from '@/lib/api-client';
-import { groupOf, RESOURCE_GROUPS, SCOPE_LABEL } from '@/lib/labels';
+import {
+  grantableScopesOf,
+  ineffectiveScopes,
+  isConsequential,
+  permissionUnavailable,
+  type RoleChanges,
+  roleChanges,
+} from '@/lib/access-logic';
+import {
+  groupOf,
+  permissionDescription,
+  RESOURCE_GROUPS,
+  SCOPE_HELP,
+  SCOPE_LABEL,
+} from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { toApiError } from '@/lib/use-api';
 
@@ -27,23 +42,18 @@ export function unavailableReason(
   scopes: readonly ScopeType[],
   holdsOrg: (key: string) => boolean,
 ): string | null {
-  if (!permission.delegable) return 'Owner only: cannot be part of a custom role.';
-  if (!permission.allowedScopes.some((s) => scopes.includes(s))) {
-    return `Not usable at the chosen scope (${
-      permission.allowedScopes
-        .filter((s) => (ACTIVE_SCOPE_TYPES as readonly string[]).includes(s))
-        .map((s) => SCOPE_LABEL[s].toLowerCase())
-        .join(' or ') || 'later phases'
-    }).`;
-  }
-  if (!holdsOrg(permission.key)) return 'You do not hold this permission organisation-wide.';
-  return null;
+  return permissionUnavailable(permission, scopes, holdsOrg, (s) => SCOPE_LABEL[s]);
 }
 
 /**
  * Create or edit a custom role (`roles.manage`, Owners). Shows the whole catalogue grouped
- * by area, marks reserved (not yet enforced), sensitive and Owner-only permissions, and only
- * offers the scopes the API supports today (organisation and own records).
+ * by area and marks reserved (not yet enforced), sensitive and Owner-only permissions.
+ *
+ * Batch 2.9: offers every grantable scope (organisation, own records, a program, people they
+ * supervise), shows and preserves the scopes the role already has, and saves only the fields
+ * that changed, so a save can no longer drop the role's program or supervisor scopes (the
+ * Batch 2.8 limitation). A change to permissions or scopes is confirmed first, because it
+ * applies at once to everyone holding the role.
  */
 export function RoleEditor({
   role,
@@ -61,10 +71,13 @@ export function RoleEditor({
   const [name, setName] = useState(role?.name ?? '');
   const [description, setDescription] = useState(role?.description ?? '');
   const [scopes, setScopes] = useState<ScopeType[]>(
-    role
-      ? role.grantableScopes.filter((s) => (ACTIVE_SCOPE_TYPES as readonly string[]).includes(s))
-      : ['ORGANIZATION'],
+    role ? grantableScopesOf(role) : ['ORGANIZATION'],
   );
+  const [confirming, setConfirming] = useState<RoleChanges | null>(null);
+  const [nothing, setNothing] = useState(false);
+  const unsupported = role
+    ? role.grantableScopes.filter((s) => !(GRANTABLE_SCOPE_TYPES as readonly string[]).includes(s))
+    : [];
   const [selected, setSelected] = useState<Set<string>>(new Set(role?.permissions ?? []));
   const [errors, setErrors] = useState<{ name?: string; scopes?: string; permissions?: string }>(
     {},
@@ -90,7 +103,7 @@ export function RoleEditor({
     });
   }
 
-  async function save(event: React.FormEvent) {
+  function save(event: React.FormEvent) {
     event.preventDefault();
     const next: typeof errors = {};
     const trimmed = name.trim();
@@ -99,19 +112,55 @@ export function RoleEditor({
     if (selected.size === 0) next.permissions = 'Choose at least one permission.';
     else if (invalid.length > 0) next.permissions = 'Remove the permissions marked as unavailable.';
     setErrors(next);
+    setNothing(false);
     if (Object.keys(next).length > 0) return;
+    if (!role) {
+      void send({
+        name: trimmed,
+        ...(description.trim() ? { description: description.trim() } : {}),
+        permissionKeys: [...selected].sort(),
+        grantableScopes: scopes,
+      });
+      return;
+    }
+    const changes = roleChanges(role, {
+      name: trimmed,
+      description,
+      permissionKeys: [...selected],
+      scopes,
+    });
+    const fields = {
+      ...(changes.name !== undefined ? { name: changes.name } : {}),
+      ...(changes.description !== undefined ? { description: changes.description } : {}),
+      ...(changes.permissionKeys ? { permissionKeys: changes.permissionKeys } : {}),
+      ...(changes.grantableScopes ? { grantableScopes: changes.grantableScopes } : {}),
+    };
+    if (Object.keys(fields).length === 0) {
+      setNothing(true);
+      return;
+    }
+    if (isConsequential(changes)) {
+      setConfirming(changes);
+      return;
+    }
+    void send({ version: role.version, ...fields });
+  }
+
+  function confirmSave() {
+    if (!role || !confirming) return;
+    const c = confirming;
+    void send({
+      version: role.version,
+      ...(c.name !== undefined ? { name: c.name } : {}),
+      ...(c.description !== undefined ? { description: c.description } : {}),
+      ...(c.permissionKeys ? { permissionKeys: c.permissionKeys } : {}),
+      ...(c.grantableScopes ? { grantableScopes: c.grantableScopes } : {}),
+    }).finally(() => setConfirming(null));
+  }
+
+  async function send(body: Record<string, unknown>) {
     setBusy(true);
     setError(null);
-    const body = {
-      name: trimmed,
-      ...(role
-        ? { version: role.version, description: description.trim() || null }
-        : description.trim()
-          ? { description: description.trim() }
-          : {}),
-      permissionKeys: [...selected].sort(),
-      grantableScopes: scopes,
-    };
     try {
       const res = await apiRequest(role ? `/access/roles/${role.id}` : '/access/roles', {
         method: role ? 'PATCH' : 'POST',
@@ -160,26 +209,42 @@ export function RoleEditor({
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium text-ink">Can be granted for</legend>
             <p className="text-sm text-ink-muted">
-              Department, program and assigned-people scopes arrive with the workforce model in
-              Phase 2.
+              Choose where this role may apply. The program, or the supervisor’s people, are set
+              when the role is granted to someone.
             </p>
-            <div className="flex flex-col gap-2 sm:flex-row sm:gap-6">
-              {ACTIVE_SCOPE_TYPES.map((scope) => (
-                <label key={scope} className="flex min-h-11 items-center gap-3 text-sm text-ink">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {GRANTABLE_SCOPE_TYPES.map((scope) => (
+                <label
+                  key={scope}
+                  className="flex min-h-11 items-start gap-3 rounded-control border border-line px-3 py-2.5 text-sm text-ink transition-colors hover:bg-canvas"
+                >
                   <input
                     type="checkbox"
-                    className="size-5 accent-brand-600"
+                    className="mt-0.5 size-5 shrink-0 accent-brand-600"
                     checked={scopes.includes(scope)}
+                    aria-describedby={`scope-${scope}-help`}
                     onChange={(e) =>
                       setScopes((current) =>
                         e.target.checked ? [...current, scope] : current.filter((s) => s !== scope),
                       )
                     }
                   />
-                  {SCOPE_LABEL[scope]}
+                  <span>
+                    <span className="font-medium">{SCOPE_LABEL[scope]}</span>
+                    <span id={`scope-${scope}-help`} className="block text-ink-muted">
+                      {SCOPE_HELP[scope]}
+                    </span>
+                  </span>
                 </label>
               ))}
             </div>
+            {unsupported.length > 0 ? (
+              <p className="text-sm text-ink-muted">
+                This role also lists{' '}
+                {unsupported.map((s) => SCOPE_LABEL[s].toLowerCase()).join(', ')}, which has no
+                effect and cannot be granted. It is kept unless you change the scopes above.
+              </p>
+            ) : null}
             {errors.scopes ? <p className="text-sm text-danger-700">{errors.scopes}</p> : null}
           </fieldset>
         </CardBody>
@@ -246,6 +311,18 @@ export function RoleEditor({
                           ) : null}
                           {!p.delegable ? <StatusBadge>Owner only</StatusBadge> : null}
                         </div>
+                        {!reason &&
+                        checked &&
+                        scopes.length > 1 &&
+                        ineffectiveScopes(p, scopes).length > 0 ? (
+                          <p className="mt-1 text-xs text-ink-subtle">
+                            No effect at:{' '}
+                            {ineffectiveScopes(p, scopes)
+                              .map((s) => SCOPE_LABEL[s].toLowerCase())
+                              .join(', ')}
+                            .
+                          </p>
+                        ) : null}
                         {reason ? (
                           <p
                             id={`${id}-why`}
@@ -271,6 +348,9 @@ export function RoleEditor({
         </CardBody>
       </Card>
 
+      {nothing ? (
+        <Alert tone="info">Nothing has changed, so there is nothing to save.</Alert>
+      ) : null}
       <div className="flex flex-col gap-3 rounded-card border border-line bg-surface px-5 py-4 shadow-card sm:flex-row sm:items-center">
         <p className="flex-1 text-sm text-ink-muted" aria-live="polite">
           {selected.size} permission{selected.size === 1 ? '' : 's'} selected
@@ -285,6 +365,99 @@ export function RoleEditor({
           </Button>
         </div>
       </div>
+      {confirming && role ? (
+        <ConfirmRoleChanges
+          role={role}
+          changes={confirming}
+          busy={busy}
+          onCancel={() => setConfirming(null)}
+          onConfirm={confirmSave}
+        />
+      ) : null}
     </form>
+  );
+}
+
+/**
+ * Confirmation of a change to a role's permissions or scopes: it applies immediately to
+ * everyone who holds the role, so the exact additions and removals are shown first.
+ */
+function ConfirmRoleChanges({
+  role,
+  changes,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  role: Role;
+  changes: RoleChanges;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const rows = (
+    [
+      { label: 'Scopes added', items: changes.addedScopes.map((s) => SCOPE_LABEL[s]), tone: 'add' },
+      {
+        label: 'Scopes removed',
+        items: [
+          ...changes.removedScopes.map((s) => SCOPE_LABEL[s]),
+          ...changes.droppedUnsupported.map((s) => `${SCOPE_LABEL[s]} (no effect, cannot be kept)`),
+        ],
+        tone: 'remove',
+      },
+      {
+        label: 'Permissions added',
+        items: changes.addedPermissions.map((k) => permissionDescription(k)),
+        tone: 'add',
+      },
+      {
+        label: 'Permissions removed',
+        items: changes.removedPermissions.map((k) => permissionDescription(k)),
+        tone: 'remove',
+      },
+    ] as { label: string; items: string[]; tone: 'add' | 'remove' }[]
+  ).filter((r) => r.items.length > 0);
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      title={`Change access for “${role.name}”?`}
+      description="This applies immediately to everyone who holds this role."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onCancel} disabled={busy}>
+            Go back
+          </Button>
+          <Button onClick={onConfirm} loading={busy}>
+            Save changes
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {rows.map((r) => (
+          <section key={r.label} aria-label={r.label}>
+            <h3
+              className={`text-sm font-semibold ${r.tone === 'add' ? 'text-success-700' : 'text-danger-700'}`}
+            >
+              {r.label}
+            </h3>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-ink">
+              {r.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </section>
+        ))}
+        {changes.removedScopes.length > 0 ? (
+          <Alert tone="warning">
+            Grants already made at a removed scope stop giving this role’s permissions.
+          </Alert>
+        ) : null}
+      </div>
+    </Dialog>
   );
 }

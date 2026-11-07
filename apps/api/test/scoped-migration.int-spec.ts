@@ -7,6 +7,7 @@ import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import { TEST_ENV } from './helpers.js';
 import { deployMigrationsThrough } from './support/partial-migrations.js';
+import { dropDatabase } from './support/scratch-database.js';
 
 const run = promisify(execFile);
 /** The last migration released with Batch 2.7. */
@@ -44,7 +45,7 @@ describe('scoped authorization migration (PostgreSQL)', () => {
     const admin = client(base.toString());
     await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
     cleanups.push(async () => {
-      await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      await dropDatabase(admin, name);
     });
     cleanups.push(await deployMigrationsThrough(through, env));
     return { env, prisma: client(target.toString()) };

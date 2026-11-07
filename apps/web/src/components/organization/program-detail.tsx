@@ -29,6 +29,7 @@ import { useIdempotentOperation } from '@/lib/idempotency';
 import { EFFECTIVE_PHASE, RECORD_STATUS } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { toApiError, useApiQuery } from '@/lib/use-api';
+import { OversightSection } from './oversight-section';
 import { PROGRAM_FIELDS, validateProgramDates } from './program-fields';
 import { operatingPeriod } from './programs-view';
 import { changedFields, type FormValues, nullable, RecordFormDialog } from './record-form-dialog';
@@ -197,6 +198,7 @@ export function ProgramDetailView({ id }: { id: string }) {
       </div>
 
       <ProgramLocations program={p} canManage={canManage} onChanged={program.reload} />
+      <OversightSection key={p.id} programId={p.id} programName={p.name} programActive={active} />
 
       {canManage ? (
         <>

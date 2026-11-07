@@ -1,7 +1,7 @@
 'use client';
 
 import { Eye, EyeOff } from 'lucide-react';
-import { type InputHTMLAttributes, type ReactNode, useId, useState } from 'react';
+import { type InputHTMLAttributes, type ReactNode, type Ref, useId, useState } from 'react';
 import { cx } from '@/lib/cx';
 
 export interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
@@ -12,6 +12,8 @@ export interface FieldProps extends InputHTMLAttributes<HTMLInputElement> {
   readonly error?: string | null;
   /** Element rendered inside the input on the right (e.g. show/hide toggle). */
   readonly trailing?: ReactNode;
+  /** React 19: forwarded to the <input> with the other props. */
+  readonly ref?: Ref<HTMLInputElement>;
 }
 
 const INPUT =

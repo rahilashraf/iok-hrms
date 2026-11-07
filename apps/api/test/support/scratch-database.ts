@@ -45,10 +45,30 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
         adapter: new PrismaPg({ connectionString: base.toString() }),
       });
       try {
-        await client.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+        await dropDatabase(client, name);
       } finally {
         await client.$disconnect();
       }
     },
   };
+}
+
+/**
+ * Drop a disposable test database. `WITH (FORCE)` cannot terminate a backend owned by another
+ * role (for example an autovacuum worker that has just started on the new database):
+ * PostgreSQL answers 42501. Such a worker exits on its own, so retry briefly before failing.
+ */
+export async function dropDatabase(
+  client: { $executeRawUnsafe: (query: string) => Promise<unknown> },
+  name: string,
+): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await client.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      return;
+    } catch (error) {
+      if (attempt >= 10 || !String(error).includes('42501')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
 }

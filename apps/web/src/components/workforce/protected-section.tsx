@@ -34,7 +34,9 @@ import { useProtectedReveal } from './use-protected-reveal';
  */
 export function ProtectedSection({ person }: { person: PersonDetail }) {
   const { perms, csrfToken } = useSession();
-  const canRead = perms.hasOrg('workforce.read_protected');
+  // Batch 2.9: `read_protected` may be held at a program or supervisor scope (the API checks
+  // that it covers this Person and audits every reveal); edits stay organisation-wide.
+  const canRead = perms.hasUnit('workforce.read_protected');
   const canEdit = canRead && perms.hasOrg('workforce.manage') && person.status === 'ACTIVE';
   const reveal = useProtectedReveal(`/people/${person.id}/protected-details`);
   const { details, busy, error } = reveal;

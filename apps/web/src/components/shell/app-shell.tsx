@@ -66,7 +66,7 @@ export function AppShell({
     const perms = new PermissionSet(access);
     return NAV_ITEMS.filter((item) => item.visible(perms));
   }, [access]);
-  const crumbs = crumbsFor(pathname);
+  const crumbs = useMemo(() => crumbsFor(pathname, new PermissionSet(access)), [pathname, access]);
 
   function toggleCollapsed() {
     writeCollapsed(!collapsed);
