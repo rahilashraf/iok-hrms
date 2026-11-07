@@ -101,7 +101,10 @@ export function OversightSection({
             <Button
               variant="secondary"
               icon={<UserPlus aria-hidden className="size-4" />}
-              onClick={() => setDialog({ kind: 'create' })}
+              onClick={() => {
+                setNotice(null);
+                setDialog({ kind: 'create' });
+              }}
             >
               Designate a person
             </Button>

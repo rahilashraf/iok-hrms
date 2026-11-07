@@ -302,7 +302,7 @@ function RelationshipList({
                   <Button
                     variant="secondary"
                     onClick={() => onEnd(r)}
-                    aria-label={`End supervision by ${r.supervisor.displayName}`}
+                    aria-label={`End supervision ${actionTarget(r, show)}`}
                   >
                     End
                   </Button>
@@ -311,7 +311,7 @@ function RelationshipList({
                   <Button
                     variant="ghost"
                     onClick={() => onCancel(r)}
-                    aria-label={`Cancel supervision by ${r.supervisor.displayName}`}
+                    aria-label={`Cancel supervision ${actionTarget(r, show)}`}
                   >
                     Cancel
                   </Button>
@@ -323,6 +323,14 @@ function RelationshipList({
       })}
     </ul>
   );
+}
+
+/** Distinct accessible names for row actions (review L1). */
+function actionTarget(r: SupervisionRelationship, show: 'supervisor' | 'supervisee'): string {
+  if (show === 'supervisor') return `by ${r.supervisor.displayName}`;
+  return `of ${r.supervisee.displayName}${
+    r.assignment ? ` (${r.assignment.program.name} · ${r.assignment.position.title})` : ''
+  }`;
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +363,9 @@ function CreateSupervisionDialog({
   const { busy, error, run } = useAction();
   const today = todayInToronto();
   const [assignmentId, setAssignmentId] = useState(assignments[0]?.id ?? '');
-  const assignment = assignments.find((a) => a.id === assignmentId);
+  // Review H1: only assignment supervision is bounded by an assignment's dates.
+  const assignment =
+    mode === 'assignment' ? assignments.find((a) => a.id === assignmentId) : undefined;
   const [supervisor, setSupervisor] = useState<PickedPerson | null>(null);
   const [kind, setKind] = useState<SupervisionKind>('PRIMARY');
   const [startDate, setStartDate] = useState(today);

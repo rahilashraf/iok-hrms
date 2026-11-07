@@ -9,7 +9,7 @@ import {
   type UserDetail,
   userDetailSchema,
 } from '@iok/contracts';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -179,6 +179,16 @@ export function GrantRoleDialog({
   const [until, setUntil] = useState('');
   const [reason, setReason] = useState('');
   const [reviewing, setReviewing] = useState(false);
+  // Review M2: the confirm button is armed shortly after the review appears, and focus moves
+  // to the summary, so a double click or a repeated Enter cannot skip the review.
+  const [armed, setArmed] = useState(false);
+  const summaryRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reviewing) return;
+    summaryRef.current?.focus();
+    const timer = setTimeout(() => setArmed(true), 400);
+    return () => clearTimeout(timer);
+  }, [reviewing]);
   const [errors, setErrors] = useState<{
     role?: string;
     scope?: string;
@@ -205,6 +215,11 @@ export function GrantRoleDialog({
   const isOwnerRole = role?.key === 'OWNER';
   const unitScope = chosenScope === 'PROGRAM' || chosenScope === 'ASSIGNED_PEOPLE';
 
+  function leaveReview() {
+    setReviewing(false);
+    setArmed(false);
+  }
+
   function close() {
     if (busy) return;
     setRoleId('');
@@ -212,7 +227,7 @@ export function GrantRoleDialog({
     setProgramId('');
     setUntil('');
     setReason('');
-    setReviewing(false);
+    leaveReview();
     setErrors({});
     setError(null);
     onClose();
@@ -241,6 +256,7 @@ export function GrantRoleDialog({
       setReviewing(true);
       return;
     }
+    if (!armed) return;
     setBusy(true);
     setError(null);
     try {
@@ -262,11 +278,11 @@ export function GrantRoleDialog({
       setProgramId('');
       setUntil('');
       setReason('');
-      setReviewing(false);
+      leaveReview();
       onGranted(res.data);
     } catch (err) {
       setError(toApiError(err));
-      setReviewing(false);
+      leaveReview();
     } finally {
       setBusy(false);
     }
@@ -287,7 +303,7 @@ export function GrantRoleDialog({
       footer={
         <>
           {reviewing ? (
-            <Button variant="secondary" onClick={() => setReviewing(false)} disabled={busy}>
+            <Button variant="secondary" onClick={() => leaveReview()} disabled={busy}>
               Back
             </Button>
           ) : (
@@ -295,9 +311,15 @@ export function GrantRoleDialog({
               Cancel
             </Button>
           )}
-          <Button type="submit" form="grant-form" loading={busy}>
-            {reviewing ? 'Assign role' : 'Review'}
-          </Button>
+          {reviewing ? (
+            <Button key="assign" type="submit" form="grant-form" loading={busy} disabled={!armed}>
+              Assign role
+            </Button>
+          ) : (
+            <Button key="review" type="submit" form="grant-form">
+              Review
+            </Button>
+          )}
         </>
       }
     >
@@ -306,7 +328,12 @@ export function GrantRoleDialog({
       {roles.error ? <ApiErrorAlert error={roles.error} title="Roles could not be loaded" /> : null}
       <form id="grant-form" noValidate onSubmit={(e) => void submit(e)} className="space-y-4">
         {reviewing && role && chosenScope ? (
-          <div className="space-y-3">
+          <div
+            ref={summaryRef}
+            tabIndex={-1}
+            aria-label="Review the role to assign"
+            className="space-y-3 focus:outline-none"
+          >
             <Alert tone="info" title="Check before assigning">
               The change applies on the person’s next request.
             </Alert>

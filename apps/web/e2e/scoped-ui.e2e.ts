@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
 import { closeDb, createAccount, db, loginViaApi, tag } from './support/fixtures';
 import {
+  addDays,
   buildScopedWorld,
   call,
   customRole,
@@ -97,7 +98,8 @@ test.describe('A9: program-scoped isolation', () => {
     // R7: the Weekend supervisor is neither named nor linked, and Weekend work is absent.
     await expect(page.getByText(W.name)).toHaveCount(0);
     await expect(page.getByText(w.programs.weekend.name)).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'My team', exact: true })).toBeVisible();
+    // The back link and the breadcrumb both lead to My Team.
+    await expect(page.getByRole('link', { name: 'My team', exact: true })).toHaveCount(2);
     await axe(page);
   });
 
@@ -208,6 +210,37 @@ test.describe('supervision through the UI', () => {
     await expect(card.getByText('Cancelled', { exact: true })).toBeVisible();
   });
 
+  test('a general supervisor for fixed-term or upcoming work is not bound by an assignment’s dates (review H1)', async ({
+    page,
+  }) => {
+    const person = await call<{ id: string }>(w.owner, 'POST', '/people', {
+      legalGivenNames: 'Hana',
+      legalFamilyName: `Fixed${tag()}`,
+      ageCategory: 'KNOWN_ADULT',
+    });
+    const engagement = await call<{ id: string }>(
+      w.admin,
+      'POST',
+      `/people/${person.id}/engagements`,
+      { kind: 'VOLUNTEER', startDate: today },
+    );
+    // Upcoming and fixed-term: starts in ten days, ends in a hundred.
+    await call(w.admin, 'POST', `/engagements/${engagement.id}/assignments`, {
+      positionId: w.positions.helper,
+      programId: w.programs.school.id,
+      startDate: addDays(today, 10),
+      endDate: addDays(today, 100),
+    });
+    await open(page, w.admin, `/workforce/people/${person.id}`);
+    await page.getByRole('button', { name: 'Add general supervisor' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Add a general supervisor' });
+    await dialog.getByLabel('Supervisor (required)').fill(w.people.Q.name.split(' ')[1] ?? '');
+    await dialog.getByRole('button', { name: new RegExp(w.people.Q.name) }).click();
+    await dialog.getByLabel('Reason (required)').fill('Synthetic: open-ended general supervision');
+    await dialog.getByRole('button', { name: 'Add supervisor' }).click();
+    await expect(page.getByText(`${w.people.Q.name} added as primary supervisor.`)).toBeVisible();
+  });
+
   test('a School manager adds assignment supervision with School people only; no general controls', async ({
     page,
   }) => {
@@ -295,6 +328,16 @@ test('oversight shows when the designated person independently holds a program g
   const supervisorsGroup = page.getByRole('region', { name: 'Program supervisors' });
   await expect(supervisorsGroup.getByRole('link', { name: w.people.S.name })).toBeVisible();
   await expect(supervisorsGroup.getByText('Holds a program grant')).toBeVisible();
+  // Review M1: the School manager sees School oversight on My Team (read-only); the
+  // Weekend-only coordinator designated earlier is not named to them (R7).
+  await open(page, w.schoolManager, '/team');
+  const oversight = page.locator('section').filter({
+    has: page.getByRole('heading', { name: 'Program oversight' }),
+  });
+  await expect(oversight.getByRole('link', { name: w.people.S.name })).toBeVisible();
+  await expect(oversight.getByText(w.people.C.name)).toHaveCount(0);
+  await expect(oversight.getByRole('button', { name: 'Designate a person' })).toHaveCount(0);
+  await expect(oversight.getByText(/never give access/)).toBeVisible();
   expect(holder.account.id).toBeTruthy();
   expect(Q.id).toBeTruthy();
 });
@@ -316,8 +359,16 @@ test.describe('scoped grants', () => {
     await dialog
       .getByLabel('Program', { exact: true })
       .selectOption({ label: w.programs.school.name });
-    await dialog.getByRole('button', { name: 'Review' }).click();
+    // Review M2: a double click on Review stops at the review; nothing is granted yet.
+    await dialog.getByRole('button', { name: 'Review' }).dblclick();
     await expect(dialog.getByText(`Program: ${w.programs.school.name}`)).toBeVisible();
+    await expect(dialog.getByText('Check before assigning')).toBeVisible();
+    const before = await call<{ grants: { scopeType: string }[] }>(
+      w.admin,
+      'GET',
+      `/access/users/${target.id}/grants`,
+    );
+    expect(before.grants.some((g) => g.scopeType === 'PROGRAM')).toBe(false);
     await axe(page);
     await dialog.getByRole('button', { name: 'Assign role' }).click();
     await expect(dialog).toHaveCount(0);
@@ -498,6 +549,19 @@ test('keyboard: open a dialog with Enter, focus stays inside, Escape closes and 
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Tab');
   expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+  // Review M3: choosing a person by keyboard moves focus to "Change", and back to the search.
+  await dialog.getByLabel('Supervisor (required)').focus();
+  await page.keyboard.type(w.people.Q.name.split(' ')[1] ?? '');
+  const result = dialog.getByRole('button', { name: new RegExp(w.people.Q.name) });
+  await expect(result).toBeVisible();
+  await result.focus();
+  await page.keyboard.press('Enter');
+  const change = dialog.getByRole('button', {
+    name: new RegExp(`Change supervisor: ${w.people.Q.name}`),
+  });
+  await expect(change).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog.getByLabel('Supervisor (required)')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(button).toBeFocused();

@@ -45,6 +45,9 @@ export function PersonProfile({ id }: { id: string }) {
   const { perms } = useSession();
   const params = useSearchParams();
   const person = useApiQuery(`/people/${id}`, personDetailSchema);
+  // Review M4: any change on the profile (work, supervision, lifecycle) refreshes the
+  // Supervisors and History sections too, which do not depend on the Person's version alone.
+  const [revision, setRevision] = useState(0);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; text: string } | null>(
     params.get('created') ? { tone: 'success', text: 'Person added.' } : null,
   );
@@ -73,6 +76,7 @@ export function PersonProfile({ id }: { id: string }) {
   const p = person.data;
   const primaryEmail = p.workContacts.find((c) => c.kind === 'EMAIL' && c.isPrimary);
   const changed = (text: string, tone: 'success' | 'warning' = 'success') => {
+    setRevision((n) => n + 1);
     setNotice({ tone, text });
     person.reload();
   };
@@ -111,11 +115,11 @@ export function PersonProfile({ id }: { id: string }) {
       />
       <EngagementsSection person={p} onChanged={changed} onReload={person.reload} />
       {/* Batch 2.9: keyed by Person, so another record never shows this one's list. */}
-      <SupervisionSection key={`sup-${p.id}`} person={p} onChanged={changed} />
+      <SupervisionSection key={`sup-${p.id}-${revision}`} person={p} onChanged={changed} />
       {/* Keyed by Person: another record never shows what was revealed for this one. */}
       <ProtectedSection key={p.id} person={p} />
       <AccountLinkSection person={p} onChanged={changed} />
-      <HistorySection key={`${p.id}-${p.version}`} personId={p.id} />
+      <HistorySection key={`${p.id}-${p.version}-${revision}`} personId={p.id} />
       <p className="text-xs text-ink-subtle">
         Documents and qualifications are added in later Phase 2 releases.
       </p>

@@ -39,7 +39,7 @@ export function assignedPeopleAvailability(person: { id: string; displayName: st
     : {
         available: false,
         explanation:
-          'Available only when this account is linked to an active person you can see. Link the account to its person first.',
+          'Available only when this account is linked to an active person you can see. The account is not linked, or its person is not visible to you.',
       };
 }
 

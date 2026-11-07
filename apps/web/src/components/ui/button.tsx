@@ -1,5 +1,5 @@
 import { Loader2 } from 'lucide-react';
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 import { cx } from '@/lib/cx';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -19,6 +19,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   readonly loading?: boolean;
   readonly fullWidth?: boolean;
   readonly icon?: ReactNode;
+  /** React 19: forwarded to the <button> with the other props. */
+  readonly ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({

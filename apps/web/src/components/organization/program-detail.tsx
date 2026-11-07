@@ -198,7 +198,7 @@ export function ProgramDetailView({ id }: { id: string }) {
       </div>
 
       <ProgramLocations program={p} canManage={canManage} onChanged={program.reload} />
-      <OversightSection programId={p.id} programName={p.name} programActive={active} />
+      <OversightSection key={p.id} programId={p.id} programName={p.name} programActive={active} />
 
       {canManage ? (
         <>

@@ -5,6 +5,7 @@ import { Info, RefreshCw, Search, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { ApiErrorAlert } from '@/components/auth/api-error-alert';
+import { OversightSection } from '@/components/organization/oversight-section';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { EmptyState, PageHeading, Spinner, StatusBadge } from '@/components/ui/feedback';
@@ -216,6 +217,12 @@ export function MyTeam() {
           )}
         </div>
       </Card>
+      {/* Review M1: program oversight for the programs the caller covers (program pages need
+          organisation-wide organization.read). Read-only here; the API lists it to
+          workforce.read covering the program and names only Persons the caller may see. */}
+      {coverage.programs.map((p) => (
+        <OversightSection key={p.id} programId={p.id} programName={p.name} programActive={false} />
+      ))}
     </div>
   );
 }
