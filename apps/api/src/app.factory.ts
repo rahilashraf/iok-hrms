@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import type { DocumentStore } from './documents/storage/document-store.js';
 import { type INestApplication, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { type NestExpressApplication } from '@nestjs/platform-express';
@@ -27,6 +28,8 @@ export interface CreateAppOptions {
   readonly clock?: Clock;
   /** Test harness only: extra modules mounted into the application. */
   readonly extraModules?: readonly Type[];
+  /** Test harness only: the document store (memory or a mocked Drive) instead of config. */
+  readonly documentStore?: DocumentStore | null;
 }
 
 /**
@@ -46,7 +49,12 @@ export async function createApp(
   const clock = options.clock ?? new SystemClock();
 
   const app = await NestFactory.create<NestExpressApplication>(
-    AppModule.forRoot(config, { logger, clock, extraModules: options.extraModules }),
+    AppModule.forRoot(config, {
+      logger,
+      clock,
+      extraModules: options.extraModules,
+      ...(options.documentStore !== undefined ? { documentStore: options.documentStore } : {}),
+    }),
     {
       logger: new NestLoggerAdapter(logger),
       // Registered explicitly below so parse errors never echo request content.

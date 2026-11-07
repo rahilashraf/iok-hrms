@@ -189,6 +189,51 @@ export const envSchema = z
     MFA_CHALLENGE_TTL_SECONDS: boundedInt(60, 900, 300),
     MFA_ENROLLMENT_TTL_MINUTES: boundedInt(2, 30, 10),
     MFA_CHALLENGE_MAX_ATTEMPTS: boundedInt(1, 10, 5),
+
+    // Documents (Phase 2, Batch 2.10; decisions P28, P29, P30, P43). Document bytes go to the
+    // document store; `none` (the default) leaves every document route answering 503.
+    DOCUMENT_STORAGE: z
+      .enum(['none', 'memory', 'local', 'google_drive'], {
+        error: 'must be none, memory, local or google_drive',
+      })
+      .default('none')
+      .describe('memory: tests only. local: development only. google_drive: Drive API v3.'),
+    DOCUMENT_LOCAL_DIR: z.string().trim().min(1).default('.document-store'),
+    DOCUMENT_UPLOAD_RATE_LIMIT: boundedInt(1, 1000, 30).describe(
+      'Uploads per user per 10 minutes (P29: 30).',
+    ),
+    DOCUMENTS_PRODUCTION_APPROVED: booleanFlag
+      .default(false)
+      .describe(
+        'Owner approval of production storage and safeguards (P28, P30, P43). Even when true, production document routes stay unavailable until an approved malware scanner exists.',
+      ),
+    GOOGLE_DRIVE_SHARED_DRIVE_ID: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_-]{8,100}$/, 'must be a Shared Drive ID')
+      .optional(),
+    GOOGLE_DRIVE_FOLDER_ID: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_-]{8,100}$/, 'must be a Drive folder ID')
+      .optional()
+      .describe('Optional parent folder inside the Shared Drive (created by HRMS itself).'),
+    GOOGLE_SERVICE_ACCOUNT_EMAIL: z
+      .string()
+      .trim()
+      .regex(/^[^@\s]+@[^@\s]+\.iam\.gserviceaccount\.com$/, 'must be a service account email')
+      .optional(),
+    GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: z
+      .string()
+      .optional()
+      .transform((value) => value?.replace(/\\n/g, '\n').trim())
+      .refine(
+        (value) =>
+          value === undefined ||
+          (value.startsWith('-----BEGIN PRIVATE KEY-----') &&
+            value.endsWith('-----END PRIVATE KEY-----')),
+        'must be a PEM private key (secret; never commit it)',
+      ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production') {
@@ -245,6 +290,14 @@ export const envSchema = z
           message: 'is a published test key; generate a random production key (docs/DEPLOYMENT.md)',
         });
       }
+      // P43: production never stores documents in memory or on the local disk.
+      if (env.DOCUMENT_STORAGE === 'memory' || env.DOCUMENT_STORAGE === 'local') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['DOCUMENT_STORAGE'],
+          message: `${env.DOCUMENT_STORAGE} storage is not allowed in production (decision P43)`,
+        });
+      }
       if (!env.ALLOWED_ORIGINS) {
         ctx.addIssue({
           code: 'custom',
@@ -257,6 +310,21 @@ export const envSchema = z
           path: ['ALLOWED_ORIGINS'],
           message: 'must use https:// origins in production',
         });
+      }
+    }
+    if (env.DOCUMENT_STORAGE === 'google_drive') {
+      for (const name of [
+        'GOOGLE_DRIVE_SHARED_DRIVE_ID',
+        'GOOGLE_SERVICE_ACCOUNT_EMAIL',
+        'GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY',
+      ] as const) {
+        if (!env[name]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [name],
+            message: 'is required when DOCUMENT_STORAGE is google_drive',
+          });
+        }
       }
     }
     if (env.MFA_ENCRYPTION_PREVIOUS_KEYS.includes(env.MFA_ENCRYPTION_KEY)) {

@@ -28,7 +28,9 @@ const check = (
 
 describe('delegation: the built-in EMPLOYEE / SELF exception (P12b clarification)', () => {
   it('is exactly one permission of exactly one built-in role', () => {
-    expect(BUILT_IN_SELF_GRANT_EXCEPTIONS).toEqual({ EMPLOYEE: ['workforce.read_protected'] });
+    expect(BUILT_IN_SELF_GRANT_EXCEPTIONS).toEqual({
+      EMPLOYEE: ['workforce.read_protected', 'documents.read'],
+    });
     expect(SYSTEM_ROLES.EMPLOYEE.grantableScopes).toEqual(['SELF']);
     expect(SYSTEM_ROLES.ADMIN.permissions).not.toContain('workforce.read_protected');
     expect(SYSTEM_ROLES.PAYROLL_STAFF.permissions).not.toContain('workforce.read_protected');

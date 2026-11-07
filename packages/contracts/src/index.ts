@@ -13,3 +13,4 @@ export * from './people.js';
 export * from './work.js';
 export * from './account-link.js';
 export * from './supervision.js';
+export * from './documents.js';

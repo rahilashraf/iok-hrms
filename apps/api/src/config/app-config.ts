@@ -63,6 +63,19 @@ export interface AppConfig {
     readonly enrollmentTtlMs: number;
     readonly challengeMaxAttempts: number;
   };
+  /** Documents (Batch 2.10). Credentials are held here only; never logged or returned. */
+  readonly documents: {
+    readonly storage: 'none' | 'memory' | 'local' | 'google_drive';
+    readonly localDir: string;
+    readonly uploadRateLimit: number;
+    readonly productionApproved: boolean;
+    readonly drive: {
+      readonly sharedDriveId: string;
+      readonly folderId: string | null;
+      readonly clientEmail: string;
+      readonly privateKey: string;
+    } | null;
+  };
 }
 
 /** Local web app origins accepted outside production when ALLOWED_ORIGINS is not set. */
@@ -159,6 +172,24 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       challengeTtlMs: env.MFA_CHALLENGE_TTL_SECONDS * 1000,
       enrollmentTtlMs: env.MFA_ENROLLMENT_TTL_MINUTES * 60_000,
       challengeMaxAttempts: env.MFA_CHALLENGE_MAX_ATTEMPTS,
+    }),
+    documents: Object.freeze({
+      storage: env.DOCUMENT_STORAGE,
+      localDir: env.DOCUMENT_LOCAL_DIR,
+      uploadRateLimit: env.DOCUMENT_UPLOAD_RATE_LIMIT,
+      productionApproved: env.DOCUMENTS_PRODUCTION_APPROVED,
+      drive:
+        env.DOCUMENT_STORAGE === 'google_drive' &&
+        env.GOOGLE_DRIVE_SHARED_DRIVE_ID &&
+        env.GOOGLE_SERVICE_ACCOUNT_EMAIL &&
+        env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY
+          ? Object.freeze({
+              sharedDriveId: env.GOOGLE_DRIVE_SHARED_DRIVE_ID,
+              folderId: env.GOOGLE_DRIVE_FOLDER_ID ?? null,
+              clientEmail: env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+              privateKey: env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY,
+            })
+          : null,
     }),
   });
 }

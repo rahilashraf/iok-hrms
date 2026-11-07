@@ -48,7 +48,7 @@ export interface DelegationRefusal {
  * migration), so no custom role, other scope or other built-in role can use it.
  */
 export const BUILT_IN_SELF_GRANT_EXCEPTIONS: Readonly<Record<string, readonly string[]>> = {
-  EMPLOYEE: ['workforce.read_protected'],
+  EMPLOYEE: ['workforce.read_protected', 'documents.read'],
 };
 
 /**

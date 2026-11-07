@@ -8,6 +8,7 @@ import { AppModule } from '../app.module.js';
 import { SystemClock, type Clock } from '../common/clock.js';
 import { createLogger, NestLoggerAdapter } from '../common/logging/logger.js';
 import { ConfigValidationError, loadConfig } from '../config/app-config.js';
+import { DocumentReconciliationService } from '../documents/document-reconciliation.service.js';
 import { BootstrapRefusal, BootstrapService } from '../identity/bootstrap.service.js';
 
 /**
@@ -15,6 +16,9 @@ import { BootstrapRefusal, BootstrapService } from '../identity/bootstrap.servic
  *
  *   pnpm --filter @iok/api cli bootstrap-owner --email <email> --name <name> --operator <who>
  *       [--reissue] [--output <new-file>]
+ *   pnpm --filter @iok/api cli documents-reconcile [--verify] [--stale-minutes <n>]
+ *   pnpm --filter @iok/api cli documents-resolve-orphan --object <id> --operator-user <user id>
+ *       --reason <text>
  *
  * The one-time activation link is a secret: it is written to the terminal only when stdout
  * is an interactive terminal, or to a new file created with owner-only permissions via
@@ -52,6 +56,18 @@ active Owner exists. The Owner opens the link, chooses a password, then signs in
   --reissue        replace a pending bootstrap invitation (the previous link stops working)
   --output <file>  write the link to a new file (mode 0600) instead of the terminal;
                    required when stdout is not an interactive terminal
+
+  iok-cli documents-reconcile [--verify] [--stale-minutes <n>]
+
+Reconciles the document store with the database (Batch 2.10): marks interrupted uploads as
+orphaned, recovers object references, lists orphans awaiting a Shared Drive administrator and
+store objects unknown to the database; --verify also checks every committed object. Prints a
+JSON report of identifiers only. Never deletes or moves stored objects.
+
+  iok-cli documents-resolve-orphan --object <storage object id> --operator-user <user id>
+                                   --reason <text>
+
+Records that a Shared Drive administrator has handled an orphaned object (audited).
 `;
 
 const bootstrapArgs = z
@@ -69,6 +85,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   if (command === undefined || command === '--help' || command === 'help') {
     io.stdout.write(USAGE);
     return command === undefined ? EXIT.usage : EXIT.ok;
+  }
+  if (command === 'documents-reconcile' || command === 'documents-resolve-orphan') {
+    return runDocumentsCommand(command, rest, io);
   }
   if (command !== 'bootstrap-owner') {
     io.stderr.write(`Unknown command: ${command}\n\n${USAGE}`);
@@ -169,6 +188,91 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       await outputFile.handle.close();
       if (!wrote) await unlink(outputFile.path).catch(() => undefined);
     }
+  }
+}
+
+const reconcileArgs = z
+  .object({
+    verify: z.boolean().default(false),
+    'stale-minutes': z.coerce.number().int().min(5).max(10_080).default(60),
+  })
+  .strict();
+const resolveArgs = z
+  .object({
+    object: z.uuid('must be a storage object id'),
+    'operator-user': z.uuid('must be a user id'),
+    reason: z.string().trim().min(5).max(500),
+  })
+  .strict();
+
+async function runDocumentsCommand(
+  command: 'documents-reconcile' | 'documents-resolve-orphan',
+  rest: readonly string[],
+  io: CliIo,
+): Promise<number> {
+  let values: Record<string, unknown>;
+  try {
+    values = parseArgs({
+      args: [...rest],
+      options:
+        command === 'documents-reconcile'
+          ? { verify: { type: 'boolean' }, 'stale-minutes': { type: 'string' } }
+          : {
+              object: { type: 'string' },
+              'operator-user': { type: 'string' },
+              reason: { type: 'string' },
+            },
+      strict: true,
+      allowPositionals: false,
+    }).values;
+  } catch (error) {
+    io.stderr.write(`${error instanceof Error ? error.message : 'Invalid arguments'}\n\n${USAGE}`);
+    return EXIT.usage;
+  }
+  const schema = command === 'documents-reconcile' ? reconcileArgs : resolveArgs;
+  const parsed = schema.safeParse(values);
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((i) => `--${i.path.join('.')} ${i.message}`);
+    io.stderr.write(`${problems.join('\n')}\n\n${USAGE}`);
+    return EXIT.usage;
+  }
+  let config;
+  try {
+    config = loadConfig(io.env);
+  } catch (error) {
+    if (error instanceof ConfigValidationError) {
+      io.stderr.write(`${error.message}\n`);
+      return EXIT.usage;
+    }
+    throw error;
+  }
+  const logger = createLogger(config, { write: (chunk: string) => io.stderr.write(chunk) });
+  const app = await NestFactory.createApplicationContext(
+    AppModule.forRoot(config, { logger, clock: io.clock ?? new SystemClock() }),
+    { logger: new NestLoggerAdapter(logger), abortOnError: false },
+  );
+  try {
+    const service = app.get(DocumentReconciliationService);
+    if (command === 'documents-reconcile') {
+      const args = parsed.data as z.infer<typeof reconcileArgs>;
+      const report = await service.reconcile({
+        verify: args.verify,
+        staleMinutes: args['stale-minutes'],
+      });
+      io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+      return report.incomplete ? EXIT.failure : EXIT.ok;
+    }
+    const args = parsed.data as z.infer<typeof resolveArgs>;
+    await service.resolveOrphan(args.object, args['operator-user'], args.reason);
+    io.stderr.write('Orphaned storage object marked resolved.\n');
+    return EXIT.ok;
+  } catch (error) {
+    io.stderr.write(
+      `${command} failed: ${error instanceof Error ? error.message : 'UnknownError'}\n`,
+    );
+    return EXIT.failure;
+  } finally {
+    await app.close();
   }
 }
 

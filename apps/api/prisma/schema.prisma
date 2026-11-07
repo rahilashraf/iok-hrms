@@ -569,6 +569,7 @@ model Program {
   workLocations ProgramWorkLocation[]
   assignments   Assignment[]
   oversight     ProgramOversight[]
+  requirements  EligibilityRequirement[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -588,7 +589,8 @@ model Position {
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version     Int          @default(1)
 
-  assignments Assignment[]
+  assignments  Assignment[]
+  requirements EligibilityRequirement[]
 
   @@index([status], map: "positions_status_idx")
   @@map("positions")
@@ -751,16 +753,19 @@ model Person {
   updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version            Int          @default(1)
 
-  mergedInto        Person?                   @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
-  mergedFrom        Person[]                  @relation("PersonMerge")
+  mergedInto        Person?                    @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
+  mergedFrom        Person[]                   @relation("PersonMerge")
   protectedDetails  PersonProtectedDetails?
   contactPoints     PersonContactPoint[]
   emergencyContacts PersonEmergencyContact[]
   engagements       Engagement[]
   account           User?
-  supervising       SupervisionRelationship[] @relation("SupervisionSupervisor")
-  supervisedGeneral SupervisionRelationship[] @relation("SupervisionSupervisee")
+  supervising       SupervisionRelationship[]  @relation("SupervisionSupervisor")
+  supervisedGeneral SupervisionRelationship[]  @relation("SupervisionSupervisee")
   oversight         ProgramOversight[]
+  documents         WorkforceDocument[]
+  documentVersions  WorkforceDocumentVersion[]
+  qualifications    PersonQualification[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -990,6 +995,7 @@ model Assignment {
   program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
   workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
   supervision  SupervisionRelationship[]
+  documents    WorkforceDocument[]
 
   @@index([personId, status, endDate], map: "assignments_person_idx")
   @@index([engagementId], map: "assignments_engagement_idx")
@@ -1068,4 +1074,309 @@ model ProgramOversight {
   @@index([programId, status], map: "program_oversight_program_idx")
   @@index([personId, status], map: "program_oversight_person_idx")
   @@map("program_oversight")
+}
+
+// ─── Documents, qualifications and eligibility (Phase 2, Batch 2.10; ARCHITECTURE §9–§10) ──
+// Bytes live in the document store (Google Drive in the intended deployment); these tables
+// hold structure and evidence. Immutability, append-only, cross-Person evidence and
+// separation-of-duties guards: migration 20261113120000_documents_qualifications.
+
+enum SelfServiceVisibility {
+  HIDDEN
+  VISIBLE
+
+  @@map("self_service_visibility")
+}
+
+enum StorageObjectState {
+  PENDING
+  COMMITTED
+  ORPHANED
+  RESOLVED
+
+  @@map("storage_object_state")
+}
+
+enum ScanStatus {
+  NOT_SCANNED
+  PENDING
+  CLEAN
+  INFECTED
+  FAILED
+
+  @@map("scan_status")
+}
+
+enum VerificationDecision {
+  VERIFIED
+  REJECTED
+  REVOKED
+
+  @@map("verification_decision")
+}
+
+enum VerificationMethod {
+  ORIGINAL_SIGHTED
+  COPY_REVIEWED
+  ISSUER_CONFIRMED
+  DIGITAL_CHECK
+  OTHER
+
+  @@map("verification_method")
+}
+
+model DocumentCategory {
+  id                    String                @id @default(uuid(7)) @db.Uuid
+  name                  String                @unique(map: "document_categories_name_key") @db.Citext
+  description           String?               @db.VarChar(1000)
+  restricted            Boolean               @default(false)
+  selfServiceVisibility SelfServiceVisibility @default(HIDDEN) @map("self_service_visibility")
+  programVisible        Boolean               @default(false) @map("program_visible")
+  requiresExpiry        Boolean               @default(false) @map("requires_expiry")
+  status                RecordStatus          @default(ACTIVE)
+  createdById           String?               @map("created_by_id") @db.Uuid
+  updatedById           String?               @map("updated_by_id") @db.Uuid
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version               Int                   @default(1)
+
+  documents WorkforceDocument[]
+
+  @@map("document_categories")
+}
+
+model QualificationType {
+  id                    String       @id @default(uuid(7)) @db.Uuid
+  name                  String       @unique(map: "qualification_types_name_key") @db.Citext
+  description           String?      @db.VarChar(1000)
+  defaultValidityMonths Int?         @map("default_validity_months")
+  requiresExpiry        Boolean      @default(false) @map("requires_expiry")
+  status                RecordStatus @default(ACTIVE)
+  createdById           String?      @map("created_by_id") @db.Uuid
+  updatedById           String?      @map("updated_by_id") @db.Uuid
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version               Int          @default(1)
+
+  requirements   EligibilityRequirement[]
+  qualifications PersonQualification[]
+
+  @@map("qualification_types")
+}
+
+/// Effective-dated; ended, never deactivated or deleted. Null dimensions match any value.
+model EligibilityRequirement {
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  qualificationTypeId String          @map("qualification_type_id") @db.Uuid
+  programId           String?         @map("program_id") @db.Uuid
+  positionId          String?         @map("position_id") @db.Uuid
+  engagementKind      EngagementKind? @map("engagement_kind")
+  startDate           DateTime        @map("start_date") @db.Date
+  endDate             DateTime?       @map("end_date") @db.Date
+  note                String?         @db.VarChar(1000)
+  createdById         String?         @map("created_by_id") @db.Uuid
+  updatedById         String?         @map("updated_by_id") @db.Uuid
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version             Int             @default(1)
+
+  qualificationType QualificationType @relation(fields: [qualificationTypeId], references: [id], onDelete: Restrict, map: "eligibility_requirements_qualification_type_id_fkey")
+  program           Program?          @relation(fields: [programId], references: [id], onDelete: Restrict, map: "eligibility_requirements_program_id_fkey")
+  position          Position?         @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "eligibility_requirements_position_id_fkey")
+
+  @@index([qualificationTypeId], map: "eligibility_requirements_type_idx")
+  @@index([programId], map: "eligibility_requirements_program_idx")
+  @@index([positionId], map: "eligibility_requirements_position_idx")
+  @@map("eligibility_requirements")
+}
+
+/// One stored object per upload attempt, written BEFORE the bytes go to the store, so a
+/// store success followed by a database failure is never lost (orphan tracking). Only a
+/// COMMITTED object can back a document version; ORPHANED objects await an administrator.
+model DocumentStorageObject {
+  id           String             @id @default(uuid(7)) @db.Uuid
+  provider     String             @db.VarChar(30)
+  /// Opaque, generated by HRMS (never a user-supplied name or path).
+  objectKey    String             @unique(map: "document_storage_objects_object_key_key") @map("object_key") @db.VarChar(100)
+  /// The provider's identifier (a Drive file ID), once known.
+  providerRef  String?            @map("provider_ref") @db.VarChar(200)
+  sha256       String             @db.Char(64)
+  sizeBytes    Int                @map("size_bytes")
+  mediaType    String             @map("media_type") @db.VarChar(50)
+  state        StorageObjectState @default(PENDING)
+  /// A short machine-readable failure kind; never content, names or credentials.
+  failure      String?            @db.VarChar(200)
+  createdById  String             @map("created_by_id") @db.Uuid
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  resolvedById String?            @map("resolved_by_id") @db.Uuid
+  resolvedAt   DateTime?          @map("resolved_at") @db.Timestamptz(3)
+
+  version WorkforceDocumentVersion?
+
+  @@index([state, createdAt], map: "document_storage_objects_state_idx")
+  @@map("document_storage_objects")
+}
+
+model WorkforceDocument {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  personId     String        @map("person_id") @db.Uuid
+  categoryId   String        @map("category_id") @db.Uuid
+  /// Optional; must be one of the same Person's assignments.
+  assignmentId String?       @map("assignment_id") @db.Uuid
+  title        String        @db.VarChar(200)
+  status       ArchiveStatus @default(ACTIVE)
+  /// The number of versions; the current version has this number.
+  versionCount Int           @default(0) @map("version_count")
+  archivedAt   DateTime?     @map("archived_at") @db.Timestamptz(3)
+  archivedById String?       @map("archived_by_id") @db.Uuid
+  createdById  String        @map("created_by_id") @db.Uuid
+  updatedById  String?       @map("updated_by_id") @db.Uuid
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version      Int           @default(1)
+
+  person     Person                     @relation(fields: [personId], references: [id], onDelete: Restrict, map: "workforce_documents_person_id_fkey")
+  category   DocumentCategory           @relation(fields: [categoryId], references: [id], onDelete: Restrict, map: "workforce_documents_category_id_fkey")
+  assignment Assignment?                @relation(fields: [assignmentId], references: [id], onDelete: Restrict, map: "workforce_documents_assignment_id_fkey")
+  versions   WorkforceDocumentVersion[]
+
+  @@unique([id, personId], map: "workforce_documents_id_person_key")
+  @@index([personId, status], map: "workforce_documents_person_idx")
+  @@index([personId, categoryId, status], map: "workforce_documents_person_category_idx")
+  @@index([categoryId], map: "workforce_documents_category_idx")
+  @@index([assignmentId], map: "workforce_documents_assignment_idx")
+  @@map("workforce_documents")
+}
+
+/// Immutable (only `scanStatus` may change). One stored object per version.
+model WorkforceDocumentVersion {
+  id              String     @id @default(uuid(7)) @db.Uuid
+  documentId      String     @map("document_id") @db.Uuid
+  /// Denormalized; the composite foreign key ties it to the document's Person.
+  personId        String     @map("person_id") @db.Uuid
+  versionNumber   Int        @map("version_number")
+  storageObjectId String     @unique(map: "workforce_document_versions_storage_object_key") @map("storage_object_id") @db.Uuid
+  sha256          String     @db.Char(64)
+  sizeBytes       Int        @map("size_bytes")
+  mediaType       String     @map("media_type") @db.VarChar(50)
+  filename        String     @db.VarChar(255)
+  issuedOn        DateTime?  @map("issued_on") @db.Date
+  expiresOn       DateTime?  @map("expires_on") @db.Date
+  scanStatus      ScanStatus @default(NOT_SCANNED) @map("scan_status")
+  uploadedById    String     @map("uploaded_by_id") @db.Uuid
+  uploadedAt      DateTime   @default(now()) @map("uploaded_at") @db.Timestamptz(3)
+
+  document      WorkforceDocument       @relation(fields: [documentId, personId], references: [id, personId], onDelete: Restrict, map: "workforce_document_versions_document_person_fkey")
+  person        Person                  @relation(fields: [personId], references: [id], onDelete: Restrict, map: "workforce_document_versions_person_id_fkey")
+  storageObject DocumentStorageObject   @relation(fields: [storageObjectId], references: [id], onDelete: Restrict, map: "workforce_document_versions_storage_object_id_fkey")
+  verifications DocumentVerification[]
+  evidenceFor   QualificationEvidence[]
+
+  @@unique([documentId, versionNumber], map: "workforce_document_versions_number_key")
+  @@unique([id, personId], map: "workforce_document_versions_id_person_key")
+  @@unique([id, documentId], map: "workforce_document_versions_id_document_key")
+  @@index([expiresOn], map: "workforce_document_versions_expires_idx")
+  @@map("workforce_document_versions")
+}
+
+/// Append-only. REVOKED only after VERIFIED; never by the uploader or the Person.
+model DocumentVerification {
+  id          String               @id @default(uuid(7)) @db.Uuid
+  versionId   String               @map("version_id") @db.Uuid
+  documentId  String               @map("document_id") @db.Uuid
+  decision    VerificationDecision
+  method      VerificationMethod
+  note        String?              @db.VarChar(1000)
+  decidedById String               @map("decided_by_id") @db.Uuid
+  decidedAt   DateTime             @default(now()) @map("decided_at") @db.Timestamptz(3)
+
+  documentVersion WorkforceDocumentVersion @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Restrict, map: "document_verifications_version_document_fkey")
+
+  @@index([versionId, decidedAt], map: "document_verifications_version_idx")
+  @@map("document_verifications")
+}
+
+model PersonQualification {
+  id                  String        @id @default(uuid(7)) @db.Uuid
+  personId            String        @map("person_id") @db.Uuid
+  qualificationTypeId String        @map("qualification_type_id") @db.Uuid
+  issuer              String?       @db.VarChar(200)
+  issuedOn            DateTime?     @map("issued_on") @db.Date
+  expiresOn           DateTime?     @map("expires_on") @db.Date
+  status              ArchiveStatus @default(ACTIVE)
+  archivedAt          DateTime?     @map("archived_at") @db.Timestamptz(3)
+  archivedById        String?       @map("archived_by_id") @db.Uuid
+  createdById         String        @map("created_by_id") @db.Uuid
+  updatedById         String?       @map("updated_by_id") @db.Uuid
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version             Int           @default(1)
+
+  person            Person                        @relation(fields: [personId], references: [id], onDelete: Restrict, map: "person_qualifications_person_id_fkey")
+  qualificationType QualificationType             @relation(fields: [qualificationTypeId], references: [id], onDelete: Restrict, map: "person_qualifications_qualification_type_id_fkey")
+  revisions         PersonQualificationRevision[]
+
+  @@unique([id, personId], map: "person_qualifications_id_person_key")
+  @@index([personId, status], map: "person_qualifications_person_idx")
+  @@index([qualificationTypeId], map: "person_qualifications_type_idx")
+  @@map("person_qualifications")
+}
+
+/// Append-only snapshot of every qualification version (what a verification decided).
+model PersonQualificationRevision {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  qualificationId String        @map("qualification_id") @db.Uuid
+  personId        String        @map("person_id") @db.Uuid
+  version         Int
+  changeKind      String        @map("change_kind") @db.VarChar(30)
+  issuer          String?       @db.VarChar(200)
+  issuedOn        DateTime?     @map("issued_on") @db.Date
+  expiresOn       DateTime?     @map("expires_on") @db.Date
+  status          ArchiveStatus
+  recordedById    String        @map("recorded_by_id") @db.Uuid
+  recordedAt      DateTime      @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  qualification PersonQualification         @relation(fields: [qualificationId, personId], references: [id, personId], onDelete: Restrict, map: "person_qualification_revisions_qualification_person_fkey")
+  verifications QualificationVerification[]
+
+  @@unique([qualificationId, version], map: "person_qualification_revisions_version_key")
+  @@unique([qualificationId, version, personId], map: "person_qualification_revisions_version_person_key")
+  @@map("person_qualification_revisions")
+}
+
+/// Append-only; tied to one exact qualification version. Never by the record's creator, the
+/// author of that version, or the Person.
+model QualificationVerification {
+  id                   String               @id @default(uuid(7)) @db.Uuid
+  qualificationId      String               @map("qualification_id") @db.Uuid
+  qualificationVersion Int                  @map("qualification_version")
+  personId             String               @map("person_id") @db.Uuid
+  decision             VerificationDecision
+  method               VerificationMethod
+  expiresOnAtDecision  DateTime?            @map("expires_on_at_decision") @db.Date
+  note                 String?              @db.VarChar(1000)
+  decidedById          String               @map("decided_by_id") @db.Uuid
+  decidedAt            DateTime             @default(now()) @map("decided_at") @db.Timestamptz(3)
+
+  revision PersonQualificationRevision @relation(fields: [qualificationId, qualificationVersion, personId], references: [qualificationId, version, personId], onDelete: Restrict, map: "qualification_verifications_revision_fkey")
+  evidence QualificationEvidence[]
+
+  @@unique([id, personId], map: "qualification_verifications_id_person_key")
+  @@index([qualificationId, decidedAt], map: "qualification_verifications_qualification_idx")
+  @@map("qualification_verifications")
+}
+
+/// Exact document versions relied on by a decision: the same Person's (composite keys).
+model QualificationEvidence {
+  verificationId    String @map("verification_id") @db.Uuid
+  documentVersionId String @map("document_version_id") @db.Uuid
+  personId          String @map("person_id") @db.Uuid
+
+  verification    QualificationVerification @relation(fields: [verificationId, personId], references: [id, personId], onDelete: Restrict, map: "qualification_evidence_verification_person_fkey")
+  documentVersion WorkforceDocumentVersion  @relation(fields: [documentVersionId, personId], references: [id, personId], onDelete: Restrict, map: "qualification_evidence_version_person_fkey")
+
+  @@id([verificationId, documentVersionId])
+  @@index([documentVersionId], map: "qualification_evidence_version_idx")
+  @@map("qualification_evidence")
 }

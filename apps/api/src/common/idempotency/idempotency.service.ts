@@ -48,6 +48,35 @@ export interface IdempotentResult<T> {
 export class IdempotencyService {
   constructor(private readonly clock: Clock) {}
 
+  /**
+   * Read-only lookup before work that cannot be rolled back (Batch 2.10: a document upload
+   * writes bytes to the document store before its transaction). Returns the stored response
+   * for a replay, `null` when the key is new or expired, and refuses a key reused for a
+   * different request. `run` still decides authoritatively inside the transaction.
+   */
+  async peek<T>(
+    reader: Prisma.TransactionClient,
+    request: IdempotentRequest,
+    parseStored: (stored: unknown) => T,
+  ): Promise<IdempotentResult<T> | null> {
+    if (request.key === null) return null;
+    const existing = await reader.idempotencyKey.findUnique({
+      where: { actorUserId_key: { actorUserId: request.actorUserId, key: request.key } },
+    });
+    if (!existing || existing.expiresAt <= this.clock.now()) return null;
+    if (!Buffer.from(existing.requestHash).equals(requestHash(request.scope, request.body))) {
+      throw new AccessRefusal(
+        'CONFLICT',
+        'This Idempotency-Key was already used for a different request. Use a new key.',
+      );
+    }
+    return {
+      status: existing.responseStatus,
+      body: parseStored(existing.responseBody),
+      replayed: true,
+    };
+  }
+
   async run<T>(
     tx: Prisma.TransactionClient,
     request: IdempotentRequest,
