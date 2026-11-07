@@ -570,6 +570,7 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
     });
 
     it('concurrent document verifiers and racing versions or archive', async () => {
+      const started = new Date(Date.now() - 1000);
       const doc = workforceDocumentSchema.parse(
         (await d.upload(hr, other, { categoryId: category, title: 'Race' }, syntheticPdf())).body,
       );
@@ -580,8 +581,8 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
         w.call(second, 'post', path, decision),
       ]);
       expect([v1.status, v2.status].sort()).toEqual([201, 409]);
-      // Two new versions on the same document version: one wins, the other is 409 and its
-      // stored object is orphaned (never readable).
+      // Two new versions on the same document version: one wins; the other is 409, refused
+      // either before storing anything or after (its object then ORPHANED, never readable).
       const [n1, n2] = await Promise.all([
         d.addVersion(hr, doc.id, { version: 1 }, syntheticPdf()),
         d.addVersion(hr, doc.id, { version: 1 }, syntheticPdf()),
@@ -596,16 +597,23 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
         }),
         d.addVersion(hr, doc.id, { version: winner.version }, syntheticPdf()),
       ]);
-      expect([arch.status, ver.status].sort()).toEqual([200, 409].sort());
+      // Exactly one wins, whichever commits first; the other is 409.
+      expect([arch.status, ver.status].filter((x) => x === 409)).toHaveLength(1);
+      expect([arch.status, ver.status].filter((x) => x === 200 || x === 201)).toHaveLength(1);
       const row = await prisma.workforceDocument.findUniqueOrThrow({ where: { id: doc.id } });
       const versions = await prisma.workforceDocumentVersion.count({
         where: { documentId: doc.id },
       });
       expect(versions).toBe(row.versionCount);
-      const orphans = await prisma.documentStorageObject.count({
-        where: { state: 'ORPHANED', failure: 'database_commit_failed' },
+      // Every object written by these races is either committed with its version or orphaned.
+      const objects = await prisma.documentStorageObject.findMany({
+        where: { createdById: hr.user.id, createdAt: { gte: started } },
+        select: { state: true, version: { select: { documentId: true } } },
       });
-      expect(orphans).toBeGreaterThanOrEqual(2);
+      expect(objects.every((o) => o.state === 'COMMITTED' || o.state === 'ORPHANED')).toBe(true);
+      expect(
+        objects.filter((o) => o.state === 'COMMITTED' && o.version?.documentId === doc.id),
+      ).toHaveLength(versions);
       // No committed object exists without its version.
       const dangling = await prisma.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM document_storage_objects o
