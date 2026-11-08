@@ -154,6 +154,29 @@ describe('role permission dependencies (B13-4, PostgreSQL)', () => {
     });
   });
 
+  it('reactivating a role that breaks the rule is refused until it is corrected (re-review A2)', async () => {
+    const role = (
+      await prisma.role.create({
+        data: {
+          name: `Inactive legacy ${w.letters()}`,
+          kind: 'CUSTOM',
+          isActive: false,
+          grantableScopes: ['ORGANIZATION'],
+          permissions: { create: [{ permissionKey: 'workforce.manage' }] },
+        },
+        select: { id: true },
+      })
+    ).id;
+    w.problem(
+      await w.call(owner, 'post', `/access/roles/${role}/activate`, { reason: 'Synthetic' }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    expect((await prisma.role.findUniqueOrThrow({ where: { id: role } })).isActive).toBe(false);
+    // Deactivating is always allowed (it removes access).
+    expect(await permissionsOf(role)).toEqual(['workforce.manage']);
+  });
+
   it('delegation is unchanged: an Admin cannot define roles at all, and grants only what they hold', async () => {
     w.problem(
       await w.call(admin, 'post', '/access/roles', {

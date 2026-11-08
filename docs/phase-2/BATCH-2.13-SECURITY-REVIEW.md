@@ -21,13 +21,13 @@ the author confirmed findings against the running API.
 
 **Result**
 
-| Severity          | Count | Status                                                                                            |
-| ----------------- | ----- | ------------------------------------------------------------------------------------------------- |
-| Blocker, Critical | 0     | —                                                                                                 |
-| **High**          | **1** | **Fixed** under owner decision B13-1 (2026-11-08); attack-chain regression test, mutation-checked |
-| Medium            | 1     | Fixed with a regression test (M1)                                                                 |
-| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                                                |
-| Informational     | 5     | I1 resolved (B13-4); I3 approved for production (B13-5); I5 changed by B13-1; I2, I4 documented   |
+| Severity          | Count | Status                                                                                                                                                                                                                                       |
+| ----------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Blocker, Critical | 0     | —                                                                                                                                                                                                                                            |
+| **High**          | **1** | **Fixed** under owner decision B13-1 (2026-11-08); attack-chain regression test, mutation-checked. **The re-review found a related new High, A1 (account takeover by password reset or reactivation), which is open pending decision B13-6** |
+| Medium            | 1     | Fixed with a regression test (M1)                                                                                                                                                                                                            |
+| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                                                                                                                                                                                           |
+| Informational     | 5     | I1 resolved (B13-4); I3 approved for production (B13-5); I5 changed by B13-1; I2, I4 documented                                                                                                                                              |
 
 The earlier fixes still hold:
 
@@ -190,4 +190,45 @@ The instruction for this batch is not to alter approved policy without explicit 
 
 ## Re-review after the owner decisions
 
-RE-REVIEW-PLACEHOLDER
+A separate read-only reviewer re-checked commit `909f41d` on 2026-11-08: the account-linking
+attack chain, role validation and the changed rules.
+
+**Result:** no Blocker or Critical. **One new High (A1) remains open and needs an owner
+decision.** One Low (A2) was fixed. Two items are Informational.
+
+| #   | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1  | **High** | **Takeover of an already-linked Employee account.** An Administrator holds `users.manage` and controls Employee-only accounts (P12b exception). They can issue a password reset for a **linked** Employee account; with manual delivery they receive the reset link. They set a password and sign in (SELF-only access needs no MFA), then read that Person's protected details and self-visible documents through `/me`. The same root cause applies to reactivation (which issues a reset link, the link survives deactivation) and to reissuing an invitation for a pending account that was already linked. B13-1 closes linking, not this. **Reproduced through the real API on 2026-11-08** (scratch test, not committed): the reset succeeded and `/me/person/protected-details` returned the date of birth | **Open: owner decision B13-6 required.** It changes approved Phase 1 account-administration rules (administrator-assisted reset, reactivation, invitations, P12b), so it was not changed without approval. Limits: noisy (the victim's password stops working and their sessions end); audited (`identity.password_reset.issued`, then `workforce.person.protected_viewed`); if the victim has MFA enrolled, one Admin cannot also reset MFA (separation of duties) |
+| A2  | Low      | Reactivating a custom role did not run the B13-4 dependency check (create and edit did). The runtime filter already failed closed, so nothing was conferred                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | **Fixed:** reactivation validates like an edit (`role-dependencies.int-spec.ts` "reactivating a role that breaks the rule is refused")                                                                                                                                                                                                                                                                                                                              |
+| A3  | Info     | `GET /people/:id/account-link/suggestions` remains available to Administrators (it shows which unlinked accounts match a work email)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Harmless now that Administrators cannot link; unchanged                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A4  | Info     | The own protected-detail audit is written in the read transaction: if the audit write fails, the read fails (fail closed); one audit row per view                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Intended; watch audit volume                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+**Options for B13-6:**
+
+- **A (recommended):** issuing a password reset, an MFA reset, a reactivation or an invitation
+  reissue for an account that is **linked to a Person** additionally requires organization-wide
+  `workforce.read_protected`. This is the same reasoning as B13-1: whoever can make an account
+  usable again decides who reads that Person's protected data.
+- **B:** for linked accounts, never return a manual link to a holder without that permission.
+  Without an email provider, this is equivalent to A in practice.
+- **C:** accept the risk as detectable (it is noisy and audited) and rate it Medium.
+
+**Interim mitigation until decided:** limit Administrator accounts to trusted staff, and review
+`identity.password_reset.issued` and `identity.user.reactivated` events for linked accounts in
+the weekly audit review (`SECURITY-OPERATIONS.md`).
+
+**Checked and found sound by the re-review:**
+
+- **Writes of `users.person_id`:** only link and unlink write it. Invitations, user edits, Person
+  creation, bootstrap and reactivation never set it. The guard trigger blocks re-pointing.
+- **Permission check:** B13-1 is checked in the guard and again in the transaction, against the
+  organization target. PROGRAM, SELF and ASSIGNED_PEOPLE `workforce.read_protected` cannot
+  satisfy it. Unlink and relink races are serialized by the exclusive lock.
+- **Identity:** an ASSIGNED_PEOPLE anchor must be the actor's own live linked Person, and `/me`
+  re-reads the link inside the transaction.
+- **Audit:** the protected-detail audit holds no values.
+- **B13-4 filter:** it is applied at the only source of effective permissions (`loadGrants`):
+  guard, coverage, `/access/me`, MFA requirement and delegation. Validation runs on create and
+  edit, and now on reactivation.
+- **Tests:** the B13-2 and B13-3 tests isolate the rules correctly.
+- **Regressions:** none in Phase 1 or other Phase 2 authorization.

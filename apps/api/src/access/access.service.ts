@@ -290,6 +290,14 @@ export class AccessService {
           active ? 'The role is already active.' : 'The role is already inactive.',
         );
       }
+      // Decision B13-4 (re-review A2): reactivation is checked like an edit, so a role that
+      // breaks a permission dependency is corrected by an Owner before it is reactivated.
+      if (active) {
+        this.assertPermissionsUsable(
+          current.permissions.map((p) => p.permissionKey),
+          current.grantableScopes,
+        );
+      }
       await tx.role.update({
         where: { id: roleId },
         data: { isActive: active, updatedById: auth.user.id, version: { increment: 1 } },

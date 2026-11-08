@@ -419,7 +419,7 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
   - The existing restrictions on the subject (the Person), the creator and other disallowed
     verifiers are unchanged.
 - **B13-4: `workforce.manage` requires `workforce.read` in a role.**
-  - **Enforcement:** it applies through role validation on creation and on every edit (`400`
+  - **Enforcement:** it applies through role validation on creation, on every edit and on reactivation (`400`
     otherwise), from `PERMISSION_DEPENDENCIES` in `packages/contracts/src/permissions.ts`.
   - **Remediation, without broadening:** a custom role created before the rule is never changed
     automatically and confers **no** `workforce.manage` (fail closed) until an Owner adds

@@ -178,3 +178,11 @@ H1 (account linking and protected details) was **closed** by decision B13-1 (202
 needs organization-wide `workforce.read_protected`, and own protected-detail reads are audited.
 Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
 weekly audit review.
+
+**Open: security finding A1 (High), pending owner decision B13-6.** An Administrator can still take
+over an already-linked Employee account through a password reset, reactivation or invitation
+reissue, and read that Person's protected data through `/me`. Until it is decided:
+
+- limit Administrator accounts to trusted staff;
+- in the weekly review, check every `identity.password_reset.issued`, `identity.user.reactivated`
+  and `identity.invitation.reissued` event for an account linked to a Person.
