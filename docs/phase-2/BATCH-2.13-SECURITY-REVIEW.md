@@ -378,4 +378,17 @@ the redemption re-check, and that bootstrap invitations stay trusted.
 | C8-3 | Low      | Reset completion re-read the issuer's grants without the access-control lock                                                                                                                       | **Fixed** in `4839033`: shared lock first, same order as other mutations                                         |
 | C8-4 | Info     | Test 12 did not cover the linked-account refusal or the issuer-active check                                                                                                                        | **Fixed** in `4839033`: both covered; mutation-checked                                                           |
 
-A final confirmation review of `4839033` was run; its result is recorded below when complete.
+**Final confirmation review of `4839033` (independent, read-only):** all four findings above are
+fixed, and **no Critical, High or Medium path to unauthorized administrator escalation remains**.
+
+- **Separation of duties** is symmetric and covers both paths that issue a credential: a direct
+  reset and a reactivation. So linking, then deactivating and reactivating, is also refused to
+  the person who linked.
+- **Lock order** is the same everywhere: the access-control lock, then `users`. No inversion.
+- **Informational:**
+  - A code comment contradicted the new rule. Corrected in `a08afda`, comment only.
+  - Separation of duties applies only when an authenticator was actually revoked. A linker can
+    reset an account that had none, but that bypasses no MFA, and account control and B13-6
+    still apply.
+  - After 24 hours the linker may reset, the same window as the existing rule.
+  - A race between the new shared lock and a link is not tested.
