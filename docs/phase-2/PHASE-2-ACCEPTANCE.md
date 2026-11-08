@@ -9,12 +9,20 @@ the merge of the Batch 2.13 PR are separate owner decisions.
   adult's protected details and self-visible documents) is fixed under owner decision **B13-1**
   (approved 2026-11-08), with an attack-chain regression test that fails without the fix.
   Decisions B13-1 to B13-5 are approved and recorded.
-- **A1 is open and blocks final acceptance.** The independent re-review found a related **new
-  High (A1)**: an Administrator can take over an already-linked Employee account through password
-  reset, reactivation or invitation reissue, and read the same data. It was reproduced through the
-  real API. It needs owner decision **B13-6**, because the fix changes approved Phase 1
-  account-administration rules. **Final acceptance remains blocked while A1 is open**
-  (`BATCH-2.13-SECURITY-REVIEW.md`, "Re-review after the owner decisions").
+- **A1 is fixed.** The re-review found a related High (A1): an Administrator could take over an
+  already-linked account by recovering it. It is fixed under owner decision **B13-6** (approved
+  2026-11-08). For a linked account, password reset, MFA reset, reactivation, invitation reissue
+  and a new invitation now need organization-wide `workforce.read_protected`. The rule is enforced
+  before any token exists, and the attack chains are tested. A second independent re-review found
+  **no remaining High or Critical** (`BATCH-2.13-SECURITY-REVIEW.md`, "B13-6").
+- **Not production-ready (does not block Phase 2 code acceptance, blocks production use):**
+  - manual delivery of recovery links to the authorized Owner or HR Officer, allowed only under
+    the restricted procedure (decision **B13-7** requested);
+  - a password or session set before an account is linked survives the link (Medium F2; decision
+    **B13-8** requested; interim pre-link check).
+- **Phase 2 acceptance criteria:** no open Blocker, Critical or High finding remains. Everything
+  is ready for the owner's acceptance review. Phase 2 is **not** formally accepted: that is the
+  owner's decision.
 
 | Item            | Value                                                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -235,14 +243,15 @@ none was resolved by assumption:
   or 5); self-edits (P10); program associations (P37); departments (P35).
 - **Owner decisions B13-1 to B13-5:** approved 2026-11-08 (`DECISIONS.md`). B13-1 to B13-4 are
   implemented and tested; B13-5 is documented (no credential change).
-- **Owner decision required: B13-6** (security finding A1, blocks final acceptance): who may
-  reset, reactivate or reissue an invitation for an account that is linked to a Person.
+- **B13-6** approved and implemented (2026-11-08): recovery of linked accounts.
+- **Owner decisions requested (production use, not code acceptance):** B13-7 (verified delivery of
+  recovery links for linked accounts) and B13-8 (credentials set before a link).
 - **Still open:** P16, P25 (Phase 6), P28 and P30 (production documents only).
 
 ## 10. Recommended Phase 3 prerequisites
 
-1. Decide B13-6 (A1) and apply the fix with its regression tests; then formal Phase 2 acceptance
-   and merge approval by the owner (separate gates).
+1. Formal Phase 2 acceptance and merge approval by the owner (separate gates). Decide B13-7 and
+   B13-8 before production use with real data.
 2. Before production: review existing custom roles with the B13-4 query (`ACCESS-CONTROL.md`);
    adopt the B13-5 database roles on a staging restore, then in production.
 3. Grant account-linking only to Owners and HR Officers (B13-1); brief Administrators that

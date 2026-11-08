@@ -176,6 +176,12 @@ pnpm --filter @iok/api cli bootstrap-owner --email owner@example.org --name "Fir
 
 (In a deployed container: `node dist/cli/iok-cli.js bootstrap-owner …` from `apps/api`.)
 
+**Linked accounts (B13-6 re-review, Low-1).** The command reuses an existing pending (`INVITED`)
+account for the email without checking whether it is linked to a Person. Never bootstrap with
+the email of a pending account that belongs to an employee or volunteer on record. Use the new
+Owner's own address, and confirm in the audit log that no `workforce.account.linked` event exists
+for it.
+
 - Creates an `INVITED` account and a `BOOTSTRAP_OWNER` invitation for the Owner role at
   `ORGANIZATION` scope, audited as `identity.bootstrap.owner_invited` (actor `CLI`, labelled
   with `--operator`). **No password is set or accepted by the command.**
