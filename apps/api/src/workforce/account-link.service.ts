@@ -197,9 +197,10 @@ export class AccountLinkService {
         const signedOut = await this.sessions.revoke(tx, { userId: user.id }, 'ACCOUNT_LINKED');
         // An authenticator or recovery codes enrolled under an untrusted password are untrusted
         // too (re-review of B13-8): revoke them, so the legitimate holder re-enrols after recovery
-        // instead of meeting someone else's authenticator. Not an administrator MFA reset: the
-        // separation-of-duties rule for resets is unaffected.
-        // Any untrusted credential, usable or awaiting a reset (confirmation review).
+        // instead of meeting someone else's authenticator. This applies to any untrusted
+        // credential, usable or awaiting a reset. For separation of duties it counts as an MFA
+        // reset by the person linking ('account_linked_untrusted', see assertSeparateFromMfaReset):
+        // that person cannot also issue the password reset.
         const untrustedCredential = user.credential_state !== 'NONE' && !user.credential_trusted;
         const mfaFactorsRevoked = untrustedCredential
           ? (await this.mfa.revokeFactors(tx, user.id, auth.user.id, 'account_linked_untrusted'))
