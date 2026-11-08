@@ -1,4 +1,4 @@
-# IOK-HRMS — Backup and Disaster Recovery Runbook (Phase 1)
+# IOK-HRMS — Backup and Disaster Recovery Runbook (Phases 1 and 2)
 
 Status: Phase 1, Batch 10. Two kinds of step appear below:
 
@@ -16,7 +16,17 @@ Nothing here has been run against a production database.
 | Database credentials                                          | Railway variables                  | Access to all data                                                                                                                             |
 | Owners' recovery codes                                        | Printed, in each Owner's safe      | The only self-service way back in if an Owner loses their phone                                                                                |
 
+| **Document files** (Phase 2) | The document store (Google Drive Shared Drive in production; never the database) | The database holds only document **metadata** (titles, versions, SHA-256, sizes, verification history). **A database backup does not contain the files**, and restoring it does not restore them |
+
 Application code is in Git and can be rebuilt. It is not part of the backup.
+
+**Phase 2 (Batch 2.13).** Document storage is disabled in production (P28, P30, P43). Before
+it is enabled, IOK must approve an **independent backup of the Drive files** (retention,
+versioning, who may restore), coordinated with the database backups. After any database
+restore, run the documents reconciliation in dry-run mode against the store. It reports
+committed versions whose object is missing or whose SHA-256 differs, and objects with no
+committed version. Resolve each one before reopening uploads. Downloads already refuse content
+whose SHA-256 or size does not match the recorded version.
 
 ## 2. Backups
 
@@ -67,6 +77,11 @@ following, and only accepts a **local `*_test` database**:
    - from Phase 2, Batch 2.4: engagements and assignments (count, active, checksum);
    - from Phase 2, Batch 2.5: account links (count, checksum of `users.person_id` and
      versions) and grant revocation reasons and scope ids (checksum);
+   - from Phase 2, Batches 2.7 and 2.8: supervision and oversight (count, active, checksum);
+   - from Phase 2, Batch 2.10 (added in Batch 2.13): document categories, qualification types,
+     eligibility requirements, storage objects, documents, versions, document verifications,
+     qualifications, qualification revisions, qualification verifications and evidence (counts
+     and checksums), and idempotency keys;
    - checksums of the permission catalogue, role-permission links and grants;
    - the constraint count and the trigger names.
 2. **Dump and restore.** `pg_dump --format=custom` to a private (0600) file, then `pg_restore`
@@ -78,6 +93,12 @@ following, and only accepts a **local `*_test` database**:
      deletion are refused; Batch 2.1);
    - person history and duplicate reviews are still append-only, Persons cannot be truncated,
      and the age-protection function is present and protective (Batch 2.3);
+   - (Batch 2.13) the eleven documents and qualifications tables refuse TRUNCATE; verification
+     history refuses UPDATE; the version, verification, evidence and storage guards are present;
+     and the metadata is consistent (each document's version count matches its versions; each
+     version's storage object is committed with the same SHA-256 and size; each version belongs
+     to its document's Person; each qualification has its current revision). The script states
+     that **document files are not in the dump**;
    - engagements and assignments cannot be truncated, and their containment, lifecycle and
      position-deactivation triggers are present (Batch 2.4);
    - the account-link unique index and guard trigger and the `ACCOUNT_UNLINKED` revocation

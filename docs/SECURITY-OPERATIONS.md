@@ -99,3 +99,54 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 
 Batch 9 and Batch 10 findings, by severity, with the tests that cover each fix:
 [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#10-security-findings-by-severity).
+
+## Database roles (recommended for production; Batch 2.13) [operator]
+
+Today one `DATABASE_URL` both applies migrations and serves the application, so the application
+connects as the **owner** of every table. An owner can, in principle, disable triggers or set
+the `iok.allow_*` session flags that the protective triggers recognise. Batch 2.13 does not
+change any credential. For production, IOK should create **two roles** (decision B13-5):
+
+| Role                                | Used by                                         | Privileges                                                                                                                                                                                                                                                        |
+| ----------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iok_owner` (migration)             | Railway pre-deploy `prisma migrate deploy` only | Owns the schema and every table, sequence, function and trigger. Never used by the running service                                                                                                                                                                |
+| `iok_app` (runtime, `DATABASE_URL`) | The API service                                 | `CONNECT`; `USAGE` on the schema; `SELECT, INSERT, UPDATE, DELETE` on tables and `USAGE, SELECT` on sequences (the triggers still refuse protected changes); `EXECUTE` on functions. **No** ownership, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `CREATE` or superuser |
+
+Notes:
+
+- Grant the runtime privileges with `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …`, so tables
+  created by later migrations inherit them. Re-check after every migration (`\dp` in `psql`).
+- A non-owner cannot disable or drop the triggers. The append-only, undeletable,
+  protected-identity and link guards then also hold against a compromised runtime credential.
+- The `iok.allow_*` flags must stay reachable only through the reviewed migration paths. Verify
+  this with the rehearsal probes on the restore database.
+- **Before adopting this, test it on a staging restore:** the API's own transactions (for example
+  `SET LOCAL jit`) must not need ownership.
+
+## Documents storage and Google Drive (Phase 2) [operator]
+
+Production document storage is **disabled**: document routes answer `503` until IOK approves a
+provider **and** a malware scanner (P28, P30, P43). Before enabling it, these items must be
+done and recorded:
+
+- live Shared Drive testing;
+- confirmation that the `drive.file` scope is sufficient;
+- IOK's Workspace edition and configuration;
+- a Canadian data-residency review;
+- an approved malware scanner (P30);
+- encryption and credential management for the service-account key;
+- an independent backup of the Drive files;
+- a retention and deletion policy (P16);
+- monitoring and incident response for the store.
+
+See `phase-2/PHASE-2-ACCEPTANCE.md` ("Production readiness") and
+[`GOOGLE-WORKSPACE-SETUP.md`](GOOGLE-WORKSPACE-SETUP.md).
+
+## Phase 2 security review results
+
+The complete Phase 2 review (Batch 2.13) and its dispositions are in
+[`phase-2/BATCH-2.13-SECURITY-REVIEW.md`](phase-2/BATCH-2.13-SECURITY-REVIEW.md).
+
+**One High finding (H1, account linking and protected details) is open pending an owner
+decision.** Until it is decided, limit Administrator accounts to trusted staff and review
+`workforce.account.linked` audit events weekly.
