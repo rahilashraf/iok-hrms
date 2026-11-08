@@ -104,7 +104,7 @@ So the **published** intervals need their own guarantee. Proposal:
   the published revision (a trigger checks this).
 - There are two guarantees, one per state, using the **same mechanism**.
 
-### R2.3 Option A: exclusion constraints with `btree_gist` (recommended if available)
+### R2.3 Option A: exclusion constraints with `btree_gist` (approved, preferred)
 
 ```sql
 -- I1 working state
@@ -149,7 +149,7 @@ DEFERRED`) that run at commit and lock the assignment row (`FOR SHARE`) to read 
 - Whether the production provider's image includes contrib **must be verified before Batch
   3.1** [Decision S11]. This is a documentation and checklist step, not a prototype.
 
-### R2.4 Option B: no extension (fallback)
+### R2.4 Option B: no extension (fallback; not approved, see `OPEN-DECISIONS.md` §0.4)
 
 > **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R10 (Option B is **not** equivalent to exclusion constraints; it holds only under the conditions and tests in R10.3–R10.6).
 
@@ -169,13 +169,13 @@ DEFERRED`) that run at commit and lock the assignment row (`FOR SHARE`) to read 
   - checks at commit rather than by index;
   - ordinary B-tree indexes on `(assignment_id, start_at)` keep the queries fast.
 - **Same tests:** the integration tests assert behaviour (refusal, swap allowed, races), so
-  they are identical for A and B. Switching options does not change the test suite.
+  they are identical for A and B. Switching options does not change the test suite (Option B itself requires separate owner approval, `OPEN-DECISIONS.md` §0.4).
 
 ### R2.5 Recommendation
 
 > **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R10.4 and S11 (revised).
 
-- Use **Option A** if the provider supports `btree_gist`; otherwise use **Option B**.
+- Use **Option A** (`btree_gist`), which is approved. If the provider does not support it, implementation stops pending a separate owner decision. Option B is **not approved** (separate owner decision required, `OPEN-DECISIONS.md` §0.4).
 - Either way, the service also checks the same rules **before** writing, so users get
   friendly `409`/`422` errors. The database is the backstop.
 

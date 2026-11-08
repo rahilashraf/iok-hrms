@@ -122,8 +122,10 @@ after it acquired the lock.**
    `btree_gist`.
 2. Confirm that the migration role can `CREATE EXTENSION btree_gist`. It is a trusted
    extension from PostgreSQL 13, so a database owner with `CREATE` privilege can install it.
-3. Record the answer in `DEPLOYMENT.md` and in Batch 3.1's notes. The answer selects Option A
-   or B.
+3. Record the answer in `DEPLOYMENT.md` and in Batch 3.1's notes.
+4. **Option A is the approved approach.** If it is unavailable, **implementation stops**
+   pending a separate owner decision. Option B is **not** automatically approved
+   (`OPEN-DECISIONS.md` §0.4).
 
 ### R10.6 Testing requirements (Batch 3.1, both options unless noted)
 
@@ -426,7 +428,7 @@ holders: [{assignmentId, localStartTime?, localEndTime?}]}] ≤ 1,000}`.
 
 | ID                | Change                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **S11** (revised) | **Option A (`btree_gist`) preferred.** Option B only if the provider lacks it **and** the owner accepts the R10.4 limitations (READ COMMITTED only, trigger-bypass risk for privileged roles, possible deadlock aborts, demonstrated by tests R10.6). Invariant audit view in both options                                                                                                                                                 |
+| **S11** (revised) | **Option A (`btree_gist`) preferred.** Option B only if the provider lacks it **and** the owner separately approves it after reviewing the R10.4 limitations; implementation stops until then (`OPEN-DECISIONS.md` §0.4) (READ COMMITTED only, trigger-bypass risk for privileged roles, possible deadlock aborts, demonstrated by tests R10.6). Invariant audit view in both options                                                      |
 | **S34** (revised) | **Three-state `enforcement` with `UNCLASSIFIED` for existing rows**, treated as blocking with an explained reason. The preflight report, classification and explicit activation (refused while anything is unclassified, counts echoed) are as in R11. The original "backfill `BLOCKING`" is withdrawn                                                                                                                                     |
 | **S40** (revised) | **Program-level responsibility slots** keyed by (program, series, congregation, date), with `SINGLE` or `JOINT` holders. Reassignment cancels and succeeds without duplication. The timetable upsert is keyed by slot. The `ROTA` group kind is withdrawn                                                                                                                                                                                  |
 | **S42** (revised) | **`EXPLORING` requests do not affect expected work.** Only **published `RELEASED`** requirements release the holder. `PROPOSED` coverage is allowed while exploring. Gaps = released − confirmed coverage                                                                                                                                                                                                                                  |

@@ -80,8 +80,8 @@ JSON, reason, actor, `recorded_at`), unique on `(template_id, revision)`.
 tstzrange(start_at, end_at, '[)') WITH &&) WHERE (status <> 'CANCELLED')` [Decision S11;
   needs `btree_gist`].
   - **Revision 2:** this constraint is `DEFERRABLE INITIALLY DEFERRED`, and a second
-    constraint guards the published intervals. The no-extension alternative is a deferred
-    constraint trigger with a per-assignment advisory lock (§5.1, R2).
+    constraint guards the published intervals. The no-extension alternative (a deferred
+    constraint trigger with a per-assignment advisory lock, §5.1, R2) is **not approved** (separate owner decision required, `OPEN-DECISIONS.md` §0.4).
 - Trigger `shift_occurrences_assignment_dates`: when the row is live, `local_date` lies within
   the assignment's `[start_date, end_date]` and the assignment is `ACTIVE`.
 - Trigger `assignments_schedule_guard` on `assignments` (BEFORE UPDATE of `end_date`,
@@ -244,7 +244,7 @@ Never deleted [Decision S26].
 
   They lock the assignment row `FOR SHARE`.
 
-- **Option B (no `btree_gist`):** the same invariants, enforced by deferred constraint
+- **Option B (no `btree_gist`; **not approved** (separate owner decision required, `OPEN-DECISIONS.md` §0.4)):** the same invariants, enforced by deferred constraint
   triggers serialized with `pg_advisory_xact_lock(hashtextextended('sched:asg:' ||
 assignment_id, 0))` (and per occurrence and requirement), with B-tree indexes
   `(assignment_id, start_at)`, `(substitute_assignment_id, start_at)`, `(occurrence_id)` and

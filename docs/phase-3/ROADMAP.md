@@ -118,26 +118,35 @@ integration and acceptance **[Confirmed]**.
 
 | Batch | Added by Revision 2                                                                                                                                                                                                                                                        | Decisions                         |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| 3.1   | Invariants I1, I2, I6 with deferrable constraints (Option A or B per the provider check); published-interval columns; duty groups and group templates; series keys and timetable upsert API                                                                                | S1, S11, S33, S40, S23            |
+| 3.1   | Invariants I1, I2, I6 with deferrable constraints (Option A, `btree_gist`; if unavailable, Batch 3.1 stops pending a separate owner decision); published-interval columns; duty groups and group templates; series keys and timetable upsert API                           | S1, S11, S33, S40, S23            |
 | 3.2   | Schedule-impact preview, token and resolutions (`ATTRIBUTE_TO_SUBSTITUTE`, `REASSIGN`, `MOVE_WITH_ASSIGNMENT`, …); `SUCCESSION` origin; exclusive lock for impact (C7); cancellation rule; self-involvement rules, "awaiting other publisher" queue, configuration warning | S16, S17, S29, S36, S37, S39, S41 |
 | 3.4   | `eligibility_requirements.enforcement` (C6, Phase 2 table and API); three-tier checks; holders checked at publication; I3–I5; holder released by requirement, `UNCOVERED` gaps; `SUPERSEDED` statuses                                                                      | S13, S34, S35, S42                |
 | 3.5   | Person-addressed notifications; undeliverable flags and acknowledgement; `UNCOVERED` segments and `dutyGroupId` in the Phase 4 contract                                                                                                                                    | S21, S38, S42                     |
 | 3.6   | Timetable grid (fill tools, paste parsing, diff preview); duty-group display                                                                                                                                                                                               | S23, S33, S40                     |
 | 3.7   | Impact-resolution dialog (from the Phase 2 assignment pages); undeliverable warnings; "awaiting other publisher" queue                                                                                                                                                     | S36, S38, S39                     |
 
-**Pre-3.1 checklist item (documentation, no prototype):** confirm that the production PostgreSQL
-provider offers `btree_gist` (S11), and record the answer in `DEPLOYMENT.md`. The answer
-selects Option A or B.
+**Pre-3.1 checklist item (documentation, no prototype; S11, `OPEN-DECISIONS.md` §0.4):**
+
+- **Option A (`btree_gist` exclusion constraints) is the approved, preferred approach.**
+- **Before Batch 3.1:** confirm that the intended PostgreSQL provider supports `btree_gist`
+  and that the designated migration role has permission to install it. Record the result in
+  `DEPLOYMENT.md` and in the Batch 3.1 notes.
+- **If Option A is unavailable, implementation stops** pending a separate owner decision. The
+  provider limitation, the technical alternatives and the fallback's limitations (R10.3–R10.4)
+  are presented for that decision.
+- **Option B (the trigger-based fallback) is not automatically approved.** It may be used
+  only after explicit owner approval, and only with the R10.6 concurrency, invariant and
+  mutation tests.
 
 ## Revision 3 changes to batch scope
 
-| Batch | Added by Revision 3                                                                                                                                                                                                                                | Decisions     |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| 3.1   | Concurrency test suite R10.6 (T1–T10, both options where relevant); `schedule_invariant_violations` view; trigger rules (VOLATILE, lock-then-search, isolation guard for Option B); responsibility slots (I8, I9) and the slot-keyed timetable API | S11, S40      |
-| 3.4   | Three-state enforcement, classification report, classification endpoint, one-way activation (C6 refined); `organization.manage_safeguarding`; `EXPLORING`/`RELEASED` requests, `PROPOSED` coverage                                                 | S34, S42, S43 |
-| 3.5   | `coverSought` flag; expected work from published `RELEASED` only                                                                                                                                                                                   | S42           |
-| 3.6   | Timetable grid with congregation columns and joint holders; slot reassignment versus coverage choice                                                                                                                                               | S40           |
-| 3.7   | Classification report and activation pages (Owner); "explore cover" versus "release holder" UI                                                                                                                                                     | S34, S42, S43 |
+| Batch | Added by Revision 3                                                                                                                                                                                                                                                                    | Decisions     |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| 3.1   | Concurrency test suite R10.6 (T1–T10; Option B-specific items only if Option B is separately approved); `schedule_invariant_violations` view; trigger rules (VOLATILE, lock-then-search, isolation guard for Option B); responsibility slots (I8, I9) and the slot-keyed timetable API | S11, S40      |
+| 3.4   | Three-state enforcement, classification report, classification endpoint, one-way activation (C6 refined); `organization.manage_safeguarding`; `EXPLORING`/`RELEASED` requests, `PROPOSED` coverage                                                                                     | S34, S42, S43 |
+| 3.5   | `coverSought` flag; expected work from published `RELEASED` only                                                                                                                                                                                                                       | S42           |
+| 3.6   | Timetable grid with congregation columns and joint holders; slot reassignment versus coverage choice                                                                                                                                                                                   | S40           |
+| 3.7   | Classification report and activation pages (Owner); "explore cover" versus "release holder" UI                                                                                                                                                                                         | S34, S42, S43 |
 
 **Pre-enforcement operator procedure (R11.3):** this is a deployment checklist item for any
 environment with real data. Activation is never automatic.
