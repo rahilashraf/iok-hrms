@@ -1,0 +1,106 @@
+# Phase 2, Batch 2.13 — Local Verification Report
+
+**Why this report exists.** Under the approved local-verification policy, the full suite was run
+in the Claude Code development environment. **This is not GitHub CI.** Commits are pushed with
+`[skip ci]`, and no GitHub Action was triggered.
+
+## What was verified
+
+| Item            | Value                                                                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 2, Batch 2.13: final integration, security, accessibility and acceptance                                                                                         |
+| Commit verified | `1b97d9040334461441d1939fd7ec36230faef040`, the final code and test commit. Later commits change documentation only (this report and figures in the acceptance report) |
+| Working tree    | Clean before and after the run (`git status --porcelain` empty; HEAD unchanged)                                                                                        |
+| Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (Batch 2.11 merge)                                                                                                |
+| Date            | 2026-11-08 (UTC)                                                                                                                                                       |
+| Environment     | Linux container; 4 vCPU; 16 GiB; Node.js v24.22.2; pnpm 10.34.9; PostgreSQL 16.15 (local); Playwright with the pre-installed Chromium                                  |
+| Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                      |
+| Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                    |
+
+## 1. Baseline (before any change)
+
+The 15 checks on clean `main` at `a29225a` all completed with exit code 0. The tree was clean at
+start and end.
+
+| Check           | Result                                      |
+| --------------- | ------------------------------------------- |
+| Unit tests      | contracts 125, web 101, API 451             |
+| API integration | 756/756                                     |
+| Browser and axe | 125/125                                     |
+| Other checks    | Audit clean; gitleaks clean; rehearsal PASS |
+
+My work in progress was stashed while the baseline's later steps ran, so steps 10–15 saw unmodified
+`main`. Steps 1–4 had started on the clean tree before any edit.
+
+## 2. Final results (`1b97d90`)
+
+All 15 checks completed with **exit code 0**, each as a separate process from the repository root.
+
+| #   | Check                   | Command                                                                                        | Exit | Duration | Result                                                                                        |
+| --- | ----------------------- | ---------------------------------------------------------------------------------------------- | ---- | -------- | --------------------------------------------------------------------------------------------- |
+| 1   | Formatting              | `pnpm format:check`                                                                            | 0    | 19 s     | All files use Prettier code style                                                             |
+| 2   | Linting                 | `pnpm lint` (`--max-warnings=0`)                                                               | 0    | 36 s     | No errors, no warnings                                                                        |
+| 3   | Typechecking            | `pnpm typecheck`                                                                               | 0    | 12 s     | All packages pass                                                                             |
+| 4   | Unit tests              | `pnpm test`                                                                                    | 0    | 11 s     | contracts **125/125**; web **102/102** (+1: forwarder streaming); API **451/451**             |
+| 5   | Prisma schema           | `pnpm --filter @iok/api db:validate`                                                           | 0    | 2 s      | Valid                                                                                         |
+| 6   | Fresh database          | `psql …/postgres -c 'DROP DATABASE … WITH (FORCE)' -c 'CREATE DATABASE …'`                     | 0    | <1 s     | Recreated empty                                                                               |
+| 7   | Migrations              | `pnpm db:deploy:test`                                                                          | 0    | 1 s      | **23** applied (new: `20261114120000_documents_truncate_guards`)                              |
+| 8   | Schema drift            | `pnpm db:drift`                                                                                | 0    | 2 s      | No difference                                                                                 |
+| 9   | Migration status        | `cd apps/api && pnpm exec prisma migrate status`                                               | 0    | 1 s      | 23 found; up to date                                                                          |
+| 10  | API integration         | `pnpm test:integration`                                                                        | 0    | 293 s    | **768/768** tests, **66/66** files (+12 tests, +1 file)                                       |
+| 11  | Production builds       | `pnpm build`                                                                                   | 0    | 12 s     | All three built                                                                               |
+| 12  | Browser + accessibility | `cd apps/web && E2E_DATABASE_URL=…/iok_hrms_test CI=1 pnpm exec playwright test --project=e2e` | 0    | 331 s    | **129/129** passed (+4: lifecycle, Phase 2 sweep ×3), 0 failed, 0 skipped, 0 flaky            |
+| 13  | Dependency audit        | `pnpm audit --prod --audit-level high`                                                         | 0    | <1 s     | No known vulnerabilities                                                                      |
+| 14  | Secret scan             | `gitleaks git --redact --exit-code 1 --no-banner .`                                            | 0    | 7 s      | 110 commits; no leaks                                                                         |
+| 15  | Backup and restore      | `bash scripts/backup-restore-rehearsal.sh "$DATABASE_URL"`                                     | 0    | 5 s      | All PASS, including documents and qualifications (fingerprints, guards, metadata consistency) |
+
+The test counts include the new acceptance tests:
+
+- `phase2-acceptance.int-spec.ts`: 9;
+- `route-protection`: +1 (A18/A19);
+- `documents-migration`: +1 (M1);
+- `scoped-supervision-visibility`: +1 (L1).
+
+## 3. Additional checks
+
+| Check                                                   | Command                                                                                                  | Result                                                                                                                                                                                                          |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Phase 2 performance smoke (on `1b97d90`)                | `pnpm --filter @iok/web exec playwright test --project=ops e2e/perf-phase2.ops.ts`                       | **PASS** → `docs/perf/phase-2-batch-2.13.md`. Seeded: 5,000 Persons, 15,000 assignments, 3,000 supervision rows, 10,000 documents, 5,000 qualifications. Page p50 137–240 ms; supervisor expiring report 232 ms |
+| Rerun safety: whole browser suite twice in one database | `… playwright test --project=e2e --repeat-each=2` (on `77d16c5`)                                         | **260/260** passed, 0 flaky. The tests later touched in `1b97d90` were re-run (21/21) and pass again in check 12                                                                                                |
+| Backup rehearsal on populated data                      | `bash scripts/backup-restore-rehearsal.sh …/iok_hrms_test` after the documents and qualifications suites | **PASS:** 11 document and qualification tables fingerprinted; guard refusals carried the guards' own messages; the verification UPDATE guard was exercised (rows present)                                       |
+| Mutation checks                                         | Each fix reverted temporarily, then its new test run                                                     | M1 (migration removed) **fails**; L1 (service reverted) **fails**; Phase 1 reflow with long role names (badge fix reverted) **fails**. All pass with the fixes                                                  |
+| H1 reproduction                                         | Scratch integration test (not committed)                                                                 | **Reproduced:** Admin invites, activates and links an EMPLOYEE account; `/me/person/protected-details` returns the date of birth, while the Admin's own read is `403`                                           |
+
+## 4. Failures found along the way, and how each was resolved
+
+No test was disabled, skipped or weakened, and no axe rule was changed.
+
+1. **New acceptance assertions guessed wrong request shapes** (`personId` on `/assignments`, the
+   supervision response shape). They were corrected to the real contracts. In each case the API
+   behaved as specified.
+2. **The M1 test first expected the guard message on a plain TRUNCATE.** PostgreSQL's
+   foreign-key refusal fires first on referenced tables. The test now asserts any refusal for a
+   plain TRUNCATE and the guard's own message for CASCADE.
+3. **The Phase 2 accessibility sweep found reflow defects** at 320 px on
+   `/organization/legal-employer` and `/team`. Fixed (`CardHeader`, `StatusBadge wrap`).
+4. **The performance smoke found a regression:** the supervisor expiring report took 1.3 s, mostly
+   JIT compilation. Fixed (`SET LOCAL jit = off`). Its own page-load harness first added a
+   network-idle wait that the Phase 1 harness does not use; that was aligned.
+5. **The doubled browser run (`--repeat-each=2`)** first ran on four suites and **failed 4 of 114**,
+   on rerun-unsafe assertions (work-location row; eligibility counting other suites'
+   requirements). The whole suite doubled then **failed 1 of 260** (1 more did not run): a real
+   Phase 1 reflow defect, long role names on `/users`, exposed by the new sweep's data. Both were fixed (scoped assertions; wrapping badges; a deterministic reflow test),
+   and the doubled run then passed 260/260.
+6. **The first final 15-check run was stopped** (not completed) when the independent final
+   review's follow-ups changed test files. It is superseded by the run above.
+7. **A worker restart** interrupted one local run of the changed tests (exit 137, no test
+   failure). It was re-run to completion: 21/21 browser tests and the rehearsal pass.
+
+## 5. Not verified
+
+- Live Google Drive, the `drive.file` scope, malware scanning and production storage: gated, out
+  of scope.
+- Screen readers, other browsers, real devices and Windows High Contrast (manual;
+  `DEPLOYMENT.md` D-12).
+- The production deployment checklist (D-1 to D-14): no deployment exists.
+- GitHub Actions: not triggered.

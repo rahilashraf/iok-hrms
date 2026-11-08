@@ -133,19 +133,19 @@ API, checked at every step for:
 
 Times are p50 through the web forwarder on one development machine:
 
-| Operation                                                      | Result                                                                                                      |
-| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Owner directory page 25 / last page 100 / search               | about 15 / 19 / 16 ms                                                                                       |
-| PROGRAM and ASSIGNED_PEOPLE directory and assignments          | 15–27 ms                                                                                                    |
-| Profile sub-resources (documents, qualifications, eligibility) | 8–12 ms                                                                                                     |
-| Expiring report (Owner / PROGRAM)                              | 16–20 / 48 ms                                                                                               |
-| Expiring report (ASSIGNED_PEOPLE)                              | **1,331 ms before** (earlier run of the same harness, before the fix; regenerated since) **→ 243 ms after** |
-| Full page loads (directory, profile, expiring, My Team)        | 138–285 ms                                                                                                  |
+| Operation                                                      | Result                                                                                                                  |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Owner directory page 25 / last page 100 / search               | 12 / 17 / 14 ms                                                                                                         |
+| PROGRAM and ASSIGNED_PEOPLE directory and assignments          | 15–27 ms                                                                                                                |
+| Profile sub-resources (documents, qualifications, eligibility) | 8–12 ms                                                                                                                 |
+| Expiring report (Owner / PROGRAM)                              | 16–20 / 46 ms                                                                                                           |
+| Expiring report (ASSIGNED_PEOPLE)                              | **1,331 ms before** (earlier run of the same harness, before the fix; regenerated since) **→ 232 ms after (final run)** |
+| Full page loads (directory, profile, expiring, My Team)        | 137–240 ms                                                                                                              |
 
 **Gate (DATA-MODEL §6), PASS:**
 
 - Page p50 must be within 2× the Phase 1 directory page (242 ms, so a limit of 484 ms): measured
-  138–285 ms.
+  137–240 ms (final run).
 - Scoped predicates are index-driven (`EXPLAIN ANALYZE` in the report; the API performance suites
   assert the indexes).
 
@@ -156,7 +156,7 @@ twice per page. JIT is now off for that report's transaction (one line, no SQL c
 
 **Residual:**
 
-- The ASSIGNED_PEOPLE expiring report still evaluates coverage per candidate row (243 ms at this
+- The ASSIGNED_PEOPLE expiring report still evaluates coverage per candidate row (232 ms at this
   volume). This is acceptable for the smoke gate; revisit if supervisors' teams grow.
 - Startup, migration integrity, API outages (`503`/`502` paths, the interrupted-upload test) and
   stale client state (`409` reload tests) are covered by the existing suites; see the
