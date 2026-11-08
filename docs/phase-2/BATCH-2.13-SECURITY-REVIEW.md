@@ -21,13 +21,13 @@ the author confirmed findings against the running API.
 
 **Result**
 
-| Severity          | Count | Status                                                                                                                                                                                                                                                           |
-| ----------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Blocker, Critical | 0     | —                                                                                                                                                                                                                                                                |
-| **High**          | **1** | **Fixed** under owner decision B13-1 (2026-11-08); attack-chain regression test, mutation-checked. The re-review found a related new High, A1 (account takeover by recovery); **A1 is fixed under decision B13-6** (2026-11-08), confirmed by a second re-review |
-| Medium            | 1     | Fixed with a regression test (M1)                                                                                                                                                                                                                                |
-| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                                                                                                                                                                                                               |
-| Informational     | 5     | I1 resolved (B13-4); I3 approved for production (B13-5); I5 changed by B13-1; I2, I4 documented                                                                                                                                                                  |
+| Severity          | Count | Status                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Blocker, Critical | 0     | —                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| **High**          | **1** | **Fixed** under owner decision B13-1 (2026-11-08); attack-chain regression test, mutation-checked. The re-review found a related new High, A1 (account takeover by recovery); **A1 is fixed under decision B13-6**; its follow-ups F1 (High) and F2 (Medium, B13-8) are fixed too. No High administrator escalation remains. The operational High risk of manual recovery delivery to authorized personnel remains (B13-7, not production-ready) |
+| Medium            | 1     | Fixed with a regression test (M1)                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                                                                                                                                                                                                                                                                                                                                                                                               |
+| Informational     | 5     | I1 resolved (B13-4); I3 approved for production (B13-5); I5 changed by B13-1; I2, I4 documented                                                                                                                                                                                                                                                                                                                                                  |
 
 The earlier fixes still hold:
 
@@ -259,12 +259,12 @@ access-control lock, **before** any token is created. Refusals are audited
 
 **Re-review 1 (commit `3a2791e`), independent, read-only:**
 
-| #   | Severity | Finding                                                                                                                                                                                                     | Status                                                                                                                                                                              |
-| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| F1  | **High** | `POST /invitations` for the email of a pending **linked** account reused it after its invitation expired (for example, expired by the link) or was revoked, and returned a new activation link to the Admin | **Fixed** in `c4aeb3d` (`invitation_create` recovery operation; test 4b, both paths; mutation-checked)                                                                              |
-| F2  | Medium   | Linking does not end sessions or change a password set **before** the link (for example by an Admin who activated or reset the account while it was unlinked)                                               | **Open; decision B13-8 requested.** Ending sessions at link was tried and reverted: it contradicts approved Batch 2.5 behaviour (14 tests). Interim pre-link audit check documented |
-| F3  | Low      | The invitations page offers Reissue for every pending invitation; for a linked account the API refuses an Admin                                                                                             | Cosmetic; the API is authoritative. Documented                                                                                                                                      |
-| F4  | Info     | Refusal audits are written after rollback and hold no secret                                                                                                                                                | Sound                                                                                                                                                                               |
+| #   | Severity | Finding                                                                                                                                                                                                     | Status                                                                                                                                                                                                   |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | **High** | `POST /invitations` for the email of a pending **linked** account reused it after its invitation expired (for example, expired by the link) or was revoked, and returned a new activation link to the Admin | **Fixed** in `c4aeb3d` (`invitation_create` recovery operation; test 4b, both paths; mutation-checked)                                                                                                   |
+| F2  | Medium   | Linking does not end sessions or change a password set **before** the link (for example by an Admin who activated or reset the account while it was unlinked)                                               | **Fixed under decision B13-8** (approved 2026-11-08; next section). At first it was left open: ending sessions at link contradicted approved Batch 2.5 behaviour (14 tests), so a decision was requested |
+| F3  | Low      | The invitations page offers Reissue for every pending invitation; for a linked account the API refuses an Admin                                                                                             | Cosmetic; the API is authoritative. Documented                                                                                                                                                           |
+| F4  | Info     | Refusal audits are written after rollback and hold no secret                                                                                                                                                | Sound                                                                                                                                                                                                    |
 
 **Re-review 2 (commit `c4aeb3d`), independent, read-only:** A1 is closed; **no High or Critical
 remains.**
@@ -279,8 +279,93 @@ remains.**
   feature exists.
 - **The F2 and delivery-risk descriptions are accurate.**
 
-| #      | Severity | Finding                                                                                                                                                                                                                                        | Status                                                                                                                                                                                            |
-| ------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Low-1  | Low      | The `bootstrap-owner` CLI (`bootstrap.service.ts`, `prepareOwnerAccount`) reuses an existing INVITED account without checking whether it is linked to a Person. It needs shell access on the server and works only when no active Owner exists | **Documented; not changed.** Outside the administrator role model. Operators must bootstrap with an email that is not a linked employee's (`ACCOUNTS.md`). A code refusal can be added with B13-8 |
-| Info-1 | Info     | The `403` message reveals that the account is linked; `users.read` holders can already see this                                                                                                                                                | Accepted                                                                                                                                                                                          |
-| Info-2 | Info     | `user_update` is not a recovery operation (it changes only the display name). A future email change must be added to the recovery operations                                                                                                   | Noted for later phases                                                                                                                                                                            |
+| #      | Severity | Finding                                                                                                                                                                                                                                        | Status                                                                                                                  |
+| ------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Low-1  | Low      | The `bootstrap-owner` CLI (`bootstrap.service.ts`, `prepareOwnerAccount`) reuses an existing INVITED account without checking whether it is linked to a Person. It needs shell access on the server and works only when no active Owner exists | **Fixed with B13-8:** the command refuses a linked pending account; regression test in `identity-bootstrap.int-spec.ts` |
+| Info-1 | Info     | The `403` message reveals that the account is linked; `users.read` holders can already see this                                                                                                                                                | Accepted                                                                                                                |
+| Info-2 | Info     | `user_update` is not a recovery operation (it changes only the display name). A future email change must be added to the recovery operations                                                                                                   | Noted for later phases                                                                                                  |
+
+## B13-7 and B13-8: recovery delivery and pre-link credentials (2026-11-08)
+
+**Decisions:**
+
+- **B13-7 (approved):**
+  - Recovery links for linked accounts must go directly to a previously verified,
+    employee-controlled channel before production recovery is enabled.
+  - The manual procedure is interim, for controlled testing only.
+- **B13-8 (approved, strengthened):** pre-link credentials and sessions must not open protected
+  self-service information. Session revocation alone is not sufficient.
+
+**What is enforced (commits `7ce445a`, `e52cbf6`):**
+
+| B13-8 control                                        | Enforcement                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Revoke all sessions at link                       | `ACCOUNT_LINKED`; open sign-in challenges revoked; version bump                                                                                                                                                                                                      |
+| 2. Revoke reset and activation tokens                | Reset links revoked, activation links expired, at link                                                                                                                                                                                                               |
+| 3. Pre-link passwords cannot authenticate            | An untrusted password becomes `RESET_REQUIRED` in the same statement as the link. MFA factors enrolled under it are revoked. DB CHECK `users_linked_credential_trusted`                                                                                              |
+| 4. Verifiable provenance; fail closed when uncertain | `issuer_trusted` on links and `credential_trusted` on accounts. Trusted means the issuer held organization-wide `workforce.read_protected` at issue **and** at redemption (or bootstrap). Existing data is untrusted; the migration fails closed with an Owner guard |
+| 5. Verified identity before replacement credentials  | `identityVerification.method` required for every linked-account recovery (`400`, audited, before any link)                                                                                                                                                           |
+| 6. Legitimate linking preserved                      | An HR Officer or Owner links. A trusted password signs in again with SELF access. An untrusted one recovers through B13-6/B13-7                                                                                                                                      |
+| 7. Audit without secrets                             | Link, recovery and refusal events carry booleans, counts and the method enum only                                                                                                                                                                                    |
+
+**Tests:**
+
+- `account-link-credentials.int-spec.ts`, 12 tests:
+  - Admin activates and keeps the password and a session, then HR links;
+  - Admin resets and keeps the password, then HR links;
+  - legitimate holder;
+  - recovery with and without an identity check;
+  - linked pending account;
+  - surviving untrusted links (defence in depth);
+  - races: link against reset completion, and link against activation;
+  - deactivation and reactivation;
+  - unlinked account unaffected;
+  - MFA factors revoked at link;
+  - trust re-checked at redemption.
+- `credential-provenance-migration.int-spec.ts`: fail-closed backfill and the abort guard.
+- `identity-bootstrap.int-spec.ts`: refuses a linked account.
+- Contract tests.
+- Browser test: `workforce.e2e` "B13-7/B13-8".
+
+**Mutation checks:** each control disabled in turn makes the suite fail:
+
+- no session revocation;
+- no `RESET_REQUIRED`;
+- every reset link trusted;
+- every invitation trusted;
+- no identity check;
+- bootstrap ignores links;
+- no MFA revocation;
+- no re-check at redemption, for resets and for activation.
+
+**Independent re-review of `7ce445a` (read-only):**
+
+| #    | Severity | Finding                                                                                                                                                                          | Status                                                                                                             |
+| ---- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| R8-1 | Medium   | MFA factors enrolled under an untrusted password survived the link. The legitimate holder met an attacker's authenticator after recovery (lock-out, not access)                  | **Fixed** in `e52cbf6`: revoked at link (not an administrator MFA reset; separation of duties unaffected); test 11 |
+| R8-2 | Low      | Trust was fixed at issuance; an issuer who lost authority before redemption still produced a trusted password                                                                    | **Fixed** in `e52cbf6`: re-checked at activation and reset completion; test 12                                     |
+| R8-3 | Low      | An HR- or Owner-issued link for an **unlinked** account needs no identity check, yet stays trusted after a later link ("trusted" means authorized issuer, not verified identity) | Accepted by design, documented. The issuer is authorized personnel (the B13-7 residual risk below)                 |
+| R8-4 | Low      | Invitation create reads the existing account without `FOR UPDATE`                                                                                                                | Acceptable: serialized against linking by the exclusive access-control lock                                        |
+| R8-5 | Info     | The reactivation audit key `credentialState` is masked by the redactor (cosmetic, pre-existing)                                                                                  | Noted                                                                                                              |
+| R8-6 | Info     | A `403` on invitation create reveals that a pending account is linked (since B13-6); `users.read` already shows it                                                               | Accepted                                                                                                           |
+
+The review found no path that leaves a linked account with a usable untrusted credential or
+session. It covered activation, reset completion, self password change, sign-in and hash upgrade,
+MFA sign-in, existing sessions, deactivation and reactivation, unlink and relink, and the races,
+which are serialized on the user row lock.
+
+**Two questions, answered separately:**
+
+1. **Unauthorized administrator escalation (H1, A1, F1, F2): CLOSED.** No Critical or High
+   remains. An ordinary Administrator cannot obtain or keep a usable credential or session for a
+   linked account, nor reach that Person's protected details or restricted documents.
+2. **Authorized personnel receiving usable manual recovery links: REMAINS — High operational
+   risk, accepted only as interim, NOT PRODUCTION-READY (B13-7).**
+   - Owners and HR Officers receive working links.
+   - The identity check is a recorded method, not independent evidence.
+   - So an authorized operator could take over a linked account, including restricted
+     self-visible documents. The audit trail is the only deterrent.
+   - Production recovery requires delivery to a previously verified, employee-controlled channel,
+     which is not built (no email provider is configured).
+
+A confirmation review of `e52cbf6` was run; its result is recorded below when complete.

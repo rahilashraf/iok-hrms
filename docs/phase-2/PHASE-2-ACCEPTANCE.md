@@ -15,14 +15,23 @@ the merge of the Batch 2.13 PR are separate owner decisions.
   and a new invitation now need organization-wide `workforce.read_protected`. The rule is enforced
   before any token exists, and the attack chains are tested. A second independent re-review found
   **no remaining High or Critical** (`BATCH-2.13-SECURITY-REVIEW.md`, "B13-6").
-- **Not production-ready (does not block Phase 2 code acceptance, blocks production use):**
-  - manual delivery of recovery links to the authorized Owner or HR Officer, allowed only under
-    the restricted procedure (decision **B13-7** requested);
-  - a password or session set before an account is linked survives the link (Medium F2; decision
-    **B13-8** requested; interim pre-link check).
-- **Phase 2 acceptance criteria:** no open Blocker, Critical or High finding remains. Everything
-  is ready for the owner's acceptance review. Phase 2 is **not** formally accepted: that is the
-  owner's decision.
+- **Pre-link credentials are closed (B13-8, approved 2026-11-08).** Linking ends every session,
+  revokes and expires pending links, and stops a password whose provenance is not trusted
+  together with its MFA factors. The database enforces it; unknown provenance fails closed.
+- **Identity verification is enforced (B13-7).** Every recovery of a linked account records how
+  identity was verified, before any link exists.
+- **Independent re-review of B13-7/B13-8:** no Critical or High administrator escalation remains.
+  Its Medium and Low findings were fixed and mutation-checked
+  (`BATCH-2.13-SECURITY-REVIEW.md`, "B13-7 and B13-8").
+- **Not production-ready (blocks production use, not Phase 2 code acceptance):** recovery links
+  for linked accounts are delivered manually to the authorized Owner or HR Officer. This is a
+  **High operational risk**: an authorized operator could impersonate the employee. It is accepted
+  only as an interim process for controlled testing (B13-7). Production requires delivery to a
+  previously verified, employee-controlled channel, which is not built.
+- **Phase 2 acceptance criteria:** no open Blocker, Critical or High **code** finding remains;
+  the remaining High is operational and explicitly gated before production. Everything is ready
+  for the owner's acceptance review. Phase 2 is **not** formally accepted: that is the owner's
+  decision.
 
 | Item            | Value                                                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

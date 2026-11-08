@@ -101,9 +101,12 @@ merge).
 - **A1 (High) is fixed** under owner decision B13-6 (2026-11-08). The fix covers password reset,
   MFA reset, reactivation, invitation reissue and (re-review F1) a new invitation for a linked
   pending account. A second re-review found no remaining High or Critical.
-- **Not production-ready:** recovery-link delivery for linked accounts is manual to the authorized
-  operator (B13-7 requested), and credentials set before a link survive it (F2, Medium; B13-8
-  requested). The bootstrap CLI does not check links (Low-1; documented).
+- **B13-8 (approved):** credentials and sessions from before a link no longer open protected
+  self-service information (provenance, fail closed, DB CHECK). The bootstrap CLI refuses linked
+  accounts (Low-1 fixed).
+- **Not production-ready (B13-7, approved):** recovery-link delivery for linked accounts is manual
+  to the authorized operator. It is interim, for controlled testing only, until delivery to a
+  verified, employee-controlled channel is built.
 - **Documents in production are disabled** (P28, P30). The readiness list is in the acceptance
   report, §8.
 - **Manual and other-platform checks are NOT YET VERIFIED:**
