@@ -61,10 +61,10 @@ them alone cannot be observed, because the CHECK still refuses.
 
 **Changed behaviour and tests updated to it (not weakened):**
 
-- Linking now ends the account's sessions (B13-8). 17 existing tests that reused a session from
+- Linking now ends the account's sessions (B13-8). 14 existing tests that reused a session from
   before the link now sign in again, and their assertions changed from "sessions unchanged" to
   "sessions ended (`ACCOUNT_LINKED`)".
-- Owner and HR recoveries in the B13-6 suite now include an identity-verification method (B13-7).
+- Owner and HR recoveries in 3 B13-6 tests now include an identity-verification method (B13-7).
 - Fixtures inserted directly (API and browser) are marked trusted, because they stand for
   already-established accounts. Untrusted credentials are created through the real
   Administrator flows in the new suite.
