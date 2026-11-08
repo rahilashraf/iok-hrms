@@ -71,6 +71,34 @@ export interface ForwardOptions {
 }
 
 export const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE']);
+/**
+ * The request body, or `null` as soon as it exceeds `limit` bytes (the stream is cancelled, so
+ * nothing past the limit is buffered, with or without a Content-Length header).
+ */
+export async function readBounded(request: Request, limit: number): Promise<ArrayBuffer | null> {
+  if (!request.body) return new ArrayBuffer(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
 export const MAX_BODY_BYTES = 1024 * 1024;
 /**
  * Document uploads (Batch 2.11): one file of at most 10 MB plus the multipart framing and the
@@ -160,8 +188,10 @@ export async function forward(
         'The request body is too large.',
       );
     }
-    body = await request.arrayBuffer();
-    if (body.byteLength > limit) {
+    // Read with a running byte count: a body without Content-Length (chunked) is never
+    // buffered past the limit (Batch 2.13, security review L2).
+    const bounded = await readBounded(request, limit);
+    if (bounded === null) {
       return problem(
         413,
         'PAYLOAD_TOO_LARGE',
@@ -169,6 +199,7 @@ export async function forward(
         'The request body is too large.',
       );
     }
+    body = bounded;
   }
 
   let upstream: Response;

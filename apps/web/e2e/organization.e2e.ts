@@ -18,8 +18,8 @@ import { appAlert, useSession } from './support/ui';
  * disposable database. Every refusal comes from the API's own authorisation and validation;
  * nothing is mocked except where a test injects a network or server failure on purpose.
  *
- * Programs cannot be deleted and the database is shared by the suite, so the empty-state
- * test runs first (files run alphabetically and no earlier file creates programs).
+ * Tests do not depend on file order: each creates its own uniquely named data, and the
+ * programs empty state empties the API's list in transit rather than relying on an empty table.
  */
 test.afterAll(async () => {
   await closeDb();
@@ -63,9 +63,20 @@ async function count(sql: string, params: unknown[]): Promise<number> {
 
 // 16 -------------------------------------------------------------------------------
 test('empty state is shown when no programs exist', async ({ page }) => {
-  // The e2e database is recreated for each CI run (prepare-db.ts); files run in name order,
-  // so suites that create programs (scoped-ui, workforce-*) must sort after this one.
-  expect(await count('SELECT count(*) AS n FROM programs', [])).toBe(0);
+  // Programs cannot be deleted and the suite shares one database, so the "no programs" state
+  // cannot be guaranteed by ordering. The real API answers; only its list is emptied in transit
+  // (the shape and every other field are the API's own), so this test passes in any order,
+  // after reruns and after a worker restart.
+  await page.route(
+    (url) => url.pathname === '/api/v1/organization/programs',
+    async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const response = await route.fetch();
+      expect(response.status()).toBe(200);
+      const body = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...body, items: [], total: 0 } });
+    },
+  );
   await open(page, owner, '/organization/programs');
   await expect(page.getByRole('heading', { level: 1, name: 'Programs' })).toBeVisible();
   await expect(page.getByText('No programs yet')).toBeVisible();

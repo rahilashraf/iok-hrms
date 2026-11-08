@@ -391,6 +391,81 @@ describe('Batch 2.8 review R1 and R7: supervision visibility (PostgreSQL)', () =
       expect(replay.text).not.toContain(sup.person);
     });
 
+    it('replays of general supervision and oversight no longer name a hidden Person (Batch 2.13, review L1)', async () => {
+      // Organization-wide assignments.manage without read_minors.
+      const manager = await actorWithPermissions(
+        app,
+        ['workforce.read', 'assignments.manage'],
+        'Synthetic replay manager',
+      );
+      const reclassify = async (person: string) => {
+        const p = w.ok(await w.call(owner, 'get', `/people/${person}`), 200).body as {
+          version: number;
+        };
+        w.ok(
+          await w.call(owner, 'post', `/people/${person}/age-classification`, {
+            version: p.version,
+            ageCategory: 'KNOWN_MINOR',
+            reason: 'Synthetic correction',
+          }),
+          200,
+        );
+      };
+
+      const supervisee = await worker(programA);
+      const sup = await worker(programA);
+      const key = randomUUID();
+      const body = {
+        supervisorPersonId: sup.person,
+        kind: 'SECONDARY',
+        startDate: today,
+        reason: 'Synthetic',
+      };
+      w.ok(
+        await w.call(manager, 'post', `/people/${supervisee.person}/supervision`, body, key),
+        201,
+      );
+      await reclassify(sup.person);
+      const replay = await w.call(
+        manager,
+        'post',
+        `/people/${supervisee.person}/supervision`,
+        body,
+        key,
+      );
+      w.problem(replay, 400, 'VALIDATION_FAILED');
+      expect(replay.text).not.toContain(sup.person);
+
+      const overseer = await worker(programA);
+      const oversightKey = randomUUID();
+      const oversight = {
+        personId: overseer.person,
+        role: 'COORDINATOR',
+        startDate: today,
+        reason: 'Synthetic',
+      };
+      w.ok(
+        await w.call(
+          manager,
+          'post',
+          `/organization/programs/${programA}/oversight`,
+          oversight,
+          oversightKey,
+        ),
+        201,
+      );
+      await reclassify(overseer.person);
+      const again = await w.call(
+        manager,
+        'post',
+        `/organization/programs/${programA}/oversight`,
+        oversight,
+        oversightKey,
+      );
+      w.problem(again, 400, 'VALIDATION_FAILED');
+      expect(again.text).not.toContain(overseer.person);
+    });
+
     it('self-service is unchanged: /me/assignments still names the worker’s supervisors', async () => {
       const { person, assignment } = await worker(programB);
       const sup = await worker(programC);

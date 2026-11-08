@@ -46,15 +46,19 @@ const BADGES: Record<BadgeTone, string> = {
 
 export function StatusBadge({
   tone = 'neutral',
+  wrap = false,
   children,
 }: {
   tone?: BadgeTone;
+  /** Long labels (names) may wrap instead of overflowing narrow screens (WCAG 1.4.10). */
+  wrap?: boolean;
   children: ReactNode;
 }) {
   return (
     <span
       className={cx(
-        'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap',
+        'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium',
+        wrap ? 'max-w-full [overflow-wrap:anywhere]' : 'whitespace-nowrap',
         BADGES[tone],
       )}
     >

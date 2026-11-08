@@ -496,6 +496,11 @@ export class SupervisionService {
         );
         if (!supervisee || !(await this.people.canSee(access, supervisee)))
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND_PERSON);
+        // Batch 2.13 (security review L1): a replayed response names the supervisor, so the
+        // supervisor must still be visible to the caller before any replay, as for assignment
+        // supervision (R7 re-review L3); re-checked below on the first run.
+        if (!supervisor || !(await this.people.canSee(access, supervisor)))
+          throw validation('supervisorPersonId', 'no person with this ID');
         return this.idempotency.run(
           tx,
           {
@@ -710,6 +715,10 @@ export class SupervisionService {
           SELECT id, status::text FROM programs WHERE id = ${programId}::uuid FOR SHARE`;
         const programRow = program[0];
         if (!programRow) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_PROGRAM);
+        // Batch 2.13 (security review L1): a replayed designation names the Person, so the
+        // Person must still be visible to the caller before any replay.
+        if (!person || !(await this.people.canSee(access, person)))
+          throw validation('personId', 'no person with this ID');
         return this.idempotency.run(
           tx,
           {

@@ -78,8 +78,10 @@ export function MyTeam() {
           ) : (
             <ul className="flex flex-wrap gap-2" aria-label="Your access">
               {coverage.items.map((c) => (
-                <li key={c.key}>
-                  <StatusBadge tone={c.tone}>{c.label}</StatusBadge>
+                <li key={c.key} className="max-w-full">
+                  <StatusBadge tone={c.tone} wrap>
+                    {c.label}
+                  </StatusBadge>
                 </li>
               ))}
             </ul>
