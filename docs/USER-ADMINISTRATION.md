@@ -325,6 +325,10 @@ command, or by the holder changing such a password. An account an ordinary Admin
 activated, reset or reactivated while it was unlinked is **untrusted**. So is every account whose
 password predates this rule: provenance is unknown, so it fails closed.
 
+An authenticator and recovery codes enrolled under an untrusted credential are removed at the
+link too. For separation of duties this counts as an MFA reset, so **the person who linked cannot
+also issue the password reset**: another Owner or HR Officer does.
+
 After such a link, the person regains access only through an Owner or HR Officer, who verifies
 their identity and issues a reset under the procedure below; the person chooses the new password.
 The link response and the profile message say which case applied

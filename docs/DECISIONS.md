@@ -491,6 +491,10 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
     statement as the link). The legitimate holder regains access only through B13-6 recovery by an
     Owner or HR Officer with a recorded identity check (B13-7), and chooses the new password
     themselves.
+  - **MFA factors:** an authenticator and recovery codes enrolled under an untrusted credential
+    are revoked at link (re-review). This counts as an MFA reset for separation of duties: the
+    person who linked cannot also issue the password reset.
+  - **Trust is re-checked at redemption:** the issuer must still hold the authority and be active.
   - **Invariant:** a database CHECK (`users_linked_credential_trusted`) forbids a linked account
     with a usable untrusted password. Redeeming an untrusted link for a linked account is refused
     (defence in depth).

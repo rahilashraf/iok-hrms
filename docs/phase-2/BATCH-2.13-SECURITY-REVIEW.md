@@ -368,4 +368,14 @@ which are serialized on the user row lock.
    - Production recovery requires delivery to a previously verified, employee-controlled channel,
      which is not built (no email provider is configured).
 
-A confirmation review of `e52cbf6` was run; its result is recorded below when complete.
+**Confirmation review of `e52cbf6` (independent, read-only):** no Critical or High. It confirmed
+the redemption re-check, and that bootstrap invitations stay trusted.
+
+| #    | Severity | Finding                                                                                                                                                                                            | Status                                                                                                           |
+| ---- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| C8-1 | Medium   | The link-time MFA revocation was not counted by the separation-of-duties rule, so the person who linked could also issue the reset, enrol their own authenticator and impersonate the holder alone | **Fixed** in `4839033`: counted as an MFA reset; the linker's reset is refused (`separation_of_duties`); test 11 |
+| C8-2 | Low      | Factors were kept when the untrusted account was already awaiting a reset (`RESET_REQUIRED`)                                                                                                       | **Fixed** in `4839033`: revoked for any untrusted credential; test 13                                            |
+| C8-3 | Low      | Reset completion re-read the issuer's grants without the access-control lock                                                                                                                       | **Fixed** in `4839033`: shared lock first, same order as other mutations                                         |
+| C8-4 | Info     | Test 12 did not cover the linked-account refusal or the issuer-active check                                                                                                                        | **Fixed** in `4839033`: both covered; mutation-checked                                                           |
+
+A final confirmation review of `4839033` was run; its result is recorded below when complete.
