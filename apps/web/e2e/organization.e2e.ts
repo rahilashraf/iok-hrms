@@ -16,10 +16,13 @@ import { appAlert, useSession } from './support/ui';
 /**
  * Phase 2, Batch 2.2: the organization and program frontend against the real API and a
  * disposable database. Every refusal comes from the API's own authorisation and validation;
- * nothing is mocked except where a test injects a network or server failure on purpose.
+ * nothing is mocked except where a test injects a network or server failure on purpose, and
+ * the programs empty-state test (below).
  *
- * Tests do not depend on file order: each creates its own uniquely named data, and the
- * programs empty state empties the API's list in transit rather than relying on an empty table.
+ * Tests do not depend on file order: each creates its own uniquely named data. The programs
+ * empty state is a rendering test: it empties the API's real list in transit rather than relying
+ * on an empty table. That nothing is seeded is proven by the migration tests
+ * (organization-migration.int-spec), not here.
  */
 test.afterAll(async () => {
   await closeDb();

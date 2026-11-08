@@ -87,8 +87,9 @@ merge).
 
 ## Migration impact
 
-- One additive migration: statement triggers only, so applying it takes no lock beyond a brief
-  catalogue update on each table.
+- One additive migration: statement triggers only. `CREATE TRIGGER` takes a brief SHARE ROW
+  EXCLUSIVE lock on each of the eleven tables (writes wait for a moment; reads continue). Apply it
+  in the normal pre-deploy migration step.
 - Rollback: drop the eleven triggers in a reviewed forward migration, if ever needed.
 - No data, column or index change.
 
@@ -105,5 +106,8 @@ merge).
   - the production deployment checks.
 - **Expiring report residual cost.** The ASSIGNED_PEOPLE expiring report still evaluates coverage
   per candidate row: 243 ms at the approved volume.
-- **Screenshots.** Earlier screenshot sets were not recaptured. The reflow fixes change a layout
-  only where its content would otherwise overflow the viewport, so wider layouts are unchanged.
+- **Screenshots.** Earlier screenshot sets were not recaptured. `CardHeader` now wraps its action
+  below the title whenever both do not fit on one line. That also applies at desktop width when
+  a title or description is long, so some card headers (Phase 1 and Phase 2) may lay out
+  differently from older screenshots. The badge `wrap` is opt-in and used only for free-text
+  labels.

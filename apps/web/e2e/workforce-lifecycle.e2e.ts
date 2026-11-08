@@ -321,14 +321,24 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
     expect(await titles(weekendManager)).toEqual([docs.certificate.title]);
     expect(await titles(supervisor)).toEqual([docs.certificate.title]);
     // The expiring report agrees with the lists, per reader.
+    // Every page is read, so other suites' expiring items in the shared database cannot hide ours.
+    const expiringIds = async (who: Signed) => {
+      const ids: string[] = [];
+      for (let page = 1; page <= 200; page += 1) {
+        const report = await call<{ items: { id: string }[]; total: number }>(
+          who,
+          'GET',
+          `/documents/expiring?withinDays=30&pageSize=100&page=${page}`,
+        );
+        ids.push(...report.items.map((r) => r.id));
+        if (page * 100 >= report.total) break;
+      }
+      return ids;
+    };
     for (const who of [owner, schoolManager, weekendManager, supervisor]) {
-      const report = await call<{ items: { id: string }[] }>(
-        who,
-        'GET',
-        '/documents/expiring?withinDays=30&pageSize=100',
-      );
-      expect(report.items.some((r) => r.id === docs.certificate.id)).toBe(true);
-      expect(report.items.some((r) => r.id === docs.contract.id)).toBe(false);
+      const ids = await expiringIds(who);
+      expect(ids).toContain(docs.certificate.id);
+      expect(ids).not.toContain(docs.contract.id);
     }
   });
 
@@ -399,21 +409,21 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
 
   await test.step('an expiring grant works until it expires, then stops', async () => {
     const masjidAccount = await createAccount([], { displayName: `Masjid Manager ${run}` });
-    const validUntil = new Date(Date.now() + 15_000).toISOString();
+    // Generous window: MFA enrolment and the first read must finish before the expiry.
+    const validUntil = new Date(Date.now() + 40_000).toISOString();
     await grant(masjidAccount.id, programRole, 'PROGRAM', masjid, validUntil);
     const masjidManager = await signedSession(masjidAccount.id, masjidAccount);
     expect(await visibleAssignments(masjidManager)).toEqual([masjid]);
-    await expect
-      .poll(
-        async () =>
-          (
-            await fetch(`${API_ORIGIN}/api/v1/people/${L.id}`, {
-              headers: { cookie: masjidManager.session.cookie },
-            })
-          ).status,
-        { timeout: 40_000, intervals: [2_000] },
-      )
-      .not.toBe(200);
+    // After the expiry the same session is refused as having no access (403) or no
+    // visibility (404); a 401, 429 or 5xx would not prove expiry.
+    const status = async () =>
+      (
+        await fetch(`${API_ORIGIN}/api/v1/people/${L.id}`, {
+          headers: { cookie: masjidManager.session.cookie },
+        })
+      ).status;
+    await expect.poll(status, { timeout: 90_000, intervals: [2_000] }).not.toBe(200);
+    expect([403, 404]).toContain(await status());
   });
 
   await test.step('deactivating the supervisor account ends its access; records remain', async () => {

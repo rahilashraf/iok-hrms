@@ -182,13 +182,19 @@ echo "PASS: supervision and oversight undeletable; self, cycle and containment g
 for table in document_categories qualification_types eligibility_requirements \
   document_storage_objects workforce_documents workforce_document_versions document_verifications \
   person_qualifications person_qualification_revisions qualification_verifications qualification_evidence; do
-  if psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" >/dev/null 2>&1; then
-    echo "FAIL: $table accepted a TRUNCATE after restore" >&2; exit 1
+  # Refused by the guard itself (its message), not by any other error such as a lost connection.
+  OUT="$(psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" 2>&1 || true)"
+  if ! grep -qE "never deleted|append-only" <<<"$OUT"; then
+    echo "FAIL: $table TRUNCATE was not refused by its guard after restore: $OUT" >&2; exit 1
   fi
 done
-if psql "$TARGET_URL" -qXc "UPDATE document_verifications SET note = 'x' WHERE id IN (SELECT id FROM document_verifications LIMIT 1)" >/dev/null 2>&1 \
-  && [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM document_verifications")" != "0" ]]; then
-  echo "FAIL: document_verifications accepted an UPDATE after restore" >&2; exit 1
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM document_verifications")" == "0" ]]; then
+  echo "NOTE: document_verifications is empty; its UPDATE guard was not exercised (presence checked below)"
+else
+  OUT="$(psql "$TARGET_URL" -qXc "UPDATE document_verifications SET note = 'x' WHERE id IN (SELECT id FROM document_verifications LIMIT 1)" 2>&1 || true)"
+  if ! grep -q "append-only" <<<"$OUT"; then
+    echo "FAIL: document_verifications accepted an UPDATE after restore: $OUT" >&2; exit 1
+  fi
 fi
 for trigger in workforce_document_versions_insert_guard workforce_document_versions_update_guard \
   document_verifications_guard qualification_verifications_guard qualification_evidence_guard \

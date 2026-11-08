@@ -25,9 +25,8 @@ test.afterAll(async () => {
 });
 
 let w: DocumentsWorld;
-const failures: string[] = [];
 
-async function check(page: Page, label: string) {
+async function check(page: Page, label: string, failures: string[]) {
   await page.waitForLoadState('networkidle');
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
   const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
@@ -73,15 +72,18 @@ test.beforeAll(async () => {
 
 for (const [viewport, size] of Object.entries(VIEWPORTS)) {
   test(`every Phase 2 page is accessible (${viewport})`, async ({ browser }) => {
+    // Each test asserts its own violations, so it can run alone (for example with --grep).
+    const failures: string[] = [];
     for (const { who, path } of pages()) {
       const account = w[who] as { cookieValue: string };
       const context = await browser.newContext({ viewport: size });
       const page = await context.newPage();
       await useSession(page, account.cookieValue);
       await page.goto(path);
-      await check(page, `${viewport} ${String(who)} ${path}`);
+      await check(page, `${viewport} ${String(who)} ${path}`, failures);
       await context.close();
     }
+    expect(failures, failures.join('\n')).toEqual([]);
   });
 }
 
@@ -101,8 +103,4 @@ test('every Phase 2 page reflows at 320 CSS px without horizontal scrolling (WCA
     expect.soft(overflow, `${String(who)} ${path}`).toBe(false);
     await context.close();
   }
-});
-
-test('no WCAG A/AA violations were found on Phase 2 pages', () => {
-  expect(failures, failures.join('\n')).toEqual([]);
 });

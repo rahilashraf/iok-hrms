@@ -239,7 +239,9 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
     it('the recorder and the Person themself cannot verify it', async () => {
       const path = `/qualifications/${qualificationId}/verifications`;
       const body = { qualificationVersion: 1, decision: 'REJECTED', method: 'OTHER', note: 'x' };
-      // The recorder holds no verify permission at all.
+      // This recorder holds no verify permission at all (a permission refusal). The recorder who
+      // also holds documents.verify is refused as separation of duties in qualifications.int-spec
+      // ("verification needs the current version, separation of duties and same-person evidence").
       w.problem(await w.call(recorder, 'post', path, body), 403, 'FORBIDDEN');
       // The Person, linked to an account that does hold documents.verify, is refused as
       // self-verification (separation of duties).
@@ -249,7 +251,9 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
         'Synthetic Person with verify (A14)',
       );
       await prisma.user.update({ where: { id: self.user.id }, data: { personId: person } });
-      w.problem(await w.call(self, 'post', path, body), 403, 'FORBIDDEN');
+      const refused = w.problem(await w.call(self, 'post', path, body), 403, 'FORBIDDEN');
+      // Refused as separation of duties (not for lack of permission: it holds documents.verify).
+      expect(refused.detail).toMatch(/your own/);
       expect((await current())?.verifications).toHaveLength(1);
     });
 

@@ -60,6 +60,13 @@ H1 until the owner chooses a fix (section "H1").** No approved policy was change
    `GET /me/person/protected-details` returns the Person's date of birth, age verification, and
    personal and emergency contacts.
 
+**Also exposed (raised by the final review):** the same account reads, through
+`GET /me/documents` and the `/me` download, the Person's documents in every category whose
+self-service visibility is `VISIBLE`. That includes **restricted** categories an Owner made
+self-visible (allowed by P23 and Decision 12), which the Administrator cannot read with
+`documents.read_restricted`. This exposure is latent while production document routes answer
+`503` (P43), but any fix and its regression tests must cover it.
+
 **Exposure and limits:**
 
 - The Administrator's own `GET /people/:id/protected-details` returns `403` in the same
@@ -93,6 +100,7 @@ permission check in `account-link.service.ts` and, for D, one audit call), with 
 
 - Admin invites and activates an account, links it → `403` `access.escalation_blocked`;
 - Admin unlinks an employee's account, then links their own → `403`.
+- with an approved option D, the `/me` protected-details read and `/me` document downloads are audited.
 
 ## Fixed in this batch
 
