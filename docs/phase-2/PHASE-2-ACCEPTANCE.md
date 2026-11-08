@@ -19,7 +19,7 @@ the merge of the Batch 2.13 PR are separate owner decisions.
 | Item            | Value                                                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (15/15 checks passed before any change)                                                                            |
-| Verified commit | See `BATCH-2.13-LOCAL-VERIFICATION.md`                                                                                                                                  |
+| Verified commit | `f2baff5` (after the owner decisions); see `BATCH-2.13-LOCAL-VERIFICATION.md`                                                                                           |
 | Plan            | `TEST-AND-ACCEPTANCE-PLAN.md` §3 (A1–A21), §4 (races), §5–§7. This report lives in `docs/phase-2/` as the Batch 2.13 instruction requires (the plan's §7 named `docs/`) |
 | Data            | Synthetic only (generated names, `example.test` emails, generated PDF/PNG/JPEG); disposable local `*_test` databases                                                    |
 | Statuses        | PASS (supporting automated evidence cited), FAIL, BLOCKED, DEFERRED, NOT YET VERIFIED                                                                                   |
@@ -143,17 +143,17 @@ Times are p50 through the web forwarder on one development machine:
 
 | Operation                                                      | Result                                                                                                                  |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Owner directory page 25 / last page 100 / search               | 12 / 17 / 14 ms                                                                                                         |
+| Owner directory page 25 / last page 100 / search               | 12 / 18 / 16 ms                                                                                                         |
 | PROGRAM and ASSIGNED_PEOPLE directory and assignments          | 15–27 ms                                                                                                                |
 | Profile sub-resources (documents, qualifications, eligibility) | 8–12 ms                                                                                                                 |
-| Expiring report (Owner / PROGRAM)                              | 16–20 / 46 ms                                                                                                           |
-| Expiring report (ASSIGNED_PEOPLE)                              | **1,331 ms before** (earlier run of the same harness, before the fix; regenerated since) **→ 232 ms after (final run)** |
-| Full page loads (directory, profile, expiring, My Team)        | 137–240 ms                                                                                                              |
+| Expiring report (Owner / PROGRAM)                              | 18–21 / 47 ms                                                                                                           |
+| Expiring report (ASSIGNED_PEOPLE)                              | **1,331 ms before** (earlier run of the same harness, before the fix; regenerated since) **→ 235 ms after (final run)** |
+| Full page loads (directory, profile, expiring, My Team)        | 133–243 ms                                                                                                              |
 
 **Gate (DATA-MODEL §6), PASS:**
 
 - Page p50 must be within 2× the Phase 1 directory page (242 ms, so a limit of 484 ms): measured
-  137–240 ms (final run).
+  133–243 ms (final run, `f2baff5`).
 - Scoped predicates are index-driven (`EXPLAIN ANALYZE` in the report; the API performance suites
   assert the indexes).
 
@@ -164,7 +164,7 @@ twice per page. JIT is now off for that report's transaction (one line, no SQL c
 
 **Residual:**
 
-- The ASSIGNED_PEOPLE expiring report still evaluates coverage per candidate row (232 ms at this
+- The ASSIGNED_PEOPLE expiring report still evaluates coverage per candidate row (235 ms at this
   volume). This is acceptable for the smoke gate; revisit if supervisors' teams grow.
 - Startup, migration integrity, API outages (`503`/`502` paths, the interrupted-upload test) and
   stale client state (`409` reload tests) are covered by the existing suites; see the

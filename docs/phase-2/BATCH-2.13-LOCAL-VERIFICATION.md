@@ -17,6 +17,51 @@ in the Claude Code development environment. **This is not GitHub CI.** Commits a
 | Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                      |
 | Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                    |
 
+## 0. Final verification after the owner decisions (`f2baff5`)
+
+After decisions B13-1 to B13-5 (2026-11-08), the account-linking fix, the role-dependency rule
+and the re-review fix (A2) were implemented. The 15 checks were run on the final application-code
+commit, `f2baff55d7fd5f63b58c2dfd18f96d9510246e02`. All completed with **exit code 0**, and the
+tree was clean before and after.
+
+| #   | Check                                       | Exit | Duration | Result                                                                                                   |
+| --- | ------------------------------------------- | ---- | -------- | -------------------------------------------------------------------------------------------------------- |
+| 1   | Formatting                                  | 0    | 10 s     | Clean                                                                                                    |
+| 2   | Linting                                     | 0    | 42 s     | No errors, no warnings                                                                                   |
+| 3   | Typechecking                                | 0    | 12 s     | All packages                                                                                             |
+| 4   | Unit tests                                  | 0    | 8 s      | contracts **126/126** (+1: permission dependencies); web **102/102**; API **451/451**                    |
+| 5–9 | Prisma, fresh DB, migrations, drift, status | 0    | 4 s      | Valid; 23 migrations; no drift; up to date                                                               |
+| 10  | API integration                             | 0    | 270 s    | **783/783** tests, **68/68** files (+15 tests, +2 files: `account-link-escalation`, `role-dependencies`) |
+| 11  | Production builds                           | 0    | 11 s     | All three                                                                                                |
+| 12  | Browser + accessibility                     | 0    | 336 s    | **129/129**, 0 flaky (A8 now: Admin offered no link; the HR Officer links)                               |
+| 13  | Dependency audit                            | 0    | <1 s     | No known vulnerabilities                                                                                 |
+| 14  | Secret scan                                 | 0    | 2 s      | 114 commits; no leaks                                                                                    |
+| 15  | Backup and restore                          | 0    | 4 s      | All PASS                                                                                                 |
+
+**Also run on `f2baff5`:**
+
+- **Performance smoke:** PASS. Pages 133–243 ms p50; the supervisor's expiring report 235 ms;
+  other APIs 7–47 ms. This is unchanged from before the decisions, within noise.
+
+**Mutation checks and reproductions:**
+
+- **B13-1 attack chain:** with the fix reverted, 4 of the 6 attack-chain tests fail.
+- **A1 (re-review):** reproduced through the real API with a scratch test, not committed. An
+  Admin reset a linked Employee's password, signed in and read the date of birth through `/me`.
+  It is recorded as an open High pending decision B13-6.
+
+**Failures along the way:**
+
+- **Old assumption in tests.** Tests that linked accounts as an ordinary Administrator failed
+  under B13-1, as intended: 23 tests in `account-link`, `account-link-concurrency` and
+  `route-protection`. Their linking actor became the HR Officer, the Admin refusal is now asserted,
+  and the "own read is not audited" assertion became "audited once, without values".
+- **Stale data.** Two `people.int-spec` failures came only from running vitest directly on a
+  test database that still held earlier runs' data. They passed on a fresh database and in
+  check 10.
+- **Interrupted run.** One 15-check run (on `8690f9d`) was stopped when the re-review's A2 fix
+  changed code. It is superseded by the run above.
+
 ## 1. Baseline (before any change)
 
 The 15 checks on clean `main` at `a29225a` all completed with exit code 0. The tree was clean at

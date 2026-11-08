@@ -108,7 +108,7 @@ merge).
   - live Google Drive;
   - the production deployment checks.
 - **Expiring report residual cost.** The ASSIGNED_PEOPLE expiring report still evaluates coverage
-  per candidate row: 232 ms at the approved volume.
+  per candidate row: 235 ms at the approved volume.
 - **Screenshots.** Earlier screenshot sets were not recaptured. `CardHeader` now wraps its action
   below the title whenever both do not fit on one line. That also applies at desktop width when
   a title or description is long, so some card headers (Phase 1 and Phase 2) may lay out

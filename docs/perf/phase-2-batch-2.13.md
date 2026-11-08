@@ -16,149 +16,149 @@ current and upcoming) across 10 programs, 3000 supervision rows,
 including other e2e data: 5000 Persons, 15000 assignments,
 10000 documents.
 
-**Scoped totals:** Owner directory 5000; PROGRAM manager 811; supervisor
-23 (filtered in SQL before counting).
+**Scoped totals:** Owner directory 5000; PROGRAM manager 799; supervisor
+20 (filtered in SQL before counting).
 
 | Actor                      | Operation                                           | n   | p50   | p95   | max   |
 | -------------------------- | --------------------------------------------------- | --- | ----- | ----- | ----- |
-| Owner                      | GET /people?pageSize=25                             | 20  | 12.0  | 14.7  | 14.8  |
-| Owner                      | GET /people?pageSize=100&page=50                    | 20  | 16.9  | 26.0  | 26.0  |
-| Owner                      | GET /people?pageSize=25&q=<family>42                | 20  | 14.2  | 17.1  | 28.2  |
-| Owner                      | GET /assignments?pageSize=100&programId=:program    | 20  | 13.7  | 17.0  | 17.6  |
-| Owner                      | GET /people/:id                                     | 20  | 10.5  | 12.3  | 15.2  |
-| Owner                      | GET /people/:id/engagements                         | 20  | 8.4   | 9.2   | 10.7  |
-| Owner                      | GET /people/:id/supervision                         | 20  | 10.1  | 12.3  | 22.5  |
-| Owner                      | GET /people/:id/documents                           | 20  | 12.5  | 28.4  | 38.4  |
-| Owner                      | GET /people/:id/qualifications                      | 20  | 10.5  | 12.4  | 14.0  |
-| Owner                      | GET /people/:id/eligibility                         | 20  | 9.8   | 12.5  | 12.7  |
-| Owner                      | GET /documents/expiring?withinDays=30&pageSize=25   | 20  | 15.8  | 17.1  | 25.3  |
-| Owner                      | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 19.8  | 21.8  | 22.1  |
-| Owner                      | GET /organization/document-options                  | 20  | 6.7   | 9.3   | 10.2  |
-| PROGRAM manager            | GET /people?pageSize=100                            | 20  | 14.4  | 19.0  | 21.4  |
-| PROGRAM manager            | GET /assignments?pageSize=100                       | 20  | 16.9  | 22.8  | 25.4  |
-| PROGRAM manager            | GET /people/:id/documents                           | 20  | 12.3  | 14.9  | 15.2  |
-| PROGRAM manager            | GET /people/:id/eligibility                         | 20  | 11.9  | 18.9  | 20.7  |
-| PROGRAM manager            | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 45.5  | 54.4  | 55.4  |
-| ASSIGNED_PEOPLE supervisor | GET /people?pageSize=100                            | 20  | 19.5  | 21.9  | 23.0  |
-| ASSIGNED_PEOPLE supervisor | GET /assignments?pageSize=100                       | 20  | 25.8  | 28.9  | 35.0  |
-| ASSIGNED_PEOPLE supervisor | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 232.1 | 249.7 | 259.3 |
-| Owner                      | page /workforce (until content shown)               | 5   | 236.7 | 277.4 | 277.4 |
-| Owner                      | page /workforce/people/[id] (until content shown)   | 5   | 137.3 | 155.4 | 155.4 |
-| Owner                      | page /documents/expiring (until content shown)      | 5   | 240.0 | 274.9 | 274.9 |
-| PROGRAM manager            | page /team (until content shown)                    | 5   | 139.4 | 186.5 | 186.5 |
-| ASSIGNED_PEOPLE supervisor | page /team (until content shown)                    | 5   | 184.3 | 222.5 | 222.5 |
+| Owner                      | GET /people?pageSize=25                             | 20  | 11.8  | 16.2  | 16.2  |
+| Owner                      | GET /people?pageSize=100&page=50                    | 20  | 18.4  | 29.1  | 30.2  |
+| Owner                      | GET /people?pageSize=25&q=<family>42                | 20  | 16.1  | 19.4  | 23.8  |
+| Owner                      | GET /assignments?pageSize=100&programId=:program    | 20  | 14.0  | 15.7  | 23.2  |
+| Owner                      | GET /people/:id                                     | 20  | 10.7  | 13.0  | 14.9  |
+| Owner                      | GET /people/:id/engagements                         | 20  | 9.0   | 10.4  | 10.4  |
+| Owner                      | GET /people/:id/supervision                         | 20  | 9.7   | 13.0  | 13.4  |
+| Owner                      | GET /people/:id/documents                           | 20  | 12.5  | 15.2  | 26.6  |
+| Owner                      | GET /people/:id/qualifications                      | 20  | 11.8  | 13.8  | 13.8  |
+| Owner                      | GET /people/:id/eligibility                         | 20  | 11.3  | 14.2  | 14.2  |
+| Owner                      | GET /documents/expiring?withinDays=30&pageSize=25   | 20  | 17.9  | 19.7  | 19.8  |
+| Owner                      | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 20.8  | 32.7  | 33.6  |
+| Owner                      | GET /organization/document-options                  | 20  | 7.2   | 8.3   | 12.3  |
+| PROGRAM manager            | GET /people?pageSize=100                            | 20  | 14.7  | 22.6  | 23.3  |
+| PROGRAM manager            | GET /assignments?pageSize=100                       | 20  | 18.2  | 25.0  | 26.1  |
+| PROGRAM manager            | GET /people/:id/documents                           | 20  | 15.8  | 17.8  | 20.6  |
+| PROGRAM manager            | GET /people/:id/eligibility                         | 20  | 11.1  | 12.5  | 22.4  |
+| PROGRAM manager            | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 47.4  | 51.6  | 57.0  |
+| ASSIGNED_PEOPLE supervisor | GET /people?pageSize=100                            | 20  | 20.7  | 24.6  | 25.3  |
+| ASSIGNED_PEOPLE supervisor | GET /assignments?pageSize=100                       | 20  | 27.7  | 31.8  | 37.2  |
+| ASSIGNED_PEOPLE supervisor | GET /documents/expiring?withinDays=180&pageSize=100 | 20  | 235.2 | 266.1 | 281.3 |
+| Owner                      | page /workforce (until content shown)               | 5   | 218.3 | 231.9 | 231.9 |
+| Owner                      | page /workforce/people/[id] (until content shown)   | 5   | 132.9 | 147.0 | 147.0 |
+| Owner                      | page /documents/expiring (until content shown)      | 5   | 242.6 | 272.9 | 272.9 |
+| PROGRAM manager            | page /team (until content shown)                    | 5   | 153.3 | 214.6 | 214.6 |
+| ASSIGNED_PEOPLE supervisor | page /team (until content shown)                    | 5   | 196.6 | 208.9 | 208.9 |
 
 ## Query plans (EXPLAIN ANALYZE)
 
 #### PROGRAM scope: people with a current or upcoming assignment in the program (page of 100)
 
 ```
-Limit  (cost=0.57..235.55 rows=100 width=16) (actual time=0.046..1.534 rows=100 loops=1)
-  Buffers: shared hit=2274
-  ->  Merge Semi Join  (cost=0.57..2350.42 rows=1000 width=16) (actual time=0.045..1.523 rows=100 loops=1)
+Limit  (cost=0.57..235.15 rows=100 width=16) (actual time=0.101..1.043 rows=100 loops=1)
+  Buffers: shared hit=2308
+  ->  Merge Semi Join  (cost=0.57..2346.36 rows=1000 width=16) (actual time=0.100..1.036 rows=100 loops=1)
         Merge Cond: (p.id = a.person_id)
-        Buffers: shared hit=2274
-        ->  Index Scan using persons_pkey on persons p  (cost=0.28..523.67 rows=5000 width=16) (actual time=0.007..0.389 rows=566 loops=1)
+        Buffers: shared hit=2308
+        ->  Index Scan using persons_pkey on persons p  (cost=0.28..519.58 rows=5000 width=16) (actual time=0.009..0.253 rows=576 loops=1)
               Filter: (status = 'ACTIVE'::person_status)
-              Buffers: shared hit=566
-        ->  Index Scan using assignments_person_idx on assignments a  (cost=0.29..1801.75 rows=1000 width=16) (actual time=0.036..1.051 rows=100 loops=1)
+              Buffers: shared hit=571
+        ->  Index Scan using assignments_person_idx on assignments a  (cost=0.29..1801.78 rows=1000 width=16) (actual time=0.071..0.737 rows=100 loops=1)
               Index Cond: (status = 'ACTIVE'::effective_status)
-              Filter: (((end_date IS NULL) OR (end_date >= '2026-11-07'::date)) AND (program_id = '024c3da5-3923-48a1-9c73-f09c8a097e1d'::uuid))
-              Rows Removed by Filter: 1597
-              Buffers: shared hit=1708
+              Filter: (((end_date IS NULL) OR (end_date >= '2026-11-07'::date)) AND (program_id = '196009f0-59c8-4eba-ade6-b3e83629c1e5'::uuid))
+              Rows Removed by Filter: 1627
+              Buffers: shared hit=1737
 Planning:
   Buffers: shared hit=369
-Planning Time: 1.174 ms
-Execution Time: 1.600 ms
+Planning Time: 0.823 ms
+Execution Time: 1.095 ms
 ```
 
 #### ASSIGNED_PEOPLE scope: assignments supervised by the anchor
 
 ```
-Limit  (cost=49.20..158.31 rows=30 width=16) (actual time=0.097..0.158 rows=30 loops=1)
+Limit  (cost=49.20..162.31 rows=30 width=16) (actual time=0.076..0.147 rows=30 loops=1)
   Buffers: shared hit=93
-  ->  Nested Loop  (cost=49.20..158.31 rows=30 width=16) (actual time=0.097..0.155 rows=30 loops=1)
+  ->  Nested Loop  (cost=49.20..162.31 rows=30 width=16) (actual time=0.075..0.144 rows=30 loops=1)
         Buffers: shared hit=93
-        ->  HashAggregate  (cost=48.92..49.22 rows=30 width=16) (actual time=0.080..0.083 rows=30 loops=1)
+        ->  HashAggregate  (cost=48.92..49.22 rows=30 width=16) (actual time=0.067..0.070 rows=30 loops=1)
               Group Key: s.assignment_id
               Batches: 1  Memory Usage: 24kB
               Buffers: shared hit=32
-              ->  Bitmap Heap Scan on supervision_relationships s  (cost=4.59..48.84 rows=30 width=16) (actual time=0.018..0.071 rows=30 loops=1)
-                    Recheck Cond: ((supervisor_person_id = '0033c615-cd79-402d-82c7-db4fbd760e0d'::uuid) AND (status = 'ACTIVE'::effective_status))
+              ->  Bitmap Heap Scan on supervision_relationships s  (cost=4.59..48.84 rows=30 width=16) (actual time=0.019..0.058 rows=30 loops=1)
+                    Recheck Cond: ((supervisor_person_id = '0006b6de-0ccc-4779-a1b1-7bb42f9cfed7'::uuid) AND (status = 'ACTIVE'::effective_status))
                     Filter: ((end_date IS NULL) OR (end_date >= '2026-11-07'::date))
                     Heap Blocks: exact=30
                     Buffers: shared hit=32
-                    ->  Bitmap Index Scan on supervision_supervisor_idx  (cost=0.00..4.58 rows=30 width=0) (actual time=0.011..0.011 rows=30 loops=1)
-                          Index Cond: ((supervisor_person_id = '0033c615-cd79-402d-82c7-db4fbd760e0d'::uuid) AND (status = 'ACTIVE'::effective_status))
+                    ->  Bitmap Index Scan on supervision_supervisor_idx  (cost=0.00..4.58 rows=30 width=0) (actual time=0.012..0.012 rows=30 loops=1)
+                          Index Cond: ((supervisor_person_id = '0006b6de-0ccc-4779-a1b1-7bb42f9cfed7'::uuid) AND (status = 'ACTIVE'::effective_status))
                           Buffers: shared hit=2
-        ->  Index Only Scan using assignments_pkey on assignments a  (cost=0.29..3.64 rows=1 width=16) (actual time=0.002..0.002 rows=1 loops=30)
+        ->  Index Only Scan using assignments_pkey on assignments a  (cost=0.29..3.77 rows=1 width=16) (actual time=0.002..0.002 rows=1 loops=30)
               Index Cond: (id = s.assignment_id)
               Heap Fetches: 0
               Buffers: shared hit=61
 Planning:
   Buffers: shared hit=94
-Planning Time: 0.299 ms
-Execution Time: 0.191 ms
+Planning Time: 0.267 ms
+Execution Time: 0.181 ms
 ```
 
 #### Expiring document versions within 180 days (current versions)
 
 ```
-Limit  (cost=71.52..198.39 rows=100 width=20) (actual time=0.700..0.939 rows=100 loops=1)
+Limit  (cost=71.52..198.39 rows=100 width=20) (actual time=0.415..0.545 rows=100 loops=1)
   Buffers: shared hit=456
-  ->  Incremental Sort  (cost=71.52..4300.17 rows=3333 width=20) (actual time=0.699..0.921 rows=100 loops=1)
+  ->  Incremental Sort  (cost=71.52..4300.17 rows=3333 width=20) (actual time=0.414..0.539 rows=100 loops=1)
         Sort Key: v.expires_on, v.id
         Presorted Key: v.expires_on
         Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 28kB  Peak Memory: 28kB
         Buffers: shared hit=456
-        ->  Nested Loop  (cost=0.57..4160.72 rows=3333 width=20) (actual time=0.037..0.853 rows=112 loops=1)
+        ->  Nested Loop  (cost=0.57..4160.72 rows=3333 width=20) (actual time=0.026..0.498 rows=112 loops=1)
               Buffers: shared hit=450
-              ->  Index Scan using workforce_document_versions_expires_idx on workforce_document_versions v  (cost=0.29..1262.49 rows=3333 width=40) (actual time=0.017..0.232 rows=112 loops=1)
+              ->  Index Scan using workforce_document_versions_expires_idx on workforce_document_versions v  (cost=0.29..1262.49 rows=3333 width=40) (actual time=0.010..0.159 rows=112 loops=1)
                     Index Cond: ((expires_on >= '2026-11-07'::date) AND (expires_on <= '2027-05-06'::date))
                     Buffers: shared hit=114
-              ->  Index Scan using workforce_documents_pkey on workforce_documents d  (cost=0.29..0.86 rows=1 width=20) (actual time=0.005..0.005 rows=1 loops=112)
+              ->  Index Scan using workforce_documents_pkey on workforce_documents d  (cost=0.29..0.86 rows=1 width=20) (actual time=0.003..0.003 rows=1 loops=112)
                     Index Cond: (id = v.document_id)
                     Filter: ((status = 'ACTIVE'::archive_status) AND (version_count = v.version_number))
                     Buffers: shared hit=336
 Planning:
   Buffers: shared hit=326
-Planning Time: 0.764 ms
-Execution Time: 0.970 ms
+Planning Time: 0.446 ms
+Execution Time: 0.565 ms
 ```
 
 #### Expiring qualifications within 180 days
 
 ```
-Limit  (cost=232.81..233.06 rows=100 width=20) (actual time=0.993..1.015 rows=100 loops=1)
+Limit  (cost=232.81..233.06 rows=100 width=20) (actual time=0.604..0.614 rows=100 loops=1)
   Buffers: shared hit=97
-  ->  Sort  (cost=232.81..235.97 rows=1264 width=20) (actual time=0.993..0.998 rows=100 loops=1)
+  ->  Sort  (cost=232.81..235.97 rows=1264 width=20) (actual time=0.604..0.607 rows=100 loops=1)
         Sort Key: expires_on, id
         Sort Method: top-N heapsort  Memory: 36kB
         Buffers: shared hit=97
-        ->  Seq Scan on person_qualifications q  (cost=0.00..184.50 rows=1264 width=20) (actual time=0.011..0.776 rows=1266 loops=1)
+        ->  Seq Scan on person_qualifications q  (cost=0.00..184.50 rows=1264 width=20) (actual time=0.009..0.470 rows=1266 loops=1)
               Filter: ((expires_on >= '2026-11-07'::date) AND (expires_on <= '2027-05-06'::date) AND (status = 'ACTIVE'::archive_status))
               Rows Removed by Filter: 3734
               Buffers: shared hit=97
 Planning:
   Buffers: shared hit=70
-Planning Time: 0.185 ms
-Execution Time: 1.033 ms
+Planning Time: 0.129 ms
+Execution Time: 0.626 ms
 ```
 
 #### A Person's documents (profile list)
 
 ```
-Limit  (cost=10.08..10.09 rows=2 width=24) (actual time=0.017..0.018 rows=2 loops=1)
+Limit  (cost=10.08..10.09 rows=2 width=24) (actual time=0.016..0.017 rows=2 loops=1)
   Buffers: shared hit=6
   ->  Sort  (cost=10.08..10.09 rows=2 width=24) (actual time=0.016..0.016 rows=2 loops=1)
         Sort Key: created_at DESC, id
         Sort Method: quicksort  Memory: 25kB
         Buffers: shared hit=6
-        ->  Index Scan using workforce_documents_person_category_idx on workforce_documents d  (cost=0.29..10.07 rows=2 width=24) (actual time=0.006..0.007 rows=2 loops=1)
-              Index Cond: (person_id = '003eef14-28ca-4422-8630-bb673c51c88b'::uuid)
+        ->  Index Scan using workforce_documents_person_category_idx on workforce_documents d  (cost=0.29..10.07 rows=2 width=24) (actual time=0.007..0.007 rows=2 loops=1)
+              Index Cond: (person_id = '0062b8b0-cea7-4bf3-b994-01f21ab9b10d'::uuid)
               Buffers: shared hit=3
 Planning:
   Buffers: shared hit=14
-Planning Time: 0.095 ms
-Execution Time: 0.027 ms
+Planning Time: 0.086 ms
+Execution Time: 0.025 ms
 ```
