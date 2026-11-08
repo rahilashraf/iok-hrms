@@ -36,7 +36,7 @@ the merge of the Batch 2.13 PR are separate owner decisions.
 | Item            | Value                                                                                                                                                                   |
 | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (15/15 checks passed before any change)                                                                            |
-| Verified commit | `c4aeb3d` (after decision B13-6; 15/15 checks); see `BATCH-2.13-LOCAL-VERIFICATION.md`                                                                                  |
+| Verified commit | `a08afda` (after decisions B13-6 to B13-8; 15/15 checks); see `BATCH-2.13-LOCAL-VERIFICATION.md`                                                                        |
 | Plan            | `TEST-AND-ACCEPTANCE-PLAN.md` §3 (A1–A21), §4 (races), §5–§7. This report lives in `docs/phase-2/` as the Batch 2.13 instruction requires (the plan's §7 named `docs/`) |
 | Data            | Synthetic only (generated names, `example.test` emails, generated PDF/PNG/JPEG); disposable local `*_test` databases                                                    |
 | Statuses        | PASS (supporting automated evidence cited), FAIL, BLOCKED, DEFERRED, NOT YET VERIFIED                                                                                   |

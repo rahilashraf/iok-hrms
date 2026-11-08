@@ -6,18 +6,75 @@ in the Claude Code development environment. **This is not GitHub CI.** Commits a
 
 ## What was verified
 
-| Item            | Value                                                                                                                                                                                                    |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 2, Batch 2.13: final integration, security, accessibility and acceptance                                                                                                                           |
-| Commit verified | Latest: `c4aeb3d` (§0). Original: `1b97d9040334461441d1939fd7ec36230faef040`, the final code and test commit. Later commits change documentation only (this report and figures in the acceptance report) |
-| Working tree    | Clean before and after the run (`git status --porcelain` empty; HEAD unchanged)                                                                                                                          |
-| Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (Batch 2.11 merge)                                                                                                                                  |
-| Date            | 2026-11-08 (UTC)                                                                                                                                                                                         |
-| Environment     | Linux container; 4 vCPU; 16 GiB; Node.js v24.22.2; pnpm 10.34.9; PostgreSQL 16.15 (local); Playwright with the pre-installed Chromium                                                                    |
-| Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                                                        |
-| Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                                                      |
+| Item            | Value                                                                                                                                                                                                                             |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 2, Batch 2.13: final integration, security, accessibility and acceptance                                                                                                                                                    |
+| Commit verified | Latest: `a08afda` (§0); earlier `c4aeb3d` (§0a). Original: `1b97d9040334461441d1939fd7ec36230faef040`, the final code and test commit. Later commits change documentation only (this report and figures in the acceptance report) |
+| Working tree    | Clean before and after the run (`git status --porcelain` empty; HEAD unchanged)                                                                                                                                                   |
+| Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (Batch 2.11 merge)                                                                                                                                                           |
+| Date            | 2026-11-08 (UTC)                                                                                                                                                                                                                  |
+| Environment     | Linux container; 4 vCPU; 16 GiB; Node.js v24.22.2; pnpm 10.34.9; PostgreSQL 16.15 (local); Playwright with the pre-installed Chromium                                                                                             |
+| Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                                                                                 |
+| Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                                                                               |
 
-## 0. Final verification after decision B13-6 (`c4aeb3d`)
+## 0. Final verification after decisions B13-7 and B13-8 (`a08afda`)
+
+Decisions B13-7 and B13-8 (approved 2026-11-08) were implemented, along with the findings of
+two independent reviews. The 15 checks were then run on the final application-code commit,
+`a08afda591e261aee8e8a102fed0d5425829e6f0`. All finished with **exit code 0**, and the tree was
+clean at the start. One documentation-only commit (`bce23a4`) was pushed during the run.
+
+| #   | Check                                       | Exit | Duration | Result                                                                                                                                         |
+| --- | ------------------------------------------- | ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Formatting                                  | 0    | 10 s     | Clean                                                                                                                                          |
+| 2   | Linting                                     | 0    | 40 s     | No errors, no warnings                                                                                                                         |
+| 3   | Typechecking                                | 0    | 13 s     | All packages                                                                                                                                   |
+| 4   | Unit tests                                  | 0    | 10 s     | contracts **128/128** (+2: identity verification, link response); web **102/102**; API **451/451**                                             |
+| 5–9 | Prisma, fresh DB, migrations, drift, status | 0    | 6 s      | Valid; **24** migrations (new: `20261115120000_credential_provenance`); no drift; up to date                                                   |
+| 10  | API integration                             | 0    | 350 s    | **807/807** tests, **71/71** files. +16 tests since `c4aeb3d`: `account-link-credentials` 13, `credential-provenance-migration` 2, bootstrap 1 |
+| 11  | Production builds                           | 0    | 14 s     | All three                                                                                                                                      |
+| 12  | Browser + accessibility                     | 0    | 345 s    | **130/130** (+1: "B13-7/B13-8" identity-verification flow), 0 flaky                                                                            |
+| 13  | Dependency audit                            | 0    | 1 s      | No known vulnerabilities                                                                                                                       |
+| 14  | Secret scan                                 | 0    | 12 s     | 128 commits; no leaks                                                                                                                          |
+| 15  | Backup and restore                          | 0    | 5 s      | All PASS (new columns included)                                                                                                                |
+
+**Mutation checks.** Each control was disabled in turn and the B13-8 suite was rerun. Every one
+made the suite fail:
+
+| Mutation                                   | Failures |
+| ------------------------------------------ | -------- |
+| M1: no session revocation at link          | 2 of 10  |
+| M2: no `RESET_REQUIRED` at link            | 4 of 10  |
+| M3: every reset link trusted               | 2 of 10  |
+| M4: no identity check                      | 3 of 10  |
+| M5: bootstrap ignores links                | 3 of 13  |
+| M6: every invitation trusted               | 2 of 10  |
+| M7: no MFA revocation at link              | 1 of 12  |
+| M8: no re-check at redemption (reset)      | 1 of 12  |
+| M9: no re-check at redemption (activation) | 1 of 12  |
+| M10: separation of duties ignores the link | 1 of 13  |
+| M11: MFA revoked only for `PASSWORD_SET`   | 1 of 13  |
+| M12: no issuer-active check                | 1 of 13  |
+
+The defence-in-depth refusals at redemption are backed by the database CHECK. Disabling one of
+them alone cannot be observed, because the CHECK still refuses.
+
+**Changed behaviour and tests updated to it (not weakened):**
+
+- Linking now ends the account's sessions (B13-8). 17 existing tests that reused a session from
+  before the link now sign in again, and their assertions changed from "sessions unchanged" to
+  "sessions ended (`ACCOUNT_LINKED`)".
+- Owner and HR recoveries in the B13-6 suite now include an identity-verification method (B13-7).
+- Fixtures inserted directly (API and browser) are marked trusted, because they stand for
+  already-established accounts. Untrusted credentials are created through the real
+  Administrator flows in the new suite.
+- The first browser run found a real defect: a reissue without a body was refused. It was fixed
+  in the contract and covered by an API test.
+
+**Performance smoke:** not re-run. The changes add a few indexed reads to link, recovery and
+token-redemption mutations only, none on the measured read paths. The `f2baff5` result stands.
+
+## 0a. Verification after decision B13-6 (`c4aeb3d`)
 
 After decision B13-6 (2026-11-08), the linked-account recovery rule and the re-review's F1 fix
 were implemented. The 15 checks were run on the final application-code commit,
@@ -56,7 +113,7 @@ ran; they changed no code, test or configuration.
 **Performance smoke:** not re-run. The change adds one indexed lookup to invitation and recovery
 mutations only; the last result (`f2baff5`) stands.
 
-## 0a. Verification after the owner decisions B13-1 to B13-5 (`f2baff5`)
+## 0b. Verification after the owner decisions B13-1 to B13-5 (`f2baff5`)
 
 After decisions B13-1 to B13-5 (2026-11-08), the account-linking fix, the role-dependency rule
 and the re-review fix (A2) were implemented. The 15 checks were run on the final application-code
