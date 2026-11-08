@@ -1,6 +1,6 @@
 # Phase 3 API Contract Proposals
 
-Status: **proposal (Revision 2); no endpoint exists.** §9 lists the Revision 2 additions and §10 the Revision 3 changes; the later section governs. The `/api/v1` conventions apply **[Existing]**
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** These are approved **contract proposals** (Revision 3); no endpoint exists. §9 lists the Revision 2 additions and §10 the Revision 3 changes; the later section governs. The `/api/v1` conventions apply **[Existing]**
 (`docs/API-CONVENTIONS.md`):
 
 - zod contracts in `@iok/contracts`;

@@ -1,6 +1,6 @@
 # Phase 3 Permission and Scope Matrix (Proposal)
 
-Status: **proposal (Revision 3); nothing is activated.** Each activation is listed here, put in its batch's
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** Approved design (Revision 3); nothing is activated. Each activation is listed here, put in its batch's
 migration and pinned by the catalogue test **[Existing rule]**.
 
 These Phase 1 and 2 rules are unchanged **[Existing]**:

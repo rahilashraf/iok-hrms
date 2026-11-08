@@ -1,6 +1,6 @@
 # Phase 3 Test and Acceptance Plan (Proposal)
 
-Status: **proposal (Revision 3); no test exists yet.** Revision 2 adds SA61–SA80 and revises SA36, SA44 and SA45 (§8). Revision 3 adds SA81–SA96 and revises SA36, SA67, SA70 and SA80 again (§9). **Synthetic data only.** Fixtures never contain
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** **SA1–SA96 are adopted as the initial Phase 3 acceptance baseline.** No test exists yet. Revision 2 adds SA61–SA80 and revises SA36, SA44 and SA45 (§8). Revision 3 adds SA81–SA96 and revises SA36, SA67, SA70 and SA80 again (§9). **Synthetic data only.** Fixtures never contain
 real names, programs or schedules. Example program names are created by tests at runtime
 **[Existing convention]**.
 

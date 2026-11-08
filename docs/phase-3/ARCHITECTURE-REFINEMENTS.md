@@ -1,9 +1,10 @@
 # Phase 3 Architecture Refinements (Revision 2)
 
-Status: **documentation-only refinement requested in the owner's review of PR #26. Nothing is
-approved or implemented.**
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.**
+Revision 2. It applies where `ARCHITECTURE-CLARIFICATIONS.md` (Revision 3) does not supersede
+it. Nothing is implemented.
 
-- Every choice below is a proposal.
+- Every choice below was a proposal and is now approved as recorded in `OPEN-DECISIONS.md` §0.
 - Choices that need the owner are listed in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §7, as
   new decisions S33–S42 and revised S1, S11, S13, S16, S17, S21, S23 and S29.
 

@@ -1,6 +1,6 @@
 # Phase 3 Data Model Proposal
 
-Status: **proposal (Revision 2); no migration exists.** §5 lists the Revision 2 changes and §6 the Revision 3 changes; the later section governs where they differ. This is PostgreSQL DDL-level intent. The Prisma
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** Approved **design proposal** (Revision 3); no migration exists. §5 lists the Revision 2 changes and §6 the Revision 3 changes; the later section governs where they differ. This is PostgreSQL DDL-level intent. The Prisma
 schema is written in each batch, following the Phase 2 conventions **[Existing]**:
 
 - UUIDv7 ids;

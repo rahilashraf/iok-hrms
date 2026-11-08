@@ -1,6 +1,6 @@
 # Phase 3 Architecture — Scheduling & Supply Coverage (Proposal)
 
-Status: **proposal for owner review (Revision 3). Nothing is implemented.** Revision 2 is in [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md) (R1–R9) and Revision 3 in [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) (R10–R14). Where they differ, the later revision governs. Labels are explained in
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** Nothing is implemented. Revision 2 is in [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md) (R1–R9) and Revision 3 in [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) (R10–R14). Where they differ, the later revision governs. Labels are explained in
 [`README.md`](README.md).
 
 ## 0. Summary

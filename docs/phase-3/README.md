@@ -1,6 +1,6 @@
 # IOK-HRMS — Phase 3 Planning Package: Scheduling & Supply Coverage
 
-Status: **planning and architecture proposal for owner review (Revision 3, final clarifications after the owner's review of Revision 2). Nothing is implemented.**
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** Revision 3 is the approved baseline. Nothing is implemented.
 
 - No migration, endpoint, page, permission activation or background process exists for
   Phase 3.
@@ -43,13 +43,13 @@ Status: **planning and architecture proposal for owner review (Revision 3, final
 
 ## Labels
 
-| Label             | Meaning                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| **[Confirmed]**   | Stated in `CLAUDE.md`, `HRMS-SPEC.md`, `DECISIONS.md`, `IMPLEMENTATION-PLAN.md` or an approved owner decision |
-| **[Existing]**    | Phase 1 or Phase 2 behaviour in `main`, reused unchanged                                                      |
-| **[Proposal]**    | A design choice awaiting approval                                                                             |
-| **[Decision Sn]** | An open decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                                                  |
-| **SDn**           | A proposed deviation from the conceptual entities in `HRMS-SPEC.md` §3 ("Scheduling")                         |
+| Label             | Meaning                                                                                                           |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **[Confirmed]**   | Stated in `CLAUDE.md`, `HRMS-SPEC.md`, `DECISIONS.md`, `IMPLEMENTATION-PLAN.md` or an approved owner decision     |
+| **[Existing]**    | Phase 1 or Phase 2 behaviour in `main`, reused unchanged                                                          |
+| **[Proposal]**    | A design choice. All Phase 3 proposals were approved on 2026-11-08, with the conditions in `OPEN-DECISIONS.md` §0 |
+| **[Decision Sn]** | A decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md); all S1–S43 were approved on 2026-11-08 (§0)               |
+| **SDn**           | A proposed deviation from the conceptual entities in `HRMS-SPEC.md` §3 ("Scheduling")                             |
 
 ## Naming used consistently across the package
 

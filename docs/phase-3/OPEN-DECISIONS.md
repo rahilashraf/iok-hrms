@@ -1,8 +1,15 @@
 # Phase 3 Decision Register
 
-Status: **Revision 3. Every decision below is open. Nothing is silently approved.** Revision 2 (§8) revises S1, S11, S13, S16, S17, S21, S23 and S29 and adds S33–S42 and compatibility changes C6–C7; where §8 differs from §1–§5, §8 governs. Each row gives the
-recommended choice, alternatives, operational consequences, security implications and the
-batch it blocks.
+Status: **APPROVED. The owner formally approved the Phase 3 architecture on 2026-11-08
+(Revision 3, commit `a2b5257677651745ad33f6b073e51de910f46247`), with the conditions in §0.**
+
+- Each decision is recorded individually in §0, with its final approved option.
+- §1–§9 below are kept unchanged as the design record: the questions, the alternatives
+  considered and the revision history.
+- Where a decision was revised, the latest revision is the one approved: §9 (Revision 3), then
+  §8 (Revision 2), then §1–§5.
+- **Approval of the architecture does not authorize implementation, migrations, merging,
+  deployment or Phase 3 acceptance.**
 
 Batches are those of [`ROADMAP.md`](ROADMAP.md):
 
@@ -13,6 +20,180 @@ Batches are those of [`ROADMAP.md`](ROADMAP.md):
 - 3.5 notifications and Phase 4 contract;
 - 3.6–3.7 UI;
 - 3.8 acceptance.
+
+## 0. Approval record (owner, 2026-11-08)
+
+**Scope:** the owner approved the Phase 3 Scheduling and Supply Coverage architecture,
+domain model, workflows, authorization model, API and database design proposals, and the
+phased roadmap, as documented at commit `a2b5257`.
+
+**Precedence:** `ARCHITECTURE-CLARIFICATIONS.md` (Revision 3) governs, then
+`ARCHITECTURE-REFINEMENTS.md` (Revision 2) where not superseded, then the Revision 1
+documents.
+
+### 0.1 Decisions S1–S43: individually approved
+
+| ID      | Topic                                                                 | Approved option (final recommendation)                                                                                                                                                                                                                                                      | Source          | Status                                     |
+| ------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------ |
+| **S1**  | Assignments per occurrence; multi-person duties                       | One assignment per occurrence; co-teaching, teams and lead/assistant are separate occurrences, optionally in a duty group; simultaneous duties of one Person on different assignments plus overlap authorization; two responsibilities in one assignment are one occurrence; no open shifts | §8.1, R1        | ✅ Approved 2026-11-08                     |
+| **S2**  | Recurrence                                                            | Structured weekly rule (weekdays, every 1–4 weeks, dates, wall times, overnight flag), plus one-off occurrences and exceptions                                                                                                                                                              | §1              | ✅ Approved 2026-11-08                     |
+| **S3**  | Materialization horizon                                               | 26 weeks; explicit, idempotent "extend" action; horizon warnings; no worker; no writes on read                                                                                                                                                                                              | §1              | ✅ Approved 2026-11-08                     |
+| **S4**  | Occurrence length; multi-day work                                     | At most 24 h; multi-day work is a series of daily occurrences                                                                                                                                                                                                                               | §1              | ✅ Approved 2026-11-08                     |
+| **S5**  | Daylight saving                                                       | Nonexistent times move forward by the gap; ambiguous times use the first (EDT) instant; durations from instants; flags shown; server-side conversion only                                                                                                                                   | §1, ARCH §3     | ✅ Approved 2026-11-08                     |
+| **S6**  | Attribution date                                                      | Local date of the start (confirms Phase 2 §5.4)                                                                                                                                                                                                                                             | §1              | ✅ Approved 2026-11-08                     |
+| **S7**  | Edits to published duties                                             | Staged: draft revisions; employees and Phase 4 see the last published revision until the next publication                                                                                                                                                                                   | §2              | ✅ Approved 2026-11-08                     |
+| **S8**  | Unit of publication                                                   | Program and local date range (≤ 93 days), optionally selected occurrences; all or nothing; idempotent                                                                                                                                                                                       | §2              | ✅ Approved 2026-11-08                     |
+| **S9**  | Unauthorized overlap                                                  | Blocks publication of the affected duties; drafts are allowed and flagged                                                                                                                                                                                                                   | §3              | ✅ Approved 2026-11-08                     |
+| **S10** | Publish and overlap-approval permissions                              | New `schedules.publish` and `schedules.approve_overlap`; overlap approval covers both programs and is never by the Person or a holder of either assignment                                                                                                                                  | §3              | ✅ Approved 2026-11-08                     |
+| **S11** | Database guarantees                                                   | **`btree_gist` exclusion constraints (Option A)**, invariants I1–I9, invariant audit view, concurrency suite T1–T10. **Condition (§0.4):** provider support verified before Batch 3.1. The trigger-based fallback is **not** approved                                                       | §9, R10         | ✅ Approved 2026-11-08 (conditional, §0.4) |
+| **S12** | Substitute's assignment                                               | An assignment of the same Person in the duty's program (`SUPPLY_POOL` or `REGULAR`)                                                                                                                                                                                                         | §4              | ✅ Approved 2026-11-08                     |
+| **S13** | Qualification and position checks                                     | Three tiers: IOK-designated `BLOCKING` (no override), `ADVISORY` (acknowledge), position suitability (acknowledge); evaluated with the Phase 2 derived eligibility for the duty's dates; `UNVERIFIED` never meets a blocking requirement                                                    | §8.1, R3        | ✅ Approved 2026-11-08 (§0.5)              |
+| **S14** | Volunteers covering paid duties                                       | Not allowed                                                                                                                                                                                                                                                                                 | §4              | ✅ Approved 2026-11-08                     |
+| **S15** | Coverage pay information                                              | Category only (`INCLUDED_IN_SALARY`, `SEPARATELY_PAID`, `UNPAID_VOLUNTEER`, `TO_BE_DETERMINED`); visible with `schedules.read_coverage_terms`                                                                                                                                               | §4              | ✅ Approved 2026-11-08                     |
+| **S16** | Ending, cancelling or starting an assignment later with future duties | Impact preview and token; categories H1–H3, S1, T; resolutions `CANCEL`, `REASSIGN`, `ATTRIBUTE_TO_SUBSTITUTE`, `RELEASE`, `REASSIGN_COVERAGE`; automatic publication; one transaction                                                                                                      | §8.1, R4        | ✅ Approved 2026-11-08                     |
+| **S17** | Transfer with future duties                                           | Duties freeze their program; `MOVE_WITH_ASSIGNMENT` and the other resolutions; coverage superseded and re-requested; templates copied as drafts                                                                                                                                             | §8.1, R4.5      | ✅ Approved 2026-11-08                     |
+| **S18** | Supervisor changes                                                    | No schedule data change; visibility follows current relationships; notifications to supervisors current at creation                                                                                                                                                                         | §5              | ✅ Approved 2026-11-08                     |
+| **S19** | Past duties                                                           | Unit scopes see past duties of currently covered assignments; duties of ended assignments are visible organization-wide only (P22)                                                                                                                                                          | §5              | ✅ Approved 2026-11-08                     |
+| **S20** | Employees' view of coverage                                           | Display names only ("Covered by X", "covering for Y"); no reasons                                                                                                                                                                                                                           | §5              | ✅ Approved 2026-11-08                     |
+| **S21** | Notifications                                                         | In-app only; addressed to the Person (S38); undeliverable people flagged to managers with the `UNDELIVERABLE_RECIPIENTS` acknowledgement; not a block; supervisors not notified by default                                                                                                  | §8.1, R5        | ✅ Approved 2026-11-08                     |
+| **S22** | Coverage reasons                                                      | Categories plus an optional short redacted note (≤ 300); no medical details; employee self-requests deferred to Phase 8                                                                                                                                                                     | §4              | ✅ Approved 2026-11-08                     |
+| **S23** | Salah schedules                                                       | Bulk timetable workflow (grid, fill tools, browser-parsed paste, diff preview, idempotent save); exceptions through ordinary mechanisms; no prayer-time calculation. The identity model is S40                                                                                              | §8.1, R7, R13   | ✅ Approved 2026-11-08                     |
+| **S24** | Started duties                                                        | Ordinary edits refused; organization-scope cancel or exception with a reason                                                                                                                                                                                                                | §2              | ✅ Approved 2026-11-08                     |
+| **S25** | Payroll Staff schedule access                                         | None until Phase 6                                                                                                                                                                                                                                                                          | §5              | ✅ Approved 2026-11-08                     |
+| **S26** | Retention                                                             | Keep everything; hide read notifications older than 180 days; deletion waits for P16                                                                                                                                                                                                        | §2              | ✅ Approved 2026-11-08                     |
+| **S27** | Program deactivation; ADMIN keys                                      | Deactivation refused while future duties exist (C3); `schedules.publish`, `schedules.approve_overlap` and `schedules.read_coverage_terms` added to ADMIN; OWNER automatically                                                                                                               | §5              | ✅ Approved 2026-11-08                     |
+| **S28** | Eligibility snapshots                                                 | A snapshot is stored on each confirmed coverage, unscheduled one-off duty and (with S35) publication item                                                                                                                                                                                   | §4              | ✅ Approved 2026-11-08                     |
+| **S29** | One's own duties                                                      | Prepare drafts yes (`self_prepared`); publish, confirm, approve or resolve never; fallback chain, "awaiting other publisher" queue, configuration warning; no unrestricted self-approval                                                                                                    | §8.1, R6        | ✅ Approved 2026-11-08                     |
+| **S30** | Read audit of age-protected Persons' schedules                        | No read audit; writes audited                                                                                                                                                                                                                                                               | §2              | ✅ Approved 2026-11-08                     |
+| **S31** | Volume assumptions                                                    | 400 Persons, 800 assignments, 20 programs, 1,500 templates, ~150,000 occurrences per horizon. **Approved as initial test targets, not forecasts**                                                                                                                                           | §1              | ✅ Approved 2026-11-08 (test targets)      |
+| **S32** | Calendar exports and feeds                                            | None in Phase 3                                                                                                                                                                                                                                                                             | §5              | ✅ Approved 2026-11-08                     |
+| **S33** | Duty groups                                                           | Optional groups: `CO_DELIVERED` and `TEAM` (the `ROTA` kind is withdrawn by S40); one program and date; optional `required_staff`; group templates; display and staffing only                                                                                                               | §8.2, R1, R13.4 | ✅ Approved 2026-11-08                     |
+| **S34** | Eligibility enforcement transition                                    | Three-state `enforcement`; existing rows `UNCLASSIFIED` (treated as blocking with an explained reason); preflight report; classification; explicit, one-way Owner activation with echoed counts; "not yet enforced" shown until then                                                        | §9, R11         | ✅ Approved 2026-11-08 (§0.5)              |
+| **S35** | Blocking requirements apply to holders                                | Yes, at publication and at coverage confirmation; no override in Phase 3                                                                                                                                                                                                                    | §8.2, R3        | ✅ Approved 2026-11-08 (§0.5)              |
+| **S36** | Resolution set                                                        | `CANCEL`, `REASSIGN`, `ATTRIBUTE_TO_SUBSTITUTE`, `RELEASE`, `REASSIGN_COVERAGE`, `MOVE_WITH_ASSIGNMENT`, with an impact token                                                                                                                                                               | §8.2, R4.3      | ✅ Approved 2026-11-08                     |
+| **S37** | Cancelling an assignment with started duties                          | Refused; use END                                                                                                                                                                                                                                                                            | §8.2, R4.4      | ✅ Approved 2026-11-08                     |
+| **S38** | Notification addressing                                               | Addressed to the Person; read by the account linked at read time; undeliverable flagged and acknowledged; no manual-contact log                                                                                                                                                             | §8.2, R5        | ✅ Approved 2026-11-08                     |
+| **S39** | Fallback when the only scheduler is scheduled                         | Different-publisher rule with fallback chain and queue. The restricted self-publication alternatives are **not** adopted                                                                                                                                                                    | §8.2, R6.4      | ✅ Approved 2026-11-08                     |
+| **S40** | Salah identity                                                        | Program-level responsibility slots keyed by (program, series, congregation, date), `SINGLE` or `JOINT`; reassignment cancels and succeeds without duplication; distinct congregations are distinct slots; slot-keyed idempotent timetable (≤ 1,000 cells, ≤ 93 days)                        | §9, R13         | ✅ Approved 2026-11-08                     |
+| **S41** | Lock for schedule-impacting changes                                   | Exclusive access-control lock, only when schedule impact exists (C7)                                                                                                                                                                                                                        | §8.2, R4.7      | ✅ Approved 2026-11-08                     |
+| **S42** | Exploratory versus confirmed coverage requests                        | `EXPLORING` never affects expected work; only a published `RELEASED` requirement releases the holder; `PROPOSED` coverage while exploring; confirmation requires `RELEASED`; reinstatement only without confirmed coverage                                                                  | §9, R12         | ✅ Approved 2026-11-08                     |
+| **S43** | Safeguarding authority                                                | `organization.manage` for first classification and for upgrades to `BLOCKING`; new non-delegable **Owner-only** `organization.manage_safeguarding` for downgrades from `BLOCKING` and for activation                                                                                        | §9, R11         | ✅ Approved 2026-11-08 (§0.5)              |
+
+### 0.2 Specification deviations SD1–SD5: approved for the Phase 3 design
+
+| ID      | Approved deviation                                                                                                                                                     | Status                 |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| **SD1** | Each worker's scheduled responsibility is one assignment per shift occurrence. Additional workers receive separate occurrences; supply coverage is recorded separately | ✅ Approved 2026-11-08 |
+| **SD2** | The organization's America/Toronto time zone; no per-template time zone (consistent with P47)                                                                          | ✅ Approved 2026-11-08 |
+| **SD3** | Structured weekly recurrence rather than unrestricted RFC 5545 rules                                                                                                   | ✅ Approved 2026-11-08 |
+| **SD4** | Pay-arrangement categories only; rates and payroll calculation outside Phase 3                                                                                         | ✅ Approved 2026-11-08 |
+| **SD5** | Append-only exception records and occurrence revisions, not mutable exception status records                                                                           | ✅ Approved 2026-11-08 |
+
+### 0.3 Phase 2 compatibility changes C1–C7: architecturally approved
+
+Each change is approved **subject to implementation and testing in its designated batch**.
+All existing Phase 2 security guarantees remain effective: role restrictions, age
+protections, audit requirements and authorization predicates.
+
+| ID     | Approved change                                                                                                                                     | Batch | Status                               |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------ |
+| **C1** | Scheduling exclusion constraints using `btree_gist`, subject to the provider check and the contingency in §0.4                                      | 3.1   | ✅ Approved 2026-11-08 (conditional) |
+| **C2** | Assignment and engagement lifecycle operations gain schedule-impact detection, previews and controlled resolutions, preserving historical integrity | 3.2   | ✅ Approved 2026-11-08               |
+| **C3** | Program deactivation refused while unresolved future scheduled duties remain                                                                        | 3.2   | ✅ Approved 2026-11-08               |
+| **C4** | One assignment per occurrence instead of a separate `ShiftAssignment`                                                                               | 3.1   | ✅ Approved 2026-11-08               |
+| **C5** | The organization time zone; no per-template time zones                                                                                              | 3.1   | ✅ Approved 2026-11-08               |
+| **C6** | Three-state eligibility classification (`UNCLASSIFIED`, `BLOCKING`, `ADVISORY`) and controlled activation of scheduling enforcement                 | 3.4   | ✅ Approved 2026-11-08               |
+| **C7** | Exclusive access-control lock for schedule-impacting workforce lifecycle changes                                                                    | 3.2   | ✅ Approved 2026-11-08               |
+
+### 0.4 Condition: database extension contingency (S11, C1)
+
+- **Preferred and approved:** `btree_gist` exclusion constraints.
+- **Before Batch 3.1:** verify that the intended PostgreSQL provider supports `btree_gist`,
+  and that the designated migration role can install it. Record the result in
+  `DEPLOYMENT.md` and in the Batch 3.1 notes.
+- **If the extension is unavailable:**
+  1. Do **not** switch to the trigger-based fallback automatically.
+  2. Document the provider limitation and the technical alternatives.
+  3. Present the fallback's isolation, concurrency, privilege and operational limitations
+     (R10.3–R10.4) **for separate owner approval**.
+  4. Require the concurrency, invariant and mutation tests (R10.6) before accepting any
+     fallback implementation.
+- **Approval of S11 is not approval of an unverified fallback.**
+
+### 0.5 Condition: safeguarding and eligibility enforcement (S13, S34, S35, S43)
+
+- **Migration:** existing eligibility requirements migrate to **`UNCLASSIFIED`**, never
+  silently to `BLOCKING` or `ADVISORY`.
+- **New requirements** must be explicitly classified.
+- **Authority:**
+  - IOK administrators holding `organization.manage` may classify initially and strengthen
+    requirements;
+  - **downgrading `BLOCKING` → `ADVISORY` and activating scheduling eligibility enforcement
+    require the non-delegable, Owner-only `organization.manage_safeguarding`.**
+- **Before activating enforcement on real data:**
+  1. generate the classification and impact report;
+  2. review and classify every existing requirement;
+  3. resolve known unmet mandatory requirements;
+  4. obtain explicit Owner confirmation of activation and of the affected-duty counts;
+  5. preserve the audit history of classifications and activation.
+- **Enforcement never activates silently during migration.**
+- **Once activated,** unmet mandatory requirements block applicable publication and coverage
+  actions, with **no Phase 3 override**.
+- **The HRMS enforces IOK's configured requirements and never invents legal or professional
+  qualification rules.**
+
+### 0.6 Condition: scheduling and attendance boundaries
+
+- **What Phase 3 establishes:** expected duties, their publication status, substitute
+  arrangements and overlap authorizations.
+- **What a scheduled duty is not:** proof of attendance, completed work or payable hours.
+- **`ExpectedWorkSegment`** preserves Person and assignment identity and distinguishes
+  `ORIGINAL` responsibilities, `COVERAGE` (confirmed substitutes) and `UNCOVERED` intervals.
+- **Later phases:**
+  - attendance, kiosks, physical time allocation and presence confirmation are Phase 4;
+  - compensation and payroll are later phases.
+
+### 0.7 Roadmap, acceptance baseline and restrictions
+
+- **Roadmap:** the eight batches (3.1–3.8) are **approved for planning only.** Each needs:
+  - separate implementation authorization;
+  - the established verification and independent review;
+  - separate merge approval.
+
+  **Batch 3.1 is not authorized.**
+
+- **Acceptance baseline:** SA1–SA96 are adopted as the **initial Phase 3 acceptance
+  baseline.** Implementation also includes regression, authorization, accessibility,
+  concurrency, migration and performance testing. Passing tests does not authorize merging,
+  deployment or phase acceptance.
+- **Production restrictions:** all outstanding Phase 2 production restrictions remain in
+  force. This approval does not authorize:
+  - production deployment or migrations;
+  - Google Workspace changes;
+  - production document storage or uploads;
+  - production linked-account recovery without verified employee-controlled delivery;
+  - removal of credential-provenance or recovery protections;
+  - duplicate-record merging;
+  - attendance, kiosk, payroll or compensation implementation outside the approved scope.
+
+### 0.8 Operational questions: still open
+
+The architecture approval does not answer these. They are resolved at the relevant design or
+implementation preparation gates, **never by assumption**:
+
+1. The positions and qualifications required for substitute coverage.
+2. Whether existing supply staff have supply-pool assignments in each relevant program.
+3. Schedule publication frequency by program.
+4. The practical frequency of Salah timetable changes.
+5. Which eligibility requirements IOK will classify as blocking.
+6. Which programs need a second independent schedule publisher.
+7. Whether co-taught classes require minimum staffing indicators.
+8. Whether guest Imams are engaged as volunteers or paid personnel in each case.
+9. Whether individual Salahs require multiple congregations, and their stable identifiers.
+10. Whether any Salah responsibilities are jointly performed, and how they are timed.
+11. Which authorized IOK Owner accounts will administer safeguarding settings.
+
+The questions in §7, §8.4 and §9 are the same questions in their original wording.
 
 ## 1. Model and time
 

@@ -1,6 +1,6 @@
 # Phase 3 Roadmap (Proposal)
 
-Status: **Revision 3; no batch has started.** Each batch needs explicit owner authorization. Each ends
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** The eight batches are **approved for planning only**; no batch has started. Each batch needs explicit owner authorization. Each ends
 with:
 
 - a pull request;
@@ -33,7 +33,7 @@ integration and acceptance **[Confirmed]**.
 | Depends on          | Decisions S1–S6, S11, S18, S19, S23, S25, S27 (partly), S29–S31                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Database impact     | New enums; `schedule_templates` (+ revisions), `shift_occurrences`, `shift_occurrence_revisions`, `schedule_exceptions`; `btree_gist` + exclusion (S11); append-only and truncate guards; containment trigger; permission activation rows                                                                                                                                                                                                                           |
 | Expected tests      | Unit: converter (every DST case, 2026–2030 transitions, overnight, ambiguous and nonexistent), recurrence expansion (property tests); contract tests. Integration: CRUD, materialization idempotency, exclusion, containment, scope matrix and **schedule parity test**, age protection, own-schedule refusal, route protection, catalogue. Concurrency: double materialize, concurrent edits (`409`). Performance: materialize and calendar queries at S31 volumes |
-| Owner approval gate | Decisions listed above; merge approval                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Owner approval gate | **Separate implementation authorization** (decisions approved 2026-11-08); **`btree_gist` provider check recorded first (S11 condition, OPEN-DECISIONS §0.4)**; merge approval                                                                                                                                                                                                                                                                                      |
 
 ### 3.2 Publication, revisions and workforce impact API
 
@@ -43,7 +43,7 @@ integration and acceptance **[Confirmed]**.
 | Depends on          | 3.1 merged; S7, S8, S10 (publish part), S16, S17, S24, S26, S27                                                                                                                                                                                                                                                                                                                               |
 | Database impact     | `schedule_publications`, `schedule_publication_items`; `assignments_schedule_guard` trigger; permission row                                                                                                                                                                                                                                                                                   |
 | Expected tests      | Publication blocked and acknowledged paths; idempotent replay; employees see only published revisions; revision immutability; every assignment-change path (end, cancel, transfer, engagement end, position change) with and without resolution; the trigger blocks bypass; **Phase 2 suites unchanged and green**; races: publish versus edit, publish versus assignment end, double publish |
-| Owner approval gate | Decisions; review of the Phase 2 endpoint changes (conflicts C2, C3); merge approval                                                                                                                                                                                                                                                                                                          |
+| Owner approval gate | Separate implementation authorization (decisions and C2/C3/C7 approved 2026-11-08); merge approval                                                                                                                                                                                                                                                                                            |
 
 ### 3.3 Overlap detection and authorization API
 
@@ -53,7 +53,7 @@ integration and acceptance **[Confirmed]**.
 | Depends on          | 3.2 merged; S9, S10                                                                                                                                                                                                                                        |
 | Database impact     | `overlap_authorizations`, `overlap_authorization_occurrences`; GiST person index                                                                                                                                                                           |
 | Expected tests      | Scenario A end to end; adjacency is not an overlap; DST-night overlaps; self-approval and holder approval refused; approvals need both programs; revocation blocks the next publish; cross-program leak tests; races: approve versus revoke versus publish |
-| Owner approval gate | Decisions; merge approval                                                                                                                                                                                                                                  |
+| Owner approval gate | Separate implementation authorization (decisions approved 2026-11-08); merge approval                                                                                                                                                                      |
 
 ### 3.4 Coverage API
 
@@ -63,7 +63,7 @@ integration and acceptance **[Confirmed]**.
 | Depends on          | 3.3 merged; S12–S15, S20, S22, S28                                                                                                                                                                                                                                                                          |
 | Database impact     | `coverage_requirements`, `coverage_assignments` (+ revisions); exclusions; containment and not-original-holder triggers                                                                                                                                                                                     |
 | Expected tests      | Scenarios B, C and F; multiple substitutes; release and re-open; eligibility blocks and warnings; snapshot immutability; volunteer-for-paid refused; substitute in another program (S12 path); visibility projections; races: two managers covering one interval, coverage versus substitute assignment end |
-| Owner approval gate | Decisions; merge approval                                                                                                                                                                                                                                                                                   |
+| Owner approval gate | Separate implementation authorization (decisions approved 2026-11-08); merge approval                                                                                                                                                                                                                       |
 
 ### 3.5 Notifications and Phase 4 contract API
 
@@ -73,7 +73,7 @@ integration and acceptance **[Confirmed]**.
 | Depends on          | 3.4 merged; S20, S21                                                                                                                                                                                         |
 | Database impact     | `notifications`                                                                                                                                                                                              |
 | Expected tests      | Recipients per event; no protected content; unlinked Persons; rollback writes no notification; segment derivation (Scenarios A–D), half-open intervals, authorized overlaps listed, published revisions only |
-| Owner approval gate | Decisions; merge approval                                                                                                                                                                                    |
+| Owner approval gate | Separate implementation authorization (decisions approved 2026-11-08); merge approval                                                                                                                        |
 
 ### 3.6 Calendar, templates and publication UI
 

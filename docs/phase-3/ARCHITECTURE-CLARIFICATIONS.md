@@ -1,7 +1,8 @@
 # Phase 3 Architecture Clarifications (Revision 3)
 
-Status: **documentation-only clarifications requested in the owner's review of Revision 2
-(head `472fc6b`). Nothing is approved, implemented or prototyped.** No database experiment was
+Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.**
+Revision 3: clarifications requested in the owner's review of Revision 2 (head `472fc6b`).
+This document has the highest precedence. Nothing is implemented or prototyped. No database experiment was
 run for this revision. Statements about PostgreSQL behaviour cite documented semantics and are
 marked where they **must be confirmed by the tests in §R10.6** before relying on them.
 
