@@ -100,12 +100,13 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 Batch 9 and Batch 10 findings, by severity, with the tests that cover each fix:
 [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#10-security-findings-by-severity).
 
-## Database roles (recommended for production; Batch 2.13) [operator]
+## Database roles (approved for production, decision B13-5; not yet applied) [operator]
 
 Today one `DATABASE_URL` both applies migrations and serves the application, so the application
 connects as the **owner** of every table. An owner can, in principle, disable triggers or set
-the `iok.allow_*` session flags that the protective triggers recognise. Batch 2.13 does not
-change any credential. For production, IOK should create **two roles** (decision B13-5):
+the `iok.allow_*` session flags that the protective triggers recognise. IOK approved
+(**B13-5**, 2026-11-08) using **two roles** in production. Batch 2.13 changes no credential and
+deploys nothing:
 
 | Role                                | Used by                                         | Privileges                                                                                                                                                                                                                                                        |
 | ----------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -122,6 +123,32 @@ Notes:
   this with the rehearsal probes on the restore database.
 - **Before adopting this, test it on a staging restore:** the API's own transactions (for example
   `SET LOCAL jit`) must not need ownership.
+
+**Rollout procedure (for an authorized deployment; not performed in Batch 2.13):**
+
+1. **Restore.** On a staging copy restored from a production backup, as a superuser: create
+   `iok_owner` (NOLOGIN or a separate password) and `iok_app` (LOGIN).
+2. **Transfer ownership.** `ALTER SCHEMA public OWNER TO iok_owner`. Then reassign every table,
+   sequence and function to it, including `_prisma_migrations`
+   (`REASSIGN OWNED BY <current owner> TO iok_owner` when the current owner is dedicated).
+3. **Grant the runtime privileges.**
+   - `GRANT CONNECT ON DATABASE … TO iok_app`;
+   - `GRANT USAGE ON SCHEMA public TO iok_app`;
+   - `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO iok_app`;
+   - `GRANT USAGE, SELECT ON ALL SEQUENCES …`;
+   - `GRANT EXECUTE ON ALL FUNCTIONS …`;
+   - and the same through `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …` for future objects.
+4. **Point each service at its role.** The API's `DATABASE_URL` uses `iok_app`. The pre-deploy
+   migration command alone uses `iok_owner` (its own variable, kept out of the API service).
+5. **Verify on staging.**
+   - Run the full API integration suite against it.
+   - Run the backup rehearsal: its guard probes must be refused for `iok_app`.
+   - `ALTER TABLE audit_events DISABLE TRIGGER ALL` must fail as `iok_app`.
+   - `prisma migrate status` as `iok_owner` reports up to date.
+6. **Production.** Repeat during a maintenance window, after a fresh backup; record it in the
+   deployment checklist (`DEPLOYMENT.md` D-14).
+7. **Rollback.** Point `DATABASE_URL` back at the previous owner role; the grants are additive and
+   can stay.
 
 ## Documents storage and Google Drive (Phase 2) [operator]
 
@@ -147,6 +174,7 @@ See `phase-2/PHASE-2-ACCEPTANCE.md` ("Production readiness") and
 The complete Phase 2 review (Batch 2.13) and its dispositions are in
 [`phase-2/BATCH-2.13-SECURITY-REVIEW.md`](phase-2/BATCH-2.13-SECURITY-REVIEW.md).
 
-**One High finding (H1, account linking and protected details) is open pending an owner
-decision.** Until it is decided, limit Administrator accounts to trusted staff and review
-`workforce.account.linked` audit events weekly.
+H1 (account linking and protected details) was **closed** by decision B13-1 (2026-11-08): linking
+needs organization-wide `workforce.read_protected`, and own protected-detail reads are audited.
+Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
+weekly audit review.

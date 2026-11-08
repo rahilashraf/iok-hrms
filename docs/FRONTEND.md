@@ -948,6 +948,10 @@ No new pages. Changes and new tests:
     the users directory, user detail and My Team use it.
   - Before this, `/organization/legal-employer`, `/team` and (with long custom role names)
     `/users` overflowed at 320 CSS px.
+- **Owner decisions (2026-11-08).** The profile's Linked account card offers linking and
+  unlinking only to holders of organization-wide `workforce.manage`, `users.manage` **and**
+  `workforce.read_protected` (B13-1). The role editor warns when `workforce.manage` is chosen
+  without `workforce.read` (B13-4); the API enforces both.
 - **Forwarder.** `readBounded()` counts request bytes while streaming and stops at the limit,
   with or without Content-Length (security review L2).
 - **Tests.**

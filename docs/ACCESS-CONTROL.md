@@ -293,11 +293,24 @@ so they are never lost.
 
 - `users.person_id` links an account to at most one Person (and a Person to at most one
   account). It is set and cleared only by `POST /people/:id/account-link` and
-  `…/account-link/remove`: organization-wide `workforce.manage` and `users.manage`, **account
+  `…/account-link/remove`: organization-wide `workforce.manage`, `users.manage` and (decision
+  B13-1, approved 2026-11-08) `workforce.read_protected`, **account
   control** (the same rule as every other account operation: the actor must be able to grant
   every role the account holds), never on one's own account or own Person (audited
   `access.escalation_blocked`, `own_account_link`), under the access-control lock held
-  **exclusively**. See [`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md).
+  **exclusively**. See [`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md). Because a
+  link decides whose protected details and self-visible documents an account reads through
+  `/me`, only someone already allowed to read protected details organization-wide (an Owner, or
+  an HR Officer custom role) may make or remove one; ordinary Administrators cannot (security
+  finding H1, closed in Batch 2.13). Successful `/me/person/protected-details` reads are audited
+  (`workforce.person.protected_viewed`, `view: self_protected_details`, no values).
+- **Permission dependencies (decision B13-4, approved 2026-11-08).** A role holding
+  `workforce.manage` must also hold `workforce.read` (`PERMISSION_DEPENDENCIES` in
+  `packages/contracts/src/permissions.ts`). Role creation and every role edit are refused (`400`)
+  otherwise. A custom role created before the rule confers **no** `workforce.manage` until an
+  Owner adds `workforce.read` or removes `workforce.manage`; nothing is added automatically.
+  To find such roles before deployment:
+  `SELECT r.name FROM roles r JOIN role_permissions m ON m.role_id = r.id AND m.permission_key = 'workforce.manage' WHERE NOT EXISTS (SELECT 1 FROM role_permissions x WHERE x.role_id = r.id AND x.permission_key = 'workforce.read');`
 - **SELF** covers the actor's own account (Phase 1) and, from Batch 2.5, the Person their
   account is linked to: `users.person_id`, read with the session on every request and
   re-read inside own-record transactions. Never an email, name or contact match. A link
@@ -359,6 +372,6 @@ The workforce navigation and controls follow effective permissions only (never r
 the directory and assignment list need organization-wide `workforce.read`; My Record any
 `workforce.read` (the `/me/*` routes decide); management controls need the matching
 organization-wide permission (`workforce.manage`, `assignments.manage`, `workforce.read_protected`,
-`workforce.read_minors`, `users.read`/`users.manage` for links). Hiding a control is a
+`workforce.read_minors`, `users.read`/`users.manage` and `workforce.read_protected` for links). Hiding a control is a
 convenience: the API authorizes every request. See
 [`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATCH-2.6-NOTES.md).

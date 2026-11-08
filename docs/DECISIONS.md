@@ -383,3 +383,52 @@ Details in `docs/phase-2/BATCH-2.10-NOTES.md` (clarifications 1–14) and
 assignment-linked documents follow R1-style transfer protection; a qualification decision is never
 made by its creator or the author of the decided version; orphans replace the earlier
 "compensating delete"; the EMPLOYEE/SELF delegation exception also covers `documents.read`.
+
+## Phase 2 Batch 2.13 security decisions (approved by IOK 2026-11-08, PR #25)
+
+Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVIEW.md`).
+
+- **B13-1: account linking needs protected-details authority (closes security finding H1).**
+  - **What changes:**
+    - Linking and unlinking a user account to or from a Person now also require
+      **organization-wide `workforce.read_protected`**. Every earlier requirement stays:
+      organization-wide `workforce.manage` and `users.manage`, account control, Person
+      visibility, no self-link, state and version checks.
+    - Ordinary Administrators can no longer link or unlink, even accounts they invited, activated
+      or otherwise control. Owners and HR Officers (custom role with `workforce.read_protected`)
+      may, subject to every existing restriction.
+    - Successful reads of `GET /me/person/protected-details` are audited
+      (`workforce.person.protected_viewed`, `view: self_protected_details`) in accordance with P31.
+      This reverses the Batch 2.5 clarification "not audited (own data)".
+    - `/me` document downloads keep their existing audit. No audit event contains protected values
+      or document contents.
+  - **What it amends:**
+    - the Batch 2.5 linking policy (ARCHITECTURE §4.6, rule 1);
+    - acceptance scenario A8 (the linking actor);
+    - the P12b clarification's reliance on Batch 2.5 as the linking boundary.
+  - **Tests:** `account-link-escalation.int-spec.ts` (the full attack chain),
+    `account-link.int-spec.ts`, `workforce.e2e.ts` A8.
+- **B13-2: verification decision order (ratified).**
+  - Two identical consecutive decisions on the same document or qualification version do not both
+    succeed: the second gets `409 CONFLICT`.
+  - A permitted change of decision (for example VERIFIED → REVOKED) appends a new record.
+  - History and evidence are preserved.
+- **B13-3: qualification separation of duties (ratified).**
+  - The author of a qualification correction cannot verify that corrected version, even holding
+    `documents.verify`.
+  - The existing restrictions on the subject (the Person), the creator and other disallowed
+    verifiers are unchanged.
+- **B13-4: `workforce.manage` requires `workforce.read` in a role.**
+  - **Enforcement:** it applies through role validation on creation and on every edit (`400`
+    otherwise), from `PERMISSION_DEPENDENCIES` in `packages/contracts/src/permissions.ts`.
+  - **Remediation, without broadening:** a custom role created before the rule is never changed
+    automatically and confers **no** `workforce.manage` (fail closed) until an Owner adds
+    `workforce.read` or removes `workforce.manage`. The query to find such roles is in
+    `ACCESS-CONTROL.md`.
+  - **Built-in roles:** unaffected (Owner and Admin hold both).
+- **B13-5: separate database roles in production.**
+  - A migration/owner role owns the schema; the runtime role has DML only and cannot disable
+    integrity triggers.
+  - Documented in `SECURITY-OPERATIONS.md` ("Database roles"), with permissions and a rollout
+    procedure.
+  - Production credentials are **not** changed and nothing is deployed in Batch 2.13.

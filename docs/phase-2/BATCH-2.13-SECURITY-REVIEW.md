@@ -21,13 +21,13 @@ the author confirmed findings against the running API.
 
 **Result**
 
-| Severity          | Count | Status                                                            |
-| ----------------- | ----- | ----------------------------------------------------------------- |
-| Blocker, Critical | 0     | —                                                                 |
-| **High**          | **1** | **Open: confirmed by reproduction; needs an owner decision (H1)** |
-| Medium            | 1     | Fixed with a regression test (M1)                                 |
-| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                |
-| Informational     | 5     | Documented; I1 and I3 recommended for owner decision              |
+| Severity          | Count | Status                                                                                            |
+| ----------------- | ----- | ------------------------------------------------------------------------------------------------- |
+| Blocker, Critical | 0     | —                                                                                                 |
+| **High**          | **1** | **Fixed** under owner decision B13-1 (2026-11-08); attack-chain regression test, mutation-checked |
+| Medium            | 1     | Fixed with a regression test (M1)                                                                 |
+| Low               | 4     | Fixed (L1, L2, L3) or documentation corrected (L4)                                                |
+| Informational     | 5     | I1 resolved (B13-4); I3 approved for production (B13-5); I5 changed by B13-1; I2, I4 documented   |
 
 The earlier fixes still hold:
 
@@ -36,12 +36,13 @@ The earlier fixes still hold:
   only to callers with organization-wide `documents.read_restricted` or `organization.read`;
 - Batch 2.8 R1, R7 and L3.
 
-**Phase 2 final acceptance requires no unresolved Critical or High finding, so it is blocked by
-H1 until the owner chooses a fix (section "H1").** No approved policy was changed to close it.
+**Owner decisions (2026-11-08):** B13-1 to B13-5 approved (`DECISIONS.md`). H1 is fixed under
+B13-1. The independent re-review of the changed rules is in the section "Re-review after the
+owner decisions" at the end of this document.
 
 ## H1 — High — An Administrator can read an adult's protected details through an account they control
 
-**Status: CONFIRMED (reproduced through the real API on 2026-11-08); open; owner decision required.**
+**Status: CONFIRMED (reproduced through the real API on 2026-11-08); FIXED under owner decision B13-1 (option A plus D, approved 2026-11-08).**
 
 **Path** (every step is an approved, audited operation):
 
@@ -95,32 +96,47 @@ The instruction for this batch is not to alter approved policy without explicit 
 | C. Linking is Owner-only (non-delegable)                                                                                               | Closes H1; most restrictive                                                                                                   | §4.6 rule 1; A8                                                                                                |
 | D. Accept the risk, and audit `/me/person/protected-details` reads                                                                     | Detection only                                                                                                                | Batch 2.5 clarification reversed in favour of P31                                                              |
 
-Options A and C can be combined with D. Once a decision is approved, the fix is small (a
-permission check in `account-link.service.ts` and, for D, one audit call), with regression tests:
+**Decision and fix (B13-1, approved 2026-11-08: option A, with D's audit):**
 
-- Admin invites and activates an account, links it → `403` `access.escalation_blocked`;
-- Admin unlinks an employee's account, then links their own → `403`.
-- with an approved option D, the `/me` protected-details read and `/me` document downloads are audited.
+- **Permission.** `POST /people/:id/account-link` and `…/account-link/remove` now require
+  organization-wide `workforce.read_protected` in addition to every earlier rule. It is checked in
+  two places:
+  - the controller guard (`account-link.controller.ts`);
+  - again inside the access-controlled transaction (`account-link.service.ts`, `mutations.run`).
 
-## Fixed in this batch
+  The route-protection table was updated. The profile offers linking only to holders of all three
+  permissions.
 
-| #   | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                | Fix                                                                                                                                                                                                                                                                                                                                          | Regression test                                                                                                                                                                                                            |
-| --- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M1  | Medium   | The eleven Batch 2.10 tables had row-level DELETE/UPDATE guards but **no TRUNCATE guard**. Every earlier undeletable or append-only table has one, and `API-CONVENTIONS.md` says TRUNCATE is refused for every role. Confirmed on the disposable test database: `TRUNCATE document_categories CASCADE` emptied documents and versions, and `TRUNCATE qualification_evidence` succeeded | Additive migration `20261114120000_documents_truncate_guards`: `BEFORE TRUNCATE … FOR EACH STATEMENT` on all eleven tables, reusing the existing guard functions. No data or row-level change                                                                                                                                                | `documents-migration.int-spec.ts` "refuses TRUNCATE on every documents and qualifications table": plain and CASCADE, on every table. **Mutation-checked:** fails without the migration. The backup rehearsal probes it too |
-| L1  | Low      | Idempotent replays of `POST /people/:id/supervision` and `POST /organization/programs/:id/oversight` returned the stored response, which names a Person, without re-checking that Person's visibility (the gap the Batch 2.8 re-review closed for assignment supervision)                                                                                                              | Both paths check the named Person's visibility **before** any replay                                                                                                                                                                                                                                                                         | `scoped-supervision-visibility.int-spec.ts` "replays of general supervision and oversight no longer name a hidden Person": reclassification to minor, then replay → `400`, id absent. **Mutation-checked**                 |
-| L2  | Low      | The web forwarder read a body without Content-Length (chunked) entirely into memory before applying the size limit                                                                                                                                                                                                                                                                     | `readBounded()` counts bytes while streaming and cancels the stream past the limit (`413`), with or without Content-Length                                                                                                                                                                                                                   | `forward.spec.ts` "stops reading a streamed body without Content-Length at the limit": an endless stream is refused after about the limit; a small stream is relayed whole                                                 |
-| L3  | Low      | The backup rehearsal did not fingerprint or probe the documents and qualifications tables                                                                                                                                                                                                                                                                                              | `scripts/backup-restore-rehearsal.sh` fingerprints the eleven tables and idempotency keys. It checks TRUNCATE/UPDATE refusal and the guard triggers, and that the metadata is consistent: version counts, committed storage objects, the version's Person and qualification revisions. It states that document files are **not** in the dump | Run on populated data: all checks PASS, fingerprints match (see the verification report)                                                                                                                                   |
-| L4  | Low      | `ACCESS-CONTROL.md` lacked the four `documents.*` permissions and the Admin and Employee document grants, and gave the Owner 34 permissions instead of 38                                                                                                                                                                                                                              | Catalogue and built-in role rows corrected from the database                                                                                                                                                                                                                                                                                 | Documentation; the catalogue tests remain authoritative                                                                                                                                                                    |
+- **Audit.** Successful `GET /me/person/protected-details` reads are audited
+  (`workforce.person.protected_viewed`, `details: { view: 'self_protected_details' }`, in the read
+  transaction), as P31 requires. `/me` document downloads keep their existing audit. No event
+  holds a protected value or document content.
+- **Regression tests (the real attack chain):** `account-link-escalation.int-spec.ts`:
+  1. The Admin invites and activates an Employee account (manual delivery).
+  2. Linking it to an adult Person → `403`, nothing linked, `access.denied` audited.
+  3. Unlinking a genuine Employee link to replace it → `403`, link kept; replacement `403`.
+     4–5. The controlled account gets `404` on `/me/person`, `/me/person/protected-details`,
+     `/me/documents` and both `/me` downloads (a restricted self-visible category and an
+     ordinary one). The Admin's own routes stay `403`/`404`, and no download is recorded.
+  4. The Owner and the HR Officer link and unlink legitimately. The linked Employee reads their
+     protected details and both self-visible documents.
+  5. The earlier constraints still bind an authorized linker: no self-link, account control
+     (Owner and Payroll accounts), a hidden minor gives `404`, a deactivated account gives `409`.
+  6. The audit events for the own read and the download contain neither the date of birth nor
+     the document title or content.
+- **Mutation check:** with the fix reverted, 4 of the 6 tests fail.
+- **Updated tests:** `account-link.int-spec.ts` (A8: the HR Officer links; an ordinary Admin
+  `403`; the own read audited once) and `workforce.e2e.ts` A8 (no link action for an Admin).
 
 ## Informational
 
-| #   | Finding                                                                                                                                                                                        | Disposition                                                                                                                                                                                    |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| I1  | A custom role may hold organization-wide `workforce.manage` without `workforce.read`. Duplicate detection and mutation responses then return names and tier-1 details of non-protected Persons | **For owner decision (B13-4):** recommend that defining a role with `workforce.manage` requires `workforce.read`. No built-in role is affected                                                 |
-| I2  | User detail shows the `scopeId` of an ASSIGNED_PEOPLE grant (the anchor Person's id) even when that Person is hidden from the reader                                                           | An id only; no name or data. Documented                                                                                                                                                        |
-| I3  | One `DATABASE_URL` serves migrations and runtime; the application connects as the table owner, so it could in principle disable triggers or set the `iok.allow_*` flags                        | **Recommended for production (B13-5):** a separate owner/migration role and a DML-only runtime role (`SECURITY-OPERATIONS.md`, "Database roles"). Not changed: no production credentials exist |
-| I4  | `NODE_ENV` defaults to `development`; every production guard (memory/local storage refused, secure cookies, HTTPS origins, MFA test key refusal) depends on it                                 | The deployment template sets it; `DEPLOYMENT.md` now lists it as a required check. Failing closed when unset is recommended for a later change                                                 |
-| I5  | `/me/*` reads are not audited (by design, Batch 2.5)                                                                                                                                           | Part of H1 option D                                                                                                                                                                            |
+| #   | Finding                                                                                                                                                                                                                                                                                                                                          | Disposition                                                                                                                                                                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| I1  | A custom role may hold organization-wide `workforce.manage` without `workforce.read`. Duplicate detection and mutation responses then return names and tier-1 details of non-protected Persons. **Resolved by B13-4** (validation on create and edit; older roles confer no `workforce.manage` until corrected; `role-dependencies.int-spec.ts`) | **For owner decision (B13-4):** recommend that defining a role with `workforce.manage` requires `workforce.read`. No built-in role is affected                                                 |
+| I2  | User detail shows the `scopeId` of an ASSIGNED_PEOPLE grant (the anchor Person's id) even when that Person is hidden from the reader                                                                                                                                                                                                             | An id only; no name or data. Documented                                                                                                                                                        |
+| I3  | One `DATABASE_URL` serves migrations and runtime; the application connects as the table owner, so it could in principle disable triggers or set the `iok.allow_*` flags                                                                                                                                                                          | **Recommended for production (B13-5):** a separate owner/migration role and a DML-only runtime role (`SECURITY-OPERATIONS.md`, "Database roles"). Not changed: no production credentials exist |
+| I4  | `NODE_ENV` defaults to `development`; every production guard (memory/local storage refused, secure cookies, HTTPS origins, MFA test key refusal) depends on it                                                                                                                                                                                   | The deployment template sets it; `DEPLOYMENT.md` now lists it as a required check. Failing closed when unset is recommended for a later change                                                 |
+| I5  | `/me/*` reads are not audited (by design, Batch 2.5). **Changed by B13-1:** own protected-detail reads are now audited                                                                                                                                                                                                                           | Part of H1 option D                                                                                                                                                                            |
 
 ## Plan inconsistency found during acceptance (not a security defect)
 
@@ -129,8 +145,9 @@ permission check in `account-link.service.ts` and, for D, one audit call), with 
   ("never the same decision twice in a row", Batch 2.10 notes).
 - **Separation of duties.** The implementation also refuses verification by the author of a
   qualification correction, which is stricter than the plan.
-- **Status.** Both are safer than the alternatives, but neither is recorded as an approved
-  decision. Recorded for ratification as B13-2 and B13-3.
+- **Status.** Both were **ratified by the owner on 2026-11-08** as B13-2 and B13-3, with explicit
+  tests (`phase2-acceptance.int-spec.ts` "B13-2 (qualification)", "B13-2 (document version)",
+  "B13-3"); the plan's §4 wording was corrected.
 
 ## Checked and found sound (reviewer's summary)
 
@@ -170,3 +187,7 @@ permission check in `account-link.service.ts` and, for D, one audit call), with 
   history is clean).
 - **Age protection:** applied to lists, counts, documents, qualifications, eligibility, the
   expiring report, user-detail Person links and `/me` supervisors.
+
+## Re-review after the owner decisions
+
+RE-REVIEW-PLACEHOLDER

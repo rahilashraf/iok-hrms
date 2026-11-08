@@ -215,7 +215,7 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 
 ### 2.13 Final integration, security, accessibility and acceptance
 
-**Status (2026-11-08): implemented and verified locally; PR open, not merged.** Acceptance A1–A21 recorded in `PHASE-2-ACCEPTANCE.md`. **Final Phase 2 acceptance is blocked by one open High security finding (H1, account linking) that needs an owner decision** (`BATCH-2.13-SECURITY-REVIEW.md`, decision B13-1). See `BATCH-2.13-NOTES.md`.
+**Status (2026-11-08): implemented and verified locally; PR open, not merged.** Acceptance A1–A21 recorded in `PHASE-2-ACCEPTANCE.md`. The one High security finding (H1, account linking) is fixed under owner decision B13-1; decisions B13-1 to B13-5 were approved on 2026-11-08 (`DECISIONS.md`). Phase 2 is not formally accepted: PR merge and final acceptance are separate owner gates. See `BATCH-2.13-NOTES.md`.
 
 | Aspect        | Content                                                                                                                                                                                                                                                                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

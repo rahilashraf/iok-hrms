@@ -95,9 +95,9 @@ merge).
 
 ## Known limitations and risks
 
-- **H1 (High) is open.** The approved account-link rules allow an Administrator to read an
-  adult's protected details through an account they control. Fixing it changes approved rules,
-  so it needs owner decision B13-1. **Final Phase 2 acceptance is blocked until then.**
+- **H1 (High) is fixed** under owner decision B13-1 (2026-11-08): linking needs organization-wide
+  `workforce.read_protected`, and own protected-detail reads are audited. See "Owner decisions"
+  below.
 - **Documents in production are disabled** (P28, P30). The readiness list is in the acceptance
   report, §8.
 - **Manual and other-platform checks are NOT YET VERIFIED:**
@@ -111,3 +111,18 @@ merge).
   a title or description is long, so some card headers (Phase 1 and Phase 2) may lay out
   differently from older screenshots. The badge `wrap` is opt-in and used only for free-text
   labels.
+
+## Owner decisions applied (2026-11-08)
+
+| Decision | Change                                                                                                                                                                           | Evidence                                                                                                                                                                            |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B13-1    | Link and unlink need organization-wide `workforce.read_protected` (guard and transaction); own protected-detail reads audited; profile hides linking from others                 | `account-link-escalation.int-spec.ts` (attack chain; mutation-checked), `account-link.int-spec.ts`, `account-link-concurrency.int-spec.ts`, `workforce.e2e.ts` A8, route protection |
+| B13-2    | Ratified: identical consecutive decisions `409`; a change is appended                                                                                                            | `phase2-acceptance.int-spec.ts` "B13-2 (qualification)", "B13-2 (document version)"                                                                                                 |
+| B13-3    | Ratified: the author of a correction cannot verify it                                                                                                                            | `phase2-acceptance.int-spec.ts` "B13-3"                                                                                                                                             |
+| B13-4    | `PERMISSION_DEPENDENCIES` (contracts): `workforce.manage` requires `workforce.read`; validated on role create and edit; older roles confer no `workforce.manage` until corrected | `role-dependencies.int-spec.ts`, `permission-dependencies.spec.ts`; role editor hint                                                                                                |
+| B13-5    | Documentation only: two database roles, permissions and rollout procedure                                                                                                        | `SECURITY-OPERATIONS.md` "Database roles"                                                                                                                                           |
+
+Test fixtures that linked accounts as an ordinary Administrator now link as an HR Officer
+(ADMIN plus organization-wide `workforce.read_protected`), as the amended rule requires. No
+assertion about who may link was weakened: the Administrator's refusal is now asserted
+explicitly.
