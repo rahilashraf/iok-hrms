@@ -5,6 +5,7 @@ import {
   type CreateInvitationRequest,
   type InvitationIssuedResponse,
   type InvitationSummary,
+  type ReissueInvitationRequest,
   type ScopeType,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
@@ -20,7 +21,7 @@ import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AccountControl } from './account-control.js';
+import { AccountControl, holdsProtectedAuthority } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import {
   buildAccountLink,
@@ -42,7 +43,7 @@ interface RoleIntent {
 }
 
 const SUMMARY_INCLUDE = {
-  user: { select: { email: true, displayName: true } },
+  user: { select: { email: true, displayName: true, personId: true } },
   roles: { include: { role: { select: { key: true, name: true } } } },
 } as const satisfies Prisma.InvitationInclude;
 
@@ -99,6 +100,7 @@ export class InvitationService {
             actorGrants,
             existing.id,
             'invitation_create',
+            input.identityVerification,
           );
         }
         const userId = await this.prepareInvitee(tx, email, input.displayName);
@@ -107,6 +109,7 @@ export class InvitationService {
           purpose: 'INVITE',
           invitedById: auth.user.id,
           roles: input.roles,
+          issuerTrusted: holdsProtectedAuthority(actorGrants),
         });
         await this.audit.record(
           {
@@ -118,6 +121,10 @@ export class InvitationService {
               invitationId: invitation.id,
               roles: await this.describeRoles(tx, input.roles),
               expiresAt: invitation.expiresAt.toISOString(),
+              issuerTrusted: holdsProtectedAuthority(actorGrants),
+              ...(input.identityVerification
+                ? { identityVerification: input.identityVerification.method }
+                : {}),
             },
           },
           tx,
@@ -129,7 +136,11 @@ export class InvitationService {
   }
 
   /** Replace a pending invitation (lost or expired link): old token dies, new one issued. */
-  async reissue(auth: AuthContext, invitationId: string): Promise<InvitationIssuedResponse> {
+  async reissue(
+    auth: AuthContext,
+    invitationId: string,
+    input: ReissueInvitationRequest = {},
+  ): Promise<InvitationIssuedResponse> {
     const issued = await this.mutations.run(
       auth,
       ['users.manage', 'roles.assign'],
@@ -151,6 +162,7 @@ export class InvitationService {
           actorGrants,
           old.user_id,
           'invitation_reissue',
+          input.identityVerification,
         );
         await this.endInvitation(tx, invitationId, 'SUPERSEDED', 'superseded', auth.user.id);
         const invitation = await this.issue(tx, {
@@ -158,13 +170,21 @@ export class InvitationService {
           purpose: 'INVITE',
           invitedById: auth.user.id,
           roles,
+          issuerTrusted: holdsProtectedAuthority(actorGrants),
         });
         await this.audit.record(
           {
             action: 'identity.invitation.reissued',
             actor: { type: 'USER', userId: auth.user.id },
             subject: { type: 'user', id: old.user_id },
-            details: { invitationId: invitation.id, previousInvitationId: invitationId },
+            details: {
+              invitationId: invitation.id,
+              previousInvitationId: invitationId,
+              issuerTrusted: holdsProtectedAuthority(actorGrants),
+              ...(input.identityVerification
+                ? { identityVerification: input.identityVerification.method }
+                : {}),
+            },
           },
           tx,
         );
@@ -310,6 +330,11 @@ export class InvitationService {
       purpose: 'INVITE' | 'BOOTSTRAP_OWNER';
       invitedById: string | null;
       roles: readonly RoleIntent[];
+      /**
+       * Decision B13-8: the issuer holds organization-wide workforce.read_protected (always true
+       * for the operator bootstrap command). Recorded on the account at activation.
+       */
+      issuerTrusted: boolean;
     },
   ): Promise<{ id: string; token: string; expiresAt: Date }> {
     const now = this.clock.now();
@@ -322,6 +347,7 @@ export class InvitationService {
         createdAt: now,
         expiresAt: new Date(now.getTime() + this.config.accounts.invitationTtlMs),
         invitedById: input.invitedById,
+        issuerTrusted: input.issuerTrusted,
         roles: { create: input.roles.map((r) => ({ roleId: r.roleId, scopeType: r.scopeType })) },
       },
       select: { id: true, expiresAt: true },
@@ -463,8 +489,10 @@ export class InvitationService {
         purpose: string;
         expires_at: Date;
         invited_by_id: string | null;
+        issuer_trusted: boolean;
       }[]
-    >`SELECT id, user_id, status::text AS status, purpose::text AS purpose, expires_at, invited_by_id
+    >`SELECT id, user_id, status::text AS status, purpose::text AS purpose, expires_at,
+             invited_by_id, issuer_trusted
       FROM invitations WHERE id = ${invitationId}::uuid FOR UPDATE`;
     return rows[0];
   }
@@ -482,8 +510,8 @@ export class InvitationService {
   ): Promise<ActivationOutcome> {
     await lockAccessControl(tx);
     const now = this.clock.now();
-    const users = await tx.$queryRaw<{ email: string; status: string }[]>`
-      SELECT email::text AS email, status::text AS status FROM users
+    const users = await tx.$queryRaw<{ email: string; status: string; person_id: string | null }[]>`
+      SELECT email::text AS email, status::text AS status, person_id FROM users
       WHERE id = ${inviteeId}::uuid FOR UPDATE`;
     const invitation = await this.lockInvitation(tx, invitationId);
     // Consumed, revoked or expired meanwhile: nothing to write.
@@ -502,6 +530,11 @@ export class InvitationService {
 
     const invitee = users[0];
     if (!invitee || invitee.status !== 'INVITED') return reject('account_unavailable');
+    // Decision B13-8: a linked account's password may only come from a trusted link. Linking
+    // expires untrusted links, so this is defence in depth (and the database CHECK enforces it).
+    if (invitee.person_id !== null && !invitation.issuer_trusted) {
+      return reject('untrusted_link_for_linked_account');
+    }
 
     const intents = await tx.invitationRole.findMany({
       where: { invitationId },
@@ -555,7 +588,12 @@ export class InvitationService {
     });
     await tx.user.update({
       where: { id: invitation.user_id },
-      data: { status: 'ACTIVE', credentialState: 'PASSWORD_SET', version: { increment: 1 } },
+      data: {
+        status: 'ACTIVE',
+        credentialState: 'PASSWORD_SET',
+        credentialTrusted: invitation.issuer_trusted,
+        version: { increment: 1 },
+      },
     });
     const accepted = await tx.invitation.updateMany({
       where: { id: invitationId, status: 'PENDING' },
@@ -600,7 +638,11 @@ export class InvitationService {
         action: 'identity.account.activated',
         actor: { type: 'USER', userId: invitation.user_id },
         subject: { type: 'user', id: invitation.user_id },
-        details: { invitationId, purpose: invitation.purpose },
+        details: {
+          invitationId,
+          purpose: invitation.purpose,
+          trustedLink: invitation.issuer_trusted,
+        },
       },
       tx,
     );
@@ -640,6 +682,7 @@ export class InvitationService {
       purpose: row.purpose,
       status: row.status,
       expired: row.status === 'PENDING' && row.expiresAt <= this.clock.now(),
+      linkedToPerson: row.user.personId !== null,
       roles: row.roles.map((r) => ({
         roleId: r.roleId,
         roleKey: r.role.key,

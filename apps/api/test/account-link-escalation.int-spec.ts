@@ -220,8 +220,9 @@ describe('account linking escalation (B13-1, PostgreSQL)', () => {
 
   it('6. an HR Officer and an Owner can link and unlink legitimately; reads are then audited', async () => {
     for (const actor of [hr, owner]) {
-      const employee = await l.employee(uniqueEmail('legit'));
-      await l.link(actor, employee.user.id, victim);
+      const first = await l.employee(uniqueEmail('legit'));
+      await l.link(actor, first.user.id, victim);
+      const employee = await l.signInAgain(first); // B13-8: the link ended the session
       // The linked employee reads their own protected details and documents.
       const pd = await call(employee, 'get', '/me/person/protected-details');
       expect(pd.status).toBe(200);

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { ScopeType } from '@iok/contracts';
+import type { IdentityVerification, ScopeType } from '@iok/contracts';
 import { AccessRefusal } from '../access/access-mutation.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
 import { checkDelegation } from '../access/delegation.js';
@@ -62,6 +62,17 @@ const ROLE_SELECT = {
  * an Owner, and an Admin cannot administer Payroll Staff. Nobody administers their own
  * account through these operations (they use the self-service endpoints).
  */
+/**
+ * Organization-wide `workforce.read_protected`: the authority B13-1 requires to link an account
+ * and B13-6 requires to recover a linked one. Decision B13-8 calls a one-time link "trusted"
+ * when its issuer held it.
+ */
+export function holdsProtectedAuthority(grants: readonly EffectiveGrant[]): boolean {
+  return grants.some(
+    (g) => g.scopeType === 'ORGANIZATION' && g.permissions.has('workforce.read_protected'),
+  );
+}
+
 @Injectable()
 export class AccountControl {
   /**
@@ -75,6 +86,7 @@ export class AccountControl {
     actorGrants: readonly EffectiveGrant[],
     target: { readonly id: string; readonly status: string },
     operation: AccountOperation,
+    verification?: IdentityVerification,
   ): Promise<void> {
     const targetUserId = target.id;
     if (targetUserId === auth.user.id) {
@@ -118,7 +130,13 @@ export class AccountControl {
       }
     }
     if (RECOVERY_OPERATIONS.has(operation)) {
-      await this.assertRecoveryAuthority(reader, actorGrants, targetUserId, operation);
+      await this.assertRecoveryAuthority(
+        reader,
+        actorGrants,
+        targetUserId,
+        operation,
+        verification,
+      );
     }
   }
 
@@ -133,14 +151,35 @@ export class AccountControl {
     actorGrants: readonly EffectiveGrant[],
     targetUserId: string,
     operation: AccountOperation,
+    verification?: IdentityVerification,
   ): Promise<void> {
     const rows = await reader.$queryRaw<{ person_id: string | null }[]>`
       SELECT person_id FROM users WHERE id = ${targetUserId}::uuid`;
     if (!rows[0]?.person_id) return;
-    const authorized = actorGrants.some(
-      (g) => g.scopeType === 'ORGANIZATION' && g.permissions.has('workforce.read_protected'),
-    );
-    if (authorized) return;
+    if (holdsProtectedAuthority(actorGrants)) {
+      // Decision B13-7: an operator-generated link is not proof of identity. The operator must
+      // record how they verified the account holder before any replacement credential exists.
+      if (verification) return;
+      throw new AccessRefusal(
+        'VALIDATION_FAILED',
+        'Verify the account holder’s identity before recovering an account that belongs to a person on record, and record how you verified it.',
+        {
+          action: 'access.escalation_blocked',
+          subject: { type: 'user', id: targetUserId },
+          details: { reason: 'identity_verification_required', operation },
+        },
+        {
+          errors: [
+            {
+              location: 'body',
+              path: 'identityVerification',
+              code: 'required',
+              message: 'Record how the account holder’s identity was verified',
+            },
+          ],
+        },
+      );
+    }
     throw new AccessRefusal(
       'FORBIDDEN',
       'This account belongs to a person on record. Recovering it also requires permission to read protected personal details.',

@@ -19,6 +19,8 @@ import {
   type PasswordResetCompletedResponse,
   type PasswordResetIssuedResponse,
   type PasswordResetPreviewResponse,
+  type ReissueInvitationRequest,
+  reissueInvitationRequestSchema,
   type RevokeInvitationRequest,
   revokeInvitationRequestSchema,
   type TokenRequest,
@@ -76,8 +78,9 @@ export class IdentityController {
   reissueInvitation(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) params: { id: string },
+    @ValidatedBody(reissueInvitationRequestSchema) body: ReissueInvitationRequest,
   ): Promise<InvitationIssuedResponse> {
-    return this.invitations.reissue(auth, params.id);
+    return this.invitations.reissue(auth, params.id, body);
   }
 
   @Post('invitations/:id/revoke')

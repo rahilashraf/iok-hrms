@@ -13,7 +13,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { hashOneTimeToken } from '../src/identity/account-links.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { LogCapture, startApp, testConfig } from './helpers.js';
+import request from 'supertest';
+import { httpServer, LogCapture, startApp, testConfig } from './helpers.js';
 import { actorWith, grantRole, roleId } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
 import {
@@ -574,8 +575,11 @@ describe('invitations and account activation (PostgreSQL)', () => {
     it('reissue replaces the token: the old link dies, the new one works', async () => {
       const owner = await actorWith(app, ['OWNER']);
       const first = await issued(owner, await invitationBody(app, ['EMPLOYEE']));
-      const res = await authed(app, owner)
-        .post(`/invitations/${first.invitation.id}/reissue`)
+      // No request body at all (as the web client sends it): accepted like `{}`.
+      const res = await request(httpServer(app))
+        .post(`/api/v1/invitations/${first.invitation.id}/reissue`)
+        .set('cookie', owner.session.cookie)
+        .set('x-csrf-token', owner.session.csrfToken)
         .expect(201);
       const second = invitationIssuedResponseSchema.parse(res.body);
       const secondToken = tokenFromLink(second.activationUrl);

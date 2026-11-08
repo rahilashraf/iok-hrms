@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type {
   CompletePasswordResetRequest,
+  IdentityVerification,
   IssuePasswordResetRequest,
   PasswordResetIssuedResponse,
   PasswordResetPreviewResponse,
@@ -16,7 +17,7 @@ import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AccountControl } from './account-control.js';
+import { AccountControl, holdsProtectedAuthority } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import {
   buildAccountLink,
@@ -142,8 +143,18 @@ export class PasswordResetService {
       }
       // Resetting a password hands over the account: only someone who could grant every role
       // the target holds may do it (an Admin cannot take over an Owner or Payroll Staff).
-      await this.control.assertControls(tx, auth, actorGrants, target, 'password_reset');
-      return this.issueLocked(tx, auth.user.id, target, input.reason);
+      await this.control.assertControls(
+        tx,
+        auth,
+        actorGrants,
+        target,
+        'password_reset',
+        input.identityVerification,
+      );
+      return this.issueLocked(tx, auth.user.id, target, input.reason, {
+        issuerTrusted: holdsProtectedAuthority(actorGrants),
+        ...(input.identityVerification ? { identityVerification: input.identityVerification } : {}),
+      });
     });
     return this.deliver(issued);
   }
@@ -158,6 +169,11 @@ export class PasswordResetService {
     actorId: string,
     target: LockedAccount,
     reason: string,
+    provenance: {
+      /** Decision B13-8: the issuer holds organization-wide workforce.read_protected. */
+      readonly issuerTrusted: boolean;
+      readonly identityVerification?: IdentityVerification;
+    },
   ): Promise<IssuedReset> {
     const now = this.clock.now();
     await assertSeparateFromMfaReset(tx, actorId, target.id, now);
@@ -189,6 +205,7 @@ export class PasswordResetService {
         createdAt: now,
         expiresAt: new Date(now.getTime() + this.config.accounts.passwordResetTtlMs),
         issuedById: actorId,
+        issuerTrusted: provenance.issuerTrusted,
       },
       select: { id: true, userId: true, createdAt: true, expiresAt: true },
     });
@@ -203,6 +220,10 @@ export class PasswordResetService {
           expiresAt: reset.expiresAt.toISOString(),
           signedOutCount: revokedSessions,
           supersededResets: superseded.count,
+          issuerTrusted: provenance.issuerTrusted,
+          ...(provenance.identityVerification
+            ? { identityVerification: provenance.identityVerification.method }
+            : {}),
         },
       },
       tx,
@@ -268,14 +289,20 @@ export class PasswordResetService {
       const now = this.clock.now();
       // Lock order: users → password_credentials → sessions → reset tokens.
       const rows = await tx.$queryRaw<
-        { email: string; status: string; credential_state: string }[]
+        {
+          email: string;
+          status: string;
+          credential_state: string;
+          person_id: string | null;
+        }[]
       >`
-        SELECT email::text AS email, status::text AS status, credential_state::text AS credential_state
+        SELECT email::text AS email, status::text AS status,
+               credential_state::text AS credential_state, person_id
         FROM users WHERE id = ${candidate.userId}::uuid FOR UPDATE`;
       const user = rows[0];
       const reset = await tx.passwordResetToken.findUnique({
         where: { id: candidate.id },
-        select: { status: true, expiresAt: true },
+        select: { status: true, expiresAt: true, issuerTrusted: true },
       });
       if (
         user?.status !== 'ACTIVE' ||
@@ -285,6 +312,9 @@ export class PasswordResetService {
       ) {
         return null;
       }
+      // Decision B13-8: a linked account's password may only come from a trusted link. Linking
+      // revokes untrusted links, so this is defence in depth (and the database CHECK enforces it).
+      if (user.person_id !== null && !reset.issuerTrusted) return null;
       await tx.passwordCredential.upsert({
         where: { userId: candidate.userId },
         create: { userId: candidate.userId, passwordHash, changedAt: now },
@@ -294,6 +324,7 @@ export class PasswordResetService {
         where: { id: candidate.userId },
         data: {
           credentialState: 'PASSWORD_SET',
+          credentialTrusted: reset.issuerTrusted,
           version: { increment: 1 },
           failedLoginCount: 0,
           lockedUntil: null,
@@ -314,7 +345,11 @@ export class PasswordResetService {
           action: 'identity.password_reset.completed',
           actor: { type: 'USER', userId: candidate.userId },
           subject: { type: 'user', id: candidate.userId },
-          details: { resetId: candidate.id, signedOutCount: revokedSessions },
+          details: {
+            resetId: candidate.id,
+            signedOutCount: revokedSessions,
+            trustedLink: reset.issuerTrusted,
+          },
         },
         tx,
       );

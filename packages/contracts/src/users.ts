@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { grantSchema, scopeTypeSchema } from './access.js';
-import { deliveryResultSchema, passwordResetIssuedResponseSchema } from './identity.js';
+import {
+  deliveryResultSchema,
+  identityVerificationSchema,
+  passwordResetIssuedResponseSchema,
+} from './identity.js';
 
 /** Routes are relative to {@link API_BASE_PATH}. */
 export const USER_ROUTES = {
@@ -156,6 +160,12 @@ export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>;
 
 export const userLifecycleRequestSchema = z.object({ reason }).strict();
 export type UserLifecycleRequest = z.infer<typeof userLifecycleRequestSchema>;
+
+/** Reactivation hands over the account: linked accounts need an identity check (B13-7). */
+export const reactivateUserRequestSchema = z
+  .object({ reason, identityVerification: identityVerificationSchema.optional() })
+  .strict();
+export type ReactivateUserRequest = z.infer<typeof reactivateUserRequestSchema>;
 
 export const deactivateUserResponseSchema = z
   .object({

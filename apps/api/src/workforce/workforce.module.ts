@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AccessModule } from '../access/access.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module.js';
 import { IdentityModule } from '../identity/identity.module.js';
 import { OrganizationModule } from '../organization/organization.module.js';
@@ -18,7 +19,7 @@ import { WorkService } from './work.service.js';
  * linking and own-record reads (Batch 2.5), supervision and program oversight (Batch 2.7).
  */
 @Module({
-  imports: [AccessModule, IdempotencyModule, IdentityModule, OrganizationModule],
+  imports: [AccessModule, AuthModule, IdempotencyModule, IdentityModule, OrganizationModule],
   controllers: [
     PeopleController,
     WorkController,

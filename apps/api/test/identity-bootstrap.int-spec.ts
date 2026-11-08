@@ -191,6 +191,31 @@ describe('first-Owner bootstrap CLI (fresh PostgreSQL database)', () => {
     await publicPost(app, '/activation/verify', { token: ownerToken }).expect(200);
   });
 
+  it('refuses a pending account that is linked to a Person (B13-6/B13-8, re-review Low-1)', async () => {
+    // A pending (INVITED) account with no pending invitation, linked to a Person on record.
+    const pending = await createTestUser(app, {
+      email: 'linked.pending@example.test',
+      status: 'INVITED',
+      withCredential: false,
+    });
+    const personId = '0193c000-0000-7000-8000-00000000b138';
+    await prisma.$executeRaw`
+      INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+      VALUES (${personId}::uuid, 'Amina', 'Bootstrap', 'amina|bootstrap', 'KNOWN_ADULT', now())`;
+    await prisma.$executeRaw`UPDATE users SET person_id = ${personId}::uuid WHERE id = ${pending.id}::uuid`;
+    const before = await prisma.invitation.count();
+    const refused = await cli(db.env, ownerArgs('linked.pending@example.test', '--reissue'));
+    expect(refused.code).toBe(EXIT.accountExists);
+    expect(refused.token).toBeUndefined();
+    expect(refused.stdout).not.toMatch(/#token=/);
+    // Nothing was issued for it, and the Founder's pending invitation still works.
+    expect(await prisma.invitation.count()).toBe(before);
+    expect(await prisma.invitation.count({ where: { userId: pending.id } })).toBe(0);
+    await publicPost(app, '/activation/verify', { token: ownerToken }).expect(200);
+    // Bootstrap privileges are unchanged: unlinking it makes it eligible again (not run here).
+    await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${pending.id}::uuid`;
+  });
+
   it('the Owner activates through the normal flow, then signs in normally', async () => {
     await publicPost(app, '/activation/complete', {
       token: ownerToken,

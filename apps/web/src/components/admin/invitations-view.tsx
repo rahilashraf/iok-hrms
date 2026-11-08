@@ -24,6 +24,10 @@ import { useSession } from '@/lib/session-context';
 import { toApiError, useApiQuery } from '@/lib/use-api';
 import { InviteDialog } from './invite-dialog';
 import { OneTimeLinkResult } from './one-time-link';
+import {
+  IdentityVerificationField,
+  type IdentityVerificationMethod,
+} from './identity-verification-field';
 import { ReasonDialog } from './reason-dialog';
 
 const FILTERS = [
@@ -55,20 +59,43 @@ export function InvitationsView() {
   const [revoking, setRevoking] = useState<InvitationSummary | null>(null);
   const [reissuing, setReissuing] = useState<InvitationSummary | null>(null);
   const [reissueError, setReissueError] = useState<ApiError | null>(null);
+  const [reissueMethod, setReissueMethod] = useState<IdentityVerificationMethod | ''>('');
+  const [reissueMethodError, setReissueMethodError] = useState<string | null>(null);
+  // B13-6: reissuing an invitation of an account linked to a Person needs protected-details
+  // authority (the API enforces it; the button is hidden otherwise, re-review F3).
+  const canReissueLinked = perms.hasOrg('workforce.read_protected');
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<InvitationIssuedResponse | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  function closeReissue() {
+    if (busy) return;
+    setReissuing(null);
+    setReissueError(null);
+    setReissueMethod('');
+    setReissueMethodError(null);
+  }
+
   async function reissue(inv: InvitationSummary) {
+    // B13-7: for an account linked to a Person, record how identity was verified first.
+    if (inv.linkedToPerson && !reissueMethod) {
+      setReissueMethodError('Choose how you verified the account holder’s identity.');
+      return;
+    }
+    setReissueMethodError(null);
     setBusy(true);
     setReissueError(null);
     try {
       const res = await apiRequest(`/invitations/${inv.id}/reissue`, {
         method: 'POST',
         csrfToken,
+        ...(inv.linkedToPerson && reissueMethod
+          ? { body: { identityVerification: { method: reissueMethod } } }
+          : {}),
         schema: invitationIssuedResponseSchema,
       });
       setReissuing(null);
+      setReissueMethod('');
       setIssued(res.data);
       list.reload();
     } catch (err) {
@@ -197,7 +224,9 @@ export function InvitationsView() {
                   </div>
                   {pending ? (
                     <div className="flex gap-2 lg:w-52 lg:justify-end">
-                      {canIssue && inv.purpose === 'INVITE' ? (
+                      {canIssue &&
+                      inv.purpose === 'INVITE' &&
+                      (!inv.linkedToPerson || canReissueLinked) ? (
                         <Button
                           variant="secondary"
                           onClick={() => setReissuing(inv)}
@@ -226,16 +255,12 @@ export function InvitationsView() {
 
       <Dialog
         open={reissuing !== null}
-        onClose={() => {
-          if (busy) return;
-          setReissuing(null);
-          setReissueError(null);
-        }}
+        onClose={closeReissue}
         title="Reissue this invitation?"
         description={reissuing ? `${reissuing.displayName} · ${reissuing.email}` : undefined}
         footer={
           <>
-            <Button variant="secondary" disabled={busy} onClick={() => setReissuing(null)}>
+            <Button variant="secondary" disabled={busy} onClick={closeReissue}>
               Cancel
             </Button>
             <Button loading={busy} onClick={() => reissuing && void reissue(reissuing)}>
@@ -249,6 +274,15 @@ export function InvitationsView() {
           A new one-time link replaces the current one, which stops working immediately. The
           invitation keeps the same roles.
         </p>
+        {reissuing?.linkedToPerson ? (
+          <div className="mt-4">
+            <IdentityVerificationField
+              value={reissueMethod}
+              onChange={setReissueMethod}
+              error={reissueMethodError}
+            />
+          </div>
+        ) : null}
       </Dialog>
 
       {issued ? (

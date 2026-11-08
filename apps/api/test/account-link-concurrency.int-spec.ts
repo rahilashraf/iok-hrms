@@ -232,9 +232,10 @@ describe('account linking concurrency (PostgreSQL)', () => {
   });
 
   it('8. an unlink waits for an in-flight SELF read; the next read sees no Person', async () => {
-    const employee = await l.employee();
+    let employee = await l.employee();
     const p = await l.personWithEmail(owner, uniqueEmail('r8'));
     await l.link(admin, employee.user.id, p);
+    employee = await l.signInAgain(employee); // B13-8: the link ended the session
     // An own-record read in progress holds the access lock SHARED.
     const read = holdTransaction(async (tx) => {
       await lockAccessControl(tx, 'shared');
@@ -250,6 +251,7 @@ describe('account linking concurrency (PostgreSQL)', () => {
 
     // The other order: an unlink in progress (EXCLUSIVE) makes a read wait; it sees the result.
     await l.link(admin, employee.user.id, p);
+    employee = await l.signInAgain(employee);
     const unlinking = holdTransaction(async (tx) => {
       await lockAccessControl(tx, 'exclusive');
       await tx.$executeRaw`UPDATE users SET person_id = NULL, version = version + 1 WHERE id = ${employee.user.id}::uuid`;

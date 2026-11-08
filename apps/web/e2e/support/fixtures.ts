@@ -62,8 +62,10 @@ export async function createAccount(
   try {
     await client.query('BEGIN');
     await client.query(
-      `INSERT INTO users (id, email, display_name, status, credential_state)
-       VALUES ($1, $2, $3, 'ACTIVE', 'PASSWORD_SET')`,
+      // credential_trusted: a directly inserted fixture stands for an account already
+      // established through a trusted link (decision B13-8), as the API fixtures do.
+      `INSERT INTO users (id, email, display_name, status, credential_state, credential_trusted)
+       VALUES ($1, $2, $3, 'ACTIVE', 'PASSWORD_SET', true)`,
       [id, email, label],
     );
     await client.query(

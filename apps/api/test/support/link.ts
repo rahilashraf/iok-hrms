@@ -55,6 +55,14 @@ export function linkClient(app: INestApplication, w: ReturnType<typeof workClien
     return { user, session: await signIn(app, user) };
   }
 
+  /**
+   * Decision B13-8: linking ends every session of the account. The holder signs in again with
+   * their (trusted) password; this returns the new session.
+   */
+  async function signInAgain(actor: Actor): Promise<Actor> {
+    return { user: actor.user, session: await signIn(app, actor.user) };
+  }
+
   /** An account that is never signed in (for state tests). */
   function account(
     options: { status?: 'INVITED' | 'ACTIVE' | 'DEACTIVATED'; email?: string } = {},
@@ -127,6 +135,7 @@ export function linkClient(app: INestApplication, w: ReturnType<typeof workClien
     addPermissions,
     assignedPeopleGrant,
     employee,
+    signInAgain,
     account,
     versions,
     link,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { authSessionResponseSchema, PASSWORD_MAX_LENGTH } from './auth.js';
+import { identityVerificationSchema } from './identity.js';
 
 /**
  * Multi-factor authentication (Phase 1, Batch 6b). Routes are relative to API_BASE_PATH.
@@ -152,7 +153,11 @@ export type MfaStatusResponse = z.infer<typeof mfaStatusResponseSchema>;
 // ---------------------------------------------------------------------------
 
 export const adminMfaResetRequestSchema = z
-  .object({ reason: z.string().trim().min(1).max(500) })
+  .object({
+    reason: z.string().trim().min(1).max(500),
+    /** Required when the account is linked to a Person (B13-7). */
+    identityVerification: identityVerificationSchema.optional(),
+  })
   .strict();
 export type AdminMfaResetRequest = z.infer<typeof adminMfaResetRequestSchema>;
 

@@ -131,7 +131,8 @@ export function UserDetailView({ id }: { id: string }) {
   // Decision B13-6 (2026-11-08): recovering an account linked to a Person (password reset, MFA
   // reset, reactivation) also needs organization-wide workforce.read_protected. A link hidden from
   // this reader (user.person null) is still enforced by the API.
-  const linkedRecoveryBlocked = user.person !== null && !perms.hasOrg('workforce.read_protected');
+  const linked = user.person !== null;
+  const linkedRecoveryBlocked = linked && !perms.hasOrg('workforce.read_protected');
   const canRecover = canManage && !linkedRecoveryBlocked;
 
   /** After any change: reload this account and the server-rendered shell. */
@@ -289,10 +290,11 @@ export function UserDetailView({ id }: { id: string }) {
         title={`Reactivate ${user.displayName}?`}
         confirmLabel="Reactivate account"
         tone="primary"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             `/users/${user.id}/reactivate`,
-            { reason },
+            { reason, ...(verification ? { identityVerification: verification } : {}) },
             reactivateUserResponseSchema,
           );
           changed({
@@ -322,10 +324,15 @@ export function UserDetailView({ id }: { id: string }) {
         title={`Reset the password of ${user.displayName}?`}
         confirmLabel="Create reset link"
         tone="primary"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             '/password-resets',
-            { userId: user.id, reason },
+            {
+              userId: user.id,
+              reason,
+              ...(verification ? { identityVerification: verification } : {}),
+            },
             passwordResetIssuedResponseSchema,
           );
           changed();
@@ -358,10 +365,11 @@ export function UserDetailView({ id }: { id: string }) {
         onClose={() => setOpen(null)}
         title={`Reset two-step verification for ${user.displayName}?`}
         confirmLabel="Reset two-step verification"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             `/users/${user.id}/mfa/reset`,
-            { reason },
+            { reason, ...(verification ? { identityVerification: verification } : {}) },
             adminMfaResetResponseSchema,
           );
           changed({

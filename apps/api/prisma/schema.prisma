@@ -118,30 +118,36 @@ enum SessionRevocationReason {
   PASSWORD_RESET
   ADMIN_REVOKED
   MFA_RESET
+  /// Decision B13-8: linking an account to a Person ends its sessions.
+  ACCOUNT_LINKED
 
   @@map("session_revocation_reason")
 }
 
 model User {
-  id               String          @id @default(uuid(7)) @db.Uuid
+  id                String          @id @default(uuid(7)) @db.Uuid
   /// Case-insensitive and unique (citext).
-  email            String          @unique(map: "users_email_key") @db.Citext
-  displayName      String          @map("display_name") @db.VarChar(200)
-  status           UserStatus      @default(INVITED)
-  credentialState  CredentialState @default(NONE) @map("credential_state")
+  email             String          @unique(map: "users_email_key") @db.Citext
+  displayName       String          @map("display_name") @db.VarChar(200)
+  status            UserStatus      @default(INVITED)
+  credentialState   CredentialState @default(NONE) @map("credential_state")
   /// Consecutive failed sign-in attempts since the last success (drives lockout).
-  failedLoginCount Int             @default(0) @map("failed_login_count")
+  failedLoginCount  Int             @default(0) @map("failed_login_count")
   /// Temporary lockout end; never permanent.
-  lockedUntil      DateTime?       @map("locked_until") @db.Timestamptz(3)
-  lastLoginAt      DateTime?       @map("last_login_at") @db.Timestamptz(3)
-  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  lockedUntil       DateTime?       @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt       DateTime?       @map("last_login_at") @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   /// Optimistic concurrency for account changes (not bumped by sign-in bookkeeping).
-  version          Int             @default(1)
+  version           Int             @default(1)
   /// The Person this account is explicitly linked to (Phase 2, Batch 2.5): at most one in
   /// each direction, never matched automatically, null for every existing account.
-  personId         String?         @unique(map: "users_person_id_key") @map("person_id") @db.Uuid
-  person           Person?         @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "users_person_id_fkey")
+  personId          String?         @unique(map: "users_person_id_key") @map("person_id") @db.Uuid
+  /// Decision B13-8: the current password was established through a link issued by someone
+  /// holding organization-wide workforce.read_protected (or the bootstrap command), or changed
+  /// by its holder from such a password. CHECK: a linked account's usable password is trusted.
+  credentialTrusted Boolean         @default(false) @map("credential_trusted")
+  person            Person?         @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "users_person_id_fkey")
 
   passwordCredential PasswordCredential?
   sessions           Session[]
@@ -367,6 +373,8 @@ model Invitation {
   revokedById      String?           @map("revoked_by_id") @db.Uuid
   /// Machine reason: admin_revoked, superseded, inviter_authority_lost, account_unavailable…
   revocationReason String?           @map("revocation_reason") @db.VarChar(50)
+  /// Decision B13-8: the issuer held organization-wide workforce.read_protected (or the CLI).
+  issuerTrusted    Boolean           @default(false) @map("issuer_trusted")
 
   user  User             @relation(fields: [userId], references: [id], onDelete: Restrict, map: "invitations_user_id_fkey")
   roles InvitationRole[]
@@ -390,15 +398,17 @@ model InvitationRole {
 }
 
 model PasswordResetToken {
-  id         String              @id @default(uuid(7)) @db.Uuid
-  userId     String              @map("user_id") @db.Uuid
-  tokenHash  Bytes               @unique(map: "password_reset_tokens_token_hash_key") @map("token_hash") @db.ByteA
-  status     PasswordResetStatus @default(PENDING)
-  createdAt  DateTime            @map("created_at") @db.Timestamptz(3)
-  expiresAt  DateTime            @map("expires_at") @db.Timestamptz(3)
-  issuedById String              @map("issued_by_id") @db.Uuid
-  usedAt     DateTime?           @map("used_at") @db.Timestamptz(3)
-  revokedAt  DateTime?           @map("revoked_at") @db.Timestamptz(3)
+  id            String              @id @default(uuid(7)) @db.Uuid
+  userId        String              @map("user_id") @db.Uuid
+  tokenHash     Bytes               @unique(map: "password_reset_tokens_token_hash_key") @map("token_hash") @db.ByteA
+  status        PasswordResetStatus @default(PENDING)
+  createdAt     DateTime            @map("created_at") @db.Timestamptz(3)
+  expiresAt     DateTime            @map("expires_at") @db.Timestamptz(3)
+  issuedById    String              @map("issued_by_id") @db.Uuid
+  /// Decision B13-8: the issuer held organization-wide workforce.read_protected.
+  issuerTrusted Boolean             @default(false) @map("issuer_trusted")
+  usedAt        DateTime?           @map("used_at") @db.Timestamptz(3)
+  revokedAt     DateTime?           @map("revoked_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Restrict, map: "password_reset_tokens_user_id_fkey")
 

@@ -3,6 +3,7 @@
 import {
   type AccountLinkSuggestion,
   accountLinkSuggestionsResponseSchema,
+  type LinkAccountResponse,
   linkAccountResponseSchema,
   type PersonDetail,
   unlinkAccountResponseSchema,
@@ -110,9 +111,14 @@ export function AccountLinkSection({
         <LinkDialog
           person={person}
           onClose={() => setLinking(false)}
-          onLinked={(name) => {
+          onLinked={(name, security) => {
             setLinking(false);
-            onChanged(`${name} is now linked to this person.`);
+            // B13-8: every session ended; an untrusted password stopped working.
+            onChanged(
+              security.credentialResetRequired
+                ? `${name} is now linked to this person. Their password was not set through a trusted link, so it no longer works: after verifying their identity, an Owner or HR Officer must issue them a password reset.`
+                : `${name} is now linked to this person. They were signed out and must sign in again.`,
+            );
           }}
         />
       ) : null}
@@ -151,7 +157,7 @@ function LinkDialog({
 }: {
   person: PersonDetail;
   onClose: () => void;
-  onLinked: (name: string) => void;
+  onLinked: (name: string, security: LinkAccountResponse['security']) => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -182,7 +188,7 @@ function LinkDialog({
     void run(async () => {
       // The account's current version (link requires both expected versions).
       const account = await apiRequest(`/users/${chosen.userId}`, { schema: userDetailSchema });
-      await apiRequest(`/people/${person.id}/account-link`, {
+      const linked = await apiRequest(`/people/${person.id}/account-link`, {
         method: 'POST',
         csrfToken,
         schema: linkAccountResponseSchema,
@@ -193,7 +199,7 @@ function LinkDialog({
           reason: reason.trim(),
         },
       });
-      onLinked(chosen.displayName);
+      onLinked(chosen.displayName, linked.data.security);
     });
   }
 
@@ -298,7 +304,9 @@ function LinkDialog({
       {chosen ? (
         <Alert tone="info">
           Linking <strong>{chosen.displayName}</strong> lets that account see this person's own
-          record through My record (with its own permissions). It grants no role.
+          record through My record (with its own permissions). It grants no role. The account is
+          signed out everywhere. If its password was not set through a link from an Owner or HR
+          Officer, that password stops working until the person recovers the account.
         </Alert>
       ) : null}
       <TextArea

@@ -76,7 +76,7 @@ describe('account linking (PostgreSQL)', () => {
 
   // -------------------------------------------------------------------------
   describe('A8: explicit linking and unlinking', () => {
-    it('links an Employee to a Person via an exact suggestion; SELF works at once', async () => {
+    it('links an Employee to a Person via an exact suggestion; SELF works after signing in again (B13-8)', async () => {
       const email = uniqueEmail('teacher');
       const employee = await l.employee(email);
       // The Person's work email differs only in case: an exact normalized match.
@@ -114,7 +114,13 @@ describe('account linking (PostgreSQL)', () => {
       const sessionsBefore = await prisma.session.count({
         where: { userId: employee.user.id, revokedAt: null },
       });
+      expect(sessionsBefore).toBeGreaterThan(0);
       const linked = await l.link(hr, employee.user.id, person);
+      // B13-8: every session ends at the link; a trusted password keeps working.
+      expect(linked.security).toEqual({
+        signedOut: sessionsBefore,
+        credentialResetRequired: false,
+      });
       expect(linked.user).toMatchObject({
         id: employee.user.id,
         personId: person,
@@ -122,7 +128,7 @@ describe('account linking (PostgreSQL)', () => {
       });
       expect(linked.person).toMatchObject({ id: person, version: before.person + 1 });
       expect(await prisma.user.count({ where: { personId: person } })).toBe(1);
-      // Nothing else changed: roles, sessions, engagements, assignments.
+      // Nothing else changed: roles, engagements, assignments. Sessions ended (B13-8).
       expect(
         await prisma.userRoleGrant.findMany({
           where: { userId: employee.user.id },
@@ -131,30 +137,43 @@ describe('account linking (PostgreSQL)', () => {
       ).toEqual(grantsBefore);
       expect(
         await prisma.session.count({ where: { userId: employee.user.id, revokedAt: null } }),
+      ).toBe(0);
+      expect(
+        await prisma.session.count({
+          where: { userId: employee.user.id, revokedReason: 'ACCOUNT_LINKED' },
+        }),
       ).toBe(sessionsBefore);
+      expect(
+        (await prisma.user.findUniqueOrThrow({ where: { id: employee.user.id } })).credentialState,
+      ).toBe('PASSWORD_SET');
       expect((await prisma.engagement.findUniqueOrThrow({ where: { id: e.id } })).version).toBe(1);
       expect((await prisma.assignment.findUniqueOrThrow({ where: { id: a.id } })).version).toBe(1);
       const [event] = await audits('workforce.account.linked', person);
       expect(event).toMatchObject({ actorUserId: hr.user.id, outcome: 'SUCCESS' });
-      expect(event?.details).toMatchObject({ userId: employee.user.id, personId: person });
+      expect(event?.details).toMatchObject({
+        userId: employee.user.id,
+        personId: person,
+        signedOut: sessionsBefore,
+        signInBlocked: false,
+      });
       expect(JSON.stringify(event)).not.toContain(email);
 
-      // SELF access works on the very next request, with the same session.
-      const me = personDetailSchema.parse(
-        w.ok(await w.call(employee, 'get', '/me/person'), 200).body,
-      );
+      // The old session no longer works; after signing in again, SELF access works.
+      w.problem(await w.call(employee, 'get', '/me/person'), 401, 'UNAUTHENTICATED');
+      const again = await l.signInAgain(employee);
+      const me = personDetailSchema.parse(w.ok(await w.call(again, 'get', '/me/person'), 200).body);
       expect(me.id).toBe(person);
       expect(me.ageCategory).toBeUndefined();
       expect(me.account).toEqual({ hasAccount: true }); // no users.read: no account detail
       expect(me.engagements[0]?.assignments.map((x) => x.id)).toEqual([a.id]);
       const mine = myAssignmentsResponseSchema.parse(
-        w.ok(await w.call(employee, 'get', '/me/assignments'), 200).body,
+        w.ok(await w.call(again, 'get', '/me/assignments'), 200).body,
       );
       expect(mine.items.map((x) => x.id)).toEqual([a.id]);
       expect(mine.items[0]?.engagement).toMatchObject({ id: e.id, kind: 'EMPLOYMENT' });
       expect(JSON.stringify(mine)).not.toMatch(/rate|pay|compensation|wage/i);
       const own = protectedDetailsSchema.parse(
-        w.ok(await w.call(employee, 'get', '/me/person/protected-details'), 200).body,
+        w.ok(await w.call(again, 'get', '/me/person/protected-details'), 200).body,
       );
       expect(own.personId).toBe(person);
       // B13-1 (approved 2026-11-08, P31): reading one's own protected details is audited, once
@@ -188,9 +207,10 @@ describe('account linking (PostgreSQL)', () => {
     });
 
     it('unlinks: identity grants revoked, everything else kept, SELF access ends', async () => {
-      const employee = await l.employee();
+      const first = await l.employee();
       const person = await l.personWithEmail(owner, uniqueEmail('unlink'));
-      await l.link(hr, employee.user.id, person);
+      await l.link(hr, first.user.id, person);
+      const employee = await l.signInAgain(first); // B13-8: the link ended the session
       w.ok(await w.call(employee, 'get', '/me/person'), 200);
       // An identity-dependent grant (inert until Batch 2.8). Being non-SELF, it makes MFA
       // required for this account while it exists (Phase 1 rule), so it is added afterwards.
@@ -280,6 +300,7 @@ describe('account linking (PostgreSQL)', () => {
       // The actor's own linked Person cannot be linked to anyone else either.
       const adminPerson = await l.personWithEmail(owner, uniqueEmail('adminself'));
       await l.link(owner, hr.user.id, adminPerson);
+      hr = await l.signInAgain(hr); // B13-8: linking ended the HR Officer's sessions
       const other = await l.account();
       await refused(hr, adminPerson, await bodyFor(other.id, adminPerson), 403, 'FORBIDDEN');
       const blocked = await prisma.auditEvent.findMany({
@@ -417,6 +438,7 @@ describe('account linking (PostgreSQL)', () => {
       // Self: the Admin's own link (made by the Owner).
       const adminPerson = await l.personWithEmail(owner, uniqueEmail('selfunlink'));
       await l.link(owner, hr.user.id, adminPerson);
+      hr = await l.signInAgain(hr); // B13-8: linking ended the HR Officer's sessions
       w.problem(await l.unlinkCall(hr, adminPerson, hr.user.id), 403, 'FORBIDDEN');
       expect(await personIdOf(hr.user.id)).toBe(adminPerson);
       w.ok(await l.unlinkCall(owner, adminPerson, hr.user.id), 200);
@@ -554,7 +576,7 @@ describe('account linking (PostgreSQL)', () => {
   // -------------------------------------------------------------------------
   describe('SELF access', () => {
     it('a linked minor sees their own record, protected details and assignments, and nobody else', async () => {
-      const minorEmployee = await l.employee();
+      const minorFirst = await l.employee();
       const minor = await l.personWithEmail(owner, uniqueEmail('ownminor'), 'KNOWN_MINOR');
       const e = await w.engagement(owner, minor, { kind: 'VOLUNTEER', startDate: past });
       await w.assignment(owner, e.id, {
@@ -562,7 +584,8 @@ describe('account linking (PostgreSQL)', () => {
         programId: program,
         startDate: past,
       });
-      await l.link(safeguarding, minorEmployee.user.id, minor);
+      await l.link(safeguarding, minorFirst.user.id, minor);
+      const minorEmployee = await l.signInAgain(minorFirst); // B13-8: the link ended the session
       const me = personDetailSchema.parse(
         w.ok(await w.call(minorEmployee, 'get', '/me/person'), 200).body,
       );
@@ -604,9 +627,10 @@ describe('account linking (PostgreSQL)', () => {
     });
 
     it('the link alone grants nothing: without the SELF grant the routes are refused', async () => {
-      const employee = await l.employee();
+      const first = await l.employee();
       const person = await l.personWithEmail(owner, uniqueEmail('nogrant'));
-      await l.link(hr, employee.user.id, person);
+      await l.link(hr, first.user.id, person);
+      const employee = await l.signInAgain(first); // B13-8: the link ended the session
       w.ok(await w.call(employee, 'get', '/me/person'), 200);
       await prisma.userRoleGrant.updateMany({
         where: { userId: employee.user.id, revokedAt: null },
@@ -616,9 +640,10 @@ describe('account linking (PostgreSQL)', () => {
         w.problem(await w.call(employee, 'get', path), 403, 'FORBIDDEN');
       }
       // A linked account holding no SELF grant but workforce.read only (no read_protected).
-      const limited = await actorWithPermissions(app, ['workforce.read']);
+      const limitedFirst = await actorWithPermissions(app, ['workforce.read']);
       const limitedPerson = await l.personWithEmail(owner, uniqueEmail('limited'));
-      await l.link(owner, limited.user.id, limitedPerson);
+      await l.link(owner, limitedFirst.user.id, limitedPerson);
+      const limited = await l.signInAgain(limitedFirst);
       w.ok(await w.call(limited, 'get', '/me/person'), 200);
       w.problem(await w.call(limited, 'get', '/me/person/protected-details'), 403, 'FORBIDDEN');
     });
@@ -679,6 +704,16 @@ describe('account linking (PostgreSQL)', () => {
       await expect(
         prisma.$executeRaw`DELETE FROM persons WHERE id = ${p1}::uuid`,
       ).rejects.toThrow();
+      // Decision B13-8: a linked account never holds a usable password that is not trusted.
+      const untrusted = await createTestUser(app, { credentialTrusted: false });
+      await expect(
+        prisma.$executeRaw`UPDATE users SET person_id = ${p2}::uuid WHERE id = ${untrusted.id}::uuid`,
+      ).rejects.toThrow(/users_linked_credential_trusted/);
+      await prisma.$executeRaw`UPDATE users SET person_id = ${p2}::uuid, credential_state = 'RESET_REQUIRED' WHERE id = ${untrusted.id}::uuid`;
+      await expect(
+        prisma.$executeRaw`UPDATE users SET credential_state = 'PASSWORD_SET' WHERE id = ${untrusted.id}::uuid`,
+      ).rejects.toThrow(/users_linked_credential_trusted/);
+      await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${untrusted.id}::uuid`;
       // Unlinking at the database level is always possible; the API decides who may.
       await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${a1.id}::uuid`;
     });

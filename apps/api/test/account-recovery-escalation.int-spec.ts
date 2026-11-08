@@ -44,6 +44,8 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
   let restrictedDoc: { id: string; versionId: string };
   const DOB = '1983-06-21';
   const FIXTURE_PASSWORD_SUFFIX = 'Recovered';
+  /** Decision B13-7: Owner and HR recoveries of linked accounts record the identity check. */
+  const IV = { identityVerification: { method: 'IN_PERSON' } } as const;
 
   const tokenCount = (userId: string) => prisma.passwordResetToken.count({ where: { userId } });
 
@@ -249,7 +251,7 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
     );
     // 7. The HR Officer may reissue; the person activates with the new link.
     const reissued = invitationIssuedResponseSchema.parse(
-      w.ok(await authed(app, hr).post(`/invitations/${first.invitation.id}/reissue`), 201).body,
+      w.ok(await authed(app, hr).post(`/invitations/${first.invitation.id}/reissue`, IV), 201).body,
     );
     expect(
       (
@@ -305,6 +307,7 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
           await authed(app, hr).post('/invitations', {
             ...(await invitationBody(app, ['EMPLOYEE'], email)),
             reason: 'Synthetic',
+            ...IV,
           }),
           201,
         ).body,
@@ -365,6 +368,7 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
         await authed(app, hr).post('/password-resets', {
           userId: employee.id,
           reason: 'Identity verified in person (synthetic)',
+          ...IV,
         }),
         201,
       ).body,
@@ -379,12 +383,15 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
     // MFA reset by the Owner (the HR Officer who just reset the password may not: the existing
     // separation-of-duties rule still applies).
     w.problem(
-      await authed(app, hr).post(`/users/${employee.id}/mfa/reset`, { reason: 'Synthetic' }),
+      await authed(app, hr).post(`/users/${employee.id}/mfa/reset`, { reason: 'Synthetic', ...IV }),
       403,
       'FORBIDDEN',
     );
     w.ok(
-      await authed(app, owner).post(`/users/${employee.id}/mfa/reset`, { reason: 'Synthetic' }),
+      await authed(app, owner).post(`/users/${employee.id}/mfa/reset`, {
+        reason: 'Synthetic',
+        ...IV,
+      }),
       200,
     );
     // Reactivation by the HR Officer.
@@ -394,7 +401,10 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
     );
     const reactivated = reactivateUserResponseSchema.parse(
       w.ok(
-        await authed(app, hr).post(`/users/${employee.id}/reactivate`, { reason: 'Synthetic' }),
+        await authed(app, hr).post(`/users/${employee.id}/reactivate`, {
+          reason: 'Synthetic',
+          ...IV,
+        }),
         200,
       ).body,
     );

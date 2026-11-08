@@ -67,7 +67,10 @@ describe('account-link contracts', () => {
       personId: uuid,
       version: 5,
     };
-    expect(linkAccountResponseSchema.safeParse({ person, user }).success).toBe(true);
+    const security = { signedOut: 1, credentialResetRequired: true };
+    expect(linkAccountResponseSchema.safeParse({ person, user, security }).success).toBe(true);
+    // B13-8: the link response always says what the link ended.
+    expect(linkAccountResponseSchema.safeParse({ person, user }).success).toBe(false);
     expect(
       unlinkAccountResponseSchema.safeParse({
         person,
@@ -76,8 +79,11 @@ describe('account-link contracts', () => {
       }).success,
     ).toBe(true);
     expect(
-      linkAccountResponseSchema.safeParse({ person: { ...person, dateOfBirth: null }, user })
-        .success,
+      linkAccountResponseSchema.safeParse({
+        person: { ...person, dateOfBirth: null },
+        user,
+        security,
+      }).success,
     ).toBe(false);
   });
 

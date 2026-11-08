@@ -86,6 +86,9 @@ export class BootstrapService {
           purpose: 'BOOTSTRAP_OWNER',
           invitedById: null,
           roles: [{ roleId: ownerRole.id, scopeType: 'ORGANIZATION' }],
+          // B13-8: the operator command's own link; the Owner it creates holds
+          // organization-wide workforce.read_protected anyway. Never a linked account (below).
+          issuerTrusted: true,
         });
         await this.audit.record(
           {
@@ -151,7 +154,10 @@ export class BootstrapService {
     return pending.id;
   }
 
-  /** A new INVITED account, or the existing INVITED one with no other pending invitation. */
+  /**
+   * A new INVITED account, or the existing INVITED one with no other pending invitation that is
+   * not linked to a Person.
+   */
   private async prepareOwnerAccount(
     tx: Prisma.TransactionClient,
     email: string,
@@ -159,7 +165,7 @@ export class BootstrapService {
   ): Promise<string> {
     const existing = await tx.user.findUnique({
       where: { email },
-      select: { id: true, status: true },
+      select: { id: true, status: true, personId: true },
     });
     if (!existing) {
       const user = await tx.user.create({
@@ -171,7 +177,9 @@ export class BootstrapService {
     const otherPending = await tx.invitation.count({
       where: { userId: existing.id, status: 'PENDING' },
     });
-    if (existing.status !== 'INVITED' || otherPending > 0) {
+    // B13-6/B13-8 (re-review Low-1): never hand a link for an account that belongs to a Person
+    // on record to the operator; that is recovery, which needs an Owner or HR Officer.
+    if (existing.status !== 'INVITED' || otherPending > 0 || existing.personId !== null) {
       // Never converts or takes over an existing account.
       throw new BootstrapRefusal(
         'account_exists',
