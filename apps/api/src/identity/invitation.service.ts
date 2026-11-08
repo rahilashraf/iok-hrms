@@ -86,6 +86,21 @@ export class InvitationService {
       ['users.manage', 'roles.assign'],
       async (tx, actorGrants) => {
         await this.assertCanInviteWith(tx, auth, actorGrants, input.roles, null);
+        // B13-6 (re-review F1): inviting an email that already has an INVITED account reuses
+        // that account, superseding an expired or revoked invitation. If the account is linked
+        // to a Person, that is a credential recovery and needs protected-details authority.
+        const existing = await tx.user.findUnique({
+          where: { email },
+          select: { id: true, status: true },
+        });
+        if (existing?.status === 'INVITED') {
+          await this.control.assertRecoveryAuthority(
+            tx,
+            actorGrants,
+            existing.id,
+            'invitation_create',
+          );
+        }
         const userId = await this.prepareInvitee(tx, email, input.displayName);
         const invitation = await this.issue(tx, {
           userId,

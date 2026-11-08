@@ -261,6 +261,67 @@ describe('linked-account recovery (B13-6, PostgreSQL)', () => {
     ).toBe(200);
   });
 
+  it('4b. a new invitation for a linked pending account (expired or revoked one replaced): refused (re-review F1)', async () => {
+    for (const path of ['expired', 'revoked'] as const) {
+      const email = inviteeEmail(`b136${path}`);
+      const first = invitationIssuedResponseSchema.parse(
+        w.ok(
+          await authed(app, owner).post('/invitations', {
+            ...(await invitationBody(app, ['EMPLOYEE'], email)),
+            reason: 'Synthetic',
+          }),
+          201,
+        ).body,
+      );
+      const pendingUser = first.invitation.userId;
+      const linked = await prisma.user.findFirst({ where: { personId: victim } });
+      if (linked) w.ok(await l.unlinkCall(hr, victim, linked.id, 'Synthetic rotation'), 200);
+      await l.link(hr, pendingUser, victim);
+      if (path === 'revoked') {
+        // Revoking issues no credential and stays an ordinary Administrator operation.
+        w.ok(
+          await authed(app, admin).post(`/invitations/${first.invitation.id}/revoke`, {
+            reason: 'Synthetic',
+          }),
+          200,
+        );
+      }
+      const before = await prisma.invitation.count({ where: { userId: pendingUser } });
+      await refusedAsLinkedRecovery(
+        await authed(app, admin).post('/invitations', {
+          ...(await invitationBody(app, ['EMPLOYEE'], email)),
+          reason: 'Synthetic',
+        }),
+        pendingUser,
+        'invitation_create',
+      );
+      expect(await prisma.invitation.count({ where: { userId: pendingUser } })).toBe(before);
+      expect(
+        await prisma.invitation.count({ where: { userId: pendingUser, status: 'PENDING' } }),
+      ).toBe(path === 'expired' ? 1 : 0);
+      // The HR Officer may issue it; the person activates with the new link.
+      const renewed = invitationIssuedResponseSchema.parse(
+        w.ok(
+          await authed(app, hr).post('/invitations', {
+            ...(await invitationBody(app, ['EMPLOYEE'], email)),
+            reason: 'Synthetic',
+          }),
+          201,
+        ).body,
+      );
+      expect(renewed.invitation.userId).toBe(pendingUser);
+      expect(
+        (
+          await publicPost(app, '/activation/complete', {
+            token: tokenFromLink(renewed.activationUrl),
+            password: NEW_PASSWORD,
+          })
+        ).status,
+      ).toBe(200);
+    }
+    await adminStillBlocked();
+  });
+
   it('6. a reset or activation link issued before an authorized link stops working once linked', async () => {
     // An unlinked Employee account: the Administrator may reset it (Phase 1 rule, unchanged)…
     const unlinked = await createTestUser(app, { displayName: 'Synthetic unlinked employee' });

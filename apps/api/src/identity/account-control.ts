@@ -25,7 +25,9 @@ export type AccountOperation =
   | 'account_link'
   | 'account_unlink'
   /** Phase 2, Batch 2.13 (B13-6): reissuing a pending invitation hands over the account too. */
-  | 'invitation_reissue';
+  | 'invitation_reissue'
+  /** B13-6 re-review F1: a new invitation for an existing INVITED account hands it over too. */
+  | 'invitation_create';
 
 /**
  * Operations that can make an account usable by whoever performs them (a one-time link or a
@@ -39,6 +41,7 @@ export const RECOVERY_OPERATIONS: ReadonlySet<AccountOperation> = new Set<Accoun
   'mfa_reset',
   'reactivate',
   'invitation_reissue',
+  'invitation_create',
 ]);
 
 type Reader = Prisma.TransactionClient;
