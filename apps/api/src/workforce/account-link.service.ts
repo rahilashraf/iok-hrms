@@ -199,7 +199,9 @@ export class AccountLinkService {
         // too (re-review of B13-8): revoke them, so the legitimate holder re-enrols after recovery
         // instead of meeting someone else's authenticator. Not an administrator MFA reset: the
         // separation-of-duties rule for resets is unaffected.
-        const mfaFactorsRevoked = credentialResetRequired
+        // Any untrusted credential, usable or awaiting a reset (confirmation review).
+        const untrustedCredential = user.credential_state !== 'NONE' && !user.credential_trusted;
+        const mfaFactorsRevoked = untrustedCredential
           ? (await this.mfa.revokeFactors(tx, user.id, auth.user.id, 'account_linked_untrusted'))
               .credentials
           : 0;

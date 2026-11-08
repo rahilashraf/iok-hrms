@@ -8,6 +8,7 @@ import type {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
+import { lockAccessControl } from '../access/delegation.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { PasswordHasher } from '../auth/password/password-hasher.js';
@@ -75,14 +76,16 @@ export async function assertSeparateFromMfaReset(
     where: {
       userId: targetId,
       revokedById: actorId,
-      revocationReason: 'admin_reset',
+      // B13-8 confirmation review: revoking factors at link (untrusted credential) counts as an
+      // MFA reset for separation of duties, so the person who linked cannot also reset alone.
+      revocationReason: { in: ['admin_reset', 'account_linked_untrusted'] },
       revokedAt: { gt: new Date(now.getTime() - SEPARATION_OF_DUTIES_MS) },
     },
   });
   if (recentMfaReset > 0) {
     throw new AccessRefusal(
       'FORBIDDEN',
-      'You reset this account’s multi-factor authentication recently. Another administrator must reset its password.',
+      'You reset this account’s multi-factor authentication recently (or removed it by linking the account). Another administrator must reset its password.',
       {
         action: 'access.escalation_blocked',
         subject: { type: 'user', id: targetId },
@@ -289,7 +292,9 @@ export class PasswordResetService {
 
     const email = await this.prisma.$transaction(async (tx) => {
       const now = this.clock.now();
-      // Lock order: users → password_credentials → sessions → reset tokens.
+      // Lock order: access-control lock (shared; the issuer's authority is re-read below) →
+      // users → password_credentials → sessions → reset tokens.
+      await lockAccessControl(tx, 'shared');
       const rows = await tx.$queryRaw<
         {
           email: string;

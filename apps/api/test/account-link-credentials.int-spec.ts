@@ -639,11 +639,29 @@ describe('credentials set before an account is linked (B13-8, PostgreSQL)', () =
     });
     expect(event.details).toMatchObject({ signInBlocked: true, mfaFactorsRevoked: 1 });
 
-    // Recovery by the same HR Officer is not blocked by the MFA separation-of-duties rule (the
-    // link-time revocation is not an administrator MFA reset).
+    // Separation of duties: removing the factors by linking counts as an MFA reset, so the HR
+    // Officer who linked cannot also issue the password reset; another authorized person does.
+    const own = await authed(app, hr).post('/password-resets', {
+      userId: account.id,
+      reason: 'Verified in person (synthetic)',
+      ...IV,
+    });
+    w.problem(own, 403, 'FORBIDDEN');
+    expect(
+      (
+        await prisma.auditEvent.findFirstOrThrow({
+          where: {
+            action: 'access.escalation_blocked',
+            actorUserId: hr.user.id,
+            subjectId: account.id,
+          },
+          orderBy: { occurredAt: 'desc' },
+        })
+      ).details,
+    ).toMatchObject({ reason: 'separation_of_duties', operation: 'password_reset' });
     const issued = passwordResetIssuedResponseSchema.parse(
       w.ok(
-        await authed(app, hr).post('/password-resets', {
+        await authed(app, owner).post('/password-resets', {
           userId: account.id,
           reason: 'Verified in person (synthetic)',
           ...IV,
@@ -714,5 +732,68 @@ describe('credentials set before an account is linked (B13-8, PostgreSQL)', () =
     );
     expect((await userRow(employee.id)).credentialTrusted).toBe(false);
     expect((await userRow(inv.invitation.userId)).credentialTrusted).toBe(false);
+
+    // For a linked account the same situation refuses the redemption: an issuer who lost the
+    // authority, or was deactivated, cannot hand over a usable password.
+    for (const loss of ['authority', 'deactivated'] as const) {
+      const issuerUser = await createTestUser(app, { displayName: `Synthetic HR (${loss})` });
+      await grantRole(app, issuerUser.id, 'ADMIN');
+      const grant = await l.addPermissions(issuerUser.id, ['workforce.read_protected']);
+      const issuer = { user: issuerUser, session: await signIn(app, issuerUser) };
+      const victim = await victimPerson();
+      const holder = await createTestUser(app, { displayName: `Synthetic holder (${loss})` });
+      await grantRole(app, holder.id, 'EMPLOYEE');
+      await hrLinks(holder.id, victim.id);
+      const linkedReset = passwordResetIssuedResponseSchema.parse(
+        w.ok(
+          await authed(app, issuer).post('/password-resets', {
+            userId: holder.id,
+            reason: 'Verified in person (synthetic)',
+            ...IV,
+          }),
+          201,
+        ).body,
+      );
+      if (loss === 'authority') {
+        await prisma.userRoleGrant.update({
+          where: { id: grant },
+          data: { revokedAt: new Date(), revocationReason: 'REVOKED' },
+        });
+      } else {
+        await prisma.user.update({ where: { id: issuerUser.id }, data: { status: 'DEACTIVATED' } });
+      }
+      const redeemed = await publicPost(app, '/password-reset/complete', {
+        token: tokenFromLink(linkedReset.resetUrl),
+        password: NEW_PASSWORD,
+      });
+      expect(redeemed.status, loss).not.toBe(200);
+      expect(await userRow(holder.id)).toMatchObject({ credentialState: 'RESET_REQUIRED' });
+    }
+  });
+
+  it('13. an untrusted account awaiting a reset loses its authenticator at link too', async () => {
+    const victim = await victimPerson();
+    const account = await adminActivatedAccount();
+    await l.addPermissions(account.id, ['workforce.read']);
+    await signIn(app, account); // enrols the Administrator's authenticator
+    // The Administrator also issues a reset (RESET_REQUIRED, an untrusted pending link).
+    w.ok(
+      await authed(app, admin).post('/password-resets', { userId: account.id, reason: 'R' }),
+      201,
+    );
+    expect((await userRow(account.id)).credentialState).toBe('RESET_REQUIRED');
+    const linked = await hrLinks(account.id, victim.id);
+    expect(linked.security.credentialResetRequired).toBe(false); // already unusable
+    expect(
+      await prisma.totpCredential.count({ where: { userId: account.id, status: 'ACTIVE' } }),
+    ).toBe(0);
+    expect(
+      await prisma.passwordResetToken.count({ where: { userId: account.id, status: 'PENDING' } }),
+    ).toBe(0);
+    const event = await prisma.auditEvent.findFirstOrThrow({
+      where: { action: 'workforce.account.linked', subjectId: victim.id },
+      orderBy: { occurredAt: 'desc' },
+    });
+    expect(event.details).toMatchObject({ mfaFactorsRevoked: 1, revokedResets: 1 });
   });
 });
