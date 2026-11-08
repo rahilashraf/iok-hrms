@@ -454,9 +454,58 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
     operator. That workflow is documented as **not production-ready** for linked accounts; it is
     allowed only under the restricted procedure in `USER-ADMINISTRATION.md` until decision
     **B13-7** (secure delivery) is made.
-  - **Not covered (re-review F2, Medium):** sessions and a password set **before** the link survive
-    it. Ending sessions at link time contradicts the approved Batch 2.5 behaviour (SELF access at
-    once), so it is requested as decision **B13-8**, with an interim pre-link audit check
-    (`USER-ADMINISTRATION.md`).
+  - **Credentials set before the link (re-review F2):** resolved by decision **B13-8** below.
   - **Tests:** `account-recovery-escalation.int-spec.ts` (chains 1–9, plus 4b for the new-invitation
     path).
+- **B13-7: delivery of recovery links for accounts linked to a Person (approved 2026-11-08).**
+  - **Production requirement:** before recovery of linked accounts is enabled in production,
+    recovery links must be delivered **directly to a previously verified, employee-controlled
+    channel**, never to the operator. Not built in this batch; no email provider is configured.
+  - **Interim:** the restricted manual procedure in `USER-ADMINISTRATION.md` is approved **only as an
+    interim administrative process for controlled testing**. It is **not** evidence that
+    production recovery is secure.
+  - **Required now and enforced by the API:**
+    - verified identity: every recovery of a linked account must record how the account holder's
+      identity was verified (`identityVerification.method`: `IN_PERSON` or
+      `VIDEO_WITH_PHOTO_ID`). It is refused with `400` and audited otherwise, before any link
+      exists;
+    - restricted personnel: B13-6;
+    - audited recovery: the method is audited, never an ID number;
+    - documented delivery: the procedure.
+- **B13-8: credentials and sessions from before an account is linked (approved 2026-11-08, with
+  strengthened protections; closes re-review finding F2; changes the approved Batch 2.5 behaviour
+  that SELF access worked at once in the same session).**
+  - **At link:**
+    - every session of the account ends (`ACCOUNT_LINKED`), and so do open sign-in challenges;
+    - pending reset links are revoked and pending activation links expired.
+  - **Credential provenance:**
+    - A password is **trusted** only if it was established by redeeming a one-time link whose
+      issuer held organization-wide `workforce.read_protected` when it was issued, or the operator
+      bootstrap command (the Owner it creates holds that permission anyway).
+    - A holder's own password change keeps the provenance.
+    - Provenance is recorded on links (`issuer_trusted`) and on the account
+      (`credential_trusted`).
+    - Unknown provenance, including everything that existed before this decision, is
+      **untrusted** (fail closed).
+  - **Untrusted password at link:** it stops working at once (`RESET_REQUIRED`, in the same
+    statement as the link). The legitimate holder regains access only through B13-6 recovery by an
+    Owner or HR Officer with a recorded identity check (B13-7), and chooses the new password
+    themselves.
+  - **Invariant:** a database CHECK (`users_linked_credential_trusted`) forbids a linked account
+    with a usable untrusted password. Redeeming an untrusted link for a linked account is refused
+    (defence in depth).
+  - **Migration:**
+    - accounts linked before the rule fail closed: `RESET_REQUIRED`, their links revoked or
+      expired;
+    - the migration aborts if no unlinked Owner able to sign in would remain to recover the
+      others.
+  - **Not changed:** legitimate linking by an HR Officer or Owner. An account whose password is
+    trusted signs in again and has SELF access.
+  - **Bootstrap:** the operator command refuses a pending account linked to a Person (re-review
+    Low-1). Its privileges are otherwise unchanged.
+  - **Tests:**
+    - `account-link-credentials.int-spec.ts` (attack chains, legitimate linking, recovery,
+      activation, races, deactivation, defence in depth);
+    - `credential-provenance-migration.int-spec.ts`;
+    - `identity-bootstrap.int-spec.ts`;
+    - `workforce.e2e.ts` "B13-7/B13-8".

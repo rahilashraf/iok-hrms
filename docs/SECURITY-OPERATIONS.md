@@ -183,21 +183,41 @@ weekly audit review.
 reset, MFA reset, reactivation, invitation reissue and a new invitation for a pending account
 linked to a Person need organization-wide `workforce.read_protected`.
 
-**Credentials set before a link (re-review F2, Medium; decision B13-8 requested).** Linking
-does not end sessions or change a password set while the account was unlinked. Before linking,
-the HR Officer checks the account's audit history (`USER-ADMINISTRATION.md`). In the weekly
-review, check `workforce.account.linked` events against earlier `identity.password_reset.issued`,
-`identity.invitation.created` and `identity.user.reactivated` events for the same account issued
-by an ordinary Administrator.
+**Credentials set before a link: enforced by decision B13-8 (2026-11-08).** Linking ends every
+session and stops a password whose provenance is not trusted (`USER-ADMINISTRATION.md`). In the
+weekly review, check `workforce.account.linked` events with `signInBlocked: true`; each should be
+followed by an identity-verified recovery, not by repeated failed sign-ins.
+
+### Credential provenance migration (B13-8)
+
+Migration `20261115120000_credential_provenance` treats every existing password as untrusted.
+Every account already linked to a Person gets `RESET_REQUIRED`, and its pending links are revoked
+or expired. Unlinked accounts are not changed.
+
+**Before applying it to a database with real data:**
+
+1. List the affected accounts. Each needs an identity-verified recovery by an Owner or HR Officer
+   afterwards:
+   `SELECT id, email FROM users WHERE person_id IS NOT NULL AND credential_state = 'PASSWORD_SET';`
+2. Make sure at least one active Owner is **not** linked to a Person and can sign in. Otherwise
+   the migration aborts with "B13-8: no active, unlinked Owner would remain able to sign in" and
+   changes nothing. Resolve this with the Owner (for example, unlink an Owner's account
+   temporarily) before applying it again. Never edit `credential_trusted` by hand to get past
+   the check.
+3. Brief Owners and HR Officers. Affected people will be unable to sign in until they are
+   recovered.
 
 **Remaining operational risk.** Recovery links for linked accounts are still delivered manually to
 the authorized Owner or HR Officer. Recover linked accounts only under the restricted procedure in
 `USER-ADMINISTRATION.md` ("Recovering accounts linked to a Person"); this is **not
-production-ready** until decision B13-7. In the weekly review:
+production-ready**: decision B13-7 requires delivery to a previously verified,
+employee-controlled channel before production. The manual procedure is approved only for
+controlled testing. In the weekly review:
 
 - check every `identity.password_reset.issued`, `identity.mfa.reset`, `identity.user.reactivated`
-  `identity.invitation.created` and `identity.invitation.reissued` event for a linked account, with the verification recorded
-  in its reason;
+  `identity.invitation.created` and `identity.invitation.reissued` event for a linked account. Its
+  `identityVerification` method is recorded by the API; the reason gives the date and verifier;
+- check `access.escalation_blocked` events with `reason: identity_verification_required`;
 - check every `access.escalation_blocked` event with `reason: linked_account_recovery`;
 - check `workforce.person.protected_viewed` events (`view: self_protected_details`) that follow a
   recovery.

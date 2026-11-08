@@ -312,18 +312,24 @@ unchanged.
 
 So a **link** handed out before the account belonged to a Person cannot become a way into it.
 
-**Not covered: a credential already used before the link (re-review finding F2, Medium,
-decision B13-8 requested).** Linking does not end existing sessions or change the password. If an
-ordinary Administrator activated or reset an account while it was **unlinked** (allowed by the
-Phase 1 rules) and kept the password, a session or a later sign-in with it still works after an
-HR Officer links the account. Ending sessions at link time was tried and reverted: it contradicts
-the approved Batch 2.5 behaviour that SELF access works at once for the signed-in holder. Until
-B13-8 is decided, **before linking**, the HR Officer checks the account's audit history:
+**Credentials and sessions from before the link (decision B13-8, approved 2026-11-08).**
+Linking an account also:
 
-- if any password reset, activation or reactivation of it was issued by someone other than the
-  account holder or an Owner or HR Officer, do not link yet;
-- instead, have an Owner or HR Officer issue a fresh reset under the restricted procedure below
-  (this ends every session), then link.
+- **ends every session** of the account (`ACCOUNT_LINKED`) and its open sign-in challenges, so
+  the holder signs in again;
+- **stops an untrusted password from working** (`RESET_REQUIRED`).
+
+A password is **trusted** only if it was set by redeeming a one-time link issued by someone holding
+organization-wide `workforce.read_protected` (an Owner or HR Officer), or by the operator bootstrap
+command, or by the holder changing such a password. An account an ordinary Administrator invited,
+activated, reset or reactivated while it was unlinked is **untrusted**. So is every account whose
+password predates this rule: provenance is unknown, so it fails closed.
+
+After such a link, the person regains access only through an Owner or HR Officer, who verifies
+their identity and issues a reset under the procedure below; the person chooses the new password.
+The link response and the profile message say which case applied
+(`security.credentialResetRequired`). The database refuses a linked account with a usable
+untrusted password (`users_linked_credential_trusted`).
 
 **Unchanged safeguards:**
 
@@ -338,22 +344,41 @@ B13-8 is decided, **before linking**, the HR Officer checks the account's audit 
   `identity.password_reset.completed`, `identity.mfa.reset`, `identity.user.reactivated`,
   `identity.invitation.created`, `identity.invitation.reissued` and refusals.
 
+### Identity verification (decision B13-7, enforced)
+
+Every recovery of a linked account must say how the account holder's identity was verified,
+**before** any link exists:
+
+- the field is `identityVerification: { "method": "IN_PERSON" | "VIDEO_WITH_PHOTO_ID" }`;
+- it applies to a password reset, an MFA reset, a reactivation, an invitation reissue or a new
+  invitation;
+- without it the request is refused with `400` (`identityVerification`), audited as
+  `access.escalation_blocked` with `reason: identity_verification_required`, and no link is
+  created;
+- the method is recorded in the operation's audit event;
+- ID numbers are never recorded.
+
+The web dialogs ask for it whenever the account is linked.
+
 ### Recovery-token delivery: production readiness
 
-**NOT PRODUCTION-READY for accounts linked to a Person.** The only delivery channel is
+**NOT PRODUCTION-READY for accounts linked to a Person** (decision B13-7, approved 2026-11-08:
+production recovery requires direct delivery to a previously verified, employee-controlled
+channel; the procedure below is approved **only as an interim process for controlled testing** and
+is not evidence that production recovery is secure). The only delivery channel is
 **manual**: the API returns the one-time link to the administrator who issued it, because no
 email provider exists (decision Q1). Holding that link is **not** proof of the employee's
 identity, and nothing technical stops its issuer from using it.
 
-**Until a secure delivery channel is approved and built (decision B13-7, requested)**, linked
-accounts may be recovered only under this restricted procedure:
+**Until that channel is built and verified**, linked accounts may be recovered only under this
+restricted procedure, and only for controlled testing:
 
 1. **Who.** Only an Owner or an HR Officer (organization-wide `workforce.read_protected`)
    recovers a linked account; the API enforces this.
 2. **Verify identity first.** In person, or on a video call with photo ID, against the Person's
    record.
-3. **Record it.** Write the verification in the operation's reason: method, date and verifier.
-   Never write ID numbers or other protected values.
+3. **Record it.** Choose the method in the dialog (`identityVerification`, required by the API),
+   and write the date and verifier in the reason. Never write ID numbers or other protected values.
 4. **Issue the link only after verification**, and hand it **directly** to the employee: in
    person, or to their verified IOK work email if one is on record. Never use a channel the issuer
    controls.
@@ -364,7 +389,7 @@ accounts may be recovered only under this restricted procedure:
 7. **Review it.** A second Owner or HR Officer reviews every linked-account recovery in the weekly
    audit review (`SECURITY-OPERATIONS.md`).
 
-**Residual risk (documented, not removed by B13-6):**
+**Residual risk (documented, not removed by B13-6, B13-7 or B13-8):**
 
 - **Impersonation by the authorized operator.** An Owner or HR Officer who receives a manual link
   could misuse it to sign in as the employee. Through `/me` they could then read data they already

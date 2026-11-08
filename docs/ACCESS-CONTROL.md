@@ -309,8 +309,13 @@ so they are never lost.
   its email (which would reuse the pending account) also require
   organization-wide `workforce.read_protected` (`AccountControl.assertRecoveryAuthority`). Linking
   revokes pending reset links and expires a pending invitation link. The delivery of recovery links
-  is not yet production-ready for linked accounts (B13-7; `USER-ADMINISTRATION.md`). Sessions and a
-  password set before the link survive it (re-review F2, Medium; decision B13-8 requested).
+  is not production-ready for linked accounts (B13-7: verified-channel delivery required;
+  `USER-ADMINISTRATION.md`). Each such recovery must record how identity was verified (B13-7,
+  enforced).
+- **Linking and pre-link credentials (decision B13-8, approved 2026-11-08).** Linking ends every
+  session of the account and stops a password whose provenance is not trusted (not set through a
+  link from someone with organization-wide `workforce.read_protected`). A database CHECK forbids a
+  linked account with a usable untrusted password.
 - **Permission dependencies (decision B13-4, approved 2026-11-08).** A role holding
   `workforce.manage` must also hold `workforce.read` (`PERMISSION_DEPENDENCIES` in
   `packages/contracts/src/permissions.ts`). Role creation and every role edit are refused (`400`)
