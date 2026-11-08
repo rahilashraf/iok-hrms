@@ -28,7 +28,9 @@ import { ErrorWithReload, FormDialog, useAction } from './ui';
 /**
  * The linked account (Batch 2.5 API). Everyone who can read the Person sees whether an account
  * is linked; which account only with organization-wide `users.read`. Linking and unlinking need
- * organization-wide `workforce.manage` and `users.manage`; the API also applies account control
+ * organization-wide `workforce.manage`, `users.manage` and `workforce.read_protected` (decision
+ * B13-1, 2026-11-08: a link decides whose protected details an account reads, so ordinary
+ * Administrators cannot link); the API also applies account control
  * (an Admin cannot link an Owner or Payroll Staff account), forbids linking one's own account
  * or Person, and checks both versions. Nothing is linked automatically: an email match is only
  * a suggestion.
@@ -42,7 +44,10 @@ export function AccountLinkSection({
 }) {
   const { perms } = useSession();
   const canManage =
-    perms.hasOrg('workforce.manage') && perms.hasOrg('users.manage') && person.status === 'ACTIVE';
+    perms.hasOrg('workforce.manage') &&
+    perms.hasOrg('users.manage') &&
+    perms.hasOrg('workforce.read_protected') &&
+    person.status === 'ACTIVE';
   const canReadUsers = perms.hasOrg('users.read');
   const [linking, setLinking] = useState(false);
   const [unlinking, setUnlinking] = useState(false);

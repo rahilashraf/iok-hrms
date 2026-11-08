@@ -35,8 +35,21 @@ describe('account linking concurrency (PostgreSQL)', () => {
     w = workClient(app);
     l = linkClient(app, w);
     owner = await actorWith(app, ['OWNER']);
+    // Linking needs organization-wide workforce.read_protected (B13-1): HR-Officer-like admins.
     admin = await actorWith(app, ['ADMIN']);
     admin2 = await actorWith(app, ['ADMIN']);
+    for (const a of [admin, admin2]) {
+      const role = await app.get(PrismaService).role.create({
+        data: {
+          name: `Fixture HR ${Math.random().toString(36).slice(2, 10)}`,
+          kind: 'CUSTOM',
+          grantableScopes: ['ORGANIZATION'],
+          permissions: { create: [{ permissionKey: 'workforce.read_protected' }] },
+        },
+        select: { id: true },
+      });
+      await grantRole(app, a.user.id, { id: role.id }, 'ORGANIZATION');
+    }
   });
 
   afterEach(() => {

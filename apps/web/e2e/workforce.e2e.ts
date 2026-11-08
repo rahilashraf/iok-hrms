@@ -555,7 +555,12 @@ test('A8: link through a suggestion, My Record, deactivation warning and unlink'
     startDate: past,
   });
 
+  // B13-1: an ordinary Administrator is not offered linking (the API refuses it too); the HR
+  // Officer (ADMIN + organization-wide workforce.read_protected) links.
   await open(page, admin, `/workforce/people/${subject.id}`);
+  await expect(page.getByRole('heading', { name: 'Linked account' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Link account' })).toHaveCount(0);
+  await open(page, hr, `/workforce/people/${subject.id}`);
   await page.getByRole('button', { name: 'Link account' }).click();
   const d = dialog(page, /Link an account/);
   await expect(d.getByText('Work email matches')).toBeVisible();

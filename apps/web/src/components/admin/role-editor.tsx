@@ -6,6 +6,7 @@ import {
   type Role,
   roleSchema,
   type ScopeType,
+  unmetPermissionDependencies,
 } from '@iok/contracts';
 import { useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
@@ -111,6 +112,15 @@ export function RoleEditor({
     if (scopes.length === 0) next.scopes = 'Choose at least one scope.';
     if (selected.size === 0) next.permissions = 'Choose at least one permission.';
     else if (invalid.length > 0) next.permissions = 'Remove the permissions marked as unavailable.';
+    else {
+      // Decision B13-4: some permissions need a companion in the same role (the API enforces it).
+      const unmet = unmetPermissionDependencies(selected);
+      if (unmet.length > 0) {
+        next.permissions = unmet
+          .map((u) => `${u.permission} also needs ${u.requires.join(', ')} in this role.`)
+          .join(' ');
+      }
+    }
     setErrors(next);
     setNothing(false);
     if (Object.keys(next).length > 0) return;

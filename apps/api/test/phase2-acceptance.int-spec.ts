@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import {
+  documentVersionListResponseSchema,
   mfaChallengeResponseSchema,
+  workforceDocumentSchema,
   personListResponseSchema,
   personQualificationSchema,
   qualificationListResponseSchema,
@@ -13,6 +15,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
+import { documentClient, syntheticPdf } from './support/documents.js';
 import { workClient } from './support/work.js';
 
 /**
@@ -392,5 +395,188 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       WHERE key ~ '^(schedules|attendance|payroll|compensation|leave|volunteers)[.]'`;
     expect(later.length).toBeGreaterThan(10);
     expect(later.filter((p) => p.status !== 'RESERVED')).toEqual([]);
+  });
+  describe('B13-2 and B13-3 (approved 2026-11-08): verification decision order and separation of duties', () => {
+    let person: string;
+    let type: string;
+    let recorder: Actor;
+    let verifier: Actor;
+
+    beforeAll(async () => {
+      owner = await again(owner);
+      recorder = await actorWithPermissions(
+        app,
+        ['workforce.read', 'documents.read', 'documents.manage', 'documents.verify'],
+        'Synthetic recorder who also verifies',
+      );
+      verifier = await actorWithPermissions(
+        app,
+        ['workforce.read', 'documents.read', 'documents.verify'],
+        'Synthetic independent verifier',
+      );
+      person = await w.person(owner);
+      type = (
+        w.ok(
+          await w.call(owner, 'post', '/organization/qualification-types', {
+            name: `Safeguarding course ${w.letters()}`,
+          }),
+          201,
+        ).body as { id: string }
+      ).id;
+    });
+
+    it('B13-2 (qualification): an identical consecutive decision is a 409; a change is appended; history and evidence kept', async () => {
+      const q = personQualificationSchema.parse(
+        w.ok(
+          await w.call(owner, 'post', `/people/${person}/qualifications`, {
+            qualificationTypeId: type,
+          }),
+          201,
+        ).body,
+      );
+      const doc = workforceDocumentSchema.parse(
+        (
+          await documentClient(app).upload(
+            owner,
+            person,
+            {
+              categoryId: (
+                w.ok(
+                  await w.call(owner, 'post', '/organization/document-categories', {
+                    name: `Evidence ${w.letters()}`,
+                  }),
+                  201,
+                ).body as { id: string }
+              ).id,
+              title: 'Synthetic certificate',
+            },
+            syntheticPdf(),
+          )
+        ).body,
+      );
+      const path = `/qualifications/${q.id}/verifications`;
+      w.ok(
+        await w.call(verifier, 'post', path, {
+          qualificationVersion: 1,
+          decision: 'VERIFIED',
+          method: 'COPY_REVIEWED',
+          evidenceVersionIds: [doc.currentVersion.id],
+        }),
+        201,
+      );
+      w.problem(
+        await w.call(verifier, 'post', path, {
+          qualificationVersion: 1,
+          decision: 'VERIFIED',
+          method: 'COPY_REVIEWED',
+        }),
+        409,
+        'CONFLICT',
+      );
+      w.ok(
+        await w.call(verifier, 'post', path, {
+          qualificationVersion: 1,
+          decision: 'REVOKED',
+          method: 'OTHER',
+          note: 'Issuer withdrew the certificate (synthetic)',
+        }),
+        201,
+      );
+      const listed = qualificationListResponseSchema
+        .parse(w.ok(await w.call(owner, 'get', `/people/${person}/qualifications`), 200).body)
+        .items.find((x) => x.id === q.id);
+      expect(listed?.verifications.map((v) => v.decision)).toEqual(['REVOKED', 'VERIFIED']);
+      expect(listed?.verifications[1]?.evidenceVersionIds).toEqual([doc.currentVersion.id]);
+      expect(
+        await prisma.qualificationVerification.count({ where: { qualificationId: q.id } }),
+      ).toBe(2);
+    });
+
+    it('B13-2 (document version): the same rule applies to document verification', async () => {
+      const doc = workforceDocumentSchema.parse(
+        (
+          await documentClient(app).upload(
+            owner,
+            person,
+            {
+              categoryId: (
+                w.ok(
+                  await w.call(owner, 'post', '/organization/document-categories', {
+                    name: `Contracts ${w.letters()}`,
+                  }),
+                  201,
+                ).body as { id: string }
+              ).id,
+              title: 'Synthetic agreement',
+            },
+            syntheticPdf(),
+          )
+        ).body,
+      );
+      const path = `/documents/${doc.id}/versions/${doc.currentVersion.id}/verifications`;
+      w.ok(
+        await w.call(verifier, 'post', path, { decision: 'VERIFIED', method: 'ORIGINAL_SIGHTED' }),
+        201,
+      );
+      w.problem(
+        await w.call(verifier, 'post', path, { decision: 'VERIFIED', method: 'ORIGINAL_SIGHTED' }),
+        409,
+        'CONFLICT',
+      );
+      w.ok(
+        await w.call(verifier, 'post', path, {
+          decision: 'REVOKED',
+          method: 'OTHER',
+          note: 'Superseded (synthetic)',
+        }),
+        201,
+      );
+      const versions = documentVersionListResponseSchema.parse(
+        w.ok(await w.call(owner, 'get', `/documents/${doc.id}/versions`), 200).body,
+      );
+      expect(versions.items[0]?.history.map((h) => h.decision)).toEqual(['REVOKED', 'VERIFIED']);
+    });
+
+    it('B13-3: the author of a qualification correction cannot verify that version, even holding documents.verify', async () => {
+      const q = personQualificationSchema.parse(
+        w.ok(
+          await w.call(owner, 'post', `/people/${person}/qualifications`, {
+            qualificationTypeId: type,
+            issuer: 'Synthetic Academy',
+          }),
+          201,
+        ).body,
+      );
+      const corrected = personQualificationSchema.parse(
+        w.ok(
+          await w.call(recorder, 'patch', `/qualifications/${q.id}`, {
+            version: 1,
+            reason: 'Issuer corrected (synthetic)',
+            issuer: 'Synthetic Academy of Learning',
+          }),
+          200,
+        ).body,
+      );
+      expect(corrected.version).toBe(2);
+      const refused = w.problem(
+        await w.call(recorder, 'post', `/qualifications/${q.id}/verifications`, {
+          qualificationVersion: 2,
+          decision: 'VERIFIED',
+          method: 'OTHER',
+        }),
+        403,
+        'FORBIDDEN',
+      );
+      expect(refused.detail).toMatch(/recorded yourself/);
+      // An independent verifier may; the subject and creator rules are unchanged (A14 above).
+      w.ok(
+        await w.call(verifier, 'post', `/qualifications/${q.id}/verifications`, {
+          qualificationVersion: 2,
+          decision: 'VERIFIED',
+          method: 'OTHER',
+        }),
+        201,
+      );
+    });
   });
 });

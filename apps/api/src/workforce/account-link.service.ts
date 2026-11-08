@@ -49,7 +49,12 @@ const STALE = 'The person or the account was changed by someone else. Reload and
  *
  * - they run through {@link AccessMutations} with the access-control lock held EXCLUSIVELY
  *   (no SELF read or other access change interleaves), re-reading the actor's session, MFA
- *   and organization-wide `workforce.manage` + `users.manage` inside the transaction;
+ *   and organization-wide `workforce.manage` + `users.manage` + `workforce.read_protected`
+ *   inside the transaction. `workforce.read_protected` (decision B13-1, 2026-11-08, closing
+ *   security finding H1): a link decides whose protected details and self-visible documents an
+ *   account reads through `/me`, so only someone already allowed to read protected details
+ *   organization-wide may make or remove one. An Administrator who controls an account (for
+ *   example one they invited and activated) can therefore no longer link it;
  * - lock order: access lock → users row(s) → persons row → that account's grants (by id);
  * - account control is the Phase 1 rule ({@link AccountControl}): the actor must be able to
  *   grant every role the account holds, so an Admin cannot link an Owner or Payroll Staff;
@@ -136,7 +141,7 @@ export class AccountLinkService {
   ): Promise<LinkAccountResponse> {
     return this.mutations.run(
       auth,
-      ['workforce.manage', 'users.manage'],
+      ['workforce.manage', 'users.manage', 'workforce.read_protected'],
       async (tx, grants) => {
         // Lock order: (access lock) → users → persons → the Person's current account, if any.
         const user = await this.lockUser(tx, input.userId);
@@ -212,7 +217,7 @@ export class AccountLinkService {
   ): Promise<UnlinkAccountResponse> {
     return this.mutations.run(
       auth,
-      ['workforce.manage', 'users.manage'],
+      ['workforce.manage', 'users.manage', 'workforce.read_protected'],
       async (tx, grants) => {
         // The account is the one currently linked; never one named by the caller.
         const linked = await tx.$queryRaw<LockedUser[]>`

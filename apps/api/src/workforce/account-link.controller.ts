@@ -41,7 +41,9 @@ export class AccountLinkController {
 
   @Post()
   @HttpCode(200)
-  @RequirePermissions('workforce.manage', 'users.manage')
+  // B13-1 (approved 2026-11-08): linking defines SELF, so it also needs organization-wide
+  // `workforce.read_protected` (closes security finding H1).
+  @RequirePermissions('workforce.manage', 'users.manage', 'workforce.read_protected')
   link(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
@@ -52,7 +54,9 @@ export class AccountLinkController {
 
   @Post('remove')
   @HttpCode(200)
-  @RequirePermissions('workforce.manage', 'users.manage')
+  // B13-1 (approved 2026-11-08): linking defines SELF, so it also needs organization-wide
+  // `workforce.read_protected` (closes security finding H1).
+  @RequirePermissions('workforce.manage', 'users.manage', 'workforce.read_protected')
   unlink(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,

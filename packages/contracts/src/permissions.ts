@@ -452,6 +452,36 @@ export function isPermissionKey(value: string): value is PermissionKey {
   return PERMISSION_BY_KEY.has(value);
 }
 
+/**
+ * Permissions that are meaningful only together with others in the **same role** (decision
+ * B13-4, approved 2026-11-08). Role definitions must include the required permissions, and a
+ * role that does not (for example one created before the rule) confers the dependent permission
+ * on nobody: it is never broadened automatically.
+ *
+ * - `workforce.manage` requires `workforce.read`: a manager of Persons must be a reader of them,
+ *   so duplicate detection and change responses never reveal Persons the role cannot read.
+ */
+export const PERMISSION_DEPENDENCIES: Readonly<
+  Partial<Record<PermissionKey, readonly PermissionKey[]>>
+> = {
+  'workforce.manage': ['workforce.read'],
+};
+
+/** The permissions in `keys` whose required companions are missing from `keys`. */
+export function unmetPermissionDependencies(
+  keys: Iterable<string>,
+): { permission: PermissionKey; requires: readonly PermissionKey[] }[] {
+  const held = new Set(keys);
+  const unmet: { permission: PermissionKey; requires: readonly PermissionKey[] }[] = [];
+  for (const [permission, requires] of Object.entries(PERMISSION_DEPENDENCIES)) {
+    if (!held.has(permission) || !requires) continue;
+    const missing = requires.filter((r) => !held.has(r));
+    if (missing.length > 0)
+      unmet.push({ permission: permission as PermissionKey, requires: missing });
+  }
+  return unmet;
+}
+
 export const SYSTEM_ROLE_KEYS = ['OWNER', 'ADMIN', 'EMPLOYEE', 'PAYROLL_STAFF'] as const;
 export type SystemRoleKey = (typeof SYSTEM_ROLE_KEYS)[number];
 

@@ -7,6 +7,7 @@ import type {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
+import { AuditService } from '../audit/audit.service.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { fromDbDate } from '../common/local-date.js';
@@ -33,7 +34,8 @@ const NOT_LINKED = 'No person is linked to your account.';
  *   wider grant. A link alone grants nothing.
  * - Age protection never hides a Person's own record from themselves; it still hides every
  *   other protected Person (these routes reach only the caller's own).
- * - Not audited: reading one's own data (P31 audits privileged reads of other people).
+ * - Audited: reading one's own protected details (decision B13-1, in accordance with P31); the
+ *   other own reads (`/me/person`, `/me/assignments`) are tier 1 and are not audited.
  */
 @Injectable()
 export class SelfService {
@@ -41,6 +43,7 @@ export class SelfService {
     private readonly mutations: AccessMutations,
     private readonly authz: AuthorizationService,
     private readonly people: PeopleService,
+    private readonly audit: AuditService,
   ) {}
 
   /** `GET /me/person`: tier 1 only (no age fields, no tier-2 data). */
@@ -58,9 +61,22 @@ export class SelfService {
 
   /** `GET /me/person/protected-details`: own tier-2 data (`workforce.read_protected`). */
   protectedDetails(auth: AuthContext): Promise<ProtectedDetails> {
-    return this.own(auth, 'workforce.read_protected', (tx, _self, person, today) =>
-      this.people.selfProtected(tx, person, today),
-    );
+    return this.own(auth, 'workforce.read_protected', async (tx, _self, person, today) => {
+      const details = await this.people.selfProtected(tx, person, today);
+      // B13-1 (approved 2026-11-08), in accordance with P31: successful reads of protected details
+      // are audited, one's own included. The event names the Person only, never a value.
+      await this.audit.record(
+        {
+          action: 'workforce.person.protected_viewed',
+          outcome: 'SUCCESS',
+          actor: { type: 'USER', userId: auth.user.id },
+          subject: { type: 'person', id: person.id },
+          details: { view: 'self_protected_details' },
+        },
+        tx,
+      );
+      return details;
+    });
   }
 
   /**

@@ -212,8 +212,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // the self-link ban and Person visibility) and the caller's own Person (resource-scoped:
   // the service requires the permission to cover the linked Person; 404 when unlinked).
   'GET /api/v1/people/:id/account-link/suggestions': 'perm:workforce.manage+users.read',
-  'POST /api/v1/people/:id/account-link': 'perm:workforce.manage+users.manage',
-  'POST /api/v1/people/:id/account-link/remove': 'perm:workforce.manage+users.manage',
+  'POST /api/v1/people/:id/account-link':
+    'perm:workforce.manage+users.manage+workforce.read_protected',
+  'POST /api/v1/people/:id/account-link/remove':
+    'perm:workforce.manage+users.manage+workforce.read_protected',
   'GET /api/v1/me/person': 'resource:workforce.read',
   'GET /api/v1/me/person/protected-details': 'resource:workforce.read_protected',
   'GET /api/v1/me/assignments': 'resource:workforce.read',
