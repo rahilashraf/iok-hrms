@@ -613,4 +613,106 @@ describe('credentials set before an account is linked (B13-8, PostgreSQL)', () =
     expect((await login(account.email, ADMIN_KEPT)).status).toBe(200);
     expect((await userRow(account.id)).personId).toBeNull();
   });
+
+  it('11. an authenticator enrolled under an untrusted password is revoked at link; the holder re-enrols after recovery', async () => {
+    const victim = await victimPerson();
+    const account = await adminActivatedAccount();
+    // An organization role makes MFA required: the Administrator's sign-in enrols their own
+    // authenticator on the account.
+    await l.addPermissions(account.id, ['workforce.read']);
+    await signIn(app, account);
+    const activeFactors = () =>
+      prisma.totpCredential.count({ where: { userId: account.id, status: 'ACTIVE' } });
+    expect(await activeFactors()).toBe(1);
+
+    const linked = await hrLinks(account.id, victim.id);
+    expect(linked.security.credentialResetRequired).toBe(true);
+    expect(await activeFactors()).toBe(0);
+    expect(
+      await prisma.recoveryCode.count({
+        where: { userId: account.id, usedAt: null, revokedAt: null },
+      }),
+    ).toBe(0);
+    const event = await prisma.auditEvent.findFirstOrThrow({
+      where: { action: 'workforce.account.linked', subjectId: victim.id },
+      orderBy: { occurredAt: 'desc' },
+    });
+    expect(event.details).toMatchObject({ signInBlocked: true, mfaFactorsRevoked: 1 });
+
+    // Recovery by the same HR Officer is not blocked by the MFA separation-of-duties rule (the
+    // link-time revocation is not an administrator MFA reset).
+    const issued = passwordResetIssuedResponseSchema.parse(
+      w.ok(
+        await authed(app, hr).post('/password-resets', {
+          userId: account.id,
+          reason: 'Verified in person (synthetic)',
+          ...IV,
+        }),
+        201,
+      ).body,
+    );
+    const holderPassword = ['Holder', 'Enrols', 'Again', '5512'].join('-');
+    w.ok(
+      await publicPost(app, '/password-reset/complete', {
+        token: tokenFromLink(issued.resetUrl),
+        password: holderPassword,
+      }),
+      200,
+    );
+    // The holder enrols a new authenticator at sign-in and gets in; the old one is gone.
+    const holder = await signIn(app, { email: account.email, password: holderPassword });
+    expect(holder.body.mfa).toEqual({ required: true, enrolled: true, verified: true });
+    expect(await activeFactors()).toBe(1);
+  });
+
+  it('12. trust is re-checked when a link is redeemed: an issuer who lost protected authority yields an untrusted password', async () => {
+    const hr2User = await createTestUser(app, { displayName: 'Synthetic HR Officer 2 (B13-8)' });
+    await grantRole(app, hr2User.id, 'ADMIN');
+    const protectedGrant = await l.addPermissions(hr2User.id, ['workforce.read_protected']);
+    const hr2 = { user: hr2User, session: await signIn(app, hr2User) };
+    // A reset link and an invitation, both issued while HR 2 holds the authority…
+    const employee = await createTestUser(app, { displayName: 'Synthetic employee (recheck)' });
+    await grantRole(app, employee.id, 'EMPLOYEE');
+    const reset = passwordResetIssuedResponseSchema.parse(
+      w.ok(
+        await authed(app, hr2).post('/password-resets', { userId: employee.id, reason: 'R' }),
+        201,
+      ).body,
+    );
+    const email = inviteeEmail('b138recheck');
+    const inv = invitationIssuedResponseSchema.parse(
+      w.ok(
+        await authed(app, hr2).post('/invitations', {
+          ...(await invitationBody(app, ['EMPLOYEE'], email)),
+          reason: 'Synthetic',
+        }),
+        201,
+      ).body,
+    );
+    expect(
+      (await prisma.passwordResetToken.findFirstOrThrow({ where: { id: reset.reset.id } }))
+        .issuerTrusted,
+    ).toBe(true);
+    // …then HR 2 loses workforce.read_protected before either is redeemed.
+    await prisma.userRoleGrant.update({
+      where: { id: protectedGrant },
+      data: { revokedAt: new Date(), revocationReason: 'REVOKED' },
+    });
+    w.ok(
+      await publicPost(app, '/password-reset/complete', {
+        token: tokenFromLink(reset.resetUrl),
+        password: NEW_PASSWORD,
+      }),
+      200,
+    );
+    w.ok(
+      await publicPost(app, '/activation/complete', {
+        token: tokenFromLink(inv.activationUrl),
+        password: NEW_PASSWORD,
+      }),
+      200,
+    );
+    expect((await userRow(employee.id)).credentialTrusted).toBe(false);
+    expect((await userRow(inv.invitation.userId)).credentialTrusted).toBe(false);
+  });
 });

@@ -530,11 +530,9 @@ export class InvitationService {
 
     const invitee = users[0];
     if (!invitee || invitee.status !== 'INVITED') return reject('account_unavailable');
-    // Decision B13-8: a linked account's password may only come from a trusted link. Linking
-    // expires untrusted links, so this is defence in depth (and the database CHECK enforces it).
-    if (invitee.person_id !== null && !invitation.issuer_trusted) {
-      return reject('untrusted_link_for_linked_account');
-    }
+    // Decision B13-8: the link is trusted only if its issuer held organization-wide
+    // workforce.read_protected when issuing it AND still holds it now (re-checked below).
+    let trustedLink = invitation.issuer_trusted;
 
     const intents = await tx.invitationRole.findMany({
       where: { invitationId },
@@ -565,6 +563,7 @@ export class InvitationService {
         : null;
       if (!inviterId || inviter?.status !== 'ACTIVE') return reject('inviter_authority_lost');
       const inviterGrants = await this.authz.loadGrants(inviterId, tx);
+      trustedLink = trustedLink && holdsProtectedAuthority(inviterGrants);
       const holds = (key: string) =>
         inviterGrants.some((g) => g.scopeType === 'ORGANIZATION' && g.permissions.has(key));
       if (!holds('users.manage') || !holds('roles.assign')) return reject('inviter_authority_lost');
@@ -583,6 +582,12 @@ export class InvitationService {
       }
     }
 
+    // A linked account's password may only come from a trusted link. Linking expires untrusted
+    // links, so this is defence in depth (and the database CHECK enforces it).
+    if (invitee.person_id !== null && !trustedLink) {
+      return reject('untrusted_link_for_linked_account');
+    }
+
     await tx.passwordCredential.create({
       data: { userId: invitation.user_id, passwordHash, changedAt: now },
     });
@@ -591,7 +596,7 @@ export class InvitationService {
       data: {
         status: 'ACTIVE',
         credentialState: 'PASSWORD_SET',
-        credentialTrusted: invitation.issuer_trusted,
+        credentialTrusted: trustedLink,
         version: { increment: 1 },
       },
     });
@@ -641,7 +646,7 @@ export class InvitationService {
         details: {
           invitationId,
           purpose: invitation.purpose,
-          trustedLink: invitation.issuer_trusted,
+          trustedLink,
         },
       },
       tx,

@@ -7,6 +7,7 @@ import type {
   PasswordResetPreviewResponse,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
+import { AuthorizationService } from '../access/authorization.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { PasswordHasher } from '../auth/password/password-hasher.js';
@@ -111,6 +112,7 @@ export class PasswordResetService {
     private readonly delivery: AccountLinkDeliveryFactory,
     private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly authz: AuthorizationService,
   ) {}
 
   async issue(
@@ -302,7 +304,7 @@ export class PasswordResetService {
       const user = rows[0];
       const reset = await tx.passwordResetToken.findUnique({
         where: { id: candidate.id },
-        select: { status: true, expiresAt: true, issuerTrusted: true },
+        select: { status: true, expiresAt: true, issuerTrusted: true, issuedById: true },
       });
       if (
         user?.status !== 'ACTIVE' ||
@@ -312,9 +314,18 @@ export class PasswordResetService {
       ) {
         return null;
       }
-      // Decision B13-8: a linked account's password may only come from a trusted link. Linking
-      // revokes untrusted links, so this is defence in depth (and the database CHECK enforces it).
-      if (user.person_id !== null && !reset.issuerTrusted) return null;
+      // Decision B13-8: the link is trusted only if its issuer held organization-wide
+      // workforce.read_protected when issuing it AND still does now (active, same authority).
+      const issuer = reset.issuerTrusted
+        ? await tx.user.findUnique({ where: { id: reset.issuedById }, select: { status: true } })
+        : null;
+      const trustedLink =
+        reset.issuerTrusted &&
+        issuer?.status === 'ACTIVE' &&
+        holdsProtectedAuthority(await this.authz.loadGrants(reset.issuedById, tx));
+      // A linked account's password may only come from a trusted link. Linking revokes untrusted
+      // links, so this is defence in depth (and the database CHECK enforces it).
+      if (user.person_id !== null && !trustedLink) return null;
       await tx.passwordCredential.upsert({
         where: { userId: candidate.userId },
         create: { userId: candidate.userId, passwordHash, changedAt: now },
@@ -324,7 +335,7 @@ export class PasswordResetService {
         where: { id: candidate.userId },
         data: {
           credentialState: 'PASSWORD_SET',
-          credentialTrusted: reset.issuerTrusted,
+          credentialTrusted: trustedLink,
           version: { increment: 1 },
           failedLoginCount: 0,
           lockedUntil: null,
@@ -348,7 +359,7 @@ export class PasswordResetService {
           details: {
             resetId: candidate.id,
             signedOutCount: revokedSessions,
-            trustedLink: reset.issuerTrusted,
+            trustedLink,
           },
         },
         tx,

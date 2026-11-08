@@ -16,6 +16,7 @@ import { AuthorizationService } from '../access/authorization.service.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
+import { MfaService } from '../auth/mfa/mfa.service.js';
 import { SessionService } from '../auth/session/session.service.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -81,6 +82,7 @@ export class AccountLinkService {
     private readonly people: PeopleService,
     private readonly control: AccountControl,
     private readonly sessions: SessionService,
+    private readonly mfa: MfaService,
     private readonly clock: Clock,
   ) {}
 
@@ -193,6 +195,14 @@ export class AccountLinkService {
         });
         const now = this.clock.now();
         const signedOut = await this.sessions.revoke(tx, { userId: user.id }, 'ACCOUNT_LINKED');
+        // An authenticator or recovery codes enrolled under an untrusted password are untrusted
+        // too (re-review of B13-8): revoke them, so the legitimate holder re-enrols after recovery
+        // instead of meeting someone else's authenticator. Not an administrator MFA reset: the
+        // separation-of-duties rule for resets is unaffected.
+        const mfaFactorsRevoked = credentialResetRequired
+          ? (await this.mfa.revokeFactors(tx, user.id, auth.user.id, 'account_linked_untrusted'))
+              .credentials
+          : 0;
         await tx.mfaChallenge.updateMany({
           where: { userId: user.id, consumedAt: null, revokedAt: null },
           data: { revokedAt: now, revocationReason: 'account_linked' },
@@ -233,6 +243,7 @@ export class AccountLinkService {
               signedOut,
               // Audit keys avoid words the redactor masks (credential, password, session).
               signInBlocked: credentialResetRequired,
+              mfaFactorsRevoked,
               ...(credentialResetRequired ? { provenance: 'untrusted' } : {}),
             },
           },
