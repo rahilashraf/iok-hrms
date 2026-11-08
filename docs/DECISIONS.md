@@ -432,3 +432,24 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
   - Documented in `SECURITY-OPERATIONS.md` ("Database roles"), with permissions and a rollout
     procedure.
   - Production credentials are **not** changed and nothing is deployed in Batch 2.13.
+- **B13-6: recovery of accounts linked to a Person (approved 2026-11-08; closes re-review finding
+  A1; modifies the approved Phase 1 account-administration rules).**
+  - **Rule:** for an account linked to a Person, the administrative operations that can make it
+    usable by their operator also require organization-wide `workforce.read_protected`:
+    - password reset;
+    - MFA reset;
+    - reactivation;
+    - invitation reissue.
+
+    All existing requirements stay: `users.manage`, account control, delegation, no
+    self-management, separation of duties.
+  - **Enforcement:** inside the transaction and before any token is created; refusals are audited
+    without secrets.
+  - **Links issued before a link:** linking an account revokes its pending reset links and expires
+    a pending invitation link (reissuable by an authorized person). A link handed out before the
+    account was linked therefore cannot take it over.
+  - **Remaining delivery risk:** recovery links are still delivered manually to the authorized
+    operator. That workflow is documented as **not production-ready** for linked accounts; it is
+    allowed only under the restricted procedure in `USER-ADMINISTRATION.md` until decision
+    **B13-7** (secure delivery) is made.
+  - **Tests:** `account-recovery-escalation.int-spec.ts`.

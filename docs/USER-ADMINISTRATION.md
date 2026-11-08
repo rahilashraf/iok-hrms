@@ -35,17 +35,17 @@ reset tokens, CSRF values, or the failed-sign-in counter. Response schemas are s
 
 ## Endpoints (`/api/v1`)
 
-| Method and path                              | Requirement                                                    | Purpose                                                                     |
-| -------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /users`                                 | `users.read` organisation-wide                                 | Directory: search, filters, pagination                                      |
-| `GET /users/:id`                             | `users.read` covering that user (SELF: one's own account only) | Account detail. `grants` only with `grants.read` for that user, else `null` |
-| `PATCH /users/:id`                           | `users.manage` + control of the account                        | `{version, displayName, reason?}`                                           |
-| `POST /users/:id/deactivate`                 | `users.manage` + `roles.assign` + control                      | `{reason}`                                                                  |
-| `POST /users/:id/reactivate`                 | `users.manage` + control (of the roles held at deactivation)   | `{reason}`; returns a one-time reset link                                   |
-| `GET /users/:id/sessions`                    | `users.manage` + control                                       | The 50 most recent sessions: `ACTIVE`, `REVOKED` or `EXPIRED`               |
-| `POST /users/:id/sessions/:sessionId/revoke` | `users.manage` + control                                       | `{reason}`; ends one active session                                         |
-| `POST /users/:id/sessions/revoke-all`        | `users.manage` + control                                       | `{reason}`; ends all active sessions → `{revokedCount}`                     |
-| `POST /password-resets`                      | `users.manage` + control                                       | Batch 5 administrator reset (unchanged route)                               |
+| Method and path                              | Requirement                                                                                                                | Purpose                                                                     |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `GET /users`                                 | `users.read` organisation-wide                                                                                             | Directory: search, filters, pagination                                      |
+| `GET /users/:id`                             | `users.read` covering that user (SELF: one's own account only)                                                             | Account detail. `grants` only with `grants.read` for that user, else `null` |
+| `PATCH /users/:id`                           | `users.manage` + control of the account                                                                                    | `{version, displayName, reason?}`                                           |
+| `POST /users/:id/deactivate`                 | `users.manage` + `roles.assign` + control                                                                                  | `{reason}`                                                                  |
+| `POST /users/:id/reactivate`                 | `users.manage` + control (of the roles held at deactivation); **linked account: + `workforce.read_protected` Org (B13-6)** | `{reason}`; returns a one-time reset link                                   |
+| `GET /users/:id/sessions`                    | `users.manage` + control                                                                                                   | The 50 most recent sessions: `ACTIVE`, `REVOKED` or `EXPIRED`               |
+| `POST /users/:id/sessions/:sessionId/revoke` | `users.manage` + control                                                                                                   | `{reason}`; ends one active session                                         |
+| `POST /users/:id/sessions/revoke-all`        | `users.manage` + control                                                                                                   | `{reason}`; ends all active sessions → `{revokedCount}`                     |
+| `POST /password-resets`                      | `users.manage` + control; **linked account: + `workforce.read_protected` Org (B13-6)**                                     | Batch 5 administrator reset (unchanged route)                               |
 
 Users manage **their own** account through the self-service endpoints:
 
@@ -283,3 +283,78 @@ Owner → POST /api/v1/users/<own id>/deactivate         → 403 "You cannot per
 - **Sessions tab:** state, coarsened IP and user agent, with revoke-one and revoke-all actions.
 - **Own account:** link to the self-service session and password pages instead of the administrative actions.
 - **Screenshots** follow the mandatory screenshot rule for frontend batches.
+
+## Recovering accounts linked to a Person (decision B13-6, 2026-11-08)
+
+**Rule (enforced by the API).** For an account linked to a Person (`users.person_id` set), every
+administrative operation that can make the account usable by its operator also requires
+**organization-wide `workforce.read_protected`**, in addition to `users.manage` and account
+control:
+
+- a password reset (`POST /password-resets`);
+- an MFA reset (`POST /users/:id/mfa/reset`);
+- a reactivation (`POST /users/:id/reactivate`; the link survives deactivation);
+- an invitation reissue for a pending linked account (`POST /invitations/:id/reissue`).
+
+The check runs in the same transaction and **before** any token is created. A refusal leaves no
+usable credential and is audited: `access.escalation_blocked`, `reason: linked_account_recovery`,
+the operation, and no secret. An ordinary Administrator is refused even for an account they
+invited, activated or otherwise control. Deactivating and ending sessions remove access and are
+unchanged.
+
+**Links issued before a link.** Linking an account (B13-1):
+
+- **revokes** its pending password-reset links;
+- **expires** a pending invitation link, which an authorized person may reissue.
+
+So a link handed out before the account belonged to a Person cannot become a way into it.
+
+**Unchanged safeguards:**
+
+- A reset never changes the account's email or any recovery destination. Administrators cannot
+  change an account's email (Batch 6).
+- Issuing a reset revokes every session and open sign-in challenge and sets `RESET_REQUIRED`.
+- Completing it does not sign anyone in.
+- An enrolled authenticator still has to be used at the next sign-in.
+- One administrator cannot reset both the password and the MFA of the same account
+  (separation of duties).
+- Every step is audited without tokens or links: `identity.password_reset.issued`,
+  `identity.password_reset.completed`, `identity.mfa.reset`, `identity.user.reactivated`,
+  `identity.invitation.reissued` and refusals.
+
+### Recovery-token delivery: production readiness
+
+**NOT PRODUCTION-READY for accounts linked to a Person.** The only delivery channel is
+**manual**: the API returns the one-time link to the administrator who issued it, because no
+email provider exists (decision Q1). Holding that link is **not** proof of the employee's
+identity, and nothing technical stops its issuer from using it.
+
+**Until a secure delivery channel is approved and built (decision B13-7, requested)**, linked
+accounts may be recovered only under this restricted procedure:
+
+1. **Who.** Only an Owner or an HR Officer (organization-wide `workforce.read_protected`)
+   recovers a linked account; the API enforces this.
+2. **Verify identity first.** In person, or on a video call with photo ID, against the Person's
+   record.
+3. **Record it.** Write the verification in the operation's reason: method, date and verifier.
+   Never write ID numbers or other protected values.
+4. **Issue the link only after verification**, and hand it **directly** to the employee: in
+   person, or to their verified IOK work email if one is on record. Never use a channel the issuer
+   controls.
+5. **The issuer must not open, test or keep the link.** The employee sets their own password, and
+   enrols an authenticator if their roles require one.
+6. **Rotate if the link may have been exposed.** If the link was seen or could have been used by
+   anyone else, issue a new one (which revokes the old) and record why.
+7. **Review it.** A second Owner or HR Officer reviews every linked-account recovery in the weekly
+   audit review (`SECURITY-OPERATIONS.md`).
+
+**Residual risk (documented, not removed by B13-6):**
+
+- **Impersonation by the authorized operator.** An Owner or HR Officer who receives a manual link
+  could misuse it to sign in as the employee. Through `/me` they could then read data they already
+  may read (protected details). They could also read the employee's self-visible documents in
+  **restricted** categories, which an HR Officer without `documents.read_restricted` could not
+  otherwise read. In later phases they could act as the employee.
+- **Mitigations:** detection (the reset and the following `/me` reads are audited under the
+  account), the procedure above, and least privilege. Removing the risk needs direct delivery to an
+  employee-controlled, previously verified channel (B13-7).

@@ -193,7 +193,7 @@ These operations are limited to 5 per user per 15 minutes. Re-authentication (pa
 
 ## Administrative MFA recovery
 
-`POST /users/:id/mfa/reset {reason}` (`users.manage`) is for someone who lost both their authenticator and their recovery codes.
+`POST /users/:id/mfa/reset {reason}` (`users.manage`) is for someone who lost both their authenticator and their recovery codes. For an account linked to a Person it also needs organization-wide `workforce.read_protected` (decision B13-6, 2026-11-08; `USER-ADMINISTRATION.md`).
 
 **Who may do it:**
 

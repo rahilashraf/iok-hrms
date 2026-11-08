@@ -304,6 +304,11 @@ so they are never lost.
   an HR Officer custom role) may make or remove one; ordinary Administrators cannot (security
   finding H1, closed in Batch 2.13). Successful `/me/person/protected-details` reads are audited
   (`workforce.person.protected_viewed`, `view: self_protected_details`, no values).
+- **Recovering a linked account (decision B13-6, approved 2026-11-08).** For an account linked to
+  a Person, password reset, MFA reset, reactivation and invitation reissue also require
+  organization-wide `workforce.read_protected` (`AccountControl.assertRecoveryAuthority`). Linking
+  revokes pending reset links and expires a pending invitation link. The delivery of recovery links
+  is not yet production-ready for linked accounts (B13-7; `USER-ADMINISTRATION.md`).
 - **Permission dependencies (decision B13-4, approved 2026-11-08).** A role holding
   `workforce.manage` must also hold `workforce.read` (`PERMISSION_DEPENDENCIES` in
   `packages/contracts/src/permissions.ts`). Role creation and every role edit are refused (`400`)

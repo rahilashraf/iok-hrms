@@ -62,11 +62,11 @@ POST /invitations ──► PENDING ──(link used, re-authorised)──► AC
 
 ### Listing, revoking, reissuing
 
-| Method and path                   | Requirement                     | Notes                                                                       |
-| --------------------------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| `GET /invitations?status=PENDING` | `users.manage`                  | Summaries only: never a token, hash or link. Latest 200.                    |
-| `POST /invitations/:id/revoke`    | `users.manage`                  | `{reason}`. Only pending invitations (`404` otherwise). Delegation applies. |
-| `POST /invitations/:id/reissue`   | `users.manage` + `roles.assign` | New token and expiry; the old link stops working. Delegation applies.       |
+| Method and path                   | Requirement                                                                                   | Notes                                                                       |
+| --------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `GET /invitations?status=PENDING` | `users.manage`                                                                                | Summaries only: never a token, hash or link. Latest 200.                    |
+| `POST /invitations/:id/revoke`    | `users.manage`                                                                                | `{reason}`. Only pending invitations (`404` otherwise). Delegation applies. |
+| `POST /invitations/:id/reissue`   | `users.manage` + `roles.assign`; **linked account: + `workforce.read_protected` Org (B13-6)** | New token and expiry; the old link stops working. Delegation applies.       |
 
 Revoking and reissuing apply the delegation rules to the invitation's roles: an Admin cannot
 cancel or re-send an Owner's invitation for an Owner.

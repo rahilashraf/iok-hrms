@@ -179,10 +179,18 @@ needs organization-wide `workforce.read_protected`, and own protected-detail rea
 Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
 weekly audit review.
 
-**Open: security finding A1 (High), pending owner decision B13-6.** An Administrator can still take
-over an already-linked Employee account through a password reset, reactivation or invitation
-reissue, and read that Person's protected data through `/me`. Until it is decided:
+**A1 (account takeover by recovery) is enforced closed** by decision B13-6 (2026-11-08). Password
+reset, MFA reset, reactivation and invitation reissue of an account linked to a Person need
+organization-wide `workforce.read_protected`.
 
-- limit Administrator accounts to trusted staff;
-- in the weekly review, check every `identity.password_reset.issued`, `identity.user.reactivated`
-  and `identity.invitation.reissued` event for an account linked to a Person.
+**Remaining operational risk.** Recovery links for linked accounts are still delivered manually to
+the authorized Owner or HR Officer. Recover linked accounts only under the restricted procedure in
+`USER-ADMINISTRATION.md` ("Recovering accounts linked to a Person"); this is **not
+production-ready** until decision B13-7. In the weekly review:
+
+- check every `identity.password_reset.issued`, `identity.mfa.reset`, `identity.user.reactivated`
+  and `identity.invitation.reissued` event for a linked account, with the verification recorded
+  in its reason;
+- check every `access.escalation_blocked` event with `reason: linked_account_recovery`;
+- check `workforce.person.protected_viewed` events (`view: self_protected_details`) that follow a
+  recovery.

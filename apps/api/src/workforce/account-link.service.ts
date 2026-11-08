@@ -174,6 +174,19 @@ export class AccountLinkService {
           where: { id: user.id },
           data: { personId, version: { increment: 1 } },
         });
+        // B13-6 (approved 2026-11-08): a reset link or activation link issued before the link
+        // (possibly by someone without protected-details authority) must not become a way into
+        // the now-linked account. Pending password resets are revoked; a pending invitation is
+        // expired (it stays reissuable, and reissuing it now needs protected-details authority).
+        const now = this.clock.now();
+        const revokedResets = await tx.passwordResetToken.updateMany({
+          where: { userId: user.id, status: 'PENDING' },
+          data: { status: 'REVOKED', revokedAt: now },
+        });
+        const expiredInvitations = await tx.invitation.updateMany({
+          where: { userId: user.id, status: 'PENDING', expiresAt: { gt: now } },
+          data: { expiresAt: now },
+        });
         const updated = await this.people.reviseAccountLink(
           tx,
           auth,
@@ -193,6 +206,8 @@ export class AccountLinkService {
               personId,
               previous: { userPersonId: null, personUserId: null },
               result: { userPersonId: personId, personUserId: user.id },
+              revokedResets: revokedResets.count,
+              expiredInvitations: expiredInvitations.count,
             },
           },
           tx,

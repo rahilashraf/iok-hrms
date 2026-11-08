@@ -128,6 +128,11 @@ export function UserDetailView({ id }: { id: string }) {
   if (!detail.data) return <Spinner label="Loading account" />;
   const user = detail.data;
   const status = USER_STATUS[user.status];
+  // Decision B13-6 (2026-11-08): recovering an account linked to a Person (password reset, MFA
+  // reset, reactivation) also needs organization-wide workforce.read_protected. A link hidden from
+  // this reader (user.person null) is still enforced by the API.
+  const linkedRecoveryBlocked = user.person !== null && !perms.hasOrg('workforce.read_protected');
+  const canRecover = canManage && !linkedRecoveryBlocked;
 
   /** After any change: reload this account and the server-rendered shell. */
   function changed(next?: Notice) {
@@ -166,7 +171,7 @@ export function UserDetailView({ id }: { id: string }) {
           Deactivate
         </Button>
       ) : null}
-      {canManage && user.status === 'DEACTIVATED' ? (
+      {canRecover && user.status === 'DEACTIVATED' ? (
         <Button
           onClick={() => setOpen('reactivate')}
           icon={<UserCheck aria-hidden className="size-4" />}
@@ -206,7 +211,12 @@ export function UserDetailView({ id }: { id: string }) {
         <AccountCard user={user} />
         <SecurityCard
           user={user}
-          canManage={canManage}
+          canManage={canRecover}
+          recoveryNote={
+            canManage && linkedRecoveryBlocked
+              ? 'This account belongs to a person on record. Resetting its password or two-step verification, or reactivating it, also needs permission to read protected personal details. Ask an HR officer or an Owner.'
+              : null
+          }
           onResetPassword={() => setOpen('reset-password')}
           onResetMfa={() => setOpen('reset-mfa')}
         />
@@ -519,11 +529,13 @@ function AccountCard({ user }: { user: UserDetail }) {
 function SecurityCard({
   user,
   canManage,
+  recoveryNote,
   onResetPassword,
   onResetMfa,
 }: {
   user: UserDetail;
   canManage: boolean;
+  recoveryNote: string | null;
   onResetPassword: () => void;
   onResetMfa: () => void;
 }) {
@@ -552,6 +564,9 @@ function SecurityCard({
             <Row label="Recovery codes left">{`${mfa.recoveryCodesRemaining} of 10`}</Row>
           ) : null}
         </dl>
+        {recoveryNote ? (
+          <p className="border-t border-line pt-4 text-sm text-ink-muted">{recoveryNote}</p>
+        ) : null}
         {canManage && user.status === 'ACTIVE' ? (
           <div className="flex flex-wrap gap-2 border-t border-line pt-4">
             <Button

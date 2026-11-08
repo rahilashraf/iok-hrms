@@ -23,7 +23,23 @@ export type AccountOperation =
   | 'mfa_reset'
   /** Phase 2, Batch 2.5: linking an account to a Person, or unlinking it. */
   | 'account_link'
-  | 'account_unlink';
+  | 'account_unlink'
+  /** Phase 2, Batch 2.13 (B13-6): reissuing a pending invitation hands over the account too. */
+  | 'invitation_reissue';
+
+/**
+ * Operations that can make an account usable by whoever performs them (a one-time link or a
+ * cleared second factor). Decision B13-6 (approved 2026-11-08): for an account linked to a
+ * Person they also need organization-wide `workforce.read_protected`, because whoever can make a
+ * linked account usable can read that Person's protected details and self-visible documents
+ * through `/me`.
+ */
+export const RECOVERY_OPERATIONS: ReadonlySet<AccountOperation> = new Set<AccountOperation>([
+  'password_reset',
+  'mfa_reset',
+  'reactivate',
+  'invitation_reissue',
+]);
 
 type Reader = Prisma.TransactionClient;
 
@@ -98,6 +114,43 @@ export class AccountControl {
         });
       }
     }
+    if (RECOVERY_OPERATIONS.has(operation)) {
+      await this.assertRecoveryAuthority(reader, actorGrants, targetUserId, operation);
+    }
+  }
+
+  /**
+   * Decision B13-6: refuses a recovery operation on an account linked to a Person unless the
+   * actor holds `workforce.read_protected` organization-wide. Runs inside the caller's
+   * transaction, before any token is created, so a refusal leaves no usable credential behind.
+   * Audited (`access.escalation_blocked`, `linked_account_recovery`); no secret is logged.
+   */
+  async assertRecoveryAuthority(
+    reader: Reader,
+    actorGrants: readonly EffectiveGrant[],
+    targetUserId: string,
+    operation: AccountOperation,
+  ): Promise<void> {
+    const rows = await reader.$queryRaw<{ person_id: string | null }[]>`
+      SELECT person_id FROM users WHERE id = ${targetUserId}::uuid`;
+    if (!rows[0]?.person_id) return;
+    const authorized = actorGrants.some(
+      (g) => g.scopeType === 'ORGANIZATION' && g.permissions.has('workforce.read_protected'),
+    );
+    if (authorized) return;
+    throw new AccessRefusal(
+      'FORBIDDEN',
+      'This account belongs to a person on record. Recovering it also requires permission to read protected personal details.',
+      {
+        action: 'access.escalation_blocked',
+        subject: { type: 'user', id: targetUserId },
+        details: {
+          reason: 'linked_account_recovery',
+          operation,
+          required: ['workforce.read_protected'],
+        },
+      },
+    );
   }
 
   /**

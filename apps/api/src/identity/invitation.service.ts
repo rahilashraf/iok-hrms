@@ -20,6 +20,7 @@ import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AccountControl } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import {
   buildAccountLink,
@@ -63,6 +64,7 @@ export class InvitationService {
     private readonly delivery: AccountLinkDeliveryFactory,
     private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly control: AccountControl,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -127,6 +129,14 @@ export class InvitationService {
           select: { roleId: true, scopeType: true },
         });
         await this.assertCanInviteWith(tx, auth, actorGrants, roles, old.user_id);
+        // B13-6: a pending account may already be linked to a Person (INVITED accounts can be
+        // linked); a new activation link hands it over, so it needs protected-details authority.
+        await this.control.assertRecoveryAuthority(
+          tx,
+          actorGrants,
+          old.user_id,
+          'invitation_reissue',
+        );
         await this.endInvitation(tx, invitationId, 'SUPERSEDED', 'superseded', auth.user.id);
         const invitation = await this.issue(tx, {
           userId: old.user_id,
