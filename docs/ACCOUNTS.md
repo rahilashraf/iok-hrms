@@ -53,6 +53,8 @@ POST /invitations ──► PENDING ──(link used, re-authorised)──► AC
   invitation cannot be used for a self-grant.
 - **Duplicate:** a still-pending invitation for the email is refused with `409`; reissue it
   instead. If the pending invitation has expired, the new one supersedes it.
+- **Linked pending account (B13-6):** if the email's pending account is linked to a Person, a new
+  invitation also needs organization-wide `workforce.read_protected` (it reuses the account).
 - **Concurrency:** all invitation mutations take the access-control advisory lock and re-read
   the actor's authority inside the transaction. Two administrators inviting the same email at
   once are serialised: one succeeds, the other gets `409`. A partial unique index also allows

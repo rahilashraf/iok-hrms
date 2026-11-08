@@ -439,7 +439,9 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
     - password reset;
     - MFA reset;
     - reactivation;
-    - invitation reissue.
+    - invitation reissue;
+    - a new invitation for the email of a pending linked account (it reuses the account; added
+      after the independent re-review, finding F1).
 
     All existing requirements stay: `users.manage`, account control, delegation, no
     self-management, separation of duties.
@@ -452,4 +454,9 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
     operator. That workflow is documented as **not production-ready** for linked accounts; it is
     allowed only under the restricted procedure in `USER-ADMINISTRATION.md` until decision
     **B13-7** (secure delivery) is made.
-  - **Tests:** `account-recovery-escalation.int-spec.ts`.
+  - **Not covered (re-review F2, Medium):** sessions and a password set **before** the link survive
+    it. Ending sessions at link time contradicts the approved Batch 2.5 behaviour (SELF access at
+    once), so it is requested as decision **B13-8**, with an interim pre-link audit check
+    (`USER-ADMINISTRATION.md`).
+  - **Tests:** `account-recovery-escalation.int-spec.ts` (chains 1–9, plus 4b for the new-invitation
+    path).

@@ -305,10 +305,12 @@ so they are never lost.
   finding H1, closed in Batch 2.13). Successful `/me/person/protected-details` reads are audited
   (`workforce.person.protected_viewed`, `view: self_protected_details`, no values).
 - **Recovering a linked account (decision B13-6, approved 2026-11-08).** For an account linked to
-  a Person, password reset, MFA reset, reactivation and invitation reissue also require
+  a Person, password reset, MFA reset, reactivation, invitation reissue and a new invitation for
+  its email (which would reuse the pending account) also require
   organization-wide `workforce.read_protected` (`AccountControl.assertRecoveryAuthority`). Linking
   revokes pending reset links and expires a pending invitation link. The delivery of recovery links
-  is not yet production-ready for linked accounts (B13-7; `USER-ADMINISTRATION.md`).
+  is not yet production-ready for linked accounts (B13-7; `USER-ADMINISTRATION.md`). Sessions and a
+  password set before the link survive it (re-review F2, Medium; decision B13-8 requested).
 - **Permission dependencies (decision B13-4, approved 2026-11-08).** A role holding
   `workforce.manage` must also hold `workforce.read` (`PERMISSION_DEPENDENCIES` in
   `packages/contracts/src/permissions.ts`). Role creation and every role edit are refused (`400`)

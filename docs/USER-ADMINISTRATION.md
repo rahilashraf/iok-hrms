@@ -294,7 +294,10 @@ control:
 - a password reset (`POST /password-resets`);
 - an MFA reset (`POST /users/:id/mfa/reset`);
 - a reactivation (`POST /users/:id/reactivate`; the link survives deactivation);
-- an invitation reissue for a pending linked account (`POST /invitations/:id/reissue`).
+- an invitation reissue for a pending linked account (`POST /invitations/:id/reissue`);
+- a new invitation for the email of a pending linked account (`POST /invitations`), which would
+  reuse that account after its invitation expired or was revoked (re-review finding F1, closed
+  2026-11-08).
 
 The check runs in the same transaction and **before** any token is created. A refusal leaves no
 usable credential and is audited: `access.escalation_blocked`, `reason: linked_account_recovery`,
@@ -307,7 +310,20 @@ unchanged.
 - **revokes** its pending password-reset links;
 - **expires** a pending invitation link, which an authorized person may reissue.
 
-So a link handed out before the account belonged to a Person cannot become a way into it.
+So a **link** handed out before the account belonged to a Person cannot become a way into it.
+
+**Not covered: a credential already used before the link (re-review finding F2, Medium,
+decision B13-8 requested).** Linking does not end existing sessions or change the password. If an
+ordinary Administrator activated or reset an account while it was **unlinked** (allowed by the
+Phase 1 rules) and kept the password, a session or a later sign-in with it still works after an
+HR Officer links the account. Ending sessions at link time was tried and reverted: it contradicts
+the approved Batch 2.5 behaviour that SELF access works at once for the signed-in holder. Until
+B13-8 is decided, **before linking**, the HR Officer checks the account's audit history:
+
+- if any password reset, activation or reactivation of it was issued by someone other than the
+  account holder or an Owner or HR Officer, do not link yet;
+- instead, have an Owner or HR Officer issue a fresh reset under the restricted procedure below
+  (this ends every session), then link.
 
 **Unchanged safeguards:**
 
@@ -320,7 +336,7 @@ So a link handed out before the account belonged to a Person cannot become a way
   (separation of duties).
 - Every step is audited without tokens or links: `identity.password_reset.issued`,
   `identity.password_reset.completed`, `identity.mfa.reset`, `identity.user.reactivated`,
-  `identity.invitation.reissued` and refusals.
+  `identity.invitation.created`, `identity.invitation.reissued` and refusals.
 
 ### Recovery-token delivery: production readiness
 

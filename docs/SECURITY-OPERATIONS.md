@@ -180,8 +180,15 @@ Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed
 weekly audit review.
 
 **A1 (account takeover by recovery) is enforced closed** by decision B13-6 (2026-11-08). Password
-reset, MFA reset, reactivation and invitation reissue of an account linked to a Person need
-organization-wide `workforce.read_protected`.
+reset, MFA reset, reactivation, invitation reissue and a new invitation for a pending account
+linked to a Person need organization-wide `workforce.read_protected`.
+
+**Credentials set before a link (re-review F2, Medium; decision B13-8 requested).** Linking
+does not end sessions or change a password set while the account was unlinked. Before linking,
+the HR Officer checks the account's audit history (`USER-ADMINISTRATION.md`). In the weekly
+review, check `workforce.account.linked` events against earlier `identity.password_reset.issued`,
+`identity.invitation.created` and `identity.user.reactivated` events for the same account issued
+by an ordinary Administrator.
 
 **Remaining operational risk.** Recovery links for linked accounts are still delivered manually to
 the authorized Owner or HR Officer. Recover linked accounts only under the restricted procedure in
@@ -189,7 +196,7 @@ the authorized Owner or HR Officer. Recover linked accounts only under the restr
 production-ready** until decision B13-7. In the weekly review:
 
 - check every `identity.password_reset.issued`, `identity.mfa.reset`, `identity.user.reactivated`
-  and `identity.invitation.reissued` event for a linked account, with the verification recorded
+  `identity.invitation.created` and `identity.invitation.reissued` event for a linked account, with the verification recorded
   in its reason;
 - check every `access.escalation_blocked` event with `reason: linked_account_recovery`;
 - check `workforce.person.protected_viewed` events (`view: self_protected_details`) that follow a
