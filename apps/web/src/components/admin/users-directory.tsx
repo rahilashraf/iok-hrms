@@ -215,9 +215,10 @@ export function UsersDirectory() {
 function RoleBadges({ roles }: { roles: UserListResponse['users'][number]['roles'] }) {
   if (roles.length === 0) return <span className="text-ink-subtle">No roles</span>;
   return (
-    <span className="flex flex-wrap gap-1">
+    <span className="flex max-w-full flex-wrap gap-1">
       {roles.map((r) => (
-        <StatusBadge key={r.grantId} tone="info">
+        // Role names are free text and may be long: they wrap rather than overflow (WCAG 1.4.10).
+        <StatusBadge key={r.grantId} tone="info" wrap>
           {r.roleName}
           {r.scopeType !== 'ORGANIZATION' ? ` · ${SCOPE_SHORT[r.scopeType]}` : ''}
         </StatusBadge>

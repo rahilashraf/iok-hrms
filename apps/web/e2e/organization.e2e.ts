@@ -325,14 +325,16 @@ test('work-location create, edit and lifecycle', async ({ page }) => {
 
   await page.getByLabel('Search').fill(t);
   const table = page.locator('table');
-  await expect(table.getByText('Synthville, ON')).toBeVisible();
+  // Scoped to this run's row: the search is debounced and other runs' sites may be listed.
+  const row = table.getByRole('row').filter({ hasText: `North Campus ${t}` });
+  await expect(row.getByText('Synthville, ON')).toBeVisible();
   await table.getByRole('button', { name: `Edit North Campus ${t}` }).click();
   const edit = dialog(page, 'Edit work location');
   await edit.getByLabel('City (optional)').fill('');
   await edit.getByLabel('Address line 1 (optional)').fill('1 Example Road');
   await edit.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText(`Work location “North Campus ${t}” saved.`)).toBeVisible();
-  await expect(table.getByText('1 Example Road, ON')).toBeVisible();
+  await expect(row.getByText('1 Example Road, ON')).toBeVisible();
 
   await table.getByRole('button', { name: `Deactivate North Campus ${t}` }).click();
   const off = dialog(page, /^Deactivate/);

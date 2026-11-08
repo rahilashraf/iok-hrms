@@ -657,8 +657,8 @@ function RolesCard({
         ) : (
           <ul className="flex flex-wrap gap-1.5">
             {user.roles.map((r) => (
-              <li key={r.grantId}>
-                <StatusBadge tone="info">
+              <li key={r.grantId} className="max-w-full">
+                <StatusBadge tone="info" wrap>
                   {r.roleName} · {SCOPE_SHORT[r.scopeType]}
                 </StatusBadge>
               </li>

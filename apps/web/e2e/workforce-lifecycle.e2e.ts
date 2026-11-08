@@ -292,14 +292,14 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
       expiresOn: addDays(today, 300),
     },
   );
+  // Only this test's requirement: others (for example organization-wide ones created by other
+  // suites in the shared database) may legitimately apply to the same Person.
   const eligibility = async (who: Signed) =>
     (
-      await call<{ items: { assignmentIds: string[]; state: string }[] }>(
-        who,
-        'GET',
-        `/people/${L.id}/eligibility`,
-      )
-    ).items;
+      await call<{
+        items: { qualificationType: { id: string }; assignmentIds: string[]; state: string }[];
+      }>(who, 'GET', `/people/${L.id}/eligibility`)
+    ).items.filter((i) => i.qualificationType.id === firstAid);
 
   await test.step('documents follow assignment and category visibility for every reader', async () => {
     const titles = async (who: Signed) =>
@@ -352,7 +352,12 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
     expect((await eligibility(supervisor)).flatMap((i) => i.assignmentIds)).toEqual([lWeekend.id]);
     await open(page, owner, `/workforce/people/${L.id}`);
     const region = page.getByRole('region', { name: 'Eligibility', exact: true });
-    await expect(region.getByText('Met').first()).toBeVisible();
+    await expect(
+      region
+        .getByRole('listitem')
+        .filter({ hasText: `Lifecycle first aid ${run}` })
+        .getByText('Met'),
+    ).toBeVisible();
   });
 
   // 9: transfer the Weekend assignment to the Masjid program (organization-wide authority).
