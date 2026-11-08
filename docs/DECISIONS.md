@@ -513,3 +513,50 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
     - `credential-provenance-migration.int-spec.ts`;
     - `identity-bootstrap.int-spec.ts`;
     - `workforce.e2e.ts` "B13-7/B13-8".
+
+## Phase 3 architecture (approved by IOK 2026-11-08, PR #26)
+
+- **What was approved:** the Phase 3 Scheduling and Supply Coverage architecture, Revision 3
+  (commit `a2b5257677651745ad33f6b073e51de910f46247`, baseline `6878700`).
+  - It covers the architecture, domain model, scheduling workflows, authorization model, API
+    and database design proposals, and the phased roadmap.
+  - **Precedence:** `docs/phase-3/ARCHITECTURE-CLARIFICATIONS.md`, then
+    `ARCHITECTURE-REFINEMENTS.md` where not superseded, then the Revision 1 documents.
+- **Decisions S1–S43:** approved individually, with their final Revision 3 recommendations.
+  The record is in `docs/phase-3/OPEN-DECISIONS.md` §0.1.
+- **Specification deviations SD1–SD5:** approved for the Phase 3 design (§0.2):
+  - one assignment per occurrence;
+  - the organization time zone;
+  - structured weekly recurrence;
+  - pay-arrangement categories only;
+  - append-only exceptions and revisions.
+- **Phase 2 compatibility changes C1–C7:** approved, subject to implementation and testing in
+  their batches (§0.3). Every existing Phase 2 security guarantee stays effective.
+- **Conditions:**
+  - **S11 / C1:** `btree_gist` preferred. Provider support and installability are verified
+    before Batch 3.1. The trigger-based fallback needs **separate owner approval** and the
+    R10.6 tests (§0.4).
+  - **S13, S34, S35, S43:**
+    - existing eligibility requirements migrate to `UNCLASSIFIED`;
+    - new requirements are explicitly classified;
+    - downgrading `BLOCKING` and activating enforcement need the Owner-only
+      `organization.manage_safeguarding`;
+    - the classification, impact report and Owner confirmation procedure applies before
+      enforcement on real data;
+    - enforcement never activates silently;
+    - there is no Phase 3 override;
+    - no legal or professional rules are invented (§0.5).
+  - **Boundaries:** a scheduled duty is not attendance, completed work or payable hours. The
+    `ExpectedWorkSegment` contract distinguishes original, coverage and uncovered intervals.
+    Attendance is Phase 4; compensation and payroll are later phases (§0.6).
+  - **S31:** the volumes are initial test targets, not forecasts.
+- **Roadmap and acceptance:**
+  - Batches 3.1–3.8 are approved **for planning only**. Each needs separate implementation
+    authorization, verification, independent review and merge approval. **Batch 3.1 is not
+    authorized.**
+  - SA1–SA96 are the initial acceptance baseline.
+- **Operational questions remain open** (§0.8), and all Phase 2 production restrictions remain
+  in force.
+- **Not authorized by this approval:** implementation, migrations, merging, deployment and
+  Phase 3 acceptance.
+
