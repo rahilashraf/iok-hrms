@@ -1,0 +1,115 @@
+# Phase 3 Roadmap (Proposal)
+
+Status: **no batch has started.** Each batch needs explicit owner authorization. Each ends
+with:
+
+- a pull request;
+- the 15-check local verification **[Existing]**;
+- an independent security review;
+- **separate merge approval**.
+
+The order is backend first, then frontend after the relevant backend is merged, then
+integration and acceptance **[Confirmed]**.
+
+## Dependency graph
+
+```
+3.1 Foundation API ──▶ 3.2 Publication & workforce impact API ──▶ 3.3 Overlaps API ──▶ 3.4 Coverage API ──▶ 3.5 Notifications & Phase 4 contract API
+        │                          │                                   │                     │                          │
+        └──────────────▶ 3.6 Calendar, templates & publish UI ◀────────┘                     │                          │
+                                                   └──────────────▶ 3.7 Coverage, overlaps, My schedule & notifications UI ◀┘
+                                                                                     │
+                                                                                     ▼
+                                                                3.8 Integration, performance, security & acceptance
+```
+
+## Batches
+
+### 3.1 Scheduling foundation API
+
+| Aspect              | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Templates (CRUD, activate, extend, end); materialization; one-off and bulk one-off occurrences; occurrence edits as revisions (draft); wall-time conversion and DST rules; attribution; read endpoints (`occurrences`, `templates`, revisions); scope predicate + age protection; activate `schedules.read` and `schedules.manage`                                                                                                                                  |
+| Depends on          | Decisions S1–S6, S11, S18, S19, S23, S25, S27 (partly), S29–S31                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Database impact     | New enums; `schedule_templates` (+ revisions), `shift_occurrences`, `shift_occurrence_revisions`, `schedule_exceptions`; `btree_gist` + exclusion (S11); append-only and truncate guards; containment trigger; permission activation rows                                                                                                                                                                                                                           |
+| Expected tests      | Unit: converter (every DST case, 2026–2030 transitions, overnight, ambiguous and nonexistent), recurrence expansion (property tests); contract tests. Integration: CRUD, materialization idempotency, exclusion, containment, scope matrix and **schedule parity test**, age protection, own-schedule refusal, route protection, catalogue. Concurrency: double materialize, concurrent edits (`409`). Performance: materialize and calendar queries at S31 volumes |
+| Owner approval gate | Decisions listed above; merge approval                                                                                                                                                                                                                                                                                                                                                                                                                              |
+
+### 3.2 Publication, revisions and workforce impact API
+
+| Aspect              | Content                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Publication preview and publish (all or nothing, idempotent); published versus working views; discard change; started-duty rule; **Phase 2 integration**: `SCHEDULE_IMPACT` on assignment end, cancel, start change, transfer and engagement end, with `scheduleResolution`; move future duties; program deactivation guard; `schedules.publish`                                              |
+| Depends on          | 3.1 merged; S7, S8, S10 (publish part), S16, S17, S24, S26, S27                                                                                                                                                                                                                                                                                                                               |
+| Database impact     | `schedule_publications`, `schedule_publication_items`; `assignments_schedule_guard` trigger; permission row                                                                                                                                                                                                                                                                                   |
+| Expected tests      | Publication blocked and acknowledged paths; idempotent replay; employees see only published revisions; revision immutability; every assignment-change path (end, cancel, transfer, engagement end, position change) with and without resolution; the trigger blocks bypass; **Phase 2 suites unchanged and green**; races: publish versus edit, publish versus assignment end, double publish |
+| Owner approval gate | Decisions; review of the Phase 2 endpoint changes (conflicts C2, C3); merge approval                                                                                                                                                                                                                                                                                                          |
+
+### 3.3 Overlap detection and authorization API
+
+| Aspect              | Content                                                                                                                                                                                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Overlap detection (draft flags, publication block); authorizations (standing, temporary, one-time); revoke with affected list; cross-program minimal "busy" view; `schedules.approve_overlap`                                                              |
+| Depends on          | 3.2 merged; S9, S10                                                                                                                                                                                                                                        |
+| Database impact     | `overlap_authorizations`, `overlap_authorization_occurrences`; GiST person index                                                                                                                                                                           |
+| Expected tests      | Scenario A end to end; adjacency is not an overlap; DST-night overlaps; self-approval and holder approval refused; approvals need both programs; revocation blocks the next publish; cross-program leak tests; races: approve versus revoke versus publish |
+| Owner approval gate | Decisions; merge approval                                                                                                                                                                                                                                  |
+
+### 3.4 Coverage API
+
+| Aspect              | Content                                                                                                                                                                                                                                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Requirements (full or partial), candidates, coverage assignments (draft, publish-confirm, release, cancel), derived requirement status, eligibility rules and snapshots, pay-arrangement category, unscheduled coverage (Scenario F); `schedules.read_coverage_terms`                                       |
+| Depends on          | 3.3 merged; S12–S15, S20, S22, S28                                                                                                                                                                                                                                                                          |
+| Database impact     | `coverage_requirements`, `coverage_assignments` (+ revisions); exclusions; containment and not-original-holder triggers                                                                                                                                                                                     |
+| Expected tests      | Scenarios B, C and F; multiple substitutes; release and re-open; eligibility blocks and warnings; snapshot immutability; volunteer-for-paid refused; substitute in another program (S12 path); visibility projections; races: two managers covering one interval, coverage versus substitute assignment end |
+| Owner approval gate | Decisions; merge approval                                                                                                                                                                                                                                                                                   |
+
+### 3.5 Notifications and Phase 4 contract API
+
+| Aspect              | Content                                                                                                                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Scope               | In-app notifications (transactional, `NotificationChannel` seam); `/me/schedule`; `/me/notifications`; `ExpectedWorkSegment` service and endpoint                                                            |
+| Depends on          | 3.4 merged; S20, S21                                                                                                                                                                                         |
+| Database impact     | `notifications`                                                                                                                                                                                              |
+| Expected tests      | Recipients per event; no protected content; unlinked Persons; rollback writes no notification; segment derivation (Scenarios A–D), half-open intervals, authorized overlaps listed, published revisions only |
+| Owner approval gate | Decisions; merge approval                                                                                                                                                                                    |
+
+### 3.6 Calendar, templates and publication UI
+
+| Aspect              | Content                                                                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Navigation; calendar (week, day, month, agenda below 768 px); duty drawer and history; template editor with previews (DST); exceptions; publish centre; person profile Schedule section |
+| Depends on          | 3.1–3.2 merged (3.3 for overlap badges)                                                                                                                                                 |
+| Database impact     | None                                                                                                                                                                                    |
+| Expected tests      | Unit (formatting, DST labels); browser: create template → publish → employee view; pending change diff; blocked publication; axe and reflow on every page and dialog; screenshots       |
+| Owner approval gate | UX review; merge approval                                                                                                                                                               |
+
+### 3.7 Coverage, overlaps, My schedule and notifications UI
+
+| Aspect              | Content                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| Scope               | Coverage board and substitute picker; overlap list and approval dialog; My schedule; notification bell |
+| Depends on          | 3.3–3.5 merged                                                                                         |
+| Database impact     | None                                                                                                   |
+| Expected tests      | Browser: Scenarios A–F; acknowledgement flows; employee views; accessibility; mobile                   |
+| Owner approval gate | UX review; merge approval                                                                              |
+
+### 3.8 Integration, performance, security and acceptance
+
+| Aspect              | Content                                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scope               | Acceptance matrix SA1–SA60 with evidence; cross-module lifecycle browser test; Phase 3 performance smoke (S31 volumes); backup rehearsal coverage; independent security review; Phase 3 acceptance report |
+| Depends on          | 3.1–3.7 merged                                                                                                                                                                                            |
+| Database impact     | None expected (fixes only)                                                                                                                                                                                |
+| Expected tests      | Full 15 checks; doubled browser run (rerun safety); performance report in `docs/perf/`                                                                                                                    |
+| Owner approval gate | Final Phase 3 acceptance (separate from merge). Phase 4 needs separate authorization                                                                                                                      |
+
+## Notes
+
+- **No batch introduces** attendance, presence confirmation, kiosks, hours, pay, leave, email
+  delivery or deployment **[Confirmed]**.
+- **Fallback if the owner prefers fewer batches:** 3.2 and 3.3 can merge into one batch, and
+  so can 3.6 and 3.7. The order is unchanged.
+- **Phase 2 regression is a gate for every batch.** Only Batch 3.2 changes Phase 2 behaviour,
+  and only when schedule data exists.

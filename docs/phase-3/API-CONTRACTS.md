@@ -1,0 +1,109 @@
+# Phase 3 API Contract Proposals
+
+Status: **proposal; no endpoint exists.** The `/api/v1` conventions apply **[Existing]**
+(`docs/API-CONVENTIONS.md`):
+
+- zod contracts in `@iok/contracts`;
+- problem-details errors;
+- `version` for optimistic concurrency;
+- `Idempotency-Key` on creates;
+- CSRF on mutations;
+- `@RequirePermissions` / `@RequireAnyPermission` pinned by the route-protection test.
+
+**Times.** Inputs use **local date + wall time** (`"2026-11-02"`, `"08:30"`). Responses
+include both local fields and instants (ISO 8601 with offset). Clients never supply instants
+for templates.
+
+**Errors** (existing codes plus):
+
+| Code                          | When                                                                                  |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `409 SCHEDULE_IMPACT`         | A workforce change would strand duties (counts and earliest date; resolution options) |
+| `422 PUBLICATION_BLOCKED`     | Blocking problems, listed per item                                                    |
+| `422 NOT_ELIGIBLE`            | A substitute or one-off holder fails a blocking rule                                  |
+| `422 OVERLAP_UNAUTHORIZED`    | Raised only by publication                                                            |
+| `409 WARNINGS_UNACKNOWLEDGED` | Warnings present; resend with `acknowledgeWarnings: [codes]`                          |
+| `409 OCCURRENCE_STARTED`      | An ordinary edit of a started duty                                                    |
+
+## 1. Templates
+
+| Method and path                                          | Requirement                                                         | Body / notes                                                                                                                                        | Response                                      | Audit                                    |
+| -------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------- |
+| `GET /schedules/templates?programId&assignmentId&status` | `schedules.read` covering                                           | Filtered by the assignment predicate                                                                                                                | List                                          | —                                        |
+| `GET /schedules/templates/:id`                           | Same                                                                | Includes the revision list                                                                                                                          | Template                                      | —                                        |
+| `POST /schedules/templates`                              | `schedules.manage` covering the assignment's program; not one's own | `{assignmentId, label?, workLocationId?, weekdays, intervalWeeks, anchorDate?, startDate, endDate?, localStartTime, localEndTime, endDayOffset}`    | `201` template (`DRAFT`) + preview of 8 weeks | `schedule.template.created`              |
+| `PATCH /schedules/templates/:id`                         | Same                                                                | `{version, …fields, effectiveFrom?, reason}`. On `ACTIVE`: affects future, unstarted, not-detached occurrences (draft revisions); returns conflicts | Template + `{changed, cancelled, conflicts}`  | `schedule.template.changed`              |
+| `POST /schedules/templates/:id/activate`                 | Same                                                                | `{version}`; materializes up to the horizon (drafts)                                                                                                | Template + count                              | `.activated`, `occurrences.materialized` |
+| `POST /schedules/templates/:id/extend`                   | Same                                                                | `{through}` (≤ today + 26 weeks); idempotent per date                                                                                               | Count                                         | `occurrences.materialized`               |
+| `POST /schedules/templates/:id/end`                      | Same                                                                | `{version, endDate, reason}`; cancels later occurrences (draft revisions)                                                                           | Template + count                              | `.ended`                                 |
+| `POST /schedules/templates/:id/cancel`                   | Same                                                                | Only if never published                                                                                                                             | Template                                      | `.cancelled`                             |
+
+## 2. Occurrences
+
+| Method and path                                                                     | Requirement                                                          | Body / notes                                                                                                                                                                                                                               | Response                     | Audit                                      |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- | ------------------------------------------ |
+| `GET /schedules/occurrences?from&to&programId&personId&assignmentId&status&pending` | `schedules.read` covering                                            | Range ≤ 93 days. Managers get working copies + `pending`; others get published revisions only. Paginated (cursor)                                                                                                                          | Page of occurrence summaries | —                                          |
+| `GET /schedules/occurrences/:id`                                                    | Same                                                                 | Published or working (managers), coverage timeline, overlap info, revision list                                                                                                                                                            | Occurrence                   | —                                          |
+| `GET /schedules/occurrences/:id/revisions`                                          | Same                                                                 | All revisions in scope                                                                                                                                                                                                                     | List                         | —                                          |
+| `POST /schedules/occurrences`                                                       | `schedules.manage` covering; not one's own                           | **One-off:** `{assignmentId, localDate, localStartTime, localEndTime, endDayOffset, label?, workLocationId?, reason, coverageRequirementId?, acknowledgeWarnings?}`. Eligibility rules (ARCHITECTURE §6.4) when it is unscheduled coverage | `201` draft occurrence       | `occurrence.created` (`ONE_OFF`)           |
+| `POST /schedules/occurrences/bulk`                                                  | Same                                                                 | `{assignmentId, items: [{localDate, localStartTime, localEndTime, label}] ≤ 200}` (Salah lists, Scenario D) [Decision S23]                                                                                                                 | Counts                       | One event per created occurrence           |
+| `PATCH /schedules/occurrences/:id`                                                  | Same                                                                 | `{version, localStartTime?, localEndTime?, endDayOffset?, workLocationId?, label?, reason}`; detaches; `409 OCCURRENCE_STARTED` if started (except Org with `exception: true`) [Decision S24]                                              | Occurrence (draft revision)  | `occurrence.changed`, `exception.recorded` |
+| `POST /schedules/occurrences/:id/cancel`                                            | Same                                                                 | `{version, reasonCategory, note?}`                                                                                                                                                                                                         | Occurrence                   | `occurrence.cancelled`                     |
+| `POST /schedules/occurrences/:id/discard-change`                                    | Same                                                                 | `{version}`: restores the working copy from the published revision                                                                                                                                                                         | Occurrence                   | `.change_discarded`                        |
+| `POST /schedules/assignments/:assignmentId/move-future-duties`                      | `schedules.manage` covering both; `assignments.manage` covering both | `{toAssignmentId, fromDate, reason}`: position change helper [Decision S16]                                                                                                                                                                | Counts                       | `schedule.impact.resolved`                 |
+
+## 3. Publication
+
+| Method and path                                         | Requirement                              | Body / notes                                                                               | Response                                        | Audit                                          |
+| ------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------- | ---------------------------------------------- |
+| `GET /schedules/publications/preview?programId&from&to` | `schedules.publish` covering the program | Pending items grouped as added, changed and cancelled, plus blocking problems and warnings | Preview                                         | —                                              |
+| `POST /schedules/publications`                          | Same; `Idempotency-Key` required         | `{programId, from, to, occurrenceIds?, acknowledgeWarnings?}`; all or nothing              | `201` publication; or `422 PUBLICATION_BLOCKED` | `schedule.published` or `.publication.blocked` |
+| `GET /schedules/publications?programId`                 | `schedules.read` covering the program    | History                                                                                    | List                                            | —                                              |
+
+## 4. Coverage
+
+| Method and path                                         | Requirement                                     | Body / notes                                                                                        | Response                 | Audit                |
+| ------------------------------------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------ | -------------------- |
+| `GET /schedules/coverage?programId&from&to&status`      | `schedules.read` covering                       | The board: requirements with covered and uncovered intervals                                        | List                     | —                    |
+| `POST /schedules/occurrences/:id/coverage-requirements` | `schedules.manage` covering; not one's own      | `{localStartTime?, localEndTime?, reasonCategory, note?}` (defaults to the whole duty)              | `201` requirement        | `coverage.requested` |
+| `POST /schedules/coverage-requirements/:id/cancel`      | Same                                            | `{version, reason}`                                                                                 | Requirement              | `coverage.cancelled` |
+| `GET /schedules/coverage-requirements/:id/candidates`   | Same + `workforce.read` covering the candidates | Eligible assignments in the program, with eligibility result, warnings, conflicts and overlap needs | List                     | —                    |
+| `POST /schedules/coverage-requirements/:id/assignments` | Same; substitute not oneself                    | `{substituteAssignmentId, localStartTime, localEndTime, payArrangement, acknowledgeWarnings?}`      | `201` coverage (`DRAFT`) | `coverage.assigned`  |
+| `POST /schedules/coverage-assignments/:id/release`      | Same                                            | `{version, reasonCategory, note?}` (CONFIRMED → RELEASED)                                           | Coverage                 | `coverage.released`  |
+| `POST /schedules/coverage-assignments/:id/cancel`       | Same                                            | DRAFT only                                                                                          | Coverage                 | `coverage.cancelled` |
+
+Coverage assignments are confirmed by publication (§3), with `subject_type = COVERAGE`.
+
+## 5. Overlaps
+
+| Method and path                                                          | Requirement                                                                                                | Body / notes                                                                                                           | Response                       | Audit                |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------ | -------------------- |
+| `GET /schedules/overlaps?from&to&programId&personId&status=UNAUTHORIZED` | `schedules.read` covering **both** assignments, else a minimal "busy (other program)" entry [Decision S29] | Detected overlaps                                                                                                      | List                           | —                    |
+| `GET /schedules/overlap-authorizations?personId&status`                  | `schedules.read` covering both                                                                             |                                                                                                                        | List                           | —                    |
+| `POST /schedules/overlap-authorizations`                                 | `schedules.approve_overlap` covering both programs; not the Person; not a holder                           | `{personId, assignmentAId, assignmentBId, kind, validFrom?, validTo?, occurrenceIds?, compatibilityStatement, reason}` | `201`                          | `overlap.authorized` |
+| `POST /schedules/overlap-authorizations/:id/revoke`                      | Same                                                                                                       | `{version, reason}`; lists affected future published overlaps                                                          | Authorization + affected count | `overlap.revoked`    |
+
+## 6. Self service and notifications
+
+| Method and path                                                      | Requirement                          | Notes                                                                                                        |
+| -------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `GET /me/schedule?from&to`                                           | SELF `schedules.read`, linked Person | Published duties and coverage duties; covered parts marked with the substitute's display name [Decision S20] |
+| `GET /me/notifications?unread`                                       | Signed in, linked Person             | Own notifications only                                                                                       |
+| `POST /me/notifications/:id/read`, `POST /me/notifications/read-all` | Same                                 |                                                                                                              |
+
+## 7. Phase 4 contract (read)
+
+| Method and path                                     | Requirement                          | Notes                                                                                                   |
+| --------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `GET /schedules/expected-segments?personId&from&to` | `schedules.read` covering the Person | Returns `ExpectedWorkSegment[]` (ARCHITECTURE §14). Range ≤ 31 days. Phase 4 calls the service directly |
+
+## 8. Changed Phase 2 endpoints (Batch 3.2) [Decision S16, S17, S27]
+
+| Endpoint                                                                          | Change                                                                                                                                                           |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATCH /assignments/:id`, `POST /assignments/:id/end`, `…/cancel`, engagement end | New `409 SCHEDULE_IMPACT`. Optional body field `scheduleResolution: CANCEL_FUTURE \| OPEN_COVERAGE`, which needs `schedules.manage` covering the program as well |
+| Assignment transfer                                                               | `409 SCHEDULE_IMPACT` while future duties exist (no automatic resolution)                                                                                        |
+| `POST /organization/programs/:id/deactivate`                                      | Refused with counts while future duties exist                                                                                                                    |
+
+These are the only changes to Phase 2 behaviour. Without schedule data they behave exactly as
+today. This is pinned by the existing Phase 2 tests, which must still pass unchanged.

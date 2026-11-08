@@ -1,0 +1,68 @@
+# IOK-HRMS — Phase 3 Planning Package: Scheduling & Supply Coverage
+
+Status: **planning and architecture proposal for owner review. Nothing is implemented.**
+
+- No migration, endpoint, page, permission activation or background process exists for
+  Phase 3.
+- Implementation starts only after IOK approves this design and the decisions it depends on
+  ([`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)), and then separately authorizes each batch.
+
+|                         |                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| Baseline                | `main` at `6878700c79d26cce1647bf0293c2c626ff256028` (Phase 2 accepted as code-complete) |
+| Authorization           | Phase 3 planning, requirements analysis and architecture review only                     |
+| Production restrictions | All Phase 2 restrictions remain in force (see [`ARCHITECTURE.md`](ARCHITECTURE.md) §0.3) |
+
+## Start here
+
+1. [`ARCHITECTURE.md`](ARCHITECTURE.md) §0: summary, the Phase 2 structures reused, and the
+   conflicts with approved Phase 2 decisions.
+2. [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md): the decisions IOK must take, with the batch each one
+   blocks.
+3. [`ROADMAP.md`](ROADMAP.md): the proposed batches and their gates.
+
+## Documents
+
+| #   | Deliverable                                                                                                                                                                                                                                                           | File                                                         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 1   | Architecture: Phase 2 reuse, domain model, recurrence, time zones, lifecycles, publication and revisions, coverage, overlaps, eligibility, workforce-change handling, concurrency, frontend, notifications, Phase 4 and Phase 6 boundaries, performance, threat model | [`ARCHITECTURE.md`](ARCHITECTURE.md)                         |
+| 2   | Proposed PostgreSQL schema, constraints, triggers, indexes and migration strategy                                                                                                                                                                                     | [`DATA-MODEL.md`](DATA-MODEL.md)                             |
+| 3   | REST API contract proposals                                                                                                                                                                                                                                           | [`API-CONTRACTS.md`](API-CONTRACTS.md)                       |
+| 4   | Permission and scope matrix, visibility projections                                                                                                                                                                                                                   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)     |
+| 5   | Test and acceptance plan (scenarios SA1–SA60), synthetic world, performance datasets                                                                                                                                                                                  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
+| 6   | Batch roadmap and dependency graph                                                                                                                                                                                                                                    | [`ROADMAP.md`](ROADMAP.md)                                   |
+| 7   | Decision register (S1–S32) and specification deviations                                                                                                                                                                                                               | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                     |
+
+## Labels
+
+| Label             | Meaning                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| **[Confirmed]**   | Stated in `CLAUDE.md`, `HRMS-SPEC.md`, `DECISIONS.md`, `IMPLEMENTATION-PLAN.md` or an approved owner decision |
+| **[Existing]**    | Phase 1 or Phase 2 behaviour in `main`, reused unchanged                                                      |
+| **[Proposal]**    | A design choice awaiting approval                                                                             |
+| **[Decision Sn]** | An open decision in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                                                  |
+| **SDn**           | A proposed deviation from the conceptual entities in `HRMS-SPEC.md` §3 ("Scheduling")                         |
+
+## Naming used consistently across the package
+
+| Concept                              | Name                                                                                                       |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Recurring pattern for one assignment | `ScheduleTemplate` (table `schedule_templates`)                                                            |
+| One dated duty                       | `ShiftOccurrence` (`shift_occurrences`) with append-only `ShiftOccurrenceRevision`                         |
+| A publication act                    | `SchedulePublication`                                                                                      |
+| A need for cover                     | `CoverageRequirement`                                                                                      |
+| A substitute covering an interval    | `CoverageAssignment`                                                                                       |
+| Approval of overlapping duties       | `OverlapAuthorization`                                                                                     |
+| In-app notice                        | `Notification`                                                                                             |
+| The Phase 4 read contract            | `ExpectedWorkSegment` (a derived projection, not a table)                                                  |
+| Permissions (activated)              | `schedules.read`, `schedules.manage` (reserved since Phase 1)                                              |
+| Permissions (proposed new)           | `schedules.publish`, `schedules.approve_overlap`, `schedules.read_coverage_terms` [Decision S10, S15, S27] |
+
+## What Phase 3 does not do [Confirmed]
+
+- No attendance, presence confirmation, kiosk or clock-in (Phase 4).
+- No hours, pay, rates, payable entries or payroll (Phase 6).
+- No leave or self-service unavailability requests (Phase 8).
+- No email, SMS or push delivery; no email provider is configured (B13-7).
+- No deployment, no production migration, no Google Workspace configuration, no production
+  document storage, no production linked-account recovery, no duplicate-record merging.
