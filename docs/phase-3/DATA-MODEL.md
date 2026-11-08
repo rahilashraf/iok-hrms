@@ -1,6 +1,6 @@
 # Phase 3 Data Model Proposal
 
-Status: **proposal; no migration exists.** This is PostgreSQL DDL-level intent. The Prisma
+Status: **proposal (Revision 2); no migration exists.** §5 lists the Revision 2 changes, which govern where they differ from §1–§4. This is PostgreSQL DDL-level intent. The Prisma
 schema is written in each batch, following the Phase 2 conventions **[Existing]**:
 
 - UUIDv7 ids;
@@ -15,12 +15,12 @@ schema is written in each batch, following the Phase 2 conventions **[Existing]*
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
 | `schedule_template_status`     | `DRAFT`, `ACTIVE`, `ENDED`, `CANCELLED`                                                                                         |
 | `occurrence_status`            | `DRAFT`, `PUBLISHED`, `CANCELLED`                                                                                               |
-| `occurrence_origin`            | `TEMPLATE`, `ONE_OFF`                                                                                                           |
+| `occurrence_origin`            | `TEMPLATE`, `ONE_OFF`, `SUCCESSION` (R4)                                                                                        |
 | `schedule_change_reason`       | `CREATED`, `EDITED`, `TEMPLATE_CHANGED`, `EXCEPTION`, `ASSIGNMENT_IMPACT`, `CANCELLED`, `DISCARDED`, `CORRECTION`               |
 | `schedule_exception_category`  | `CANCELLED_DATE`, `TIME_CHANGED`, `LOCATION_CHANGED`, `ADDED_DATE`                                                              |
 | `coverage_reason_category`     | `UNAVAILABLE`, `ILLNESS`, `LEAVE`, `TRAINING`, `OTHER` [Decision S22]                                                           |
-| `coverage_requirement_status`  | `OPEN`, `PARTIALLY_COVERED`, `COVERED`, `CANCELLED`                                                                             |
-| `coverage_assignment_status`   | `DRAFT`, `CONFIRMED`, `RELEASED`, `CANCELLED`                                                                                   |
+| `coverage_requirement_status`  | `OPEN`, `PARTIALLY_COVERED`, `COVERED`, `CANCELLED`, `SUPERSEDED`                                                               |
+| `coverage_assignment_status`   | `DRAFT`, `CONFIRMED`, `RELEASED`, `CANCELLED`, `SUPERSEDED`                                                                     |
 | `coverage_pay_arrangement`     | `INCLUDED_IN_SALARY`, `SEPARATELY_PAID`, `UNPAID_VOLUNTEER`, `TO_BE_DETERMINED` [Decision S15]                                  |
 | `overlap_authorization_kind`   | `STANDING`, `TEMPORARY`, `ONE_TIME`                                                                                             |
 | `overlap_authorization_status` | `ACTIVE`, `REVOKED`                                                                                                             |
@@ -79,7 +79,9 @@ JSON, reason, actor, `recorded_at`), unique on `(template_id, revision)`.
 - `occurrences_assignment_no_overlap`: `EXCLUDE USING gist (assignment_id WITH =,
 tstzrange(start_at, end_at, '[)') WITH &&) WHERE (status <> 'CANCELLED')` [Decision S11;
   needs `btree_gist`].
-  - The alternative is a trigger under the Person lock.
+  - **Revision 2:** this constraint is `DEFERRABLE INITIALLY DEFERRED`, and a second
+    constraint guards the published intervals. The no-extension alternative is a deferred
+    constraint trigger with a per-assignment advisory lock (§5.1, R2).
 - Trigger `shift_occurrences_assignment_dates`: when the row is live, `local_date` lies within
   the assignment's `[start_date, end_date]` and the assignment is `ACTIVE`.
 - Trigger `assignments_schedule_guard` on `assignments` (BEFORE UPDATE of `end_date`,
@@ -186,10 +188,10 @@ occurrence_id)`.
 
 ### 2.9 `notifications`
 
-`id`, `recipient_user_id` (FK users), `kind`, `subject_type`, `subject_id`, `local_date`,
+`id`, `recipient_person_id` (FK persons; Revision 2, S38), `delivery_state` (`DELIVERABLE` / `UNDELIVERABLE_AT_CREATION`), `kind`, `subject_type`, `subject_id`, `local_date`,
 `summary` (built from ids at read time; no stored free text), `created_at`, `read_at`.
 
-**Index:** `(recipient_user_id, created_at DESC)`.
+**Index:** `(recipient_person_id, created_at DESC)`.
 
 Never deleted [Decision S26].
 
@@ -219,3 +221,80 @@ Never deleted [Decision S26].
 - **Backup rehearsal:** new tables added to the fingerprint list in
   `scripts/backup-restore-rehearsal.sh` **[Existing pattern]**.
 - **Truncate guards:** append-only tables get the Phase 2 truncate guards (M1 pattern).
+
+## 5. Revision 2 changes (refinements R1–R7)
+
+### 5.1 Overlap guarantees (R2) [Decision S11]
+
+- **`shift_occurrences` gains `published_start_at`, `published_end_at` and `published_live`.**
+  - They are set only by publication.
+  - A trigger asserts that they equal the revision `published_revision` points to.
+- **Every exclusion constraint is `DEFERRABLE INITIALLY DEFERRED`.** Swaps inside one
+  transaction pass, and constraints are checked at commit.
+  - I1, working state: `(assignment_id, tstzrange(start_at, end_at))` where live.
+  - I2, published state: `(assignment_id, tstzrange(published_start_at, published_end_at))`
+    where `published_live`.
+  - I3: requirements per occurrence.
+  - I4: coverage per requirement.
+  - I5 (part): coverage per `substitute_assignment_id` (draft or confirmed).
+- **Deferred constraint triggers** handle the rest:
+  - I5 (coverage versus the substitute's own occurrences);
+  - I3/I4 containment in both the working and published intervals;
+  - I6 assignment dates and program.
+
+  They lock the assignment row `FOR SHARE`.
+
+- **Option B (no `btree_gist`):** the same invariants, enforced by deferred constraint
+  triggers serialized with `pg_advisory_xact_lock(hashtextextended('sched:asg:' ||
+assignment_id, 0))` (and per occurrence and requirement), with B-tree indexes
+  `(assignment_id, start_at)`, `(substitute_assignment_id, start_at)`, `(occurrence_id)` and
+  `(requirement_id)`.
+- **Revision tables are never constrained.**
+
+### 5.2 Duty groups (R1) [Decision S33]
+
+- **`duty_groups`:**
+  - `id`, `program_id`, `kind` (`CO_DELIVERED`, `TEAM`, `ROTA`), `label`, `local_date`;
+  - `required_staff` (smallint, nullable, CHECK ≥ 1);
+  - `group_template_id` (nullable), `version`, audit columns.
+- **`duty_group_templates`:**
+  - `id`, `program_id`, `kind`, `label`, `required_staff`, `status`;
+  - linked member templates in `duty_group_template_members(group_template_id, template_id)`.
+- **`shift_occurrences.duty_group_id`:** nullable FK. A trigger checks that the member's
+  `program_id` and `local_date` equal the group's.
+
+### 5.3 Succession and impact resolution (R4) [Decision S36, S41]
+
+- **`shift_occurrences` gains:**
+  - `succeeds_occurrence_id` and `succeeds_coverage_id` (nullable FKs; required when
+    `origin = SUCCESSION`, CHECK);
+  - `self_prepared` boolean (R6).
+- **`schedule_publications` gains `kind`:** `MANUAL` or `IMPACT_RESOLUTION`. For impact
+  resolutions, the publication's `program_id` is nullable; each item carries its program.
+- **New `schedule_impact_resolutions` (append-only):**
+  - `id`, `assignment_id`;
+  - `change` (`END`, `CANCEL`, `TRANSFER`, `START_LATER`), `cutoff_date`;
+  - `impact_token`, `resolution` (jsonb of chosen options);
+  - counts per category, `publication_id`, actor and time.
+
+### 5.4 Eligibility enforcement (R3) [Decision S34] — Phase 2 table change (C6)
+
+- **New column:** `eligibility_requirements.enforcement` (`requirement_enforcement` enum:
+  `BLOCKING`, `ADVISORY`), NOT NULL.
+- **Backfill:** the migration backfills existing rows with `BLOCKING`. The default is dropped
+  afterwards, so new rows must state it.
+- **Snapshots:** publication items gain `eligibility_snapshot` jsonb for holder checks under
+  S35.
+
+### 5.5 Salah series (R7) [Decision S40]
+
+- **`shift_occurrences.series_key`:** varchar(60), nullable, lowercase `[a-z0-9:_-]`.
+- **Uniqueness:** UNIQUE `(assignment_id, series_key, local_date)` WHERE `series_key IS NOT
+NULL AND status <> 'CANCELLED'`. This gives the timetable upsert its key.
+
+### 5.6 Notifications (R5) [Decision S38]
+
+- **Addressing:** to `recipient_person_id`, with `delivery_state`.
+- **Who reads:** the account linked at read time.
+- **Undeliverable recipients at publication:** the count is stored on the publication
+  (`undeliverable_count`). Names are never stored there.

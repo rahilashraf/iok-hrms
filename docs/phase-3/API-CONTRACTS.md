@@ -1,6 +1,6 @@
 # Phase 3 API Contract Proposals
 
-Status: **proposal; no endpoint exists.** The `/api/v1` conventions apply **[Existing]**
+Status: **proposal (Revision 2); no endpoint exists.** §9 lists the Revision 2 additions, which govern where they differ. The `/api/v1` conventions apply **[Existing]**
 (`docs/API-CONVENTIONS.md`):
 
 - zod contracts in `@iok/contracts`;
@@ -99,11 +99,92 @@ Coverage assignments are confirmed by publication (§3), with `subject_type = CO
 
 ## 8. Changed Phase 2 endpoints (Batch 3.2) [Decision S16, S17, S27]
 
-| Endpoint                                                                          | Change                                                                                                                                                           |
-| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PATCH /assignments/:id`, `POST /assignments/:id/end`, `…/cancel`, engagement end | New `409 SCHEDULE_IMPACT`. Optional body field `scheduleResolution: CANCEL_FUTURE \| OPEN_COVERAGE`, which needs `schedules.manage` covering the program as well |
-| Assignment transfer                                                               | `409 SCHEDULE_IMPACT` while future duties exist (no automatic resolution)                                                                                        |
-| `POST /organization/programs/:id/deactivate`                                      | Refused with counts while future duties exist                                                                                                                    |
+| Endpoint                                                                          | Change                                                                                                                                                                     |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATCH /assignments/:id`, `POST /assignments/:id/end`, `…/cancel`, engagement end | New `409 SCHEDULE_IMPACT` (preview). Optional `scheduleResolution` and `impactToken` per R4.3 (Revision 2 supersedes the original `CANCEL_FUTURE`/`OPEN_COVERAGE` options) |
+| Assignment transfer (`PATCH` with `programId`)                                    | `409 SCHEDULE_IMPACT`; resolvable with `MOVE_WITH_ASSIGNMENT` and the other R4.5 options                                                                                   |
+| `POST /organization/eligibility-requirements`, `PATCH …/:id` (Phase 2)            | New required field `enforcement: BLOCKING \| ADVISORY` (C6, S34)                                                                                                           |
+| `POST /organization/programs/:id/deactivate`                                      | Refused with counts while future duties exist                                                                                                                              |
 
 These are the only changes to Phase 2 behaviour. Without schedule data they behave exactly as
 today. This is pinned by the existing Phase 2 tests, which must still pass unchanged.
+
+## 9. Revision 2 additions (refinements R1–R7)
+
+### 9.1 Schedule impact (R4) [Decision S36, S37, S41]
+
+| Method and path                                                                                     | Requirement                                                                                             | Notes                                                                                                 |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `GET /assignments/:id/schedule-impact?change=END\|CANCEL\|TRANSFER\|START_LATER&date=&toProgramId=` | `assignments.manage` covering it (counts only); item details need `schedules.manage` covering the items | Categories H1, H2, H3, S1 and T, with items, coverage and successor candidates, plus an `impactToken` |
+
+**The resolution body** sent with the Phase 2 change:
+
+```json
+{
+  "scheduleResolution": {
+    "impactToken": "…",
+    "uncovered": { "action": "CANCEL" },
+    "partlyCovered": {
+      "covered": "ATTRIBUTE_TO_SUBSTITUTE",
+      "uncovered": { "action": "REASSIGN", "toAssignmentId": "…" }
+    },
+    "fullyCovered": { "action": "ATTRIBUTE_TO_SUBSTITUTE" },
+    "providedCoverage": { "action": "RELEASE" },
+    "transfer": { "action": "MOVE_WITH_ASSIGNMENT" },
+    "acknowledgeWarnings": ["UNDELIVERABLE_RECIPIENTS"]
+  }
+}
+```
+
+**Errors:**
+
+- `409 SCHEDULE_IMPACT`: no resolution was given;
+- `409 SCHEDULE_IMPACT_CHANGED`: the token is stale, and a new preview is returned;
+- `409 ASSIGNMENT_HAS_STARTED_DUTIES`: a cancel was attempted (S37);
+- `422 NOT_ELIGIBLE`: a reassign or successor target is not eligible;
+- `403`: the actor is involved (R6).
+
+`Idempotency-Key` is required whenever a resolution is sent.
+
+### 9.2 Duty groups (R1) [Decision S33]
+
+| Method and path                                | Requirement                             | Notes                                                                                                                                    |
+| ---------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /schedules/duty-groups`                  | `schedules.manage` covering the program | `{programId, kind, label, localDate, requiredStaff?, occurrenceIds[]}`                                                                   |
+| `PATCH /schedules/duty-groups/:id`             | Same                                    | Add or remove members (same program and date), label, required staff                                                                     |
+| `POST /schedules/duty-group-templates`         | Same                                    | `{programId, kind, label, requiredStaff?, templateIds[]}`                                                                                |
+| `GET /schedules/duty-groups?programId&from&to` | `schedules.read` covering               | Members are filtered by the assignment predicate; staffing is counted from visible members plus a hidden-member count only for org scope |
+
+### 9.3 Salah timetable (R7) [Decision S40]
+
+| Method and path                                                | Requirement                                        | Notes                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /schedules/series/timetable?programId&seriesKeys&from&to` | `schedules.read` covering                          | Grid data (working and published)                                                                                                                                                                                                                     |
+| `PUT /schedules/series/timetable`                              | `schedules.manage` covering every named assignment | `{programId, from, to, items: [{localDate, seriesKey, assignmentId?, localStartTime, label?}] ≤ 1000}`. An item with no time cancels that cell. Idempotent upsert on (assignment, seriesKey, localDate); returns a diff summary; draft revisions only |
+
+The earlier `POST /schedules/occurrences/bulk` (≤ 200) remains, for non-series one-offs.
+
+### 9.4 Self-involvement (R6) [Decision S39]
+
+| Method and path                                        | Requirement                              | Notes                                                                                                                  |
+| ------------------------------------------------------ | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `GET /schedules/publications/awaiting-other-publisher` | `schedules.publish` (any covering scope) | Self-prepared or self-involved items pending a different publisher; excludes the caller's own                          |
+| `POST /schedules/publications`                         | (unchanged path)                         | New option `excludeSelfInvolved: true`; otherwise self-involved items give `422 PUBLICATION_BLOCKED` (`SELF_INVOLVED`) |
+
+### 9.5 Notifications (R5) [Decision S38]
+
+- **Publication preview, publication result and coverage responses** gain
+  `undeliverable: {count, people: [{personId, displayName}]}`, limited to Persons the caller
+  covers. With `users.read`, a `reason` (`NO_ACCOUNT`, `ACCOUNT_UNAVAILABLE`) is added per
+  person.
+- **Warning code `UNDELIVERABLE_RECIPIENTS`** must be acknowledged.
+- **`GET /me/notifications`** returns notifications addressed to the caller's linked Person.
+
+### 9.6 New error codes
+
+- `409 COVERAGE_OUTSIDE_DUTY`: an edit would leave a requirement or coverage outside the duty
+  (R2).
+- `409 SCHEDULE_IMPACT_CHANGED`.
+- `409 ASSIGNMENT_HAS_STARTED_DUTIES`.
+- `422 PUBLICATION_BLOCKED` with the reasons `SELF_INVOLVED` and `SAFEGUARDING_REQUIREMENT_UNMET`
+  (R3, S35).

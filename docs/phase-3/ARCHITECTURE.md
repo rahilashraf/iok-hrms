@@ -1,6 +1,6 @@
 # Phase 3 Architecture — Scheduling & Supply Coverage (Proposal)
 
-Status: **proposal for owner review. Nothing is implemented.** Labels are explained in
+Status: **proposal for owner review (Revision 2, refined after the owner's review of PR #26). Nothing is implemented.** Revision 2 details are in [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md) (R1–R9); where they differ, the refinements govern. Labels are explained in
 [`README.md`](README.md).
 
 ## 0. Summary
@@ -87,14 +87,16 @@ All Phase 2 restrictions stay in force:
 
 ### 0.4 Conflicts with approved Phase 2 decisions
 
-| #   | Approved decision                                                                                       | Conflict                                                                                                                                                                                       | Proposal                                                                                                                                                                             |
-| --- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C1  | **P19 withdrawn** (no `btree_gist` extension; Phase 2 enforced no hard overlap exclusion)               | A database guarantee that one assignment never has two overlapping live duties, and that coverage intervals never collide, is best expressed as `EXCLUDE USING gist`, which needs `btree_gist` | [Decision S11]: enable `btree_gist` for scheduling only. Alternative: trigger-based checks under the Person row lock, with no extension                                              |
-| C2  | **Batch 2.4 behaviour:** an assignment can be ended, cancelled or transferred with only Phase 2 checks  | Doing so with future published duties would leave duties pointing at an assignment that no longer covers their date                                                                            | [Decision S16, S17]: the Phase 2 endpoints gain a schedule-impact check (`409 SCHEDULE_IMPACT`) and an optional resolution in the same transaction. This adds a hook, not a redesign |
-| C3  | **Program deactivation** (refused while current or upcoming assignments or PROGRAM grants reference it) | Programs could otherwise be deactivated with future published duties                                                                                                                           | [Decision S27]: also refuse while future non-cancelled duties exist. This is a strictly tighter rule                                                                                 |
-| C4  | **`HRMS-SPEC.md` §3 conceptual `ShiftAssignment`** (many assignments per occurrence)                    | Many-to-many allocation per occurrence duplicates what coverage already expresses and complicates scope filtering                                                                              | **SD1** [Decision S1]: one assignment per occurrence; coverage expresses the additional people. The alternative keeps `ShiftAssignment`                                              |
-| C5  | **`HRMS-SPEC.md` §3 `ScheduleTemplate.timezone`**                                                       | P47 fixes one organization time zone for every site                                                                                                                                            | **SD2**: no per-template time zone column; the organization time zone is used (consistent with P47)                                                                                  |
-| C6  | **P22** (ended assignments give no unit-scope access)                                                   | None. Phase 3 keeps it: duties of ended assignments are visible only organization-wide                                                                                                         | Restated as [Decision S19] for past duties of current assignments                                                                                                                    |
+| #   | Approved decision                                                                                             | Conflict                                                                                                                                                                                       | Proposal                                                                                                                                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| C1  | **P19 withdrawn** (no `btree_gist` extension; Phase 2 enforced no hard overlap exclusion)                     | A database guarantee that one assignment never has two overlapping live duties, and that coverage intervals never collide, is best expressed as `EXCLUDE USING gist`, which needs `btree_gist` | [Decision S11]: enable `btree_gist` for scheduling only. Alternative: trigger-based checks under the Person row lock, with no extension                                              |
+| C2  | **Batch 2.4 behaviour:** an assignment can be ended, cancelled or transferred with only Phase 2 checks        | Doing so with future published duties would leave duties pointing at an assignment that no longer covers their date                                                                            | [Decision S16, S17]: the Phase 2 endpoints gain a schedule-impact check (`409 SCHEDULE_IMPACT`) and an optional resolution in the same transaction. This adds a hook, not a redesign |
+| C3  | **Program deactivation** (refused while current or upcoming assignments or PROGRAM grants reference it)       | Programs could otherwise be deactivated with future published duties                                                                                                                           | [Decision S27]: also refuse while future non-cancelled duties exist. This is a strictly tighter rule                                                                                 |
+| C4  | **`HRMS-SPEC.md` §3 conceptual `ShiftAssignment`** (many assignments per occurrence)                          | Many-to-many allocation per occurrence duplicates what coverage already expresses and complicates scope filtering                                                                              | **SD1** [Decision S1]: one assignment per occurrence; coverage expresses the additional people. The alternative keeps `ShiftAssignment`                                              |
+| C5  | **`HRMS-SPEC.md` §3 `ScheduleTemplate.timezone`**                                                             | P47 fixes one organization time zone for every site                                                                                                                                            | **SD2**: no per-template time zone column; the organization time zone is used (consistent with P47)                                                                                  |
+| N1  | **P22** (ended assignments give no unit-scope access)                                                         | None. Phase 3 keeps it: duties of ended assignments are visible only organization-wide                                                                                                         | Restated as [Decision S19] for past duties of current assignments                                                                                                                    |
+| C6  | **Phase 2 eligibility is display-only** (`eligibility_requirements` has no enforcement attribute; Batch 2.10) | Safeguarding needs IOK to state which requirements block scheduling                                                                                                                            | Additive column `eligibility_requirements.enforcement` (`BLOCKING`/`ADVISORY`), existing rows backfilled `BLOCKING`; explicit choice for new rows (refinement R3) [Decision S34]     |
+| C7  | **Phase 2 assignment mutations take the access-control lock in shared mode** (ARCHITECTURE §8.6)              | Resolving schedule impact needs a stable set of duties and coverage across several Persons                                                                                                     | Only when a change has schedule impact, the lock is taken **exclusively** (refinement R4.7) [Decision S41]; otherwise unchanged                                                      |
 
 There is no conflict with B13-1 to B13-8. Linked accounts are used only to show a Person their
 own schedule and notifications.
@@ -103,18 +105,19 @@ own schedule and notifications.
 
 ### 1.1 Entities
 
-| Entity                    | Purpose                                                                                                                                                                                                                                  |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ScheduleTemplate`        | A recurring pattern for **one assignment**: weekdays, every N weeks, local start and end time, optional local end-day offset (overnight), effective start and end dates, label, optional work location. Versioned; revisions append-only |
-| `ShiftOccurrence`         | One dated duty of one assignment. Stable id. Origin `TEMPLATE` or `ONE_OFF`. Working fields plus the pointer to its last published revision                                                                                              |
-| `ShiftOccurrenceRevision` | Append-only, full snapshot of an occurrence at each change. The published state is the revision a publication pointed at. Phase 4 references `(occurrence_id, revision)`                                                                 |
-| `SchedulePublication`     | One act of publishing: who, when, which program, which date range, which occurrence revisions. Immutable                                                                                                                                 |
-| `CoverageRequirement`     | "This interval of this occurrence needs cover", with a reason category and status. Never edits the occurrence                                                                                                                            |
-| `CoverageAssignment`      | "This substitute assignment covers this exact sub-interval", with a pay-arrangement category, an eligibility snapshot and status. Published like occurrences                                                                             |
-| `OverlapAuthorization`    | Approval that two assignments of one Person may overlap: `STANDING` (open-ended), `TEMPORARY` (date range) or `ONE_TIME` (specific occurrences). States physical compatibility explicitly                                                |
-| `ScheduleException`       | A reason-coded record of a deviation from a template on one date (cancelled, time changed, location changed, added). Links the occurrence revision that implements it                                                                    |
-| `Notification`            | An in-app notice to one user about one schedule event. Contains no protected data                                                                                                                                                        |
-| `ExpectedWorkSegment`     | **Derived, not stored:** for a Person and window, each expected interval, with assignment, occurrence, revision and role. The Phase 4 contract                                                                                           |
+| Entity                              | Purpose                                                                                                                                                                                                                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ScheduleTemplate`                  | A recurring pattern for **one assignment**: weekdays, every N weeks, local start and end time, optional local end-day offset (overnight), effective start and end dates, label, optional work location. Versioned; revisions append-only                                                    |
+| `ShiftOccurrence`                   | One dated duty of one assignment. Stable id. Origin `TEMPLATE`, `ONE_OFF` or `SUCCESSION` (a successor created when a covered duty is attributed to its substitute, R4.3); optional `seriesKey` (R7) and `dutyGroupId` (R1). Working fields plus the pointer to its last published revision |
+| `DutyGroup` (+ `DutyGroupTemplate`) | **Revision 2, optional [Decision S33]:** groups several **people's** occurrences that belong together in one program and date (co-teaching, teams, rotas), with an optional staffing minimum. Display and staffing indicators only; never access, attendance or pay (R1)                    |
+| `ShiftOccurrenceRevision`           | Append-only, full snapshot of an occurrence at each change. The published state is the revision a publication pointed at. Phase 4 references `(occurrence_id, revision)`                                                                                                                    |
+| `SchedulePublication`               | One act of publishing: who, when, which program, which date range, which occurrence revisions. Immutable                                                                                                                                                                                    |
+| `CoverageRequirement`               | "This interval of this occurrence needs cover", with a reason category and status. Never edits the occurrence                                                                                                                                                                               |
+| `CoverageAssignment`                | "This substitute assignment covers this exact sub-interval", with a pay-arrangement category, an eligibility snapshot and status. Published like occurrences                                                                                                                                |
+| `OverlapAuthorization`              | Approval that two assignments of one Person may overlap: `STANDING` (open-ended), `TEMPORARY` (date range) or `ONE_TIME` (specific occurrences). States physical compatibility explicitly                                                                                                   |
+| `ScheduleException`                 | A reason-coded record of a deviation from a template on one date (cancelled, time changed, location changed, added). Links the occurrence revision that implements it                                                                                                                       |
+| `Notification`                      | An in-app notice to one user about one schedule event. Contains no protected data                                                                                                                                                                                                           |
+| `ExpectedWorkSegment`               | **Derived, not stored:** for a Person and window, each expected interval, with assignment, occurrence, revision and role. The Phase 4 contract                                                                                                                                              |
 
 ### 1.2 Relationships
 
@@ -401,10 +404,13 @@ revision)`, so "what was scheduled when the duty happened" can always be answere
    `CoverageAssignment(requirement, substituteAssignment, interval ⊆ requirement interval,
 payArrangement)`.
 3. **What is derived:**
-   - **Original holder:** expected for the occurrence interval minus the union of
-     confirmed coverage intervals.
-   - **Each substitute:** expected for their coverage interval.
-   - **Uncovered remainder:** shown on the coverage board.
+   - **Original holder:** expected for the occurrence interval minus the union of **live
+     coverage requirements** (Revision 2 correction, refinement R4.1 [Decision S42]: a
+     requirement records that the holder is unavailable, so the holder is never expected again
+     just because cover was released or not yet found).
+   - **Each substitute:** expected for their confirmed coverage interval.
+   - **Uncovered remainder** (requirement minus confirmed coverage): shown on the coverage
+     board and given to Phase 4 as `UNCOVERED` segments with no Person.
 4. **Scenario B (full):** one coverage assignment for the whole interval. The original
    occurrence stays `PUBLISHED`. The original holder's expected segments for it become empty.
    History shows both.
@@ -441,6 +447,12 @@ It follows the same publication, overlap and eligibility rules. No template is n
 ### 6.4 Eligibility [Decision S13, S14, S28]
 
 Checked inside the transaction for every coverage assignment and one-off occurrence.
+
+**Revision 2:** qualification checks are split into **blocking safeguarding requirements**,
+**advisory requirements** and **position suitability**. Blocking requirements also apply to
+original holders at publication. The tiers, the exact evaluation against the existing Phase 2
+derived eligibility, and the new `enforcement` attribute are in refinement **R3** [Decision S13,
+S34, S35], which governs the qualification bullets below.
 
 **Blocking (`422 NOT_ELIGIBLE`):**
 
@@ -546,10 +558,10 @@ Summary only; the full matrix is in [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AN
     exceptions and coverage;
   - `schedules.publish` covering the program, for publication [Decision S10];
   - `schedules.approve_overlap` covering both programs, for overlap authorization.
-- **Never one's own:** no actor manages, publishes, covers or approves an overlap for duties
+- **Never one's own (refined in R6 [Decision S39]):** drafts of one's own duties may be prepared and marked `self_prepared`, but no actor publishes, confirms cover for, resolves impact on or approves an overlap for duties
   of their **own** Person. This is `403`, audited `access.escalation_blocked` /
-  `own_schedule`. An organization-wide manager editing their own schedule needs another
-  manager [Decision S29].
+  `own_schedule`. Publication of self-involved items needs a different publisher, through the
+  fallback chain in R6 (no unrestricted self-approval) [Decision S29, S39].
 
 ### 8.2 Workforce changes after publication (special attention)
 
@@ -560,6 +572,8 @@ assignments **[Existing]**, so a supervisor change takes effect on the next requ
 - the old supervisor stops seeing them.
 
 ## 9. When workforce data changes after publication [Decision S16–S19]
+
+**Revision 2:** the full definition of ending, cancelling and transferring assignments with future duties and supply coverage (categories, resolutions including `ATTRIBUTE_TO_SUBSTITUTE`, impact token, transaction boundary and the exclusive lock) is in refinement **R4** and governs the first rows of this table.
 
 | Change (Phase 2 action)                                              | Effect on published schedules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -690,6 +704,8 @@ Phase 2 pattern if IOK chooses [Decision S30].
 
 ## 13. Notifications [Decision S21]
 
+**Revision 2:** notifications are addressed to the **Person** (S38); delivery to people without a usable linked account and the manager warnings are defined in refinement **R5**. Where this section says "recipient user", read "recipient Person, read by the currently linked account".
+
 - **Model:** a `notifications` table (recipient user, kind, subject reference, created, read
   at). It is written in the same transaction as the publication or coverage event.
 - **Recipients:**
@@ -717,8 +733,9 @@ Phase 2 pattern if IOK chooses [Decision S30].
 ExpectedWorkSegment {
   personId, assignmentId, programId, positionId, workLocationId?
   occurrenceId, occurrenceRevision         // the published revision
-  role: ORIGINAL | COVERAGE
+  role: ORIGINAL | COVERAGE | UNCOVERED    // UNCOVERED: personId and assignmentId null (R4.1)
   coverageAssignmentId?                    // when role = COVERAGE
+  dutyGroupId?                             // display only; never shared allocation (R1.3)
   startAt, endAt                           // instants; the expected interval
   localDate                                // attribution date
   label?                                   // e.g. "Fajr" (Scenario D)
@@ -727,8 +744,9 @@ ExpectedWorkSegment {
 ```
 
 - **Derived from published revisions only:**
-  - the original holder's occurrence interval minus confirmed coverage intervals;
-  - plus each confirmed coverage interval for the substitute.
+  - the original holder's occurrence interval minus live coverage requirement intervals (S42);
+  - plus each confirmed coverage interval for the substitute;
+  - plus `UNCOVERED` segments for requirement intervals without confirmed coverage.
 - **Guarantees for Phase 4:**
   - stable ids;
   - immutable published revisions;

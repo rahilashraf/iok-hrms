@@ -1,6 +1,6 @@
 # Phase 3 Roadmap (Proposal)
 
-Status: **no batch has started.** Each batch needs explicit owner authorization. Each ends
+Status: **Revision 2; no batch has started.** Each batch needs explicit owner authorization. Each ends
 with:
 
 - a pull request;
@@ -113,3 +113,18 @@ integration and acceptance **[Confirmed]**.
   so can 3.6 and 3.7. The order is unchanged.
 - **Phase 2 regression is a gate for every batch.** Only Batch 3.2 changes Phase 2 behaviour,
   and only when schedule data exists.
+
+## Revision 2 changes to batch scope
+
+| Batch | Added by Revision 2                                                                                                                                                                                                                                                        | Decisions                         |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| 3.1   | Invariants I1, I2, I6 with deferrable constraints (Option A or B per the provider check); published-interval columns; duty groups and group templates; series keys and timetable upsert API                                                                                | S1, S11, S33, S40, S23            |
+| 3.2   | Schedule-impact preview, token and resolutions (`ATTRIBUTE_TO_SUBSTITUTE`, `REASSIGN`, `MOVE_WITH_ASSIGNMENT`, …); `SUCCESSION` origin; exclusive lock for impact (C7); cancellation rule; self-involvement rules, "awaiting other publisher" queue, configuration warning | S16, S17, S29, S36, S37, S39, S41 |
+| 3.4   | `eligibility_requirements.enforcement` (C6, Phase 2 table and API); three-tier checks; holders checked at publication; I3–I5; holder released by requirement, `UNCOVERED` gaps; `SUPERSEDED` statuses                                                                      | S13, S34, S35, S42                |
+| 3.5   | Person-addressed notifications; undeliverable flags and acknowledgement; `UNCOVERED` segments and `dutyGroupId` in the Phase 4 contract                                                                                                                                    | S21, S38, S42                     |
+| 3.6   | Timetable grid (fill tools, paste parsing, diff preview); duty-group display                                                                                                                                                                                               | S23, S33, S40                     |
+| 3.7   | Impact-resolution dialog (from the Phase 2 assignment pages); undeliverable warnings; "awaiting other publisher" queue                                                                                                                                                     | S36, S38, S39                     |
+
+**Pre-3.1 checklist item (documentation, no prototype):** confirm that the production PostgreSQL
+provider offers `btree_gist` (S11), and record the answer in `DEPLOYMENT.md`. The answer
+selects Option A or B.

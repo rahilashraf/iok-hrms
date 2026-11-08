@@ -1,6 +1,6 @@
 # Phase 3 Permission and Scope Matrix (Proposal)
 
-Status: **proposal; nothing is activated.** Each activation is listed here, put in its batch's
+Status: **proposal (Revision 2); nothing is activated.** Each activation is listed here, put in its batch's
 migration and pinned by the catalogue test **[Existing rule]**.
 
 These Phase 1 and 2 rules are unchanged **[Existing]**:
@@ -78,16 +78,40 @@ A **schedule parity test** compares, for random worlds, list inclusion with
 
 ## 5. Mutation checks (inside the transaction, after locks)
 
-| Operation                                           | Check                                                                                                                                                                              |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Create or edit a template or occurrence             | `schedules.manage` covers the assignment; `workforce.read` covers the Person; the actor is not the Person                                                                          |
-| Edit a started occurrence                           | Organization-scope `schedules.manage`, `exception: true`, reason [Decision S24]                                                                                                    |
-| Create a coverage requirement                       | `schedules.manage` covers the original duty; the actor is not the original holder                                                                                                  |
-| Assign a substitute                                 | The above, **and** `schedules.manage` covers the substitute's assignment (same program under S12), **and** `workforce.read` covers the substitute; the actor is not the substitute |
-| Publish                                             | `schedules.publish` covers the program; no item is the actor's own duty or coverage (`own_schedule`) [Decision S29]                                                                |
-| Authorize an overlap                                | `schedules.approve_overlap` covers both assignments' programs; the actor's Person is neither the subject nor a holder                                                              |
-| Move future duties (position change)                | `schedules.manage` and `assignments.manage` cover both assignments                                                                                                                 |
-| `scheduleResolution` on a Phase 2 assignment change | `schedules.manage` covers the assignment, in addition to the Phase 2 requirements                                                                                                  |
+| Operation                                           | Check                                                                                                                                                                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Create or edit a template or occurrence             | `schedules.manage` covers the assignment; `workforce.read` covers the Person. If the actor is the Person: draft only, marked `self_prepared` (R6, S39)                                                                                     |
+| Edit a started occurrence                           | Organization-scope `schedules.manage`, `exception: true`, reason [Decision S24]                                                                                                                                                            |
+| Create a coverage requirement                       | `schedules.manage` covers the original duty. If the actor is the original holder: draft only; another publisher confirms (R6)                                                                                                              |
+| Assign a substitute                                 | The above, **and** `schedules.manage` covers the substitute's assignment (same program under S12), **and** `workforce.read` covers the substitute; if the actor is the substitute: draft only (R6)                                         |
+| Publish                                             | `schedules.publish` covers the program; **no item involves the actor** (R6.1); self-involved items wait for a different publisher via the fallback chain (R6.4) [Decision S29, S39]                                                        |
+| Authorize an overlap                                | `schedules.approve_overlap` covers both assignments' programs; the actor's Person is neither the subject nor a holder                                                                                                                      |
+| Move future duties (position change)                | `schedules.manage` and `assignments.manage` cover both assignments                                                                                                                                                                         |
+| `scheduleResolution` on a Phase 2 assignment change | `schedules.manage` covers every affected duty's program, plus coverage of reassignment or successor targets, in addition to the Phase 2 requirements; never one's own assignment; the access-control lock is taken exclusively (R4.7, S41) |
 
 Refusals are audited `access.denied` or `access.escalation_blocked`, with the reasons
 `own_schedule`, `self_overlap_approval` or `cross_program_coverage` **[Existing actions]**.
+
+## 6. Revision 2 additions
+
+- **Self-involvement (R6) [Decision S39].**
+  - **"Involves the actor"** means the actor's linked Person is the holder, the substitute,
+    the subject of an overlap authorization, or the holder of an assignment whose impact is
+    being resolved.
+  - **Allowed:** preparing drafts.
+  - **Not allowed:** publishing, confirming, approving or resolving.
+  - **Fallback chain:** another program publisher → an organization publisher not involved →
+    the "awaiting other publisher" queue (with notifications) → a configuration warning when
+    nobody eligible exists.
+  - **No unrestricted self-approval.** Restricted self-publication with retrospective review
+    is only an alternative listed for the owner.
+- **Eligibility enforcement (R3, C6) [Decision S34].** `eligibility_requirements.enforcement`
+  is set and changed with `organization.manage` (the existing requirement permission) and is
+  audited. Blocking requirements cannot be overridden in Phase 3 by any role, including
+  Owner [Decision S35].
+- **Undeliverable recipients (R5) [Decision S38].** Managers see display names only for
+  Persons they already cover. The reason (no account, or the account is unavailable) is shown
+  only with `users.read`, so account state is not revealed through scheduling.
+- **Duty groups (R1) [Decision S33].** Groups confer no access. Group views list only
+  visible members. Unit-scope readers see staffing counts from visible members only;
+  organization scope also sees a count of hidden members.
