@@ -53,6 +53,13 @@ POST /invitations ──► PENDING ──(link used, re-authorised)──► AC
   invitation cannot be used for a self-grant.
 - **Duplicate:** a still-pending invitation for the email is refused with `409`; reissue it
   instead. If the pending invitation has expired, the new one supersedes it.
+- **Linked pending account (B13-6, B13-7):** if the email's pending account is linked to a
+  Person, a new invitation also needs organization-wide `workforce.read_protected` (it reuses the
+  account) and a recorded identity check (`identityVerification`).
+- **Provenance (B13-8):** each invitation and reset link records whether its issuer held
+  organization-wide `workforce.read_protected` (`issuer_trusted`); the account records it when the
+  link is redeemed (`credential_trusted`). Linking an account whose password is not trusted stops
+  that password (`USER-ADMINISTRATION.md`).
 - **Concurrency:** all invitation mutations take the access-control advisory lock and re-read
   the actor's authority inside the transaction. Two administrators inviting the same email at
   once are serialised: one succeeds, the other gets `409`. A partial unique index also allows
@@ -62,11 +69,11 @@ POST /invitations ──► PENDING ──(link used, re-authorised)──► AC
 
 ### Listing, revoking, reissuing
 
-| Method and path                   | Requirement                     | Notes                                                                       |
-| --------------------------------- | ------------------------------- | --------------------------------------------------------------------------- |
-| `GET /invitations?status=PENDING` | `users.manage`                  | Summaries only: never a token, hash or link. Latest 200.                    |
-| `POST /invitations/:id/revoke`    | `users.manage`                  | `{reason}`. Only pending invitations (`404` otherwise). Delegation applies. |
-| `POST /invitations/:id/reissue`   | `users.manage` + `roles.assign` | New token and expiry; the old link stops working. Delegation applies.       |
+| Method and path                   | Requirement                                                                                   | Notes                                                                                                                                                |
+| --------------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /invitations?status=PENDING` | `users.manage`                                                                                | Summaries only: never a token, hash or link. Latest 200.                                                                                             |
+| `POST /invitations/:id/revoke`    | `users.manage`                                                                                | `{reason}`. Only pending invitations (`404` otherwise). Delegation applies.                                                                          |
+| `POST /invitations/:id/reissue`   | `users.manage` + `roles.assign`; **linked account: + `workforce.read_protected` Org (B13-6)** | Optional body `{identityVerification}`, required for a linked account (B13-7). New token and expiry; the old link stops working. Delegation applies. |
 
 Revoking and reissuing apply the delegation rules to the invitation's roles: an Admin cannot
 cancel or re-send an Owner's invitation for an Owner.
@@ -173,6 +180,11 @@ pnpm --filter @iok/api cli bootstrap-owner --email owner@example.org --name "Fir
 ```
 
 (In a deployed container: `node dist/cli/iok-cli.js bootstrap-owner …` from `apps/api`.)
+
+**Linked accounts (B13-6/B13-8, re-review Low-1, fixed).** The command refuses an email whose
+pending account is linked to a Person (exit `5`, account exists): recovering such an account needs
+an Owner or HR Officer and an identity check. Its own link counts as trusted (B13-8): the Owner it
+creates holds organization-wide `workforce.read_protected` anyway.
 
 - Creates an `INVITED` account and a `BOOTSTRAP_OWNER` invitation for the Owner role at
   `ORGANIZATION` scope, audited as `identity.bootstrap.owner_invited` (actor `CLI`, labelled

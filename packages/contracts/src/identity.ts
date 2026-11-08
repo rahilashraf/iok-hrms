@@ -27,6 +27,18 @@ const reason = z.string().trim().min(1).max(500);
 const oneTimeToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/, 'must be a valid link token');
 const newPassword = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
 
+/**
+ * Decisions B13-7 and B13-8 (approved 2026-11-08): recovering an account linked to a Person
+ * (password reset, MFA reset, reactivation, invitation reissue or a new invitation) requires the
+ * operator to record how the account holder's identity was verified **before** the recovery.
+ * The method is recorded in the audit log; never an ID number or other protected value.
+ */
+export const IDENTITY_VERIFICATION_METHODS = ['IN_PERSON', 'VIDEO_WITH_PHOTO_ID'] as const;
+export const identityVerificationSchema = z
+  .object({ method: z.enum(IDENTITY_VERIFICATION_METHODS) })
+  .strict();
+export type IdentityVerification = z.infer<typeof identityVerificationSchema>;
+
 // ---------------------------------------------------------------------------
 // Delivery: creating an invitation is not the same as delivering it
 // ---------------------------------------------------------------------------
@@ -66,9 +78,23 @@ export const createInvitationRequestSchema = z
         'must not contain duplicates',
       ),
     reason: reason.optional(),
+    /** Required when the email's pending account is linked to a Person (B13-7). */
+    identityVerification: identityVerificationSchema.optional(),
   })
   .strict();
 export type CreateInvitationRequest = z.infer<typeof createInvitationRequestSchema>;
+
+/** Optional body of `POST /invitations/:id/reissue` (an absent body is the same as `{}`). */
+export const reissueInvitationRequestSchema = z.preprocess(
+  (body) => body ?? {},
+  z
+    .object({
+      /** Required when the pending account is linked to a Person (B13-7). */
+      identityVerification: identityVerificationSchema.optional(),
+    })
+    .strict(),
+);
+export type ReissueInvitationRequest = z.infer<typeof reissueInvitationRequestSchema>;
 
 export const invitationSummarySchema = z
   .object({
@@ -80,6 +106,8 @@ export const invitationSummarySchema = z
     status: z.enum(['PENDING', 'ACCEPTED', 'REVOKED', 'SUPERSEDED']),
     /** True when PENDING but past `expiresAt` (it can no longer be accepted). */
     expired: z.boolean(),
+    /** The pending account is linked to a Person: reissuing needs protected-details authority. */
+    linkedToPerson: z.boolean(),
     roles: z.array(
       z
         .object({
@@ -157,7 +185,14 @@ export type ActivationCompletedResponse = z.infer<typeof activationCompletedResp
 // Administrator-assisted password reset (decision Q10)
 // ---------------------------------------------------------------------------
 
-export const issuePasswordResetRequestSchema = z.object({ userId: z.uuid(), reason }).strict();
+export const issuePasswordResetRequestSchema = z
+  .object({
+    userId: z.uuid(),
+    reason,
+    /** Required when the account is linked to a Person (B13-7). */
+    identityVerification: identityVerificationSchema.optional(),
+  })
+  .strict();
 export type IssuePasswordResetRequest = z.infer<typeof issuePasswordResetRequestSchema>;
 
 /** `resetUrl` only when delivery is MANUAL, only in this response. */

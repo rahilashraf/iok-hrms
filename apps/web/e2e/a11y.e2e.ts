@@ -11,6 +11,7 @@ import {
   tag,
   totp,
 } from './support/fixtures';
+import { customRole, insertGrant } from './support/scoped-world';
 import { fillLogin, setupKey, useSession } from './support/ui';
 
 /**
@@ -192,6 +193,19 @@ test('reflows at 320 CSS px (WCAG 1.4.10, equivalent to 400% zoom) without horiz
   const context = await browser.newContext({ viewport: { width: 320, height: 640 } });
   const page = await context.newPage();
   const owner = await signedInAccount(['OWNER'], { displayName: `Reflow Owner ${tag()}` });
+  // Long role names are free text: the directory and user detail must reflow with them too,
+  // whatever other suites have left in the shared database (Batch 2.13).
+  const holder = await createAccount([], { displayName: `Reflow Role Holder ${tag()}` });
+  await insertGrant(
+    holder.id,
+    await customRole(
+      'Program documents and qualifications coordinator for the weekend schools',
+      ['workforce.read'],
+      ['ORGANIZATION', 'PROGRAM'],
+    ),
+    'ORGANIZATION',
+    null,
+  );
   await page.goto('/login');
   const overflow = () =>
     page.evaluate(
@@ -207,6 +221,7 @@ test('reflows at 320 CSS px (WCAG 1.4.10, equivalent to 400% zoom) without horiz
     '/roles/new',
     '/audit',
     `/users/${owner.account.id}`,
+    `/users/${holder.id}`,
   ]) {
     await page.goto(path);
     await page.waitForLoadState('networkidle');

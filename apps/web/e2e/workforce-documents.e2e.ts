@@ -510,7 +510,9 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
     });
     // The Weekend manager records it (and so cannot verify it).
     await open(page, w.weekendManager, profile(w.people.T.id));
-    await expect(eligibility(page).getByText('Missing')).toBeVisible();
+    await expect(
+      eligibility(page).getByRole('listitem').filter({ hasText: type.name }).getByText('Missing'),
+    ).toBeVisible();
     await qualifications(page).getByRole('button', { name: 'Add qualification' }).click();
     const add = page.getByRole('dialog', { name: 'Add a qualification' });
     await add.getByLabel('Qualification type (required)').selectOption({ label: type.name });
@@ -523,7 +525,12 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
     await expect(
       item.getByText('You recorded this qualification, so someone else must verify it.'),
     ).toBeVisible();
-    await expect(eligibility(page).getByText('Unverified')).toBeVisible();
+    await expect(
+      eligibility(page)
+        .getByRole('listitem')
+        .filter({ hasText: type.name })
+        .getByText('Unverified'),
+    ).toBeVisible();
 
     // The School manager verifies: the evidence picker lists only what they may see.
     await open(page, w.schoolManager, profile(w.people.T.id));
@@ -544,7 +551,9 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
 
     // Correct (new version, unverified); the version 1 decision stays in the history.
     await open(page, w.weekendManager, profile(w.people.T.id));
-    await expect(eligibility(page).getByText('Met')).toBeVisible();
+    await expect(
+      eligibility(page).getByRole('listitem').filter({ hasText: type.name }).getByText('Met'),
+    ).toBeVisible();
     const weekendItem = qualifications(page).getByRole('listitem').filter({ hasText: type.name });
     await weekendItem.getByRole('button', { name: `Correct: ${type.name}` }).click();
     const correct = page.getByRole('dialog', { name: `Correct ${type.name}` });
@@ -563,7 +572,12 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
     await expect(
       corrected.getByText(`Evidence you can see: ${w.docs.certificate.title}`, { exact: false }),
     ).toBeVisible();
-    await expect(eligibility(page).getByText('Expired', { exact: true })).toBeVisible();
+    await expect(
+      eligibility(page)
+        .getByRole('listitem')
+        .filter({ hasText: type.name })
+        .getByText('Expired', { exact: true }),
+    ).toBeVisible();
 
     // Re-verification after another correction (expiring soon), by someone else.
     await corrected.getByRole('button', { name: `Correct: ${type.name}` }).click();
@@ -580,7 +594,12 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
       .selectOption({ label: 'Confirmed with the issuer' });
     await reverify.getByRole('button', { name: 'Verify' }).click();
     await expect(page.getByText(`Verified: ${type.name}, version 3.`)).toBeVisible();
-    await expect(eligibility(page).getByText('Expiring soon')).toBeVisible();
+    await expect(
+      eligibility(page)
+        .getByRole('listitem')
+        .filter({ hasText: type.name })
+        .getByText('Expiring soon'),
+    ).toBeVisible();
     await axe(page);
   });
 

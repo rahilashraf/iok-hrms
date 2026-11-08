@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { type PermissionKey, type ScopeType } from '@iok/contracts';
+import { type PermissionKey, type ScopeType, unmetPermissionDependencies } from '@iok/contracts';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AuditThrottle } from '../auth/audit-throttle.js';
@@ -97,7 +97,7 @@ export class AuthorizationService {
       roleName: row.role_name,
       scopeType: row.scope_type,
       scopeId: row.scope_id,
-      permissions: new Set(row.permissions),
+      permissions: withoutUnmetDependencies(row.permissions),
     }));
   }
 
@@ -270,4 +270,15 @@ export class AuthorizationService {
 /** The one 403 used for every authorization failure. */
 export function forbidden(detail = 'You do not have permission to perform this action.') {
   return new AppException('FORBIDDEN', { detail });
+}
+
+/**
+ * Decision B13-4 (approved 2026-11-08): a role that lacks a required companion permission (for
+ * example a custom role created before the rule with `workforce.manage` but not `workforce.read`)
+ * does not confer the dependent permission. Fail closed; nothing is ever added.
+ */
+function withoutUnmetDependencies(permissions: readonly string[]): Set<string> {
+  const set = new Set(permissions);
+  for (const unmet of unmetPermissionDependencies(permissions)) set.delete(unmet.permission);
+  return set;
 }

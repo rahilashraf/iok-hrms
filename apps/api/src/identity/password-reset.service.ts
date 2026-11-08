@@ -1,11 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type {
   CompletePasswordResetRequest,
+  IdentityVerification,
   IssuePasswordResetRequest,
   PasswordResetIssuedResponse,
   PasswordResetPreviewResponse,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
+import { AuthorizationService } from '../access/authorization.service.js';
+import { lockAccessControl } from '../access/delegation.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { PasswordHasher } from '../auth/password/password-hasher.js';
@@ -16,7 +19,7 @@ import { AppException } from '../common/errors/app-exception.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { AccountControl } from './account-control.js';
+import { AccountControl, holdsProtectedAuthority } from './account-control.js';
 import { AccountLinkDeliveryFactory } from './account-link-delivery.js';
 import {
   buildAccountLink,
@@ -73,14 +76,16 @@ export async function assertSeparateFromMfaReset(
     where: {
       userId: targetId,
       revokedById: actorId,
-      revocationReason: 'admin_reset',
+      // B13-8 confirmation review: revoking factors at link (untrusted credential) counts as an
+      // MFA reset for separation of duties, so the person who linked cannot also reset alone.
+      revocationReason: { in: ['admin_reset', 'account_linked_untrusted'] },
       revokedAt: { gt: new Date(now.getTime() - SEPARATION_OF_DUTIES_MS) },
     },
   });
   if (recentMfaReset > 0) {
     throw new AccessRefusal(
       'FORBIDDEN',
-      'You reset this account’s multi-factor authentication recently. Another administrator must reset its password.',
+      'You reset this account’s multi-factor authentication recently (or removed it by linking the account). Another administrator must reset its password.',
       {
         action: 'access.escalation_blocked',
         subject: { type: 'user', id: targetId },
@@ -110,6 +115,7 @@ export class PasswordResetService {
     private readonly delivery: AccountLinkDeliveryFactory,
     private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly authz: AuthorizationService,
   ) {}
 
   async issue(
@@ -142,8 +148,18 @@ export class PasswordResetService {
       }
       // Resetting a password hands over the account: only someone who could grant every role
       // the target holds may do it (an Admin cannot take over an Owner or Payroll Staff).
-      await this.control.assertControls(tx, auth, actorGrants, target, 'password_reset');
-      return this.issueLocked(tx, auth.user.id, target, input.reason);
+      await this.control.assertControls(
+        tx,
+        auth,
+        actorGrants,
+        target,
+        'password_reset',
+        input.identityVerification,
+      );
+      return this.issueLocked(tx, auth.user.id, target, input.reason, {
+        issuerTrusted: holdsProtectedAuthority(actorGrants),
+        ...(input.identityVerification ? { identityVerification: input.identityVerification } : {}),
+      });
     });
     return this.deliver(issued);
   }
@@ -158,6 +174,11 @@ export class PasswordResetService {
     actorId: string,
     target: LockedAccount,
     reason: string,
+    provenance: {
+      /** Decision B13-8: the issuer holds organization-wide workforce.read_protected. */
+      readonly issuerTrusted: boolean;
+      readonly identityVerification?: IdentityVerification;
+    },
   ): Promise<IssuedReset> {
     const now = this.clock.now();
     await assertSeparateFromMfaReset(tx, actorId, target.id, now);
@@ -189,6 +210,7 @@ export class PasswordResetService {
         createdAt: now,
         expiresAt: new Date(now.getTime() + this.config.accounts.passwordResetTtlMs),
         issuedById: actorId,
+        issuerTrusted: provenance.issuerTrusted,
       },
       select: { id: true, userId: true, createdAt: true, expiresAt: true },
     });
@@ -203,6 +225,10 @@ export class PasswordResetService {
           expiresAt: reset.expiresAt.toISOString(),
           signedOutCount: revokedSessions,
           supersededResets: superseded.count,
+          issuerTrusted: provenance.issuerTrusted,
+          ...(provenance.identityVerification
+            ? { identityVerification: provenance.identityVerification.method }
+            : {}),
         },
       },
       tx,
@@ -266,16 +292,24 @@ export class PasswordResetService {
 
     const email = await this.prisma.$transaction(async (tx) => {
       const now = this.clock.now();
-      // Lock order: users → password_credentials → sessions → reset tokens.
+      // Lock order: access-control lock (shared; the issuer's authority is re-read below) →
+      // users → password_credentials → sessions → reset tokens.
+      await lockAccessControl(tx, 'shared');
       const rows = await tx.$queryRaw<
-        { email: string; status: string; credential_state: string }[]
+        {
+          email: string;
+          status: string;
+          credential_state: string;
+          person_id: string | null;
+        }[]
       >`
-        SELECT email::text AS email, status::text AS status, credential_state::text AS credential_state
+        SELECT email::text AS email, status::text AS status,
+               credential_state::text AS credential_state, person_id
         FROM users WHERE id = ${candidate.userId}::uuid FOR UPDATE`;
       const user = rows[0];
       const reset = await tx.passwordResetToken.findUnique({
         where: { id: candidate.id },
-        select: { status: true, expiresAt: true },
+        select: { status: true, expiresAt: true, issuerTrusted: true, issuedById: true },
       });
       if (
         user?.status !== 'ACTIVE' ||
@@ -285,6 +319,18 @@ export class PasswordResetService {
       ) {
         return null;
       }
+      // Decision B13-8: the link is trusted only if its issuer held organization-wide
+      // workforce.read_protected when issuing it AND still does now (active, same authority).
+      const issuer = reset.issuerTrusted
+        ? await tx.user.findUnique({ where: { id: reset.issuedById }, select: { status: true } })
+        : null;
+      const trustedLink =
+        reset.issuerTrusted &&
+        issuer?.status === 'ACTIVE' &&
+        holdsProtectedAuthority(await this.authz.loadGrants(reset.issuedById, tx));
+      // A linked account's password may only come from a trusted link. Linking revokes untrusted
+      // links, so this is defence in depth (and the database CHECK enforces it).
+      if (user.person_id !== null && !trustedLink) return null;
       await tx.passwordCredential.upsert({
         where: { userId: candidate.userId },
         create: { userId: candidate.userId, passwordHash, changedAt: now },
@@ -294,6 +340,7 @@ export class PasswordResetService {
         where: { id: candidate.userId },
         data: {
           credentialState: 'PASSWORD_SET',
+          credentialTrusted: trustedLink,
           version: { increment: 1 },
           failedLoginCount: 0,
           lockedUntil: null,
@@ -314,7 +361,11 @@ export class PasswordResetService {
           action: 'identity.password_reset.completed',
           actor: { type: 'USER', userId: candidate.userId },
           subject: { type: 'user', id: candidate.userId },
-          details: { resetId: candidate.id, signedOutCount: revokedSessions },
+          details: {
+            resetId: candidate.id,
+            signedOutCount: revokedSessions,
+            trustedLink,
+          },
         },
         tx,
       );

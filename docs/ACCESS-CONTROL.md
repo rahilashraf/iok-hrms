@@ -46,6 +46,10 @@ Database protections (migration `20261103200000_access_control`):
 | `workforce.read_protected`     | Org, Program, Assigned, Self       | restricted  | yes                 | active   | Tier 2: date of birth, age verification, personal and emergency contacts (Phase 2, Batch 2.3); reads audited                    |
 | `workforce.read_minors`        | Org, Program, Assigned             | sensitive   | yes                 | active   | Tier 3: Persons who are minors or of unknown age (Phase 2, Batch 2.3); also needed to reclassify age                            |
 | `assignments.manage`           | Org, Dept, Program                 | standard    | yes                 | active   | Create, correct, transfer, end and cancel assignments (Phase 2, Batch 2.4); only Org covers assignments until 2.8 (Program)     |
+| `documents.read`               | Org, Program, Assigned, Self       | sensitive   | yes                 | active   | Workforce documents and qualifications (Phase 2, Batch 2.10); Self only through `/me/documents` in `VISIBLE` categories         |
+| `documents.read_restricted`    | **Org only**                       | restricted  | yes                 | active   | Restricted document categories (Phase 2, Batch 2.10; P23); never through Program, Assigned or Self                              |
+| `documents.manage`             | Org, Program                       | sensitive   | yes                 | active   | Upload documents and versions, archive, record qualifications (Phase 2, Batch 2.10)                                             |
+| `documents.verify`             | Org, Program                       | sensitive   | yes                 | active   | Verify, reject or revoke document versions and qualifications; never one's own (Phase 2, Batch 2.10)                            |
 | `schedules.read`               | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
 | `schedules.manage`             | Org, Dept, Program                 | standard    | yes                 | reserved | Scheduling (Phase 3)                                                                                                            |
 | `attendance.read`              | Org, Dept, Program, Assigned, Self | standard    | yes                 | reserved | Attendance (Phase 4)                                                                                                            |
@@ -69,12 +73,12 @@ Database protections (migration `20261103200000_access_control`):
 
 Built-in roles are immutable through the API. Owners tailor access with custom roles.
 
-| Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (34), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                 |
-| **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `organization.read`, `organization.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
-| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `workforce.read_protected`, `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                     |
-| **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                                                                     |
+| Role                                | Granted at | Permissions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Owner** (`OWNER`)                 | Org        | Every organisation-level permission (38 of the 39; only the SELF-only `leave.request` is not held), including the non-delegable `organization.manage_identity`                                                                                                                                                                                                                                                                                                                                    |
+| **Administrator** (`ADMIN`)         | Org        | `roles.read`, `roles.assign`, `grants.read`, `users.read`, `users.manage`, `organization.read`, `organization.manage`, `settings.read`, `workforce.read`, `workforce.manage`, `assignments.manage`, `documents.read`, `documents.manage` (non-restricted, P12c), `schedules.read`, `schedules.manage`, `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`, `volunteers.read`, `volunteers.manage`, `volunteers.approve`, `leave.read`, `leave.approve`, `reports.read` |
+| **Employee** (`EMPLOYEE`)           | Self       | `grants.read`, `users.read`, `workforce.read`, `workforce.read_protected`, `documents.read` (own, `VISIBLE` categories), `schedules.read`, `attendance.read`, `volunteers.read`, `leave.request`, `leave.read`                                                                                                                                                                                                                                                                                    |
+| **Payroll Staff** (`PAYROLL_STAFF`) | Org        | `workforce.read`, `compensation.read`, `compensation.propose`, `payroll.prepare`                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Deliberate exclusions:
 
@@ -289,11 +293,36 @@ so they are never lost.
 
 - `users.person_id` links an account to at most one Person (and a Person to at most one
   account). It is set and cleared only by `POST /people/:id/account-link` and
-  `…/account-link/remove`: organization-wide `workforce.manage` and `users.manage`, **account
+  `…/account-link/remove`: organization-wide `workforce.manage`, `users.manage` and (decision
+  B13-1, approved 2026-11-08) `workforce.read_protected`, **account
   control** (the same rule as every other account operation: the actor must be able to grant
   every role the account holds), never on one's own account or own Person (audited
   `access.escalation_blocked`, `own_account_link`), under the access-control lock held
-  **exclusively**. See [`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md).
+  **exclusively**. See [`phase-2/BATCH-2.5-NOTES.md`](phase-2/BATCH-2.5-NOTES.md). Because a
+  link decides whose protected details and self-visible documents an account reads through
+  `/me`, only someone already allowed to read protected details organization-wide (an Owner, or
+  an HR Officer custom role) may make or remove one; ordinary Administrators cannot (security
+  finding H1, closed in Batch 2.13). Successful `/me/person/protected-details` reads are audited
+  (`workforce.person.protected_viewed`, `view: self_protected_details`, no values).
+- **Recovering a linked account (decision B13-6, approved 2026-11-08).** For an account linked to
+  a Person, password reset, MFA reset, reactivation, invitation reissue and a new invitation for
+  its email (which would reuse the pending account) also require
+  organization-wide `workforce.read_protected` (`AccountControl.assertRecoveryAuthority`). Linking
+  revokes pending reset links and expires a pending invitation link. The delivery of recovery links
+  is not production-ready for linked accounts (B13-7: verified-channel delivery required;
+  `USER-ADMINISTRATION.md`). Each such recovery must record how identity was verified (B13-7,
+  enforced).
+- **Linking and pre-link credentials (decision B13-8, approved 2026-11-08).** Linking ends every
+  session of the account and stops a password whose provenance is not trusted (not set through a
+  link from someone with organization-wide `workforce.read_protected`). A database CHECK forbids a
+  linked account with a usable untrusted password.
+- **Permission dependencies (decision B13-4, approved 2026-11-08).** A role holding
+  `workforce.manage` must also hold `workforce.read` (`PERMISSION_DEPENDENCIES` in
+  `packages/contracts/src/permissions.ts`). Role creation and every role edit are refused (`400`)
+  otherwise. A custom role created before the rule confers **no** `workforce.manage` until an
+  Owner adds `workforce.read` or removes `workforce.manage`; nothing is added automatically.
+  To find such roles before deployment:
+  `SELECT r.name FROM roles r JOIN role_permissions m ON m.role_id = r.id AND m.permission_key = 'workforce.manage' WHERE NOT EXISTS (SELECT 1 FROM role_permissions x WHERE x.role_id = r.id AND x.permission_key = 'workforce.read');`
 - **SELF** covers the actor's own account (Phase 1) and, from Batch 2.5, the Person their
   account is linked to: `users.person_id`, read with the session on every request and
   re-read inside own-record transactions. Never an email, name or contact match. A link
@@ -355,6 +384,6 @@ The workforce navigation and controls follow effective permissions only (never r
 the directory and assignment list need organization-wide `workforce.read`; My Record any
 `workforce.read` (the `/me/*` routes decide); management controls need the matching
 organization-wide permission (`workforce.manage`, `assignments.manage`, `workforce.read_protected`,
-`workforce.read_minors`, `users.read`/`users.manage` for links). Hiding a control is a
+`workforce.read_minors`, `users.read`/`users.manage` and `workforce.read_protected` for links). Hiding a control is a
 convenience: the API authorizes every request. See
 [`phase-2/BATCH-2.6-NOTES.md`](phase-2/BATCH-2.6-NOTES.md).

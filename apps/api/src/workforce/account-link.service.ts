@@ -16,6 +16,8 @@ import { AuthorizationService } from '../access/authorization.service.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
+import { MfaService } from '../auth/mfa/mfa.service.js';
+import { SessionService } from '../auth/session/session.service.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { redactFreeText } from '../common/redaction.js';
@@ -34,6 +36,8 @@ interface LockedUser {
   status: UserStatus;
   version: number;
   person_id: string | null;
+  credential_state: string;
+  credential_trusted: boolean;
 }
 
 const PERSON_NOT_FOUND = 'No person with this ID.';
@@ -49,7 +53,12 @@ const STALE = 'The person or the account was changed by someone else. Reload and
  *
  * - they run through {@link AccessMutations} with the access-control lock held EXCLUSIVELY
  *   (no SELF read or other access change interleaves), re-reading the actor's session, MFA
- *   and organization-wide `workforce.manage` + `users.manage` inside the transaction;
+ *   and organization-wide `workforce.manage` + `users.manage` + `workforce.read_protected`
+ *   inside the transaction. `workforce.read_protected` (decision B13-1, 2026-11-08, closing
+ *   security finding H1): a link decides whose protected details and self-visible documents an
+ *   account reads through `/me`, so only someone already allowed to read protected details
+ *   organization-wide may make or remove one. An Administrator who controls an account (for
+ *   example one they invited and activated) can therefore no longer link it;
  * - lock order: access lock → users row(s) → persons row → that account's grants (by id);
  * - account control is the Phase 1 rule ({@link AccountControl}): the actor must be able to
  *   grant every role the account holds, so an Admin cannot link an Owner or Payroll Staff;
@@ -72,6 +81,8 @@ export class AccountLinkService {
     private readonly audit: AuditService,
     private readonly people: PeopleService,
     private readonly control: AccountControl,
+    private readonly sessions: SessionService,
+    private readonly mfa: MfaService,
     private readonly clock: Clock,
   ) {}
 
@@ -136,7 +147,7 @@ export class AccountLinkService {
   ): Promise<LinkAccountResponse> {
     return this.mutations.run(
       auth,
-      ['workforce.manage', 'users.manage'],
+      ['workforce.manage', 'users.manage', 'workforce.read_protected'],
       async (tx, grants) => {
         // Lock order: (access lock) → users → persons → the Person's current account, if any.
         const user = await this.lockUser(tx, input.userId);
@@ -165,9 +176,51 @@ export class AccountLinkService {
           throw new AccessRefusal('CONFLICT', STALE);
         }
         const reason = redactFreeText(input.reason);
+        // Decision B13-8 (approved 2026-11-08): credentials and sessions from before the link
+        // must not open this Person's protected self-service information.
+        //  - A password not established through a trusted link (issued by someone with
+        //    organization-wide workforce.read_protected) stops working: RESET_REQUIRED, in the
+        //    same statement as the link (the database CHECK forbids a linked account with an
+        //    untrusted usable password). Unknown provenance is untrusted (fail closed).
+        //  - Every session and open sign-in challenge ends; the holder signs in again.
+        const credentialResetRequired =
+          user.credential_state === 'PASSWORD_SET' && !user.credential_trusted;
         await tx.user.update({
           where: { id: user.id },
-          data: { personId, version: { increment: 1 } },
+          data: {
+            personId,
+            version: { increment: 1 },
+            ...(credentialResetRequired ? { credentialState: 'RESET_REQUIRED' as const } : {}),
+          },
+        });
+        const now = this.clock.now();
+        const signedOut = await this.sessions.revoke(tx, { userId: user.id }, 'ACCOUNT_LINKED');
+        // An authenticator or recovery codes enrolled under an untrusted password are untrusted
+        // too (re-review of B13-8): revoke them, so the legitimate holder re-enrols after recovery
+        // instead of meeting someone else's authenticator. This applies to any untrusted
+        // credential, usable or awaiting a reset. For separation of duties it counts as an MFA
+        // reset by the person linking ('account_linked_untrusted', see assertSeparateFromMfaReset):
+        // that person cannot also issue the password reset.
+        const untrustedCredential = user.credential_state !== 'NONE' && !user.credential_trusted;
+        const mfaFactorsRevoked = untrustedCredential
+          ? (await this.mfa.revokeFactors(tx, user.id, auth.user.id, 'account_linked_untrusted'))
+              .credentials
+          : 0;
+        await tx.mfaChallenge.updateMany({
+          where: { userId: user.id, consumedAt: null, revokedAt: null },
+          data: { revokedAt: now, revocationReason: 'account_linked' },
+        });
+        // B13-6 (approved 2026-11-08): a reset link or activation link issued before the link
+        // (possibly by someone without protected-details authority) must not become a way into
+        // the now-linked account. Pending password resets are revoked; a pending invitation is
+        // expired (it stays reissuable, and reissuing it now needs protected-details authority).
+        const revokedResets = await tx.passwordResetToken.updateMany({
+          where: { userId: user.id, status: 'PENDING' },
+          data: { status: 'REVOKED', revokedAt: now },
+        });
+        const expiredInvitations = await tx.invitation.updateMany({
+          where: { userId: user.id, status: 'PENDING', expiresAt: { gt: now } },
+          data: { expiresAt: now },
         });
         const updated = await this.people.reviseAccountLink(
           tx,
@@ -188,6 +241,13 @@ export class AccountLinkService {
               personId,
               previous: { userPersonId: null, personUserId: null },
               result: { userPersonId: personId, personUserId: user.id },
+              revokedResets: revokedResets.count,
+              expiredInvitations: expiredInvitations.count,
+              signedOut,
+              // Audit keys avoid words the redactor masks (credential, password, session).
+              signInBlocked: credentialResetRequired,
+              mfaFactorsRevoked,
+              ...(credentialResetRequired ? { provenance: 'untrusted' } : {}),
             },
           },
           tx,
@@ -195,6 +255,7 @@ export class AccountLinkService {
         return {
           person: personSummary(updated),
           user: await this.userSummary(tx, user.id),
+          security: { signedOut, credentialResetRequired },
         };
       },
       { lock: 'exclusive' },
@@ -212,7 +273,7 @@ export class AccountLinkService {
   ): Promise<UnlinkAccountResponse> {
     return this.mutations.run(
       auth,
-      ['workforce.manage', 'users.manage'],
+      ['workforce.manage', 'users.manage', 'workforce.read_protected'],
       async (tx, grants) => {
         // The account is the one currently linked; never one named by the caller.
         const linked = await tx.$queryRaw<LockedUser[]>`
@@ -274,7 +335,8 @@ export class AccountLinkService {
 
   private async lockUser(tx: Tx, userId: string): Promise<LockedUser | undefined> {
     const rows = await tx.$queryRaw<LockedUser[]>`
-      SELECT id, email::text AS email, display_name, status::text AS status, version, person_id
+      SELECT id, email::text AS email, display_name, status::text AS status, version, person_id,
+             credential_state::text AS credential_state, credential_trusted
       FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
     return rows[0];
   }

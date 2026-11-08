@@ -304,6 +304,10 @@ export class DocumentsService {
   expiring(auth: AuthContext, query: ExpiringDocumentsQuery): Promise<ExpiringDocumentsResponse> {
     this.assertAvailable();
     return this.read(auth, async (tx, access, today) => {
+      // Batch 2.13 performance smoke: the scoped predicates give this report a high planner
+      // cost, which triggered PostgreSQL JIT compilation (~0.4 s per query, twice per page) for
+      // a ~0.1 s query. JIT is turned off for this transaction only; results are unchanged.
+      await tx.$executeRaw`SET LOCAL jit = off`;
       const until = addDays(today, query.withinDays);
       const docs = Prisma.sql`
         SELECT 'document' AS kind, d.id, v.id AS version_id, d.person_id, d.title,

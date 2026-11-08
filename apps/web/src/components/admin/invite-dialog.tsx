@@ -21,6 +21,10 @@ import { type ApiError, apiRequest } from '@/lib/api-client';
 import { SCOPE_LABEL } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { toApiError, useApiQuery } from '@/lib/use-api';
+import {
+  IdentityVerificationField,
+  type IdentityVerificationMethod,
+} from './identity-verification-field';
 import { OneTimeLinkResult } from './one-time-link';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -64,6 +68,11 @@ export function InviteDialog({
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<InvitationIssuedResponse | null>(null);
+  // B13-7: shown only when the API says the email's pending account belongs to a person on
+  // record (re-inviting it is a recovery, and needs a recorded identity check).
+  const [needsVerification, setNeedsVerification] = useState(false);
+  const [method, setMethod] = useState<IdentityVerificationMethod | ''>('');
+  const [methodError, setMethodError] = useState<string | null>(null);
 
   function reset() {
     setEmail('');
@@ -73,6 +82,9 @@ export function InviteDialog({
     setErrors({});
     setError(null);
     setResult(null);
+    setNeedsVerification(false);
+    setMethod('');
+    setMethodError(null);
   }
 
   function close() {
@@ -88,7 +100,9 @@ export function InviteDialog({
     if (!displayName.trim()) next.displayName = 'Enter the person’s name.';
     if (Object.keys(selected).length === 0) next.roles = 'Choose at least one role.';
     setErrors(next);
-    if (Object.keys(next).length > 0) return;
+    const missingMethod = needsVerification && !method;
+    setMethodError(missingMethod ? 'Choose how you verified the account holder’s identity.' : null);
+    if (Object.keys(next).length > 0 || missingMethod) return;
     setBusy(true);
     setError(null);
     try {
@@ -101,6 +115,7 @@ export function InviteDialog({
           displayName: displayName.trim(),
           roles: Object.entries(selected).map(([roleId, scopeType]) => ({ roleId, scopeType })),
           ...(reason.trim() ? { reason: reason.trim() } : {}),
+          ...(needsVerification && method ? { identityVerification: { method } } : {}),
         },
       });
       setResult(res.data);
@@ -112,6 +127,7 @@ export function InviteDialog({
         if (f.path === 'email') fields.email = 'Enter a valid email address.';
         if (f.path === 'displayName') fields.displayName = 'Enter a name of up to 200 characters.';
         if (f.path.startsWith('roles')) fields.roles = 'Check the chosen roles.';
+        if (f.path === 'identityVerification') setNeedsVerification(true);
       }
       setErrors(fields);
       setError(apiError);
@@ -258,6 +274,9 @@ export function InviteDialog({
             </p>
           ) : null}
         </fieldset>
+        {needsVerification ? (
+          <IdentityVerificationField value={method} onChange={setMethod} error={methodError} />
+        ) : null}
         <TextArea
           label="Note (optional)"
           hint="Recorded in the audit log."

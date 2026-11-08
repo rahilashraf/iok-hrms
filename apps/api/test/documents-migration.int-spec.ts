@@ -78,6 +78,29 @@ describe('documents and qualifications migration (PostgreSQL)', () => {
     ]);
   });
 
+  it('refuses TRUNCATE on every documents and qualifications table (Batch 2.13, review M1)', async () => {
+    for (const table of [
+      'document_categories',
+      'qualification_types',
+      'eligibility_requirements',
+      'document_storage_objects',
+      'workforce_documents',
+      'workforce_document_versions',
+      'document_verifications',
+      'person_qualifications',
+      'person_qualification_revisions',
+      'qualification_verifications',
+      'qualification_evidence',
+    ]) {
+      // A referenced table already refuses a plain TRUNCATE (foreign key); CASCADE would empty
+      // it and everything referencing it, so the guard must refuse that too.
+      await expect(db.$executeRawUnsafe(`TRUNCATE ${table}`), table).rejects.toThrow();
+      await expect(db.$executeRawUnsafe(`TRUNCATE ${table} CASCADE`), table).rejects.toThrow(
+        /never deleted|append-only/,
+      );
+    }
+  });
+
   it('re-deploying applies nothing', async () => {
     const before = await db.$queryRaw`SELECT count(*)::int AS n FROM _prisma_migrations`;
     const { stdout } = await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {

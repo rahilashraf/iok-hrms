@@ -128,6 +128,12 @@ export function UserDetailView({ id }: { id: string }) {
   if (!detail.data) return <Spinner label="Loading account" />;
   const user = detail.data;
   const status = USER_STATUS[user.status];
+  // Decision B13-6 (2026-11-08): recovering an account linked to a Person (password reset, MFA
+  // reset, reactivation) also needs organization-wide workforce.read_protected. A link hidden from
+  // this reader (user.person null) is still enforced by the API.
+  const linked = user.person !== null;
+  const linkedRecoveryBlocked = linked && !perms.hasOrg('workforce.read_protected');
+  const canRecover = canManage && !linkedRecoveryBlocked;
 
   /** After any change: reload this account and the server-rendered shell. */
   function changed(next?: Notice) {
@@ -166,7 +172,7 @@ export function UserDetailView({ id }: { id: string }) {
           Deactivate
         </Button>
       ) : null}
-      {canManage && user.status === 'DEACTIVATED' ? (
+      {canRecover && user.status === 'DEACTIVATED' ? (
         <Button
           onClick={() => setOpen('reactivate')}
           icon={<UserCheck aria-hidden className="size-4" />}
@@ -206,7 +212,12 @@ export function UserDetailView({ id }: { id: string }) {
         <AccountCard user={user} />
         <SecurityCard
           user={user}
-          canManage={canManage}
+          canManage={canRecover}
+          recoveryNote={
+            canManage && linkedRecoveryBlocked
+              ? 'This account belongs to a person on record. Resetting its password or two-step verification, or reactivating it, also needs permission to read protected personal details. Ask an HR officer or an Owner.'
+              : null
+          }
           onResetPassword={() => setOpen('reset-password')}
           onResetMfa={() => setOpen('reset-mfa')}
         />
@@ -279,10 +290,11 @@ export function UserDetailView({ id }: { id: string }) {
         title={`Reactivate ${user.displayName}?`}
         confirmLabel="Reactivate account"
         tone="primary"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             `/users/${user.id}/reactivate`,
-            { reason },
+            { reason, ...(verification ? { identityVerification: verification } : {}) },
             reactivateUserResponseSchema,
           );
           changed({
@@ -312,10 +324,15 @@ export function UserDetailView({ id }: { id: string }) {
         title={`Reset the password of ${user.displayName}?`}
         confirmLabel="Create reset link"
         tone="primary"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             '/password-resets',
-            { userId: user.id, reason },
+            {
+              userId: user.id,
+              reason,
+              ...(verification ? { identityVerification: verification } : {}),
+            },
             passwordResetIssuedResponseSchema,
           );
           changed();
@@ -348,10 +365,11 @@ export function UserDetailView({ id }: { id: string }) {
         onClose={() => setOpen(null)}
         title={`Reset two-step verification for ${user.displayName}?`}
         confirmLabel="Reset two-step verification"
-        onConfirm={async (reason) => {
+        identityVerification={linked}
+        onConfirm={async (reason, verification) => {
           const res = await post(
             `/users/${user.id}/mfa/reset`,
-            { reason },
+            { reason, ...(verification ? { identityVerification: verification } : {}) },
             adminMfaResetResponseSchema,
           );
           changed({
@@ -519,11 +537,13 @@ function AccountCard({ user }: { user: UserDetail }) {
 function SecurityCard({
   user,
   canManage,
+  recoveryNote,
   onResetPassword,
   onResetMfa,
 }: {
   user: UserDetail;
   canManage: boolean;
+  recoveryNote: string | null;
   onResetPassword: () => void;
   onResetMfa: () => void;
 }) {
@@ -552,6 +572,9 @@ function SecurityCard({
             <Row label="Recovery codes left">{`${mfa.recoveryCodesRemaining} of 10`}</Row>
           ) : null}
         </dl>
+        {recoveryNote ? (
+          <p className="border-t border-line pt-4 text-sm text-ink-muted">{recoveryNote}</p>
+        ) : null}
         {canManage && user.status === 'ACTIVE' ? (
           <div className="flex flex-wrap gap-2 border-t border-line pt-4">
             <Button
@@ -657,8 +680,8 @@ function RolesCard({
         ) : (
           <ul className="flex flex-wrap gap-1.5">
             {user.roles.map((r) => (
-              <li key={r.grantId}>
-                <StatusBadge tone="info">
+              <li key={r.grantId} className="max-w-full">
+                <StatusBadge tone="info" wrap>
                   {r.roleName} · {SCOPE_SHORT[r.scopeType]}
                 </StatusBadge>
               </li>

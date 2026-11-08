@@ -4,6 +4,7 @@ import type {
   AdminSession,
   AdminSessionListResponse,
   DeactivateUserResponse,
+  IdentityVerification,
   ReactivateUserResponse,
   RevokeUserSessionsResponse,
   UpdateUserRequest,
@@ -22,7 +23,7 @@ import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { approximateIp } from '../common/ip.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { AccountControl } from '../identity/account-control.js';
+import { AccountControl, holdsProtectedAuthority } from '../identity/account-control.js';
 import {
   type LockedAccount,
   lockAccount,
@@ -338,13 +339,21 @@ export class UsersService {
     auth: AuthContext,
     userId: string,
     reason: string,
+    identityVerification?: IdentityVerification,
   ): Promise<ReactivateUserResponse> {
     const issued = await this.mutations.run(auth, ['users.manage'], async (tx, actorGrants) => {
       const target = await this.lockTarget(tx, userId);
       if (target.status !== 'DEACTIVATED') {
         throw new AccessRefusal('CONFLICT', 'Only deactivated accounts can be reactivated.');
       }
-      await this.control.assertControls(tx, auth, actorGrants, target, 'reactivate');
+      await this.control.assertControls(
+        tx,
+        auth,
+        actorGrants,
+        target,
+        'reactivate',
+        identityVerification,
+      );
       await tx.user.update({
         where: { id: userId },
         data: { status: 'ACTIVE', version: { increment: 1 } },
@@ -355,11 +364,18 @@ export class UsersService {
           actor: { type: 'USER', userId: auth.user.id },
           subject: { type: 'user', id: userId },
           reason,
-          details: { restoredGrants: 0, credentialState: 'RESET_REQUIRED' },
+          details: {
+            restoredGrants: 0,
+            credentialState: 'RESET_REQUIRED',
+            ...(identityVerification ? { identityVerification: identityVerification.method } : {}),
+          },
         },
         tx,
       );
-      return this.resets.issueLocked(tx, auth.user.id, target, reason);
+      return this.resets.issueLocked(tx, auth.user.id, target, reason, {
+        issuerTrusted: holdsProtectedAuthority(actorGrants),
+        ...(identityVerification ? { identityVerification } : {}),
+      });
     });
     const delivered = await this.resets.deliver(issued);
     return { user: await this.detail(auth, userId), ...delivered };
@@ -381,10 +397,18 @@ export class UsersService {
     auth: AuthContext,
     userId: string,
     reason: string,
+    identityVerification?: IdentityVerification,
   ): Promise<AdminMfaResetResponse> {
     return this.mutations.run(auth, ['users.manage'], async (tx, actorGrants) => {
       const target = await this.lockTarget(tx, userId);
-      await this.control.assertControls(tx, auth, actorGrants, target, 'mfa_reset');
+      await this.control.assertControls(
+        tx,
+        auth,
+        actorGrants,
+        target,
+        'mfa_reset',
+        identityVerification,
+      );
       const now = this.clock.now();
       const recentPasswordReset = await tx.passwordResetToken.count({
         where: {
@@ -422,6 +446,7 @@ export class UsersService {
             revokedRecoveryCodes: revoked.recoveryCodes,
             signedOutCount: signedOut,
             enrollmentRequired,
+            ...(identityVerification ? { identityVerification: identityVerification.method } : {}),
           },
         },
         tx,

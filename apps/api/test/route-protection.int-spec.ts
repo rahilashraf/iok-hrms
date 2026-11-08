@@ -212,8 +212,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // the self-link ban and Person visibility) and the caller's own Person (resource-scoped:
   // the service requires the permission to cover the linked Person; 404 when unlinked).
   'GET /api/v1/people/:id/account-link/suggestions': 'perm:workforce.manage+users.read',
-  'POST /api/v1/people/:id/account-link': 'perm:workforce.manage+users.manage',
-  'POST /api/v1/people/:id/account-link/remove': 'perm:workforce.manage+users.manage',
+  'POST /api/v1/people/:id/account-link':
+    'perm:workforce.manage+users.manage+workforce.read_protected',
+  'POST /api/v1/people/:id/account-link/remove':
+    'perm:workforce.manage+users.manage+workforce.read_protected',
   'GET /api/v1/me/person': 'resource:workforce.read',
   'GET /api/v1/me/person/protected-details': 'resource:workforce.read_protected',
   'GET /api/v1/me/assignments': 'resource:workforce.read',
@@ -249,6 +251,20 @@ describe('route protection', () => {
 
   it('discovers the application routes', () => {
     expect(routes.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it('A18/A19: no payroll, scheduling, attendance, leave, compensation, volunteer-hours or department route exists, and no route enforces a RESERVED permission', () => {
+    const later =
+      /(payroll|pay-|compensation|wage|salary|schedul|shift|attendance|clock|timesheet|leave|volunteer-hours|service-hours|department)/i;
+    expect(routes.map((r) => `${r.method} ${r.path}`).filter((r) => later.test(r))).toEqual([]);
+    const reservedKeys = [...PERMISSION_BY_KEY.values()]
+      .filter((p) => p.status === 'RESERVED')
+      .map((p) => p.key);
+    expect(reservedKeys.length).toBeGreaterThan(10);
+    const enforcing = routes.filter((r) =>
+      reservedKeys.some((k) => r.access.split(/[:+|]/).includes(k)),
+    );
+    expect(enforcing.map((r) => `${r.method} ${r.path} ${r.access}`)).toEqual([]);
   });
 
   it('has exactly the intended public routes (adding one must update this list)', () => {

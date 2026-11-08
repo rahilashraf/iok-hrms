@@ -933,10 +933,37 @@ change. Details, the authorization table and limitations:
 Profile sections (Documents, Qualifications, Eligibility), My Documents, the expiring report and
 the document and qualification configuration pages. Details, privacy rules and workflows:
 `docs/phase-2/BATCH-2.11-NOTES.md`. Key rules: the API decides every list and action; no
-document data in browser storage (downloads are in-memory object URLs revoked at once); upload
+document data in browser storage (downloads are in-memory object URLs, revoked after 30 seconds); upload
 progress is the real transfer and success only the API's answer; a `503` from document routes
 shows that document storage is not activated and hides upload/download; screenshots in
 `docs/screenshots/phase-2/batch-2.11/`.
+
+## Final acceptance (Phase 2, Batch 2.13)
+
+No new pages. Changes and new tests:
+
+- **Reflow (WCAG 1.4.10).**
+  - `CardHeader` wraps its action below the title when both do not fit.
+  - `StatusBadge` has an opt-in `wrap` for free-text labels (role names, access descriptions):
+    the users directory, user detail and My Team use it.
+  - Before this, `/organization/legal-employer`, `/team` and (with long custom role names)
+    `/users` overflowed at 320 CSS px.
+- **Owner decisions (2026-11-08).** The profile's Linked account card offers linking and
+  unlinking only to holders of organization-wide `workforce.manage`, `users.manage` **and**
+  `workforce.read_protected` (B13-1). The role editor warns when `workforce.manage` is chosen
+  without `workforce.read` (B13-4); the API enforces both.
+- **Forwarder.** `readBounded()` counts request bytes while streaming and stops at the limit,
+  with or without Content-Length (security review L2).
+- **Tests.**
+  - `e2e/a11y-phase2.e2e.ts`: every Phase 2 page as the reader who uses it, axe at desktop and
+    phone, plus 320 px reflow.
+  - `e2e/workforce-lifecycle.e2e.ts`: one Person's whole Phase 2 life across readers, pages and
+    navigation.
+  - `e2e/perf-phase2.ops.ts`: the Phase 2 performance smoke test, results in
+    `docs/perf/phase-2-batch-2.13.md`.
+- **Test isolation.** No browser test depends on file order. The programs empty state empties
+  the API's own response in transit. Assertions are scoped to each test's uniquely named data.
+  The whole suite passes twice in a row in one database (`--repeat-each=2`).
 
 ## Known limitations
 

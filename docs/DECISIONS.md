@@ -383,3 +383,133 @@ Details in `docs/phase-2/BATCH-2.10-NOTES.md` (clarifications 1–14) and
 assignment-linked documents follow R1-style transfer protection; a qualification decision is never
 made by its creator or the author of the decided version; orphans replace the earlier
 "compensating delete"; the EMPLOYEE/SELF delegation exception also covers `documents.read`.
+
+## Phase 2 Batch 2.13 security decisions (approved by IOK 2026-11-08, PR #25)
+
+Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVIEW.md`).
+
+- **B13-1: account linking needs protected-details authority (closes security finding H1).**
+  - **What changes:**
+    - Linking and unlinking a user account to or from a Person now also require
+      **organization-wide `workforce.read_protected`**. Every earlier requirement stays:
+      organization-wide `workforce.manage` and `users.manage`, account control, Person
+      visibility, no self-link, state and version checks.
+    - Ordinary Administrators can no longer link or unlink, even accounts they invited, activated
+      or otherwise control. Owners and HR Officers (custom role with `workforce.read_protected`)
+      may, subject to every existing restriction.
+    - Successful reads of `GET /me/person/protected-details` are audited
+      (`workforce.person.protected_viewed`, `view: self_protected_details`) in accordance with P31.
+      This reverses the Batch 2.5 clarification "not audited (own data)".
+    - `/me` document downloads keep their existing audit. No audit event contains protected values
+      or document contents.
+  - **What it amends:**
+    - the Batch 2.5 linking policy (ARCHITECTURE §4.6, rule 1);
+    - acceptance scenario A8 (the linking actor);
+    - the P12b clarification's reliance on Batch 2.5 as the linking boundary.
+  - **Tests:** `account-link-escalation.int-spec.ts` (the full attack chain),
+    `account-link.int-spec.ts`, `workforce.e2e.ts` A8.
+- **B13-2: verification decision order (ratified).**
+  - Two identical consecutive decisions on the same document or qualification version do not both
+    succeed: the second gets `409 CONFLICT`.
+  - A permitted change of decision (for example VERIFIED → REVOKED) appends a new record.
+  - History and evidence are preserved.
+- **B13-3: qualification separation of duties (ratified).**
+  - The author of a qualification correction cannot verify that corrected version, even holding
+    `documents.verify`.
+  - The existing restrictions on the subject (the Person), the creator and other disallowed
+    verifiers are unchanged.
+- **B13-4: `workforce.manage` requires `workforce.read` in a role.**
+  - **Enforcement:** it applies through role validation on creation, on every edit and on reactivation (`400`
+    otherwise), from `PERMISSION_DEPENDENCIES` in `packages/contracts/src/permissions.ts`.
+  - **Remediation, without broadening:** a custom role created before the rule is never changed
+    automatically and confers **no** `workforce.manage` (fail closed) until an Owner adds
+    `workforce.read` or removes `workforce.manage`. The query to find such roles is in
+    `ACCESS-CONTROL.md`.
+  - **Built-in roles:** unaffected (Owner and Admin hold both).
+- **B13-5: separate database roles in production.**
+  - A migration/owner role owns the schema; the runtime role has DML only and cannot disable
+    integrity triggers.
+  - Documented in `SECURITY-OPERATIONS.md` ("Database roles"), with permissions and a rollout
+    procedure.
+  - Production credentials are **not** changed and nothing is deployed in Batch 2.13.
+- **B13-6: recovery of accounts linked to a Person (approved 2026-11-08; closes re-review finding
+  A1; modifies the approved Phase 1 account-administration rules).**
+  - **Rule:** for an account linked to a Person, the administrative operations that can make it
+    usable by their operator also require organization-wide `workforce.read_protected`:
+    - password reset;
+    - MFA reset;
+    - reactivation;
+    - invitation reissue;
+    - a new invitation for the email of a pending linked account (it reuses the account; added
+      after the independent re-review, finding F1).
+
+    All existing requirements stay: `users.manage`, account control, delegation, no
+    self-management, separation of duties.
+  - **Enforcement:** inside the transaction and before any token is created; refusals are audited
+    without secrets.
+  - **Links issued before a link:** linking an account revokes its pending reset links and expires
+    a pending invitation link (reissuable by an authorized person). A link handed out before the
+    account was linked therefore cannot take it over.
+  - **Remaining delivery risk:** recovery links are still delivered manually to the authorized
+    operator. That workflow is documented as **not production-ready** for linked accounts; it is
+    allowed only under the restricted procedure in `USER-ADMINISTRATION.md` until decision
+    **B13-7** (secure delivery) is made.
+  - **Credentials set before the link (re-review F2):** resolved by decision **B13-8** below.
+  - **Tests:** `account-recovery-escalation.int-spec.ts` (chains 1–9, plus 4b for the new-invitation
+    path).
+- **B13-7: delivery of recovery links for accounts linked to a Person (approved 2026-11-08).**
+  - **Production requirement:** before recovery of linked accounts is enabled in production,
+    recovery links must be delivered **directly to a previously verified, employee-controlled
+    channel**, never to the operator. Not built in this batch; no email provider is configured.
+  - **Interim:** the restricted manual procedure in `USER-ADMINISTRATION.md` is approved **only as an
+    interim administrative process for controlled testing**. It is **not** evidence that
+    production recovery is secure.
+  - **Required now and enforced by the API:**
+    - verified identity: every recovery of a linked account must record how the account holder's
+      identity was verified (`identityVerification.method`: `IN_PERSON` or
+      `VIDEO_WITH_PHOTO_ID`). It is refused with `400` and audited otherwise, before any link
+      exists;
+    - restricted personnel: B13-6;
+    - audited recovery: the method is audited, never an ID number;
+    - documented delivery: the procedure.
+- **B13-8: credentials and sessions from before an account is linked (approved 2026-11-08, with
+  strengthened protections; closes re-review finding F2; changes the approved Batch 2.5 behaviour
+  that SELF access worked at once in the same session).**
+  - **At link:**
+    - every session of the account ends (`ACCOUNT_LINKED`), and so do open sign-in challenges;
+    - pending reset links are revoked and pending activation links expired.
+  - **Credential provenance:**
+    - A password is **trusted** only if it was established by redeeming a one-time link whose
+      issuer held organization-wide `workforce.read_protected` when it was issued, or the operator
+      bootstrap command (the Owner it creates holds that permission anyway).
+    - A holder's own password change keeps the provenance.
+    - Provenance is recorded on links (`issuer_trusted`) and on the account
+      (`credential_trusted`).
+    - Unknown provenance, including everything that existed before this decision, is
+      **untrusted** (fail closed).
+  - **Untrusted password at link:** it stops working at once (`RESET_REQUIRED`, in the same
+    statement as the link). The legitimate holder regains access only through B13-6 recovery by an
+    Owner or HR Officer with a recorded identity check (B13-7), and chooses the new password
+    themselves.
+  - **MFA factors:** an authenticator and recovery codes enrolled under an untrusted credential
+    are revoked at link (re-review). This counts as an MFA reset for separation of duties: the
+    person who linked cannot also issue the password reset.
+  - **Trust is re-checked at redemption:** the issuer must still hold the authority and be active.
+  - **Invariant:** a database CHECK (`users_linked_credential_trusted`) forbids a linked account
+    with a usable untrusted password. Redeeming an untrusted link for a linked account is refused
+    (defence in depth).
+  - **Migration:**
+    - accounts linked before the rule fail closed: `RESET_REQUIRED`, their links revoked or
+      expired;
+    - the migration aborts if no unlinked Owner able to sign in would remain to recover the
+      others.
+  - **Not changed:** legitimate linking by an HR Officer or Owner. An account whose password is
+    trusted signs in again and has SELF access.
+  - **Bootstrap:** the operator command refuses a pending account linked to a Person (re-review
+    Low-1). Its privileges are otherwise unchanged.
+  - **Tests:**
+    - `account-link-credentials.int-spec.ts` (attack chains, legitimate linking, recovery,
+      activation, races, deactivation, defence in depth);
+    - `credential-provenance-migration.int-spec.ts`;
+    - `identity-bootstrap.int-spec.ts`;
+    - `workforce.e2e.ts` "B13-7/B13-8".

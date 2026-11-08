@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { ScopeType } from '@iok/contracts';
+import type { IdentityVerification, ScopeType } from '@iok/contracts';
 import { AccessRefusal } from '../access/access-mutation.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
 import { checkDelegation } from '../access/delegation.js';
@@ -23,7 +23,26 @@ export type AccountOperation =
   | 'mfa_reset'
   /** Phase 2, Batch 2.5: linking an account to a Person, or unlinking it. */
   | 'account_link'
-  | 'account_unlink';
+  | 'account_unlink'
+  /** Phase 2, Batch 2.13 (B13-6): reissuing a pending invitation hands over the account too. */
+  | 'invitation_reissue'
+  /** B13-6 re-review F1: a new invitation for an existing INVITED account hands it over too. */
+  | 'invitation_create';
+
+/**
+ * Operations that can make an account usable by whoever performs them (a one-time link or a
+ * cleared second factor). Decision B13-6 (approved 2026-11-08): for an account linked to a
+ * Person they also need organization-wide `workforce.read_protected`, because whoever can make a
+ * linked account usable can read that Person's protected details and self-visible documents
+ * through `/me`.
+ */
+export const RECOVERY_OPERATIONS: ReadonlySet<AccountOperation> = new Set<AccountOperation>([
+  'password_reset',
+  'mfa_reset',
+  'reactivate',
+  'invitation_reissue',
+  'invitation_create',
+]);
 
 type Reader = Prisma.TransactionClient;
 
@@ -43,6 +62,17 @@ const ROLE_SELECT = {
  * an Owner, and an Admin cannot administer Payroll Staff. Nobody administers their own
  * account through these operations (they use the self-service endpoints).
  */
+/**
+ * Organization-wide `workforce.read_protected`: the authority B13-1 requires to link an account
+ * and B13-6 requires to recover a linked one. Decision B13-8 calls a one-time link "trusted"
+ * when its issuer held it.
+ */
+export function holdsProtectedAuthority(grants: readonly EffectiveGrant[]): boolean {
+  return grants.some(
+    (g) => g.scopeType === 'ORGANIZATION' && g.permissions.has('workforce.read_protected'),
+  );
+}
+
 @Injectable()
 export class AccountControl {
   /**
@@ -56,6 +86,7 @@ export class AccountControl {
     actorGrants: readonly EffectiveGrant[],
     target: { readonly id: string; readonly status: string },
     operation: AccountOperation,
+    verification?: IdentityVerification,
   ): Promise<void> {
     const targetUserId = target.id;
     if (targetUserId === auth.user.id) {
@@ -98,6 +129,70 @@ export class AccountControl {
         });
       }
     }
+    if (RECOVERY_OPERATIONS.has(operation)) {
+      await this.assertRecoveryAuthority(
+        reader,
+        actorGrants,
+        targetUserId,
+        operation,
+        verification,
+      );
+    }
+  }
+
+  /**
+   * Decision B13-6: refuses a recovery operation on an account linked to a Person unless the
+   * actor holds `workforce.read_protected` organization-wide. Runs inside the caller's
+   * transaction, before any token is created, so a refusal leaves no usable credential behind.
+   * Audited (`access.escalation_blocked`, `linked_account_recovery`); no secret is logged.
+   */
+  async assertRecoveryAuthority(
+    reader: Reader,
+    actorGrants: readonly EffectiveGrant[],
+    targetUserId: string,
+    operation: AccountOperation,
+    verification?: IdentityVerification,
+  ): Promise<void> {
+    const rows = await reader.$queryRaw<{ person_id: string | null }[]>`
+      SELECT person_id FROM users WHERE id = ${targetUserId}::uuid`;
+    if (!rows[0]?.person_id) return;
+    if (holdsProtectedAuthority(actorGrants)) {
+      // Decision B13-7: an operator-generated link is not proof of identity. The operator must
+      // record how they verified the account holder before any replacement credential exists.
+      if (verification) return;
+      throw new AccessRefusal(
+        'VALIDATION_FAILED',
+        'Verify the account holder’s identity before recovering an account that belongs to a person on record, and record how you verified it.',
+        {
+          action: 'access.escalation_blocked',
+          subject: { type: 'user', id: targetUserId },
+          details: { reason: 'identity_verification_required', operation },
+        },
+        {
+          errors: [
+            {
+              location: 'body',
+              path: 'identityVerification',
+              code: 'required',
+              message: 'Record how the account holder’s identity was verified',
+            },
+          ],
+        },
+      );
+    }
+    throw new AccessRefusal(
+      'FORBIDDEN',
+      'This account belongs to a person on record. Recovering it also requires permission to read protected personal details.',
+      {
+        action: 'access.escalation_blocked',
+        subject: { type: 'user', id: targetUserId },
+        details: {
+          reason: 'linked_account_recovery',
+          operation,
+          required: ['workforce.read_protected'],
+        },
+      },
+    );
   }
 
   /**

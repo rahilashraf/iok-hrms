@@ -555,7 +555,12 @@ test('A8: link through a suggestion, My Record, deactivation warning and unlink'
     startDate: past,
   });
 
+  // B13-1: an ordinary Administrator is not offered linking (the API refuses it too); the HR
+  // Officer (ADMIN + organization-wide workforce.read_protected) links.
   await open(page, admin, `/workforce/people/${subject.id}`);
+  await expect(page.getByRole('heading', { name: 'Linked account' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Link account' })).toHaveCount(0);
+  await open(page, hr, `/workforce/people/${subject.id}`);
   await page.getByRole('button', { name: 'Link account' }).click();
   const d = dialog(page, /Link an account/);
   await expect(d.getByText('Work email matches')).toBeVisible();
@@ -597,6 +602,43 @@ test('A8: link through a suggestion, My Record, deactivation warning and unlink'
     employeePage.getByText('No personnel record is currently linked to your account.'),
   ).toBeVisible();
   await employeePage.close();
+});
+
+// ---------------------------------------------------------------------------------------
+test('B13-7/B13-8: recovering a linked account asks how identity was verified; Admins are not offered it', async ({
+  page,
+}) => {
+  const account = await createAccount(['EMPLOYEE'], { displayName: 'Synthetic Recovery Holder' });
+  const subject = await person(owner);
+  const user = await api<{ version: number }>(owner, 'GET', `/users/${account.id}`);
+  await api(hr, 'POST', `/people/${subject.id}/account-link`, {
+    userId: account.id,
+    personVersion: 1,
+    userVersion: user.version,
+    reason: 'Fixture link (synthetic)',
+  });
+  // An ordinary Administrator is not offered recovery of a linked account (B13-6).
+  await open(page, admin, `/users/${account.id}`);
+  await expect(page.getByRole('heading', { level: 1, name: account.displayName })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reset password' })).toHaveCount(0);
+  // The HR Officer must record how the holder's identity was verified first (B13-7).
+  await open(page, hr, `/users/${account.id}`);
+  await page.getByRole('button', { name: 'Reset password' }).click();
+  const d = page.getByRole('dialog', { name: /Reset the password/ });
+  const method = d.getByLabel('How did you verify the account holder’s identity?');
+  await expect(method).toBeVisible();
+  await d.getByLabel('Reason').fill('Verified in person (synthetic)');
+  await d.getByRole('button', { name: 'Create reset link' }).click();
+  await expect(d.getByText('Choose how you verified the account holder’s identity.')).toBeVisible();
+  await method.selectOption('IN_PERSON');
+  await d.getByRole('button', { name: 'Create reset link' }).click();
+  await expect(page.getByRole('dialog', { name: 'Password reset link created' })).toBeVisible();
+  const event = await db().query<{ details: { identityVerification?: string } }>(
+    `SELECT details FROM audit_events WHERE action = 'identity.password_reset.issued'
+       AND subject_id = $1 ORDER BY occurred_at DESC LIMIT 1`,
+    [account.id],
+  );
+  expect(event.rows[0]?.details.identityVerification).toBe('IN_PERSON');
 });
 
 // ---------------------------------------------------------------------------------------

@@ -85,7 +85,21 @@ export const linkedUserSummarySchema = z
 export type LinkedUserSummary = z.infer<typeof linkedUserSummarySchema>;
 
 export const linkAccountResponseSchema = z
-  .object({ person: linkedPersonSummarySchema, user: linkedUserSummarySchema })
+  .object({
+    person: linkedPersonSummarySchema,
+    user: linkedUserSummarySchema,
+    /**
+     * Decision B13-8: what linking ended. Every session ends. When the account's password was
+     * not established through a trusted link, it stops working (`credentialResetRequired`), and
+     * the holder recovers the account with an Owner or HR Officer after an identity check.
+     */
+    security: z
+      .object({
+        signedOut: z.number().int().min(0),
+        credentialResetRequired: z.boolean(),
+      })
+      .strict(),
+  })
   .strict();
 export type LinkAccountResponse = z.infer<typeof linkAccountResponseSchema>;
 

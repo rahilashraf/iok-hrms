@@ -169,6 +169,48 @@ describe('forward', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('stops reading a streamed body without Content-Length at the limit (Batch 2.13, review L2)', async () => {
+    const fetchImpl = stubFetch(new Response(null));
+    let pulled = 0;
+    const chunk = new Uint8Array(64 * 1024);
+    // An endless chunked stream: without a running count this would never finish.
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    const req = new Request('http://localhost:3000/api/v1/auth/login', {
+      method: 'POST',
+      body: stream,
+      // @ts-expect-error -- Node's fetch needs `duplex` for a streamed request body.
+      duplex: 'half',
+    });
+    expect(req.headers.get('content-length')).toBeNull();
+    const res = await forward(req, ['auth', 'login'], API, fetchImpl);
+    expect(res.status).toBe(413);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // Nothing much past the limit was read.
+    expect(pulled).toBeLessThanOrEqual(MAX_BODY_BYTES + 4 * chunk.byteLength);
+    // A small streamed body is still relayed whole.
+    const small = new Request('http://localhost:3000/api/v1/auth/login', {
+      method: 'POST',
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"a":1}'));
+          controller.close();
+        },
+      }),
+      // @ts-expect-error -- Node's fetch needs `duplex` for a streamed request body.
+      duplex: 'half',
+    });
+    const relayed = await forward(small, ['auth', 'login'], API, fetchImpl);
+    expect(relayed.status).not.toBe(413);
+    const sent = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]?.[1]?.body as ArrayBuffer;
+    expect(new TextDecoder().decode(sent)).toBe('{"a":1}');
+  });
+
   it('allows larger bodies only for multipart document uploads (Batch 2.11)', async () => {
     const id = '0b3f4c8e-1d2a-4f5b-9c6d-7e8f9a0b1c2d';
     const multipart = 'multipart/form-data; boundary=x';

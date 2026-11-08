@@ -175,7 +175,7 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 
 ### 2.10 Documents and qualifications API
 
-**Status (2026-11-07): implemented and tested locally; PR open, not merged.** Storage is the provider-independent `DocumentStore` with memory, local and **Google Drive** adapters (P28: Google Drive approved as the provider). Production document routes answer `503` (P43). **Not ready for real production documents** (P28 open items, P30). See `BATCH-2.10-NOTES.md`.
+**Status: merged (PR #23, `4858548`, 2026-11-07).** Storage is the provider-independent `DocumentStore` with memory, local and **Google Drive** adapters (P28: Google Drive approved as the provider). Production document routes answer `503` (P43). **Not ready for real production documents** (P28 open items, P30). See `BATCH-2.10-NOTES.md`.
 
 | Aspect          | Content                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -191,7 +191,7 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 
 ### 2.11 Documents and qualifications UI
 
-**Status (2026-11-07): implemented and tested locally; PR open, not merged.** Production document storage remains unavailable (P43). See `BATCH-2.11-NOTES.md`.
+**Status: merged (PR #24, `a29225a`, 2026-11-07).** Production document storage remains unavailable (P43). See `BATCH-2.11-NOTES.md`.
 
 | Aspect        | Content                                                                                                                                                                       |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -201,6 +201,8 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 | Approval gate | UI review                                                                                                                                                                     |
 
 ### 2.12 Duplicate review and merge (optional)
+
+**Status (2026-11-08): not authorized; P14 remains open.** Deterministic duplicate detection (Batch 2.3) is accepted under A15; the merge part of A15 is DEFERRED. `workforce.merge` does not exist in the permission catalogue.
 
 | Aspect          | Content                                                                                                    |
 | --------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -212,6 +214,8 @@ Implemented on `feature/phase-2-batch-2.9-supervision-ui` (2026-11-07): see
 | Approval gate   | P14 approved, otherwise the batch is deferred                                                              |
 
 ### 2.13 Final integration, security, accessibility and acceptance
+
+**Status (2026-11-08): implemented and verified locally; PR open, not merged.** Acceptance A1–A21 recorded in `PHASE-2-ACCEPTANCE.md`. The High security finding H1 (account linking) is fixed under owner decision B13-1; decisions B13-1 to B13-5 were approved on 2026-11-08 (`DECISIONS.md`). The re-review's High A1 (account takeover by recovery) is fixed under owner decision B13-6; a second re-review found no remaining High or Critical. B13-7 and B13-8 were approved and implemented on 2026-11-08: pre-link credentials fail closed, and identity verification is enforced. Recovery-link delivery to a verified employee channel is required before production and is not built. Phase 2 is not formally accepted: PR merge and final acceptance are separate owner gates. See `BATCH-2.13-NOTES.md`.
 
 | Aspect        | Content                                                                                                                                                                                                                                                                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

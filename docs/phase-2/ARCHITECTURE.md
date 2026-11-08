@@ -302,8 +302,11 @@ date-of-today parameter:
 **Link rules** (all checked inside one transaction holding the access-control lock
 **exclusively**):
 
-1. **Permissions:** the actor holds `workforce.manage` and `users.manage`, both
-   organization-wide.
+1. **Permissions:** the actor holds `workforce.manage`, `users.manage` and (decision B13-1,
+   approved 2026-11-08, amending the Batch 2.5 rule) `workforce.read_protected`, all
+   organization-wide. A link decides whose protected details and self-visible documents an
+   account reads through `/me`, so only someone already allowed to read protected details
+   organization-wide may make or remove one (security finding H1).
 2. **Account control:** the actor can grant every role the account holds **[Existing rule]**.
    So only an Owner links an Owner's account, and an Admin cannot link a Payroll Staff account.
 3. **No self-link:** the actor is neither the account nor the Person (the actor's own linked
@@ -319,7 +322,7 @@ date-of-today parameter:
 
 **Unlinking:**
 
-- Same rules 1–3, 8 and 9.
+- Same rules 1–3 (including B13-1), 8 and 9.
 - In the same transaction, revoke every grant anchored to the old Person: ASSIGNED_PEOPLE
   grants, with reason `ACCOUNT_UNLINKED`.
 - SELF coverage of the Person ends with the commit, because access is evaluated per request.

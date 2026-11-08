@@ -59,6 +59,19 @@ setting. The messages name the variable, never its value.
 - previous MFA keys must not contain the current one;
 - session and lockout bounds are checked.
 
+- `NODE_ENV` must be `production`: every guard above depends on it, and it defaults to
+  `development` when unset (Batch 2.13 review I4). Check it in the Railway variables before
+  every first deployment;
+- `DOCUMENT_STORAGE` cannot be `memory` or `local` (P43), and document routes stay `503` until
+  an approved provider and an approved malware scanner exist (P28, P30);
+
+**Database settings (recommended, Batch 2.13).** Phase 2's scoped queries have high planner
+costs that triggered PostgreSQL JIT compilation (about 0.4 s per query) for queries that run in
+about 0.1 s. The expiring report turns JIT off for its own transaction. For this OLTP workload,
+setting `jit = off` on the production database (`ALTER DATABASE … SET jit = off`) is
+recommended; measure before and after. Also see the recommended separate migration and runtime
+roles in [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#database-roles-recommended-for-production-batch-213-operator).
+
 **Web** (`apps/web/src/instrumentation.ts`). In production, `API_INTERNAL_URL` (origin only)
 and `WEB_TRUSTED_PROXY_HOPS` (0–5) must be set **explicitly**.
 
@@ -157,6 +170,8 @@ date and operator for each item.
 | D-9  | Migrations                          | Pre-deploy log; `prisma migrate status` in a Railway shell                                                                                                                                                                                                                                      | All applied; up to date                                                                                                                                                    |
 | D-10 | Backup and restore drill            | [`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md#restore-drill-implemented-rehearsed) on a **separate** restore database                                                                                                                                                                               | Fingerprint matches; append-only holds                                                                                                                                     |
 | D-11 | First run                           | §7 steps 3–12 with real Owners                                                                                                                                                                                                                                                                  | As described                                                                                                                                                               |
+| D-13 | Production mode and document gate   | Check `NODE_ENV=production` in the API variables; `curl -s https://<web>/api/v1/people/<any-uuid>/documents` with an Owner session                                                                                                                                                              | `503 SERVICE_UNAVAILABLE` (storage not approved) until P28/P30 are approved and configured                                                                                 |
+| D-14 | Database roles                      | `\du` and `\dp` in a Railway shell                                                                                                                                                                                                                                                              | The runtime role owns nothing and lacks `TRUNCATE` and `TRIGGER` (once B13-5 is adopted)                                                                                   |
 | D-12 | Accessibility on devices            | Screen-reader pass ([`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#manual-accessibility-checks))                                                                                                                                                                                               | No blocking issue                                                                                                                                                          |
 
 ## 9. Rollback

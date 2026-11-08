@@ -99,3 +99,125 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 
 Batch 9 and Batch 10 findings, by severity, with the tests that cover each fix:
 [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#10-security-findings-by-severity).
+
+## Database roles (approved for production, decision B13-5; not yet applied) [operator]
+
+Today one `DATABASE_URL` both applies migrations and serves the application, so the application
+connects as the **owner** of every table. An owner can, in principle, disable triggers or set
+the `iok.allow_*` session flags that the protective triggers recognise. IOK approved
+(**B13-5**, 2026-11-08) using **two roles** in production. Batch 2.13 changes no credential and
+deploys nothing:
+
+| Role                                | Used by                                         | Privileges                                                                                                                                                                                                                                                        |
+| ----------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iok_owner` (migration)             | Railway pre-deploy `prisma migrate deploy` only | Owns the schema and every table, sequence, function and trigger. Never used by the running service                                                                                                                                                                |
+| `iok_app` (runtime, `DATABASE_URL`) | The API service                                 | `CONNECT`; `USAGE` on the schema; `SELECT, INSERT, UPDATE, DELETE` on tables and `USAGE, SELECT` on sequences (the triggers still refuse protected changes); `EXECUTE` on functions. **No** ownership, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `CREATE` or superuser |
+
+Notes:
+
+- Grant the runtime privileges with `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …`, so tables
+  created by later migrations inherit them. Re-check after every migration (`\dp` in `psql`).
+- A non-owner cannot disable or drop the triggers. The append-only, undeletable,
+  protected-identity and link guards then also hold against a compromised runtime credential.
+- The `iok.allow_*` flags must stay reachable only through the reviewed migration paths. Verify
+  this with the rehearsal probes on the restore database.
+- **Before adopting this, test it on a staging restore:** the API's own transactions (for example
+  `SET LOCAL jit`) must not need ownership.
+
+**Rollout procedure (for an authorized deployment; not performed in Batch 2.13):**
+
+1. **Restore.** On a staging copy restored from a production backup, as a superuser: create
+   `iok_owner` (NOLOGIN or a separate password) and `iok_app` (LOGIN).
+2. **Transfer ownership.** `ALTER SCHEMA public OWNER TO iok_owner`. Then reassign every table,
+   sequence and function to it, including `_prisma_migrations`
+   (`REASSIGN OWNED BY <current owner> TO iok_owner` when the current owner is dedicated).
+3. **Grant the runtime privileges.**
+   - `GRANT CONNECT ON DATABASE … TO iok_app`;
+   - `GRANT USAGE ON SCHEMA public TO iok_app`;
+   - `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO iok_app`;
+   - `GRANT USAGE, SELECT ON ALL SEQUENCES …`;
+   - `GRANT EXECUTE ON ALL FUNCTIONS …`;
+   - and the same through `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …` for future objects.
+4. **Point each service at its role.** The API's `DATABASE_URL` uses `iok_app`. The pre-deploy
+   migration command alone uses `iok_owner` (its own variable, kept out of the API service).
+5. **Verify on staging.**
+   - Run the full API integration suite against it.
+   - Run the backup rehearsal: its guard probes must be refused for `iok_app`.
+   - `ALTER TABLE audit_events DISABLE TRIGGER ALL` must fail as `iok_app`.
+   - `prisma migrate status` as `iok_owner` reports up to date.
+6. **Production.** Repeat during a maintenance window, after a fresh backup; record it in the
+   deployment checklist (`DEPLOYMENT.md` D-14).
+7. **Rollback.** Point `DATABASE_URL` back at the previous owner role; the grants are additive and
+   can stay.
+
+## Documents storage and Google Drive (Phase 2) [operator]
+
+Production document storage is **disabled**: document routes answer `503` until IOK approves a
+provider **and** a malware scanner (P28, P30, P43). Before enabling it, these items must be
+done and recorded:
+
+- live Shared Drive testing;
+- confirmation that the `drive.file` scope is sufficient;
+- IOK's Workspace edition and configuration;
+- a Canadian data-residency review;
+- an approved malware scanner (P30);
+- encryption and credential management for the service-account key;
+- an independent backup of the Drive files;
+- a retention and deletion policy (P16);
+- monitoring and incident response for the store.
+
+See `phase-2/PHASE-2-ACCEPTANCE.md` ("Production readiness") and
+[`GOOGLE-WORKSPACE-SETUP.md`](GOOGLE-WORKSPACE-SETUP.md).
+
+## Phase 2 security review results
+
+The complete Phase 2 review (Batch 2.13) and its dispositions are in
+[`phase-2/BATCH-2.13-SECURITY-REVIEW.md`](phase-2/BATCH-2.13-SECURITY-REVIEW.md).
+
+H1 (account linking and protected details) was **closed** by decision B13-1 (2026-11-08): linking
+needs organization-wide `workforce.read_protected`, and own protected-detail reads are audited.
+Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
+weekly audit review.
+
+**A1 (account takeover by recovery) is enforced closed** by decision B13-6 (2026-11-08). Password
+reset, MFA reset, reactivation, invitation reissue and a new invitation for a pending account
+linked to a Person need organization-wide `workforce.read_protected`.
+
+**Credentials set before a link: enforced by decision B13-8 (2026-11-08).** Linking ends every
+session and stops a password whose provenance is not trusted (`USER-ADMINISTRATION.md`). In the
+weekly review, check `workforce.account.linked` events with `signInBlocked: true`; each should be
+followed by an identity-verified recovery, not by repeated failed sign-ins.
+
+### Credential provenance migration (B13-8)
+
+Migration `20261115120000_credential_provenance` treats every existing password as untrusted.
+Every account already linked to a Person gets `RESET_REQUIRED`, and its pending links are revoked
+or expired. Unlinked accounts are not changed.
+
+**Before applying it to a database with real data:**
+
+1. List the affected accounts. Each needs an identity-verified recovery by an Owner or HR Officer
+   afterwards:
+   `SELECT id, email FROM users WHERE person_id IS NOT NULL AND credential_state = 'PASSWORD_SET';`
+2. Make sure at least one active Owner is **not** linked to a Person and can sign in. Otherwise
+   the migration aborts with "B13-8: no active, unlinked Owner would remain able to sign in" and
+   changes nothing. Resolve this with the Owner (for example, unlink an Owner's account
+   temporarily) before applying it again. Never edit `credential_trusted` by hand to get past
+   the check.
+3. Brief Owners and HR Officers. Affected people will be unable to sign in until they are
+   recovered.
+
+**Remaining operational risk.** Recovery links for linked accounts are still delivered manually to
+the authorized Owner or HR Officer. Recover linked accounts only under the restricted procedure in
+`USER-ADMINISTRATION.md` ("Recovering accounts linked to a Person"); this is **not
+production-ready**: decision B13-7 requires delivery to a previously verified,
+employee-controlled channel before production. The manual procedure is approved only for
+controlled testing. In the weekly review:
+
+- check every `identity.password_reset.issued`, `identity.mfa.reset`, `identity.user.reactivated`
+  `identity.invitation.created` and `identity.invitation.reissued` event for a linked account. Its
+  `identityVerification` method is recorded by the API; the reason gives the date and verifier;
+- check `access.escalation_blocked` events with `reason: identity_verification_required`;
+- check every `access.escalation_blocked` event with `reason: linked_account_recovery`;
+- check `workforce.person.protected_viewed` events (`view: self_protected_details`) that follow a
+  recovery.

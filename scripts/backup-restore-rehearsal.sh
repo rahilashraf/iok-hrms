@@ -5,8 +5,8 @@
 #
 # 1. Refuses anything but a local *_test database (source and the restore target).
 # 2. Fingerprints the source: migrations, row counts, permission catalogue, role grants,
-#    audit events, people, engagements, assignments, supervision, oversight, constraints and
-#    triggers.
+#    audit events, people, engagements, assignments, supervision, oversight, documents and
+#    qualifications metadata, idempotency keys, constraints and triggers.
 # 3. pg_dump (custom format) to a private temporary file, then pg_restore into a new
 #    *_test database, exactly as a production restore would (but without encryption, which
 #    the production procedure adds around the dump file).
@@ -70,6 +70,18 @@ SELECT 'role_permissions_md5=' || md5(string_agg(role_id::text || permission_key
 SELECT 'grants_md5=' || md5(string_agg(id::text || coalesce(revoked_at::text, '-'), '|' ORDER BY id)) FROM user_role_grants;
 SELECT 'grant_revocations=' || coalesce(md5(string_agg(id::text || coalesce(revocation_reason::text, '-') || coalesce(scope_id::text, '-'), '|' ORDER BY id)), '-') FROM user_role_grants;
 SELECT 'account_links=' || count(*) FILTER (WHERE person_id IS NOT NULL) || ' ' || coalesce(md5(string_agg(id::text || coalesce(person_id::text, '-') || version, '|' ORDER BY id)), '-') FROM users;
+SELECT 'document_categories=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || name || restricted || self_service_visibility || program_visible || requires_expiry || status || version, '|' ORDER BY id)), '-') FROM document_categories;
+SELECT 'qualification_types=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || name || coalesce(default_validity_months::text, '-') || requires_expiry || status || version, '|' ORDER BY id)), '-') FROM qualification_types;
+SELECT 'eligibility_requirements=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || qualification_type_id || coalesce(program_id::text, '-') || coalesce(position_id::text, '-') || start_date || coalesce(end_date::text, '-') || version, '|' ORDER BY id)), '-') FROM eligibility_requirements;
+SELECT 'document_storage_objects=' || count(*) || ' committed=' || count(*) FILTER (WHERE state = 'COMMITTED') || ' ' || coalesce(md5(string_agg(id::text || provider || object_key || coalesce(provider_ref, '-') || sha256 || size_bytes || state, '|' ORDER BY id)), '-') FROM document_storage_objects;
+SELECT 'workforce_documents=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') || ' ' || coalesce(md5(string_agg(id::text || person_id || category_id || coalesce(assignment_id::text, '-') || status || version_count || version, '|' ORDER BY id)), '-') FROM workforce_documents;
+SELECT 'workforce_document_versions=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || document_id || version_number || storage_object_id || sha256 || size_bytes || coalesce(expires_on::text, '-') || scan_status, '|' ORDER BY id)), '-') FROM workforce_document_versions;
+SELECT 'document_verifications=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || version_id || decision || method, '|' ORDER BY id)), '-') FROM document_verifications;
+SELECT 'person_qualifications=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || person_id || qualification_type_id || coalesce(expires_on::text, '-') || status || version, '|' ORDER BY id)), '-') FROM person_qualifications;
+SELECT 'person_qualification_revisions=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || qualification_id || version || change_kind, '|' ORDER BY id)), '-') FROM person_qualification_revisions;
+SELECT 'qualification_verifications=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || qualification_id || qualification_version || decision, '|' ORDER BY id)), '-') FROM qualification_verifications;
+SELECT 'qualification_evidence=' || count(*) FROM qualification_evidence;
+SELECT 'idempotency_keys=' || count(*) FROM idempotency_keys;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
 SQL
@@ -165,6 +177,51 @@ if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE con
   echo "FAIL: a supervision constraint is missing after restore" >&2; exit 1
 fi
 echo "PASS: supervision and oversight undeletable; self, cycle and containment guards present"
+# Documents and qualifications (Phase 2, Batch 2.10; TRUNCATE guards Batch 2.13): undeletable,
+# append-only history, guards present, and the metadata consistent after a restore.
+for table in document_categories qualification_types eligibility_requirements \
+  document_storage_objects workforce_documents workforce_document_versions document_verifications \
+  person_qualifications person_qualification_revisions qualification_verifications qualification_evidence; do
+  # Refused by the guard itself (its message), not by any other error such as a lost connection.
+  OUT="$(psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" 2>&1 || true)"
+  if ! grep -qE "never deleted|append-only" <<<"$OUT"; then
+    echo "FAIL: $table TRUNCATE was not refused by its guard after restore: $OUT" >&2; exit 1
+  fi
+done
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM document_verifications")" == "0" ]]; then
+  echo "NOTE: document_verifications is empty; its UPDATE guard was not exercised (presence checked below)"
+else
+  OUT="$(psql "$TARGET_URL" -qXc "UPDATE document_verifications SET note = 'x' WHERE id IN (SELECT id FROM document_verifications LIMIT 1)" 2>&1 || true)"
+  if ! grep -q "append-only" <<<"$OUT"; then
+    echo "FAIL: document_verifications accepted an UPDATE after restore: $OUT" >&2; exit 1
+  fi
+fi
+for trigger in workforce_document_versions_insert_guard workforce_document_versions_update_guard \
+  document_verifications_guard qualification_verifications_guard qualification_evidence_guard \
+  workforce_documents_versions_counted person_qualifications_revision_recorded document_storage_objects_guard; do
+  if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
+    echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
+  fi
+done
+INCONSISTENT="$(psql "$TARGET_URL" -qAtX <<'SQL'
+SELECT
+  (SELECT count(*) FROM workforce_documents d
+     WHERE d.version_count <> (SELECT coalesce(max(v.version_number), 0) FROM workforce_document_versions v WHERE v.document_id = d.id))
++ (SELECT count(*) FROM workforce_document_versions v JOIN document_storage_objects o ON o.id = v.storage_object_id
+     WHERE o.state <> 'COMMITTED' OR o.sha256 <> v.sha256 OR o.size_bytes <> v.size_bytes)
++ (SELECT count(*) FROM workforce_document_versions v JOIN workforce_documents d ON d.id = v.document_id
+     WHERE d.person_id <> v.person_id)
++ (SELECT count(*) FROM person_qualifications q
+     WHERE NOT EXISTS (SELECT 1 FROM person_qualification_revisions r WHERE r.qualification_id = q.id AND r.version = q.version));
+SQL
+)"
+if [[ "$INCONSISTENT" != "0" ]]; then
+  echo "FAIL: $INCONSISTENT inconsistent document or qualification metadata rows after restore" >&2; exit 1
+fi
+echo "PASS: documents and qualifications undeletable, history append-only, guards present, metadata consistent"
+echo "NOTE: this dump holds document METADATA only. File contents live in the configured document"
+echo "      store (Google Drive in production) and need their own backup; after a real restore run"
+echo "      the documents reconciliation (docs/BACKUP-RECOVERY.md) against that store."
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

@@ -12,6 +12,8 @@ import {
   type UpdateUserRequest,
   updateUserRequestSchema,
   type UserDetail,
+  type ReactivateUserRequest,
+  reactivateUserRequestSchema,
   type UserLifecycleRequest,
   userLifecycleRequestSchema,
   type UserListQuery,
@@ -86,9 +88,9 @@ export class UsersController {
   reactivate(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) params: { id: string },
-    @ValidatedBody(userLifecycleRequestSchema) body: UserLifecycleRequest,
+    @ValidatedBody(reactivateUserRequestSchema) body: ReactivateUserRequest,
   ): Promise<ReactivateUserResponse> {
-    return this.users.reactivate(auth, params.id, body.reason);
+    return this.users.reactivate(auth, params.id, body.reason, body.identityVerification);
   }
 
   @Get(':id/sessions')
@@ -130,6 +132,6 @@ export class UsersController {
     @ValidatedParams(idParamsSchema) params: { id: string },
     @ValidatedBody(adminMfaResetRequestSchema) body: AdminMfaResetRequest,
   ): Promise<AdminMfaResetResponse> {
-    return this.users.resetMfa(auth, params.id, body.reason);
+    return this.users.resetMfa(auth, params.id, body.reason, body.identityVerification);
   }
 }

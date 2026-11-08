@@ -10,6 +10,7 @@ import {
   type Role,
   type ScopeType,
   type UpdateRoleRequest,
+  unmetPermissionDependencies,
 } from '@iok/contracts';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
@@ -287,6 +288,14 @@ export class AccessService {
         throw new AccessRefusal(
           'CONFLICT',
           active ? 'The role is already active.' : 'The role is already inactive.',
+        );
+      }
+      // Decision B13-4 (re-review A2): reactivation is checked like an edit, so a role that
+      // breaks a permission dependency is corrected by an Owner before it is reactivated.
+      if (active) {
+        this.assertPermissionsUsable(
+          current.permissions.map((p) => p.permissionKey),
+          current.grantableScopes,
         );
       }
       await tx.role.update({
@@ -648,6 +657,16 @@ export class AccessService {
       throw validation(
         'permissionKeys',
         `not usable at the role's grantable scopes: ${unusable.sort().join(', ')}`,
+      );
+    }
+    // Decision B13-4 (approved 2026-11-08): the final set must carry every required companion
+    // (`workforce.manage` needs `workforce.read`). Checked on creation and on every edit, so an
+    // older role that breaks the rule must be corrected by an Owner before it can be changed.
+    const unmet = unmetPermissionDependencies(keys);
+    if (unmet.length > 0) {
+      throw validation(
+        'permissionKeys',
+        unmet.map((u) => `${u.permission} requires ${u.requires.join(', ')}`).join('; '),
       );
     }
   }

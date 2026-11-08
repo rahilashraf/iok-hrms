@@ -44,6 +44,14 @@ export async function createTestUser(
     credentialState?: CredentialState;
     withCredential?: boolean;
     passwordHash?: string;
+    /**
+     * Decision B13-8 provenance of the fixture's password. Fixtures inserted directly stand for
+     * accounts already established through a trusted link (true by default, so direct-SQL
+     * fixtures of linked accounts stay valid under the database CHECK). Tests of untrusted
+     * credentials create them through the real API (an Administrator's invitation or reset),
+     * or pass false.
+     */
+    credentialTrusted?: boolean;
   } = {},
 ): Promise<TestUser> {
   const prisma = app.get(PrismaService);
@@ -58,6 +66,7 @@ export async function createTestUser(
       displayName: options.displayName ?? 'Synthetic Test User',
       status: options.status ?? 'ACTIVE',
       credentialState: options.credentialState ?? (withCredential ? 'PASSWORD_SET' : 'NONE'),
+      credentialTrusted: options.credentialTrusted ?? withCredential,
       ...(withCredential
         ? {
             passwordCredential: {
