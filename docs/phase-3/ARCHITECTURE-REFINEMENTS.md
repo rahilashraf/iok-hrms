@@ -29,22 +29,22 @@ belong together [Decision S33].
 
 ### R1.2 Worked cases
 
-| Case                                                                                                      | Model                                                                                                                                                                                                                                                                     | Why                                                                                                                                                          |
-| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Co-teaching:** teachers T1 and T2 both teach Grade 4, 08:30–15:30                                       | Two occurrences: T1's School assignment and T2's School assignment, same times and label, both in duty group G ("Grade 4 classroom", `kind = CO_DELIVERED`, `required_staff = 2`)                                                                                         | Each teacher is expected separately. Each can be covered, cancelled or moved separately. Phase 4 allocates each teacher's attendance to their own occurrence |
-| **One teacher absent in co-teaching**                                                                     | A coverage requirement on T1's occurrence only. T2's occurrence is untouched. The group view shows "1 of 2 staffed, 1 covered by S"                                                                                                                                       | Coverage remains per person and per interval                                                                                                                 |
-| **Simultaneous duties of one Person** (Scenario A: School 08:30–15:30 and Hifdh 11:00–13:00)              | Two occurrences on two **different** assignments (School teacher, Hifdh teacher), plus an overlap authorization for the pair. No group                                                                                                                                    | They are distinct responsibilities with distinct supervision, policy and (later) pay. Grouping is for several **people**, not several duties of one person   |
-| **One Person, two responsibilities in the same assignment at once** (e.g. supervising two adjacent rooms) | **One** occurrence with a descriptive label ("Rooms 4A + 4B")                                                                                                                                                                                                             | Same assignment means the same responsibility. Two occurrences would be a same-assignment overlap, which is impossible (R2)                                  |
-| **Shared responsibility:** "either Imam A or Imam B leads Dhuhr" (rota not yet decided)                   | **Not an occurrence until someone is responsible.** The Masjid scheduler assigns the duty to one Imam's assignment (R7 timetable grid). The other Imam can be named as cover if needed. Optionally both occurrences form a group with `kind = ROTA`, `required_staff = 1` | An occurrence with no responsible Person would give Phase 4 nothing to confirm against, and nobody to notify. "Open shifts" are deferred [Decision S33]      |
-| **Team duty with a minimum** (e.g. at least 3 volunteers on event setup, 4 signed up)                     | Four occurrences in one group, `kind = TEAM`, `required_staff = 3`                                                                                                                                                                                                        | Staffing levels are visible. Each volunteer's service stays individually attributable (Phase 5)                                                              |
-| **Lead and assistant** (e.g. Hifdh teacher plus an assistant)                                             | Two occurrences (each on their own assignment and position) in one group; the role is evident from the position                                                                                                                                                           | Positions already carry the role                                                                                                                             |
+| Case                                                                                                      | Model                                                                                                                                                                                                                                                                                                                                 | Why                                                                                                                                                          |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Co-teaching:** teachers T1 and T2 both teach Grade 4, 08:30–15:30                                       | Two occurrences: T1's School assignment and T2's School assignment, same times and label, both in duty group G ("Grade 4 classroom", `kind = CO_DELIVERED`, `required_staff = 2`)                                                                                                                                                     | Each teacher is expected separately. Each can be covered, cancelled or moved separately. Phase 4 allocates each teacher's attendance to their own occurrence |
+| **One teacher absent in co-teaching**                                                                     | A coverage requirement on T1's occurrence only. T2's occurrence is untouched. The group view shows "1 of 2 staffed, 1 covered by S"                                                                                                                                                                                                   | Coverage remains per person and per interval                                                                                                                 |
+| **Simultaneous duties of one Person** (Scenario A: School 08:30–15:30 and Hifdh 11:00–13:00)              | Two occurrences on two **different** assignments (School teacher, Hifdh teacher), plus an overlap authorization for the pair. No group                                                                                                                                                                                                | They are distinct responsibilities with distinct supervision, policy and (later) pay. Grouping is for several **people**, not several duties of one person   |
+| **One Person, two responsibilities in the same assignment at once** (e.g. supervising two adjacent rooms) | **One** occurrence with a descriptive label ("Rooms 4A + 4B")                                                                                                                                                                                                                                                                         | Same assignment means the same responsibility. Two occurrences would be a same-assignment overlap, which is impossible (R2)                                  |
+| **Shared responsibility:** "either Imam A or Imam B leads Dhuhr" (rota not yet decided)                   | **Not an occurrence until someone is responsible.** The Masjid scheduler assigns the duty to one Imam's assignment (R7 timetable grid). The other Imam can be named as cover if needed. Revision 3: for series duties such as Salah, the responsibility is a program-level **slot** whose holder can change without duplication (R13) | An occurrence with no responsible Person would give Phase 4 nothing to confirm against, and nobody to notify. "Open shifts" are deferred [Decision S33]      |
+| **Team duty with a minimum** (e.g. at least 3 volunteers on event setup, 4 signed up)                     | Four occurrences in one group, `kind = TEAM`, `required_staff = 3`                                                                                                                                                                                                                                                                    | Staffing levels are visible. Each volunteer's service stays individually attributable (Phase 5)                                                              |
+| **Lead and assistant** (e.g. Hifdh teacher plus an assistant)                                             | Two occurrences (each on their own assignment and position) in one group; the role is evident from the position                                                                                                                                                                                                                       | Positions already carry the role                                                                                                                             |
 
 ### R1.3 Duty group (proposed, optional) [Decision S33]
 
 | Field              | Meaning                                                                                                                                                         |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `id`, `program_id` | A group lives in **one program**. Every member occurrence must be in that program. Cross-program "together" duties stay ungrouped, preserving program isolation |
-| `kind`             | `CO_DELIVERED`, `TEAM` or `ROTA`                                                                                                                                |
+| `kind`             | `CO_DELIVERED`, `TEAM` (`ROTA` withdrawn in Revision 3: rotas are `SINGLE` responsibility slots, R13)                                                           |
 | `label`            | e.g. "Grade 4 classroom"                                                                                                                                        |
 | `local_date`       | Members are on the same attribution date                                                                                                                        |
 | `required_staff`   | Optional minimum, for staffing indicators only                                                                                                                  |
@@ -148,7 +148,9 @@ DEFERRED`) that run at commit and lock the assignment row (`FOR SHARE`) to read 
 - Whether the production provider's image includes contrib **must be verified before Batch
   3.1** [Decision S11]. This is a documentation and checklist step, not a prototype.
 
-### R2.4 Option B: no extension (fallback, equally strong if every writer follows it)
+### R2.4 Option B: no extension (fallback)
+
+> **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R10 (Option B is **not** equivalent to exclusion constraints; it holds only under the conditions and tests in R10.3–R10.6).
 
 | Invariant  | Mechanism                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -169,6 +171,8 @@ DEFERRED`) that run at commit and lock the assignment row (`FOR SHARE`) to read 
   they are identical for A and B. Switching options does not change the test suite.
 
 ### R2.5 Recommendation
+
+> **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R10.4 and S11 (revised).
 
 - Use **Option A** if the provider supports `btree_gist`; otherwise use **Option B**.
 - Either way, the service also checks the same rules **before** writing, so users get
@@ -228,6 +232,8 @@ acknowledgements. Later changes never rewrite them.
 
 ### R3.4 Migration and defaults for `enforcement` (C6) [Decision S34]
 
+> **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R11 (existing rows become `UNCLASSIFIED`, not `BLOCKING`; preflight, classification and explicit activation).
+
 - **The change:** an additive column on the Phase 2 table, `eligibility_requirements.enforcement`
   (`BLOCKING`/`ADVISORY`, NOT NULL).
 - **Existing rows:** backfilled to **`BLOCKING`**, which fails safe. They are listed in the
@@ -240,6 +246,8 @@ acknowledgements. Later changes never rewrite them.
 ## R4. Ending, cancelling and transferring assignments with future duties [S16, S17, S36, S37, S41, S42]
 
 ### R4.1 First, a correction: who is expected while cover is sought [Decision S42]
+
+> **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R12 (only a **published `RELEASED`** requirement releases the holder; `EXPLORING` requests do not).
 
 The original text derived the original holder's expected time as "occurrence minus
 **confirmed coverage**". That would make an absent holder **expected again** whenever cover is
@@ -490,6 +498,8 @@ PUBLICATION_BLOCKED` (`SELF_INVOLVED`).
 ## R7. Masjid Salah schedules: bulk timetable and exceptions [S23, S40]
 
 ### R7.1 Model
+
+> **Superseded in Revision 3:** see [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) R13 (program-level responsibility slots replace the `(assignment, series key, local date)` key; the timetable workflow is retained).
 
 - Each Salah duty is a **one-off occurrence** with a stable **series key**, such as
   `salah:fajr`, `salah:dhuhr` or `salah:jumuah`.

@@ -1,6 +1,6 @@
 # IOK-HRMS — Phase 3 Planning Package: Scheduling & Supply Coverage
 
-Status: **planning and architecture proposal for owner review (Revision 2, after the owner's review of PR #26). Nothing is implemented.**
+Status: **planning and architecture proposal for owner review (Revision 3, final clarifications after the owner's review of Revision 2). Nothing is implemented.**
 
 - No migration, endpoint, page, permission activation or background process exists for
   Phase 3.
@@ -17,25 +17,29 @@ Status: **planning and architecture proposal for owner review (Revision 2, after
 
 1. [`ARCHITECTURE.md`](ARCHITECTURE.md) §0: summary, the Phase 2 structures reused, and the
    conflicts with approved Phase 2 decisions.
-2. [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md): Revision 2. It covers multi-person
-   duties, database invariants, safeguarding tiers, assignment changes with future duties,
-   undeliverable notifications, self-involved scheduling and Salah timetables.
+2. [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md) (Revision 2) and
+   [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) (Revision 3, which governs where they differ).
+   Revision 2 covers multi-person duties, database invariants, safeguarding tiers, assignment
+   changes with future duties, undeliverable notifications, self-involved scheduling and Salah
+   timetables. Revision 3 covers concurrency guarantees, the eligibility transition,
+   exploratory coverage requests and Salah responsibility slots.
 3. [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md): the decisions IOK must take, with the batch each one
    blocks.
 4. [`ROADMAP.md`](ROADMAP.md): the proposed batches and their gates.
 
 ## Documents
 
-| #   | Deliverable                                                                                                                                                                                                                                                           | File                                                         |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| 1   | Architecture: Phase 2 reuse, domain model, recurrence, time zones, lifecycles, publication and revisions, coverage, overlaps, eligibility, workforce-change handling, concurrency, frontend, notifications, Phase 4 and Phase 6 boundaries, performance, threat model | [`ARCHITECTURE.md`](ARCHITECTURE.md)                         |
-| 1a  | Revision 2 refinements R1–R9 (owner review of PR #26)                                                                                                                                                                                                                 | [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md) |
-| 2   | Proposed PostgreSQL schema, constraints, triggers, indexes and migration strategy                                                                                                                                                                                     | [`DATA-MODEL.md`](DATA-MODEL.md)                             |
-| 3   | REST API contract proposals                                                                                                                                                                                                                                           | [`API-CONTRACTS.md`](API-CONTRACTS.md)                       |
-| 4   | Permission and scope matrix, visibility projections                                                                                                                                                                                                                   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)     |
-| 5   | Test and acceptance plan (scenarios SA1–SA80), synthetic world, performance datasets                                                                                                                                                                                  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md) |
-| 6   | Batch roadmap and dependency graph                                                                                                                                                                                                                                    | [`ROADMAP.md`](ROADMAP.md)                                   |
-| 7   | Decision register (S1–S42, including Revision 2), compatibility changes C1–C7 and specification deviations                                                                                                                                                            | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                     |
+| #   | Deliverable                                                                                                                                                                                                                                                           | File                                                               |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| 1   | Architecture: Phase 2 reuse, domain model, recurrence, time zones, lifecycles, publication and revisions, coverage, overlaps, eligibility, workforce-change handling, concurrency, frontend, notifications, Phase 4 and Phase 6 boundaries, performance, threat model | [`ARCHITECTURE.md`](ARCHITECTURE.md)                               |
+| 1a  | Revision 2 refinements R1–R9 (owner review of PR #26)                                                                                                                                                                                                                 | [`ARCHITECTURE-REFINEMENTS.md`](ARCHITECTURE-REFINEMENTS.md)       |
+| 1b  | Revision 3 clarifications R10–R14: concurrency (S11), eligibility transition (S34, S43), exploratory coverage (S42), Salah responsibility slots (S40)                                                                                                                 | [`ARCHITECTURE-CLARIFICATIONS.md`](ARCHITECTURE-CLARIFICATIONS.md) |
+| 2   | Proposed PostgreSQL schema, constraints, triggers, indexes and migration strategy                                                                                                                                                                                     | [`DATA-MODEL.md`](DATA-MODEL.md)                                   |
+| 3   | REST API contract proposals                                                                                                                                                                                                                                           | [`API-CONTRACTS.md`](API-CONTRACTS.md)                             |
+| 4   | Permission and scope matrix, visibility projections                                                                                                                                                                                                                   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)           |
+| 5   | Test and acceptance plan (scenarios SA1–SA96), synthetic world, performance datasets                                                                                                                                                                                  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md)       |
+| 6   | Batch roadmap and dependency graph                                                                                                                                                                                                                                    | [`ROADMAP.md`](ROADMAP.md)                                         |
+| 7   | Decision register (S1–S43, including Revisions 2 and 3), compatibility changes C1–C7 and specification deviations                                                                                                                                                     | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                           |
 
 ## Labels
 

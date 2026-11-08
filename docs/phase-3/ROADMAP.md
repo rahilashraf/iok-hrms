@@ -1,6 +1,6 @@
 # Phase 3 Roadmap (Proposal)
 
-Status: **Revision 2; no batch has started.** Each batch needs explicit owner authorization. Each ends
+Status: **Revision 3; no batch has started.** Each batch needs explicit owner authorization. Each ends
 with:
 
 - a pull request;
@@ -128,3 +128,16 @@ integration and acceptance **[Confirmed]**.
 **Pre-3.1 checklist item (documentation, no prototype):** confirm that the production PostgreSQL
 provider offers `btree_gist` (S11), and record the answer in `DEPLOYMENT.md`. The answer
 selects Option A or B.
+
+## Revision 3 changes to batch scope
+
+| Batch | Added by Revision 3                                                                                                                                                                                                                                | Decisions     |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| 3.1   | Concurrency test suite R10.6 (T1–T10, both options where relevant); `schedule_invariant_violations` view; trigger rules (VOLATILE, lock-then-search, isolation guard for Option B); responsibility slots (I8, I9) and the slot-keyed timetable API | S11, S40      |
+| 3.4   | Three-state enforcement, classification report, classification endpoint, one-way activation (C6 refined); `organization.manage_safeguarding`; `EXPLORING`/`RELEASED` requests, `PROPOSED` coverage                                                 | S34, S42, S43 |
+| 3.5   | `coverSought` flag; expected work from published `RELEASED` only                                                                                                                                                                                   | S42           |
+| 3.6   | Timetable grid with congregation columns and joint holders; slot reassignment versus coverage choice                                                                                                                                               | S40           |
+| 3.7   | Classification report and activation pages (Owner); "explore cover" versus "release holder" UI                                                                                                                                                     | S34, S42, S43 |
+
+**Pre-enforcement operator procedure (R11.3):** this is a deployment checklist item for any
+environment with real data. Activation is never automatic.

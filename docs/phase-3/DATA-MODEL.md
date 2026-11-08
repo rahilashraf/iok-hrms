@@ -1,6 +1,6 @@
 # Phase 3 Data Model Proposal
 
-Status: **proposal (Revision 2); no migration exists.** §5 lists the Revision 2 changes, which govern where they differ from §1–§4. This is PostgreSQL DDL-level intent. The Prisma
+Status: **proposal (Revision 2); no migration exists.** §5 lists the Revision 2 changes and §6 the Revision 3 changes; the later section governs where they differ. This is PostgreSQL DDL-level intent. The Prisma
 schema is written in each batch, following the Phase 2 conventions **[Existing]**:
 
 - UUIDv7 ids;
@@ -281,7 +281,7 @@ assignment_id, 0))` (and per occurrence and requirement), with B-tree indexes
 
 - **New column:** `eligibility_requirements.enforcement` (`requirement_enforcement` enum:
   `BLOCKING`, `ADVISORY`), NOT NULL.
-- **Backfill:** the migration backfills existing rows with `BLOCKING`. The default is dropped
+- **Backfill (superseded by §6.2):** Revision 2 proposed backfilling existing rows with `BLOCKING`; Revision 3 backfills `UNCLASSIFIED` instead. The default is dropped
   afterwards, so new rows must state it.
 - **Snapshots:** publication items gain `eligibility_snapshot` jsonb for holder checks under
   S35.
@@ -298,3 +298,66 @@ NULL AND status <> 'CANCELLED'`. This gives the timetable upsert its key.
 - **Who reads:** the account linked at read time.
 - **Undeliverable recipients at publication:** the count is stored on the publication
   (`undeliverable_count`). Names are never stored there.
+
+## 6. Revision 3 changes (`ARCHITECTURE-CLARIFICATIONS.md` R10–R14)
+
+### 6.1 Concurrency (R10) [Decision S11]
+
+- **Option A is preferred.** Option B is reconsidered in R10 and is **not** equivalent to it.
+- **Deferred constraint trigger functions** (both options, for cross-table invariants):
+  - are `VOLATILE`;
+  - take their advisory locks and run their search **as separate statements**;
+  - lock a common parent row (`assignments` or `shift_occurrences`) `FOR SHARE`;
+  - under Option B, **refuse to run unless the transaction isolation is READ COMMITTED**.
+- **Service pre-locking:** the service takes the same advisory keys in ascending order before
+  writing.
+- **New view `schedule_invariant_violations`:** a set-based check of I1–I9. It is used by
+  tests, by the backup rehearsal after restore, and by weekly operations.
+
+### 6.2 Eligibility classification (R11) [Decision S34, S43]
+
+- **`requirement_enforcement` enum:** `UNCLASSIFIED`, `BLOCKING`, `ADVISORY`.
+- **Migration:** `eligibility_requirements.enforcement` is backfilled to `UNCLASSIFIED` for
+  existing rows, then the default is dropped. The API never accepts `UNCLASSIFIED`. A trigger
+  refuses changing a row **to** `UNCLASSIFIED`.
+- **New singleton `scheduling_settings`:**
+  - `eligibility_enforcement_active_at`, `activated_by_id`;
+  - `activation_reason`, `activation_counts` (jsonb);
+  - a CHECK makes activation one-way (it can be set once; clearing it needs a reviewed
+    migration).
+- **Publications record** `eligibility_enforcement` (`NOT_ACTIVE` / `ACTIVE`).
+
+### 6.3 Coverage requests (R12) [Decision S42]
+
+- **`coverage_requirements` gains:**
+  - `release_state` (`EXPLORING`, `RELEASED`, `WITHDRAWN`, `CANCELLED`, `SUPERSEDED`);
+  - `revision`, `published_revision`;
+  - `published_start_at`, `published_end_at`, `published_release_state`;
+  - the append-only `coverage_requirement_revisions` table.
+- **The fill status** (`OPEN` / `PARTIALLY_COVERED` / `COVERED`) is derived only for
+  `RELEASED`. It replaces the earlier `coverage_requirement_status` as a derived value; the
+  stored column is removed from the proposal.
+- **`coverage_assignment_status`** gains `PROPOSED`. It is allowed only while the requirement
+  is `EXPLORING` or `RELEASED`. A trigger refuses `CONFIRMED` unless the requirement is
+  `RELEASED`.
+- **Exclusions:**
+  - I3 applies to `release_state IN ('EXPLORING','RELEASED')`;
+  - I4 and I5 apply to `status IN ('DRAFT','CONFIRMED')` (`PROPOSED` is excluded).
+
+### 6.4 Responsibility slots (R13) [Decision S40]
+
+- **New `responsibility_slots`:**
+  - `id`, `program_id`, `series_key`, `congregation_key` (default `'main'`), `local_date`;
+  - `local_start_time`, `local_end_time`, `end_day_offset` (always 0 for `salah:*`, CHECK);
+  - `work_location_id?`, `holder_mode` (`SINGLE` / `JOINT`), `status`;
+  - `revision`, `published_revision`, `version`, audit columns;
+  - an append-only revision table.
+- **I8:** a unique index `(program_id, series_key, congregation_key, local_date)` WHERE
+  status <> 'CANCELLED'.
+- **`shift_occurrences.slot_id`:** a nullable FK.
+  - **I9:** unique `(slot_id, assignment_id)` WHERE live.
+  - A deferred trigger enforces `SINGLE` mode (at most one live occurrence), program and date
+    equality, and that any sub-interval lies within the slot.
+- **Removed from the Revision 2 proposal:** `shift_occurrences.series_key` and its unique
+  index (§5.5). The series key lives on the slot.
+- **`duty_groups.kind`** loses `ROTA`.

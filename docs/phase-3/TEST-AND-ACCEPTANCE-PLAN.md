@@ -1,6 +1,6 @@
 # Phase 3 Test and Acceptance Plan (Proposal)
 
-Status: **proposal (Revision 2); no test exists yet.** Revision 2 adds SA61–SA80 and revises SA36, SA44 and SA45 (§8). **Synthetic data only.** Fixtures never contain
+Status: **proposal (Revision 3); no test exists yet.** Revision 2 adds SA61–SA80 and revises SA36, SA44 and SA45 (§8). Revision 3 adds SA81–SA96 and revises SA36, SA67, SA70 and SA80 again (§9). **Synthetic data only.** Fixtures never contain
 real names, programs or schedules. Example program names are created by tests at runtime
 **[Existing convention]**.
 
@@ -222,3 +222,35 @@ only by the owner.
 | SA78 | **Self-involvement:** a teacher-scheduler drafts their own duty (`self_prepared`), cannot publish it (`SELF_INVOLVED`), "publish all except mine" succeeds, the item appears in another publisher's queue, and that publisher publishes it                                                                                                 |
 | SA79 | With no other eligible publisher, the configuration warning appears and the items stay pending; no endpoint lets the involved person publish them                                                                                                                                                                                          |
 | SA80 | **Salah timetable:** a 93-day × 6-series upsert creates draft series duties; re-submitting the same payload changes nothing; changing one time creates one draft revision; a Jumu'ah-for-Dhuhr Friday, an Eid one-off and a guest-Imam coverage all behave as ordinary duties                                                              |
+
+## 9. Revision 3 scenarios
+
+### Revised again
+
+| #         | Assertion                                                                                                                                                                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SA36 (r3) | **Scenario C:**<br>1. An `EXPLORING` request for 08:30–11:00 leaves the holder expected 08:30–15:30.<br>2. After the release and publication, the holder is expected 11:00–15:30.<br>3. With S confirmed for 08:30–10:00, there is an `UNCOVERED` 10:00–11:00 |
+| SA67 (r3) | The concurrency suite R10.6 T1–T10 passes for the chosen option. The Option B-specific tests (T7) apply only if Option B is chosen. The invariant view is empty after each test                                                                               |
+| SA70 (r3) | The migration sets every existing requirement to `UNCLASSIFIED` (none `ADVISORY` or `BLOCKING`). Create or update without an explicit `BLOCKING`/`ADVISORY` gives `400`                                                                                       |
+| SA80 (r3) | The timetable upsert is keyed by slot. The same payload twice writes nothing. Changing a cell's Imam yields one slot, one cancelled and one successor occurrence, and never two live Dhuhr duties                                                             |
+
+### New (SA81–SA96)
+
+| #    | Assertion                                                                                                                                                                                                                            |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SA81 | **R10 T1:** 200 runs of concurrent conflicting inserts per invariant: exactly one commits each time                                                                                                                                  |
+| SA82 | **R10 T3–T5:** a swap within one transaction commits; a swap split across transactions fails one side; a key change into a conflict fails                                                                                            |
+| SA83 | **R10 T4:** opposite-order multi-key updates never violate an invariant; service paths show no deadlock (pre-locking)                                                                                                                |
+| SA84 | **R10 T6:** cross-table races (coverage versus shortening, occurrence versus assignment end, substitute coverage versus own new duty) never leave a violation                                                                        |
+| SA85 | **R10 T8–T9:** a randomized stress run and a restored backup both leave `schedule_invariant_violations` empty                                                                                                                        |
+| SA86 | **Before activation:** unmet requirements are displayed with their classification; publications record `NOT_ACTIVE`; nothing is labelled advisory                                                                                    |
+| SA87 | Activation is refused while any requirement is `UNCLASSIFIED`; refused when `expectedBlockedDuties` differs; refused for a non-Owner; succeeds once, is audited, and cannot be reversed through the API                              |
+| SA88 | **After activation:** an unmet `UNCLASSIFIED` requirement (forced via SQL) refuses with `REQUIREMENT_UNCLASSIFIED` and an explanatory message; unmet `BLOCKING` refuses; unmet `ADVISORY` needs an acknowledgement; met never blocks |
+| SA89 | Downgrading `BLOCKING` to `ADVISORY` needs `organization.manage_safeguarding`; first classification needs `organization.manage`; every change is audited old → new with a reason                                                     |
+| SA90 | The classification report counts match a synthetic world; no names beyond the reader's coverage                                                                                                                                      |
+| SA91 | An `EXPLORING` request never changes expected segments, notifications or employee views. `PROPOSED` candidates may overlap. A `CONFIRMED` coverage without `RELEASED` is refused                                                     |
+| SA92 | A release is pending until published. Reinstating the holder after a published release is refused while confirmed coverage exists, and allowed after the release                                                                     |
+| SA93 | **Two Jumu'ah congregations** on one date are two slots with independent holders, coverage, publication and segments; the same Imam may lead both at non-overlapping times; a timetable payload never merges them                    |
+| SA94 | A **joint** Taraweeh slot with two Imams on declared sub-intervals: one occurrence per Imam; covering one leaves the other untouched; a `SINGLE` slot refuses a second holder (`SLOT_HOLDER_LIMIT`)                                  |
+| SA95 | A slot with empty holders is flagged "unstaffed" and produces no expected work; cancelling a slot cancels its occurrences                                                                                                            |
+| SA96 | I8/I9: a duplicate live slot key, or a second live occurrence for the same assignment in a slot, is refused, including via direct SQL                                                                                                |

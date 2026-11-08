@@ -1,6 +1,6 @@
 # Phase 3 Permission and Scope Matrix (Proposal)
 
-Status: **proposal (Revision 2); nothing is activated.** Each activation is listed here, put in its batch's
+Status: **proposal (Revision 3); nothing is activated.** Each activation is listed here, put in its batch's
 migration and pinned by the catalogue test **[Existing rule]**.
 
 These Phase 1 and 2 rules are unchanged **[Existing]**:
@@ -115,3 +115,20 @@ Refusals are audited `access.denied` or `access.escalation_blocked`, with the re
 - **Duty groups (R1) [Decision S33].** Groups confer no access. Group views list only
   visible members. Unit-scope readers see staffing counts from visible members only;
   organization scope also sees a count of hidden members.
+
+## 7. Revision 3 additions
+
+| Key                                          | Allowed scopes | Sensitivity | Delegable                          | Batch | Purpose                                                                                                                                                           |
+| -------------------------------------------- | -------------- | ----------- | ---------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `organization.manage_safeguarding` **(new)** | Org            | Restricted  | **No (OWNER only)** [Decision S43] | 3.4   | Downgrade a `BLOCKING` requirement to `ADVISORY`; activate scheduling eligibility enforcement. This mirrors `organization.manage_identity` **[Existing pattern]** |
+
+**Other permission rules:**
+
+- **Classification:** classifying `UNCLASSIFIED` requirements, and upgrading `ADVISORY` to
+  `BLOCKING`, uses `organization.manage`. Both are audited.
+- **Coverage requests (R12):** creating an `EXPLORING` request is allowed to the holder for
+  their own duty, as a draft. `RELEASED`, reinstatement and confirmation are never by an
+  involved person (R6).
+- **Slots (R13):** slots confer no access. Readers see a slot's holders only where the
+  assignment predicate covers them; other holders are counted, not named, for organization
+  scope only.

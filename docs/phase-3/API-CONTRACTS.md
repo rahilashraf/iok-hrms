@@ -1,6 +1,6 @@
 # Phase 3 API Contract Proposals
 
-Status: **proposal (Revision 2); no endpoint exists.** §9 lists the Revision 2 additions, which govern where they differ. The `/api/v1` conventions apply **[Existing]**
+Status: **proposal (Revision 2); no endpoint exists.** §9 lists the Revision 2 additions and §10 the Revision 3 changes; the later section governs. The `/api/v1` conventions apply **[Existing]**
 (`docs/API-CONVENTIONS.md`):
 
 - zod contracts in `@iok/contracts`;
@@ -188,3 +188,43 @@ The earlier `POST /schedules/occurrences/bulk` (≤ 200) remains, for non-series
 - `409 ASSIGNMENT_HAS_STARTED_DUTIES`.
 - `422 PUBLICATION_BLOCKED` with the reasons `SELF_INVOLVED` and `SAFEGUARDING_REQUIREMENT_UNMET`
   (R3, S35).
+
+## 10. Revision 3 changes (`ARCHITECTURE-CLARIFICATIONS.md` R10–R14)
+
+### 10.1 Eligibility classification and activation (R11) [Decision S34, S43]
+
+| Method and path                                                    | Requirement                                                                                                                                                                   | Notes                                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /organization/eligibility-requirements/classification-report` | `organization.read`                                                                                                                                                           | Per requirement: classification, applicability, affected assignment count, unmet count (today and on future duty dates), blocked-if-blocking duty count. Counts only; drill-down respects the reader's coverage |
+| `POST /organization/eligibility-requirements/:id/classify`         | `organization.manage` for `UNCLASSIFIED` → `BLOCKING`/`ADVISORY` and `ADVISORY` → `BLOCKING`; **`organization.manage_safeguarding`** (Owner only) for `BLOCKING` → `ADVISORY` | `{version, enforcement, reason}`; audited `organization.eligibility_requirement.classified`                                                                                                                     |
+| `GET /organization/scheduling-eligibility`                         | `organization.read` or `schedules.read`                                                                                                                                       | State: `NOT_ACTIVE` (with unclassified count) or `ACTIVE` (when, by whom)                                                                                                                                       |
+| `POST /organization/scheduling-eligibility/activate`               | **`organization.manage_safeguarding`**                                                                                                                                        | `{reason, confirmation: "ENFORCE ELIGIBILITY", expectedBlockedDuties}`; refused while anything is unclassified or the counts differ; one-way; audited                                                           |
+
+**Error codes:**
+
+- `422 NOT_ELIGIBLE` gains the reasons `REQUIREMENT_UNCLASSIFIED` and
+  `SAFEGUARDING_REQUIREMENT_UNMET`;
+- `409 CLASSIFICATION_INCOMPLETE`;
+- `409 ACTIVATION_COUNTS_CHANGED`.
+
+### 10.2 Coverage requests (R12) [Decision S42]
+
+| Method and path                                         | Requirement                                | Notes                                                                                                                                |
+| ------------------------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /schedules/occurrences/:id/coverage-requirements` | (unchanged)                                | New field `releaseState: "EXPLORING" \| "RELEASED"`, default **`EXPLORING`**                                                         |
+| `POST /schedules/coverage-requirements/:id/release`     | `schedules.manage`; not self-involved (R6) | `{version, reasonCategory, note?}`: `EXPLORING` → `RELEASED` (pending until published)                                               |
+| `POST /schedules/coverage-requirements/:id/withdraw`    | Same                                       | From `EXPLORING`: immediate. From published `RELEASED`: "reinstate the holder", needs no confirmed coverage, pending until published |
+| `POST /schedules/coverage-requirements/:id/assignments` | (unchanged)                                | New `status: "PROPOSED" \| "DRAFT"`; `DRAFT` (to be confirmed by publication) needs a `RELEASED` requirement                         |
+
+### 10.3 Responsibility slots and timetable (R13) [Decision S40]
+
+| Method and path                                     | Requirement                                                         | Notes                                                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /schedules/slots?programId&seriesKeys&from&to` | `schedules.read` covering the program                               | Slots with holders (holders filtered by the assignment predicate)                                                                                                                                                                                                                                                            |
+| `PUT /schedules/series/timetable`                   | `schedules.manage` covering the program and every holder assignment | **Body replaced:** `{programId, from, to, cells: [{localDate, seriesKey, congregationKey?, localStartTime, localEndTime?, workLocationId?, holderMode?, holders: [{assignmentId, localStartTime?, localEndTime?}], cancelled?}] ≤ 1000}`. Upsert by slot key; reassignments cancel and succeed; idempotent; returns the diff |
+| `PATCH /schedules/slots/:id`                        | Same                                                                | Time, location, mode, holders for one slot (same semantics as a timetable cell)                                                                                                                                                                                                                                              |
+
+**Error codes:**
+
+- `409 SLOT_HOLDER_LIMIT` (`SINGLE` slot with two holders);
+- `422 SUB_INTERVAL_OUTSIDE_SLOT`.
