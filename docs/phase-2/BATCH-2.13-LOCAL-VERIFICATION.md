@@ -6,18 +6,57 @@ in the Claude Code development environment. **This is not GitHub CI.** Commits a
 
 ## What was verified
 
-| Item            | Value                                                                                                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 2, Batch 2.13: final integration, security, accessibility and acceptance                                                                                         |
-| Commit verified | `1b97d9040334461441d1939fd7ec36230faef040`, the final code and test commit. Later commits change documentation only (this report and figures in the acceptance report) |
-| Working tree    | Clean before and after the run (`git status --porcelain` empty; HEAD unchanged)                                                                                        |
-| Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (Batch 2.11 merge)                                                                                                |
-| Date            | 2026-11-08 (UTC)                                                                                                                                                       |
-| Environment     | Linux container; 4 vCPU; 16 GiB; Node.js v24.22.2; pnpm 10.34.9; PostgreSQL 16.15 (local); Playwright with the pre-installed Chromium                                  |
-| Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                      |
-| Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                    |
+| Item            | Value                                                                                                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 2, Batch 2.13: final integration, security, accessibility and acceptance                                                                                                                           |
+| Commit verified | Latest: `c4aeb3d` (§0). Original: `1b97d9040334461441d1939fd7ec36230faef040`, the final code and test commit. Later commits change documentation only (this report and figures in the acceptance report) |
+| Working tree    | Clean before and after the run (`git status --porcelain` empty; HEAD unchanged)                                                                                                                          |
+| Baseline        | `main` at `a29225a8c4066db59f10c46595e1e87d9aba6f64` (Batch 2.11 merge)                                                                                                                                  |
+| Date            | 2026-11-08 (UTC)                                                                                                                                                                                         |
+| Environment     | Linux container; 4 vCPU; 16 GiB; Node.js v24.22.2; pnpm 10.34.9; PostgreSQL 16.15 (local); Playwright with the pre-installed Chromium                                                                    |
+| Data            | Synthetic only; disposable local `*_test` databases; the in-memory document store                                                                                                                        |
+| Google Drive    | **Not contacted.** No credentials, no Workspace changes, no live Drive test; production storage stays gated (`503`)                                                                                      |
 
-## 0. Final verification after the owner decisions (`f2baff5`)
+## 0. Final verification after decision B13-6 (`c4aeb3d`)
+
+After decision B13-6 (2026-11-08), the linked-account recovery rule and the re-review's F1 fix
+were implemented. The 15 checks were run on the final application-code commit,
+`c4aeb3d591a083c1cdf72f1b8d859e5fd2dfa477`. All completed with **exit code 0**. The tree was
+clean at start. Two documentation-only commits (`a15b99d`, `5fe4988`) were pushed while steps 10–15
+ran; they changed no code, test or configuration.
+
+| #   | Check                                       | Exit | Duration | Result                                                                                |
+| --- | ------------------------------------------- | ---- | -------- | ------------------------------------------------------------------------------------- |
+| 1   | Formatting                                  | 0    | 10 s     | Clean                                                                                 |
+| 2   | Linting                                     | 0    | 40 s     | No errors, no warnings                                                                |
+| 3   | Typechecking                                | 0    | 13 s     | All packages                                                                          |
+| 4   | Unit tests                                  | 0    | 11 s     | contracts **126/126**; web **102/102**; API **451/451**                               |
+| 5–9 | Prisma, fresh DB, migrations, drift, status | 0    | 5 s      | Valid; 23 migrations (none new); no drift; up to date                                 |
+| 10  | API integration                             | 0    | 282 s    | **791/791** tests, **69/69** files (+8 tests, +1 file: `account-recovery-escalation`) |
+| 11  | Production builds                           | 0    | 14 s     | All three                                                                             |
+| 12  | Browser + accessibility                     | 0    | 337 s    | **129/129**, 0 flaky                                                                  |
+| 13  | Dependency audit                            | 0    | <1 s     | No known vulnerabilities                                                              |
+| 14  | Secret scan                                 | 0    | 1 s      | 119 commits; no leaks                                                                 |
+| 15  | Backup and restore                          | 0    | 5 s      | All PASS                                                                              |
+
+**Focused runs and mutation checks (fresh test database):**
+
+- The recovery, linking, invitation, password-reset and user-administration suites (7 files) passed
+  **94/94**.
+- **B13-6 mutation:** with the recovery check removed, 5 of the 7 original attack-chain tests
+  fail.
+- **F1 mutation:** with the new-invitation guard disabled, test 4b fails.
+- **Rejected change (F2):** ending sessions at link time made **14** existing tests fail in
+  `account-link`, `account-link-escalation` and `account-link-concurrency`. Those tests assert the
+  approved Batch 2.5 behaviour that SELF access works at once. The change was reverted, and
+  decision B13-8 is requested. No test was changed to accommodate it.
+- **Stale data:** a direct `vitest` run on a reused database again showed the 3 known
+  `people.int-spec` failures from fixed phone numbers. They pass on a fresh database and in check 10.
+
+**Performance smoke:** not re-run. The change adds one indexed lookup to invitation and recovery
+mutations only; the last result (`f2baff5`) stands.
+
+## 0a. Verification after the owner decisions B13-1 to B13-5 (`f2baff5`)
 
 After decisions B13-1 to B13-5 (2026-11-08), the account-linking fix, the role-dependency rule
 and the re-review fix (A2) were implemented. The 15 checks were run on the final application-code
