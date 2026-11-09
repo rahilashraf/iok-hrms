@@ -16,14 +16,15 @@ for templates.
 
 **Errors** (existing codes plus):
 
-| Code                          | When                                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------- |
-| `409 SCHEDULE_IMPACT`         | A workforce change would strand duties (counts and earliest date; resolution options) |
-| `422 PUBLICATION_BLOCKED`     | Blocking problems, listed per item                                                    |
-| `422 NOT_ELIGIBLE`            | A substitute or one-off holder fails a blocking rule                                  |
-| `422 OVERLAP_UNAUTHORIZED`    | Raised only by publication                                                            |
-| `409 WARNINGS_UNACKNOWLEDGED` | Warnings present; resend with `acknowledgeWarnings: [codes]`                          |
-| `409 OCCURRENCE_STARTED`      | An ordinary edit of a started duty                                                    |
+| Code                               | When                                                                                              |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `409 SCHEDULE_IMPACT`              | A workforce change would strand duties (counts and earliest date; resolution options)             |
+| `422 PUBLICATION_BLOCKED`          | Blocking problems, listed per item                                                                |
+| `422 NOT_ELIGIBLE`                 | A substitute or one-off holder fails a blocking rule                                              |
+| `422 OVERLAP_UNAUTHORIZED`         | Raised only by publication                                                                        |
+| `409 WARNINGS_UNACKNOWLEDGED`      | Warnings present; resend with `acknowledgeWarnings: [codes]`                                      |
+| `409 OCCURRENCE_STARTED`           | An ordinary edit of a started duty                                                                |
+| `409 OCCURRENCE_ALREADY_SCHEDULED` | An `ADDED_DATE` for a date that already has a non-cancelled duty of the template (Batch 3.1A, D3) |
 
 ## 1. Templates
 
@@ -228,3 +229,16 @@ The earlier `POST /schedules/occurrences/bulk` (≤ 200) remains, for non-series
 
 - `409 SLOT_HOLDER_LIMIT` (`SINGLE` slot with two holders);
 - `422 SUB_INTERVAL_OUTSIDE_SLOT`.
+
+## Batch 3.1A as implemented (owner decisions of 2026-11-09)
+
+The rows above are the Phase 3 design. Batch 3.1A implements the template and occurrence
+routes with these approved refinements (`packages/contracts/src/schedules.ts` is normative):
+
+| Route                                             | Batch 3.1A request and rules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /schedules/occurrences`                     | `{assignmentId, localDate, localStartTime, localEndTime, endDayOffset?, label?, workLocationId?, templateId?, backfill?, reason}`. **D3 `templateId` (`ADDED_DATE`):** the template must be draft or active, the date within its dates and **outside its recurrence rule** (a rule date is `400` even before materialization); a date with a non-cancelled duty of the template is `409 OCCURRENCE_ALREADY_SCHEDULED`; an individually cancelled or detached date is `409 CONFLICT` (not restored). **D5:** a duty that would already have started needs `backfill: true` (`409 OCCURRENCE_STARTED` otherwise), organization scope and not one's own assignment (`403`, audited); recorded as a `CORRECTION` revision |
+| `POST /schedules/occurrences/bulk`                | `{assignmentId, items[≤ 200], workLocationId?, backfill?, reason}`; `workLocationId` (nullable) applies to every item, default the assignment's; `occurrenceIds` in chronological order                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `POST /schedules/occurrences/:id/cancel`          | `{version, reasonCategory, reason, exception?}`; **D2** `reasonCategory` ∈ `ILLNESS`, `ABSENCE`, `SCHEDULE_CHANGE`, `PROGRAM_CHANGE`, `ASSIGNMENT_ENDED`, `ENTERED_IN_ERROR`, `OTHER` (required) plus the required free-text `reason`; both stored and audited                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Every write                                       | **I4:** a duty's work location (explicit or defaulted) must be active and linked to the program on the duty's date (`400`); materialization and template regeneration skip and report such dates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Phase 2 lifecycle changes (`409 SCHEDULE_IMPACT`) | **I1:** the `scheduleImpact` counts and earliest date are included only when the caller's `schedules.read` covers every affected assignment                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |

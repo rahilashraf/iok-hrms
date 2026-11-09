@@ -69,7 +69,7 @@ describe('scoped authorization migration (PostgreSQL)', () => {
     SELECT
       (SELECT md5(string_agg(id::text || user_id || role_id || scope_type || coalesce(scope_id::text, '-')
          || coalesce(revoked_at::text, '-'), ',' ORDER BY id)) FROM user_role_grants) AS grants,
-      (SELECT md5(string_agg(key || status::text || allowed_scopes::text, ',' ORDER BY key)) FROM permissions WHERE key NOT LIKE 'documents.%') AS permissions,
+      (SELECT md5(string_agg(key || status::text || allowed_scopes::text, ',' ORDER BY key)) FROM permissions WHERE key NOT LIKE 'documents.%' AND key NOT LIKE 'schedules.%') AS permissions,
       (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
          FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'documents.%') AS role_permissions,

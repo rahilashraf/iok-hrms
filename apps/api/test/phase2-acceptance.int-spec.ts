@@ -376,7 +376,7 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
     expect((await login(employee.email, employee.password)).status).toBe(200);
   });
 
-  it('A18: no payroll, scheduling, attendance, leave, compensation or volunteer-hours table or column', async () => {
+  it('A18: no payroll, attendance, leave, compensation or volunteer-hours table or column (core scheduling only from Batch 3.1A)', async () => {
     const tables = await prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables
       WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`;
@@ -385,16 +385,42 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       WHERE table_schema = 'public'`;
     const forbidden =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|schedule|shift|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
+    // Phase 3, Batch 3.1A (authorized) adds exactly these core scheduling tables; nothing else
+    // of a later phase exists, and the scheduling tables hold no pay, attendance or leave data.
+    const scheduling = new Set([
+      'schedule_templates',
+      'schedule_template_revisions',
+      'shift_occurrences',
+      'shift_occurrence_revisions',
+      'schedule_exceptions',
+    ]);
+    const laterThanScheduling =
+      /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
+    const schedulingRelations = new Set([...scheduling, 'schedule_invariant_violations']);
+    const inScheduling = (name: string) => schedulingRelations.has(name.split('.')[0] ?? '');
     expect(tables.length).toBeGreaterThan(20);
-    expect(tables.map((t) => t.name).filter((n) => forbidden.test(n))).toEqual([]);
-    expect(columns.map((c) => c.name).filter((n) => forbidden.test(n))).toEqual([]);
+    expect(
+      tables.map((t) => t.name).filter((n) => forbidden.test(n) && !scheduling.has(n)),
+    ).toEqual([]);
+    expect(tables.filter((t) => scheduling.has(t.name))).toHaveLength(scheduling.size);
+    expect(
+      columns
+        .map((c) => c.name)
+        .filter((n) => (inScheduling(n) ? laterThanScheduling : forbidden).test(n)),
+    ).toEqual([]);
     // The later-phase permissions exist only as RESERVED catalogue entries (built-in roles may
-    // list them for later phases; no route enforces them: route-protection.int-spec).
+    // list them for later phases; no route enforces them: route-protection.int-spec), except the
+    // two Batch 3.1A activates.
     const later = await prisma.$queryRaw<{ key: string; status: string }[]>`
       SELECT key, status::text AS status FROM permissions
       WHERE key ~ '^(schedules|attendance|payroll|compensation|leave|volunteers)[.]'`;
     expect(later.length).toBeGreaterThan(10);
-    expect(later.filter((p) => p.status !== 'RESERVED')).toEqual([]);
+    expect(
+      later
+        .filter((p) => p.status !== 'RESERVED')
+        .map((p) => p.key)
+        .sort(),
+    ).toEqual(['schedules.manage', 'schedules.read']);
   });
   describe('B13-2 and B13-3 (approved 2026-11-08): verification decision order and separation of duties', () => {
     let person: string;

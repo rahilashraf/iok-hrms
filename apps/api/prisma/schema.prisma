@@ -576,10 +576,12 @@ model Program {
   updatedAt            DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version              Int          @default(1)
 
-  workLocations ProgramWorkLocation[]
-  assignments   Assignment[]
-  oversight     ProgramOversight[]
-  requirements  EligibilityRequirement[]
+  workLocations     ProgramWorkLocation[]
+  assignments       Assignment[]
+  oversight         ProgramOversight[]
+  requirements      EligibilityRequirement[]
+  scheduleTemplates ScheduleTemplate[]
+  shiftOccurrences  ShiftOccurrence[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -599,8 +601,9 @@ model Position {
   updatedAt   DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version     Int          @default(1)
 
-  assignments  Assignment[]
-  requirements EligibilityRequirement[]
+  assignments      Assignment[]
+  requirements     EligibilityRequirement[]
+  shiftOccurrences ShiftOccurrence[]
 
   @@index([status], map: "positions_status_idx")
   @@map("positions")
@@ -622,8 +625,10 @@ model WorkLocation {
   updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version      Int          @default(1)
 
-  programs    ProgramWorkLocation[]
-  assignments Assignment[]
+  programs          ProgramWorkLocation[]
+  assignments       Assignment[]
+  scheduleTemplates ScheduleTemplate[]
+  shiftOccurrences  ShiftOccurrence[]
 
   @@index([status], map: "work_locations_status_idx")
   @@map("work_locations")
@@ -1000,13 +1005,17 @@ model Assignment {
   updatedAt              DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version                Int                @default(1)
 
-  engagement   Engagement                @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
-  position     Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
-  program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
-  workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
-  supervision  SupervisionRelationship[]
-  documents    WorkforceDocument[]
+  engagement        Engagement                @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
+  position          Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
+  program           Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
+  workLocation      WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
+  supervision       SupervisionRelationship[]
+  documents         WorkforceDocument[]
+  scheduleTemplates ScheduleTemplate[]
+  shiftOccurrences  ShiftOccurrence[]
 
+  /// Phase 3: duties reference an assignment together with its Person.
+  @@unique([id, personId], map: "assignments_id_person_key")
   @@index([personId, status, endDate], map: "assignments_person_idx")
   @@index([engagementId], map: "assignments_engagement_idx")
   @@index([programId, status, endDate], map: "assignments_program_idx")
@@ -1389,4 +1398,236 @@ model QualificationEvidence {
   @@id([verificationId, documentVersionId])
   @@index([documentVersionId], map: "qualification_evidence_version_idx")
   @@map("qualification_evidence")
+}
+
+// ---------------------------------------------------------------------------
+// Scheduling (Phase 3, Batch 3.1A; docs/phase-3/DATA-MODEL.md §1–§2, §5.1, §6.1). Wall times are
+// America/Toronto (P47) stored as `time`; instants are computed by the API (S5) and stored as
+// timestamptz. Constraints Prisma cannot express live in the migrations: CHECKs, the deferrable
+// btree_gist exclusions I1/I2 (S11), deferred containment and revision-integrity triggers,
+// append-only and TRUNCATE guards, the assignment refusal guard, and the
+// `schedule_invariant_violations` view.
+// ---------------------------------------------------------------------------
+
+enum ScheduleTemplateStatus {
+  DRAFT
+  ACTIVE
+  ENDED
+  CANCELLED
+
+  @@map("schedule_template_status")
+}
+
+enum OccurrenceStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+
+  @@map("occurrence_status")
+}
+
+enum OccurrenceOrigin {
+  TEMPLATE
+  ONE_OFF
+
+  @@map("occurrence_origin")
+}
+
+enum ScheduleChangeReason {
+  CREATED
+  EDITED
+  TEMPLATE_CHANGED
+  EXCEPTION
+  ASSIGNMENT_IMPACT
+  CANCELLED
+  DISCARDED
+  CORRECTION
+
+  @@map("schedule_change_reason")
+}
+
+/// Owner decision D2: why an individually cancelled duty was cancelled.
+enum ScheduleCancellationCategory {
+  ILLNESS
+  ABSENCE
+  SCHEDULE_CHANGE
+  PROGRAM_CHANGE
+  ASSIGNMENT_ENDED
+  ENTERED_IN_ERROR
+  OTHER
+
+  @@map("schedule_cancellation_category")
+}
+
+enum ScheduleExceptionCategory {
+  CANCELLED_DATE
+  TIME_CHANGED
+  LOCATION_CHANGED
+  ADDED_DATE
+
+  @@map("schedule_exception_category")
+}
+
+/// A weekly pattern for ONE assignment (S1, S2). Its Person and program are frozen at creation.
+model ScheduleTemplate {
+  id                  String                 @id @default(uuid(7)) @db.Uuid
+  assignmentId        String                 @map("assignment_id") @db.Uuid
+  personId            String                 @map("person_id") @db.Uuid
+  programId           String                 @map("program_id") @db.Uuid
+  label               String?                @db.VarChar(100)
+  workLocationId      String?                @map("work_location_id") @db.Uuid
+  /// ISO weekdays 1–7.
+  weekdays            Int[]                  @db.SmallInt
+  intervalWeeks       Int                    @default(1) @map("interval_weeks") @db.SmallInt
+  anchorDate          DateTime               @map("anchor_date") @db.Date
+  startDate           DateTime               @map("start_date") @db.Date
+  endDate             DateTime?              @map("end_date") @db.Date
+  localStartTime      DateTime               @map("local_start_time") @db.Time(0)
+  localEndTime        DateTime               @map("local_end_time") @db.Time(0)
+  endDayOffset        Int                    @default(0) @map("end_day_offset") @db.SmallInt
+  materializedThrough DateTime?              @map("materialized_through") @db.Date
+  status              ScheduleTemplateStatus @default(DRAFT)
+  /// Prepared by its own holder (R6, S39): a draft that a different person must publish.
+  selfPrepared        Boolean                @default(false) @map("self_prepared")
+  revision            Int                    @default(1)
+  createdById         String?                @map("created_by_id") @db.Uuid
+  updatedById         String?                @map("updated_by_id") @db.Uuid
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version             Int                    @default(1)
+
+  assignment   Assignment                 @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "schedule_templates_assignment_person_fkey")
+  program      Program                    @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_templates_program_id_fkey")
+  workLocation WorkLocation?              @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_templates_work_location_id_fkey")
+  revisions    ScheduleTemplateRevision[]
+  occurrences  ShiftOccurrence[]
+  exceptions   ScheduleException[]
+
+  @@index([assignmentId, status], map: "schedule_templates_assignment_idx")
+  @@index([programId, status], map: "schedule_templates_program_idx")
+  @@map("schedule_templates")
+}
+
+/// Append-only template history.
+model ScheduleTemplateRevision {
+  templateId    String               @map("template_id") @db.Uuid
+  revision      Int
+  snapshot      Json                 @db.JsonB
+  changeReason  ScheduleChangeReason @map("change_reason")
+  /// Redacted.
+  reasonNote    String?              @map("reason_note") @db.VarChar(500)
+  actorUserId   String?              @map("actor_user_id") @db.Uuid
+  correlationId String?              @map("correlation_id") @db.VarChar(128)
+  recordedAt    DateTime             @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  template ScheduleTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_template_revisions_template_id_fkey")
+
+  @@id([templateId, revision], map: "schedule_template_revisions_pkey")
+  @@map("schedule_template_revisions")
+}
+
+/// One dated duty of one assignment (stable id). Working fields plus the published pointer.
+model ShiftOccurrence {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  assignmentId      String           @map("assignment_id") @db.Uuid
+  personId          String           @map("person_id") @db.Uuid
+  programId         String           @map("program_id") @db.Uuid
+  positionId        String           @map("position_id") @db.Uuid
+  workLocationId    String?          @map("work_location_id") @db.Uuid
+  templateId        String?          @map("template_id") @db.Uuid
+  occurrenceDate    DateTime?        @map("occurrence_date") @db.Date
+  origin            OccurrenceOrigin
+  /// Attribution date = local date of the start (S6).
+  localDate         DateTime         @map("local_date") @db.Date
+  localStartTime    DateTime         @map("local_start_time") @db.Time(0)
+  localEndTime      DateTime         @map("local_end_time") @db.Time(0)
+  endDayOffset      Int              @default(0) @map("end_day_offset") @db.SmallInt
+  startAt           DateTime         @map("start_at") @db.Timestamptz(3)
+  endAt             DateTime         @map("end_at") @db.Timestamptz(3)
+  dstFlags          String[]         @default([]) @map("dst_flags")
+  label             String?          @db.VarChar(100)
+  detached          Boolean          @default(false)
+  status            OccurrenceStatus @default(DRAFT)
+  selfPrepared      Boolean          @default(false) @map("self_prepared")
+  revision          Int              @default(1)
+  publishedRevision Int?             @map("published_revision")
+  publishedStartAt  DateTime?        @map("published_start_at") @db.Timestamptz(3)
+  publishedEndAt    DateTime?        @map("published_end_at") @db.Timestamptz(3)
+  publishedLive     Boolean          @default(false) @map("published_live")
+  createdById       String?          @map("created_by_id") @db.Uuid
+  updatedById       String?          @map("updated_by_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version           Int              @default(1)
+
+  assignment   Assignment                @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_assignment_person_fkey")
+  program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_program_id_fkey")
+  position     Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_position_id_fkey")
+  workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_work_location_id_fkey")
+  template     ScheduleTemplate?         @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_template_id_fkey")
+  revisions    ShiftOccurrenceRevision[]
+
+  @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
+  @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
+  @@index([assignmentId, startAt], map: "shift_occurrences_assignment_start_idx")
+  @@map("shift_occurrences")
+}
+
+/// Append-only typed snapshot of a duty at each revision (Phase 4 joins these).
+model ShiftOccurrenceRevision {
+  occurrenceId   String               @map("occurrence_id") @db.Uuid
+  revision       Int
+  assignmentId   String               @map("assignment_id") @db.Uuid
+  personId       String               @map("person_id") @db.Uuid
+  programId      String               @map("program_id") @db.Uuid
+  positionId     String               @map("position_id") @db.Uuid
+  workLocationId String?              @map("work_location_id") @db.Uuid
+  templateId     String?              @map("template_id") @db.Uuid
+  origin         OccurrenceOrigin
+  localDate      DateTime             @map("local_date") @db.Date
+  localStartTime DateTime             @map("local_start_time") @db.Time(0)
+  localEndTime   DateTime             @map("local_end_time") @db.Time(0)
+  endDayOffset   Int                  @map("end_day_offset") @db.SmallInt
+  startAt        DateTime             @map("start_at") @db.Timestamptz(3)
+  endAt          DateTime             @map("end_at") @db.Timestamptz(3)
+  dstFlags       String[]             @map("dst_flags")
+  label          String?              @db.VarChar(100)
+  detached       Boolean
+  status         OccurrenceStatus
+  selfPrepared   Boolean              @map("self_prepared")
+  changeReason   ScheduleChangeReason @map("change_reason")
+  /// Redacted.
+  cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
+  reasonNote     String?              @map("reason_note") @db.VarChar(500)
+  actorUserId    String?              @map("actor_user_id") @db.Uuid
+  correlationId  String?              @map("correlation_id") @db.VarChar(128)
+  recordedAt     DateTime             @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  occurrence ShiftOccurrence     @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrence_revisions_occurrence_id_fkey")
+  exceptions ScheduleException[]
+
+  @@id([occurrenceId, revision], map: "shift_occurrence_revisions_pkey")
+  @@map("shift_occurrence_revisions")
+}
+
+/// A reason-coded deviation from a template on one date (append-only).
+model ScheduleException {
+  id                 String                    @id @default(uuid(7)) @db.Uuid
+  occurrenceId       String                    @map("occurrence_id") @db.Uuid
+  templateId         String                    @map("template_id") @db.Uuid
+  occurrenceDate     DateTime                  @map("occurrence_date") @db.Date
+  category           ScheduleExceptionCategory
+  /// Redacted.
+  cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
+  reasonNote         String?                   @map("reason_note") @db.VarChar(500)
+  occurrenceRevision Int                       @map("occurrence_revision")
+  actorUserId        String?                   @map("actor_user_id") @db.Uuid
+  recordedAt         DateTime                  @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  revision ShiftOccurrenceRevision @relation(fields: [occurrenceId, occurrenceRevision], references: [occurrenceId, revision], onDelete: Restrict, onUpdate: Restrict, map: "schedule_exceptions_occurrence_revision_fkey")
+  template ScheduleTemplate        @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_exceptions_template_id_fkey")
+
+  @@index([templateId, occurrenceDate], map: "schedule_exceptions_template_idx")
+  @@index([occurrenceId], map: "schedule_exceptions_occurrence_idx")
+  @@map("schedule_exceptions")
 }

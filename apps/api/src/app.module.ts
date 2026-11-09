@@ -15,6 +15,7 @@ import { IdentityModule } from './identity/identity.module.js';
 import { OrganizationModule } from './organization/organization.module.js';
 import { UsersModule } from './users/users.module.js';
 import { WorkforceModule } from './workforce/workforce.module.js';
+import { SchedulingModule } from './scheduling/scheduling.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
 export interface AppModuleOptions {
@@ -58,6 +59,7 @@ export class AppModule {
         UsersModule,
         OrganizationModule,
         WorkforceModule,
+        SchedulingModule,
         DocumentsModule.forRoot(
           options.documentStore !== undefined ? { store: options.documentStore } : {},
         ),

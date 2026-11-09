@@ -1,4 +1,5 @@
 import type {
+  ScheduleImpact,
   AssignmentCandidate,
   DuplicateCandidate,
   EngagementCandidate,
@@ -29,6 +30,9 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   METHOD_NOT_ALLOWED: { status: 405, title: 'Method not allowed' },
   CONFLICT: { status: 409, title: 'Conflict' },
   POSSIBLE_DUPLICATE: { status: 409, title: 'Possible duplicate' },
+  SCHEDULE_IMPACT: { status: 409, title: 'Scheduled duties would be affected' },
+  OCCURRENCE_STARTED: { status: 409, title: 'Duty already started' },
+  OCCURRENCE_ALREADY_SCHEDULED: { status: 409, title: 'Date already scheduled' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -47,6 +51,8 @@ export interface AppExceptionOptions {
    * candidates the caller may see; never matched values.
    */
   readonly duplicate?: PossibleDuplicateExtension;
+  /** Phase 3: `SCHEDULE_IMPACT` and same-assignment overlap extensions (client-safe ids). */
+  readonly schedule?: ScheduleExtension;
   /** Internal cause for server-side logs only; never sent to clients. */
   readonly cause?: unknown;
 }
@@ -56,6 +62,11 @@ export interface PossibleDuplicateExtension {
   readonly candidates: readonly (DuplicateCandidate | EngagementCandidate | AssignmentCandidate)[];
   readonly hiddenCandidates: boolean;
   readonly duplicateConfirmationToken?: string;
+}
+
+export interface ScheduleExtension {
+  readonly scheduleImpact?: ScheduleImpact;
+  readonly scheduleOverlaps?: readonly { occurrenceId: string; localDate: string }[];
 }
 
 /**
@@ -69,6 +80,7 @@ export class AppException extends Error {
   readonly errors: readonly FieldError[] | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly duplicate: PossibleDuplicateExtension | undefined;
+  readonly schedule: ScheduleExtension | undefined;
 
   constructor(code: ErrorCode, options: AppExceptionOptions = {}) {
     super(options.detail ?? ERROR_DEFINITIONS[code].title, { cause: options.cause });
@@ -79,5 +91,6 @@ export class AppException extends Error {
     this.errors = options.errors;
     this.headers = options.headers ?? {};
     this.duplicate = options.duplicate;
+    this.schedule = options.schedule;
   }
 }

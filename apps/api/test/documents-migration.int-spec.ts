@@ -143,7 +143,7 @@ describe('documents and qualifications migration (PostgreSQL)', () => {
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'documents.%') AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
-           FROM permissions WHERE key NOT LIKE 'documents.%') AS permissions,
+           FROM permissions WHERE key NOT LIKE 'documents.%' AND key NOT LIKE 'schedules.%') AS permissions,
         (SELECT md5(string_agg(key::text || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles`;
     const before = await fingerprint();
     expect(
