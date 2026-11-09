@@ -1,7 +1,10 @@
 import type { ScheduleImpact } from '@iok/contracts';
 import { AccessRefusal } from '../access/access-mutation.js';
+import type { EffectiveGrant } from '../access/authorization.types.js';
+import type { AuthContext } from '../auth/auth-context.js';
 import { fromDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -72,13 +75,38 @@ export async function scheduleImpact(
   return { change: kind, occurrences, templates, earliestDate: earliest };
 }
 
-/** Refuses (409 SCHEDULE_IMPACT, with counts) when the changes would strand schedules. */
+/** Who is asking: the impact summary is schedule data, shown only to schedule readers. */
+export interface ScheduleImpactViewer {
+  readonly auth: AuthContext;
+  readonly grants: readonly EffectiveGrant[];
+  readonly today: string;
+}
+
+/**
+ * Refuses (409 SCHEDULE_IMPACT) when the changes would strand schedules. Owner decision I1
+ * (2026-11-09): the counts and earliest date are schedule-derived, so they are included only
+ * when the caller's `schedules.read` covers EVERY affected assignment (the same predicate as
+ * schedule reads, age protection included). Anyone else gets the refusal without details.
+ */
 export async function assertNoScheduleImpact(
   tx: Tx,
   changes: readonly ScheduleChange[],
+  viewer: ScheduleImpactViewer,
 ): Promise<void> {
   const impact = await scheduleImpact(tx, changes);
   if (!impact) return;
+  const ids = [...new Set(changes.map((c) => c.assignmentId))];
+  const acc = await scheduleAccess(tx, viewer.auth, viewer.grants);
+  const visible = await tx.$queryRaw<{ n: bigint }[]>`
+    SELECT count(*) AS n FROM assignments a
+    WHERE a.id = ANY(${ids}::uuid[]) AND ${scheduleVisibleSql(acc, 'a', viewer.today)}`;
+  const detailed = Number(visible[0]?.n ?? 0n) === ids.length;
+  if (!detailed) {
+    throw new AccessRefusal(
+      'SCHEDULE_IMPACT',
+      'This change would affect scheduled duties or schedule templates. Ask a schedule manager to end or cancel them first.',
+    );
+  }
   const parts = [
     ...(impact.occurrences > 0 ? [`${impact.occurrences} scheduled duty(ies)`] : []),
     ...(impact.templates > 0 ? [`${impact.templates} schedule template(s)`] : []),

@@ -14,7 +14,7 @@ import {
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
 import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import { addDays, torontoToday } from './support/work.js';
 
@@ -368,6 +368,7 @@ describe('core scheduling (PostgreSQL)', () => {
       const cancelled = shiftOccurrenceSchema.parse(
         s.ok(
           await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+            reasonCategory: 'SCHEDULE_CHANGE',
             version: duty.version,
             reason: 'Synthetic holiday',
           }),
@@ -382,6 +383,7 @@ describe('core scheduling (PostgreSQL)', () => {
       ).toBe(1);
       s.problem(
         await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: cancelled.version,
           reason: 'again',
         }),
@@ -539,6 +541,7 @@ describe('core scheduling (PostgreSQL)', () => {
       // A cancelled duty no longer blocks its slot.
       s.ok(
         await s.call(owner, 'post', `/schedules/occurrences/${first.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: first.version,
           reason: 'Synthetic cancellation',
         }),
@@ -730,11 +733,24 @@ describe('core scheduling (PostgreSQL)', () => {
 
     it('refuses ordinary edits of a started duty; an organization exception is recorded (S24)', async () => {
       const { assignment } = await fresh();
+      // D5: a historical duty is refused unless it is an explicit backfill.
+      s.problem(
+        await s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          localDate: addDays(today, -1),
+          localStartTime: '09:00',
+          localEndTime: '17:00',
+          reason: 'Synthetic history',
+        }),
+        409,
+        'OCCURRENCE_STARTED',
+      );
       const started = await s.duty(owner, {
         assignmentId: assignment,
         localDate: addDays(today, -1),
         localStartTime: '09:00',
         localEndTime: '17:00',
+        backfill: true,
       });
       expect(started.started).toBe(true);
       s.problem(
@@ -748,6 +764,7 @@ describe('core scheduling (PostgreSQL)', () => {
       );
       s.problem(
         await s.call(owner, 'post', `/schedules/occurrences/${started.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: started.version,
           reason: 'Synthetic correction',
         }),
@@ -771,7 +788,7 @@ describe('core scheduling (PostgreSQL)', () => {
           .body,
       );
       expect(revisions.items.map((r) => [r.revision, r.changeReason])).toEqual([
-        [1, 'CREATED'],
+        [1, 'CORRECTION'],
         [2, 'EXCEPTION'],
       ]);
       expect(revisions.items[1]?.localEndTime).toBe('16:00');
@@ -888,6 +905,7 @@ describe('core scheduling (PostgreSQL)', () => {
       // Ending after the duty is fine; cancelling the duty unblocks the earlier end.
       s.ok(
         await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: duty.version,
           reason: 'Synthetic cancellation',
         }),
@@ -1125,5 +1143,334 @@ describe('core scheduling (PostgreSQL)', () => {
     const res = await s.call(owner, 'get', '/schedules/occurrences?from=2026-13-01&to=2026-12-01');
     expect(res.status).toBe(400);
     expect(problemDetailsSchema.parse(JSON.parse(res.text)).code).toBe('VALIDATION_FAILED');
+  });
+  describe('owner review decisions (2026-11-09)', () => {
+    it('D2: cancellation needs a structured category, recorded on the revision, exception and audit', async () => {
+      const { assignment } = await fresh();
+      const t = await s.template(owner, {
+        assignmentId: assignment,
+        weekdays: [3],
+        startDate: addDays(today, 1),
+        endDate: addDays(today, 21),
+        localStartTime: '10:00',
+        localEndTime: '11:00',
+      });
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+          version: 1,
+        }),
+        200,
+      );
+      const duty = await s.prisma.shiftOccurrence.findFirstOrThrow({
+        where: { templateId: t.template.id },
+      });
+      for (const body of [
+        { version: duty.version, reason: 'Synthetic' },
+        { version: duty.version, reason: 'Synthetic', reasonCategory: 'VACATION' },
+      ]) {
+        s.problem(
+          await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, body),
+          400,
+          'VALIDATION_FAILED',
+        );
+      }
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+          version: duty.version,
+          reasonCategory: 'ILLNESS',
+          reason: 'Synthetic illness',
+        }),
+        200,
+      );
+      const revisions = occurrenceRevisionsResponseSchema.parse(
+        s.ok(await s.call(owner, 'get', `/schedules/occurrences/${duty.id}/revisions`), 200).body,
+      );
+      expect(revisions.items.map((r) => r.cancellationCategory)).toEqual([null, 'ILLNESS']);
+      const exception = await s.prisma.scheduleException.findFirstOrThrow({
+        where: { occurrenceId: duty.id, category: 'CANCELLED_DATE' },
+      });
+      expect(exception.cancellationCategory).toBe('ILLNESS');
+      const audit = await s.prisma.auditEvent.findFirstOrThrow({
+        where: { subjectId: duty.id, action: 'schedule.occurrence.cancelled' },
+      });
+      expect(audit.details).toMatchObject({ cancellationCategory: 'ILLNESS' });
+      // The database refuses a category on anything but a cancellation.
+      await expect(
+        s.prisma.$executeRaw`INSERT INTO shift_occurrence_revisions
+          SELECT occurrence_id, 99, assignment_id, person_id, program_id, position_id,
+                 work_location_id, template_id, origin, local_date, local_start_time,
+                 local_end_time, end_day_offset, start_at, end_at, dst_flags, label, detached,
+                 'DRAFT', self_prepared, 'EDITED', reason_note, actor_user_id, correlation_id,
+                 recorded_at, 'OTHER'
+          FROM shift_occurrence_revisions WHERE occurrence_id = ${duty.id}::uuid AND revision = 1`,
+      ).rejects.toThrow(/cancellation_category_check/);
+    });
+
+    it('D5: historical duties need an explicit org-scope backfill; materialization skips started duties', async () => {
+      const { assignment } = await fresh();
+      const yesterday = addDays(today, -1);
+      // Bulk: one historical item makes the whole request a backfill; refused without it.
+      s.problem(
+        await s.call(owner, 'post', '/schedules/occurrences/bulk', {
+          assignmentId: assignment,
+          items: [
+            { localDate: yesterday, localStartTime: '09:00', localEndTime: '10:00' },
+            { localDate: addDays(today, 5), localStartTime: '09:00', localEndTime: '10:00' },
+          ],
+          reason: 'Synthetic history',
+        }),
+        409,
+        'OCCURRENCE_STARTED',
+      );
+      expect(await s.prisma.shiftOccurrence.count({ where: { assignmentId: assignment } })).toBe(0);
+      const backfilled = bulkOccurrencesResponseSchema.parse(
+        s.ok(
+          await s.call(owner, 'post', '/schedules/occurrences/bulk', {
+            assignmentId: assignment,
+            items: [
+              { localDate: yesterday, localStartTime: '09:00', localEndTime: '10:00' },
+              { localDate: addDays(today, 5), localStartTime: '09:00', localEndTime: '10:00' },
+            ],
+            backfill: true,
+            reason: 'Synthetic recorded history',
+          }),
+          201,
+        ).body,
+      );
+      const revisions = await s.prisma.shiftOccurrenceRevision.findMany({
+        where: { occurrenceId: { in: backfilled.occurrenceIds } },
+        orderBy: { localDate: 'asc' },
+      });
+      expect(revisions.map((r) => r.changeReason)).toEqual(['CORRECTION', 'CREATED']);
+      const audits = await s.prisma.auditEvent.findMany({
+        where: {
+          subjectId: { in: backfilled.occurrenceIds },
+          action: 'schedule.occurrence.created',
+        },
+      });
+      expect(audits.map((a) => (a.details as { backfill: boolean }).backfill).sort()).toEqual([
+        false,
+        true,
+      ]);
+      expect(audits.every((a) => a.reason === 'Synthetic recorded history')).toBe(true);
+      // A template starting today never creates today's already-started duty.
+      const t = await s.template(owner, {
+        assignmentId: assignment,
+        weekdays: [1, 2, 3, 4, 5, 6, 7],
+        startDate: today,
+        endDate: addDays(today, 3),
+        localStartTime: '00:00',
+        localEndTime: '00:30',
+      });
+      const activated = materializeResponseSchema.parse(
+        s.ok(
+          await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+            version: 1,
+          }),
+          200,
+        ).body,
+      );
+      expect(activated.skipped.map((x) => x.localDate)).toEqual([today]);
+      expect(activated.skipped[0]?.problem).toMatch(/already have started/);
+      expect(activated.materialized).toBe(3);
+    });
+
+    it('I1: schedule impact details only for schedule readers of the assignment', async () => {
+      const { assignment } = await fresh();
+      await s.duty(owner, {
+        assignmentId: assignment,
+        localDate: addDays(today, 20),
+        localStartTime: '09:00',
+        localEndTime: '10:00',
+      });
+      const hr = await actorWithPermissions(
+        app,
+        ['workforce.read', 'workforce.manage', 'assignments.manage'],
+        'Synthetic HR without schedules',
+      );
+      const body = {
+        version: await assignmentVersion(app, assignment),
+        endDate: addDays(today, 10),
+        endReasonCategory: 'COMPLETED',
+        reason: 'Synthetic end',
+      };
+      const hidden = s.problem(
+        await s.call(hr, 'post', `/assignments/${assignment}/end`, body),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      expect(hidden.scheduleImpact).toBeUndefined();
+      expect(hidden.detail).not.toMatch(/\d{4}-\d{2}-\d{2}|duty\(ies\)|template\(s\)/);
+      const shown = s.problem(
+        await s.call(owner, 'post', `/assignments/${assignment}/end`, body),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      expect(shown.scheduleImpact).toMatchObject({ change: 'END', occurrences: 1 });
+    });
+
+    it('I4: every duty location must be active for the program on its date', async () => {
+      const site = await s.location(owner, `Synthetic Hall ${s.letters()}`);
+      const link = s.ok(
+        await s.call(owner, 'post', `/organization/programs/${program}/work-locations`, {
+          workLocationId: site,
+          startDate: assignmentStart,
+        }),
+        201,
+      ).body as { id: string; version: number };
+      const person = await s.person(owner);
+      const e = await s.engagement(owner, person, {
+        kind: 'EMPLOYMENT',
+        startDate: assignmentStart,
+      });
+      const asg = await s.assignment(owner, e.id, {
+        positionId: position,
+        programId: program,
+        workLocationId: site,
+        startDate: assignmentStart,
+      });
+      const t = await s.template(owner, {
+        assignmentId: asg.id,
+        weekdays: [1, 2, 3, 4, 5, 6, 7],
+        startDate: addDays(today, 1),
+        endDate: addDays(today, 20),
+        localStartTime: '12:00',
+        localEndTime: '13:00',
+      });
+      expect(t.template.workLocationId).toBe(site);
+      // The link ends in 10 days: later dates have no valid location.
+      const linkEnd = addDays(today, 10);
+      s.ok(
+        await s.call(owner, 'post', `/organization/program-work-locations/${link.id}/end`, {
+          version: link.version,
+          endDate: linkEnd,
+          reason: 'Synthetic site closure',
+        }),
+        200,
+      );
+      const activated = materializeResponseSchema.parse(
+        s.ok(
+          await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+            version: 1,
+          }),
+          200,
+        ).body,
+      );
+      expect(activated.materialized).toBe(10);
+      expect(activated.skipped).toHaveLength(10);
+      expect(activated.skipped.every((x) => x.localDate > linkEnd)).toBe(true);
+      expect(activated.skipped[0]?.problem).toMatch(/work location/);
+      // Bulk and one-off duties defaulting to the assignment's or template's location.
+      s.problem(
+        await s.call(owner, 'post', '/schedules/occurrences/bulk', {
+          assignmentId: asg.id,
+          items: [
+            { localDate: addDays(today, 15), localStartTime: '15:00', localEndTime: '16:00' },
+          ],
+          reason: 'Synthetic bulk',
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      s.problem(
+        await s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: asg.id,
+          templateId: t.template.id,
+          localDate: addDays(today, 15),
+          localStartTime: '15:00',
+          localEndTime: '16:00',
+          reason: 'Synthetic added date',
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      // Choosing "no location" explicitly is allowed.
+      await s.duty(owner, {
+        assignmentId: asg.id,
+        localDate: addDays(today, 15),
+        localStartTime: '15:00',
+        localEndTime: '16:00',
+        workLocationId: null,
+      });
+      // Before the link ends the default is fine.
+      await s.duty(owner, {
+        assignmentId: asg.id,
+        localDate: addDays(today, 5),
+        localStartTime: '15:00',
+        localEndTime: '16:00',
+      });
+    });
+
+    it('D1: the template-date key ignores cancelled duties; detached cancellations are never re-created', async () => {
+      const { assignment } = await fresh();
+      const t = await s.template(owner, {
+        assignmentId: assignment,
+        weekdays: [1, 3],
+        startDate: addDays(today, 1),
+        endDate: addDays(today, 28),
+        localStartTime: '08:00',
+        localEndTime: '09:00',
+      });
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+          version: 1,
+        }),
+        200,
+      );
+      const wednesdays = (
+        await s.prisma.shiftOccurrence.findMany({ where: { templateId: t.template.id } })
+      ).filter((o) => o.localDate.getUTCDay() === 3);
+      const individually = wednesdays[0];
+      if (!individually) throw new Error('no Wednesday');
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${individually.id}/cancel`, {
+          version: individually.version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic one-day closure',
+        }),
+        200,
+      );
+      // Drop Wednesdays (template change cancels them), then add them back.
+      const patch = async (weekdays: number[]) =>
+        templateChangeResponseSchema.parse(
+          s.ok(
+            await s.call(owner, 'patch', `/schedules/templates/${t.template.id}`, {
+              version: await s.version('template', t.template.id),
+              weekdays,
+              reason: 'Synthetic rule change',
+            }),
+            200,
+          ).body,
+        );
+      const dropped = await patch([1]);
+      expect(dropped.cancelled).toBe(wednesdays.length - 1);
+      const restored = await patch([1, 3]);
+      expect(restored.created).toBe(wednesdays.length - 1);
+      const rows = await s.prisma.shiftOccurrence.findMany({
+        where: { templateId: t.template.id, occurrenceDate: individually.localDate },
+      });
+      // Only the individually cancelled (detached) duty exists for that date: never re-created.
+      expect(rows.map((r) => [r.status, r.detached])).toEqual([['CANCELLED', true]]);
+      // Every other Wednesday has exactly one live duty and one cancelled predecessor.
+      for (const w of wednesdays.slice(1)) {
+        const forDate = await s.prisma.shiftOccurrence.findMany({
+          where: { templateId: t.template.id, occurrenceDate: w.localDate },
+        });
+        expect(forDate.map((r) => r.status).sort()).toEqual(['CANCELLED', 'DRAFT']);
+      }
+      // The database refuses a second live duty for one template date (immediate check).
+      const live = await s.prisma.shiftOccurrence.findFirstOrThrow({
+        where: { templateId: t.template.id, status: 'DRAFT' },
+      });
+      await expect(
+        s.prisma.$executeRaw`INSERT INTO shift_occurrences (id, assignment_id, person_id,
+            program_id, position_id, template_id, occurrence_date, origin, local_date,
+            local_start_time, local_end_time, start_at, end_at, updated_at)
+          SELECT gen_random_uuid(), assignment_id, person_id, program_id, position_id,
+                 template_id, occurrence_date, origin, local_date, TIME '20:00', TIME '21:00',
+                 start_at + interval '12 hours', end_at + interval '12 hours', now()
+          FROM shift_occurrences WHERE id = ${live.id}::uuid`,
+      ).rejects.toThrow(/shift_occurrences_template_date_key/);
+    });
   });
 });

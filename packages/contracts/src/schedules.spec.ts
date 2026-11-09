@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { PERMISSION_DEPENDENCIES, unmetPermissionDependencies } from './permissions.js';
 import {
   bulkOccurrencesRequestSchema,
+  cancelOccurrenceRequestSchema,
   createOccurrenceRequestSchema,
   createTemplateRequestSchema,
   occurrenceListQuerySchema,
   SCHEDULE_BULK_LIMIT,
+  SCHEDULE_CANCELLATION_CATEGORIES,
   updateOccurrenceRequestSchema,
 } from './schedules.js';
 
@@ -111,5 +113,37 @@ describe('scheduling contracts (Batch 3.1A)', () => {
     expect(
       unmetPermissionDependencies(['schedules.manage', 'schedules.read', 'workforce.read']),
     ).toEqual([]);
+  });
+  it('requires a structured cancellation category (D2) and accepts an explicit backfill (D5)', () => {
+    const cancel = { version: 1, reason: 'Synthetic' };
+    expect(cancelOccurrenceRequestSchema.safeParse(cancel).success).toBe(false);
+    for (const reasonCategory of SCHEDULE_CANCELLATION_CATEGORIES) {
+      expect(cancelOccurrenceRequestSchema.safeParse({ ...cancel, reasonCategory }).success).toBe(
+        true,
+      );
+    }
+    expect(
+      cancelOccurrenceRequestSchema.safeParse({ ...cancel, reasonCategory: 'HOLIDAY' }).success,
+    ).toBe(false);
+    expect(SCHEDULE_CANCELLATION_CATEGORIES).toEqual([
+      'ILLNESS',
+      'ABSENCE',
+      'SCHEDULE_CHANGE',
+      'PROGRAM_CHANGE',
+      'ASSIGNMENT_ENDED',
+      'ENTERED_IN_ERROR',
+      'OTHER',
+    ]);
+    const duty = {
+      assignmentId: '0193c000-0000-7000-8000-000000000001',
+      localDate: '2026-11-02',
+      localStartTime: '09:00',
+      localEndTime: '10:00',
+      reason: 'Synthetic',
+    };
+    expect(createOccurrenceRequestSchema.safeParse({ ...duty, backfill: true }).success).toBe(true);
+    expect(createOccurrenceRequestSchema.safeParse({ ...duty, backfill: 'yes' }).success).toBe(
+      false,
+    );
   });
 });

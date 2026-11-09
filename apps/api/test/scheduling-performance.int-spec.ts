@@ -244,35 +244,107 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(p95).toBeLessThan(750);
   });
 
-  it('materializes one template for 26 weeks (§16: ≤ 300 ms)', async () => {
-    const created = templateCreatedResponseSchema.parse(
-      s.ok(
-        await s.call(owner, 'post', '/schedules/templates', {
-          assignmentId: assignment,
-          weekdays: [1, 2, 3, 4, 5, 6, 7],
-          startDate: today,
-          localStartTime: '20:00',
-          localEndTime: '21:00',
-        }),
-        201,
-      ).body,
-    );
-    const start = performance.now();
-    const activated = materializeResponseSchema.parse(
-      s.ok(
-        await s.call(owner, 'post', `/schedules/templates/${created.template.id}/activate`, {
-          version: 1,
-        }),
-        200,
-      ).body,
-    );
-    const ms = performance.now() - start;
-    results['materialize 26 weeks (daily, API)'] = {
-      p50: Math.round(ms),
-      p95: Math.round(ms),
-      rows: activated.materialized,
+  it('materializes one daily template for 26 weeks, 20 runs on S31 data (§16: ≤ 300 ms)', async () => {
+    // 20 different adult assignments (each already holding ≈1,240 duties), a daily template
+    // from tomorrow (183 duties each), one activation per run: the whole API request.
+    const targets = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT a.id FROM assignments a JOIN persons p ON p.id = a.person_id
+      WHERE p.age_category = 'KNOWN_ADULT' AND a.id <> ${assignment}::uuid
+      ORDER BY a.id LIMIT ${RUNS}`;
+    const samples: number[] = [];
+    let rows = 0;
+    for (const target of targets) {
+      const created = templateCreatedResponseSchema.parse(
+        s.ok(
+          await s.call(owner, 'post', '/schedules/templates', {
+            assignmentId: target.id,
+            weekdays: [1, 2, 3, 4, 5, 6, 7],
+            startDate: addDays(today, 1),
+            localStartTime: '20:00',
+            localEndTime: '21:00',
+          }),
+          201,
+        ).body,
+      );
+      const start = performance.now();
+      const activated = materializeResponseSchema.parse(
+        s.ok(
+          await s.call(owner, 'post', `/schedules/templates/${created.template.id}/activate`, {
+            version: 1,
+          }),
+          200,
+        ).body,
+      );
+      samples.push(performance.now() - start);
+      rows = activated.materialized;
+      expect(activated.materialized).toBeGreaterThanOrEqual(180);
+    }
+    samples.sort((x, y) => x - y);
+    const p50 = samples[Math.floor(samples.length * 0.5)] ?? 0;
+    const p95 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))] ?? 0;
+    results['materialize 26 weeks (daily, API, 20 runs)'] = {
+      p50: Math.round(p50),
+      p95: Math.round(p95),
+      rows,
     };
-    expect(activated.materialized).toBeGreaterThanOrEqual(180);
-    expect(ms).toBeLessThan(900);
+    // The §16 target is asserted at p50; p95 keeps the ×3 smoke margin used for every check.
+    expect(p50).toBeLessThanOrEqual(300);
+    expect(p95).toBeLessThan(900);
+  }, 300_000);
+
+  it('serves a dense program week of ≈ 1,500 duties (§16: ≤ 250 / 600 ms)', async () => {
+    // Densify one week of the chosen program to ≈ 1,500 duties: extra one-hour duties in the
+    // afternoon for its assignments (no overlap with the seeded 09:00–12:00 duties).
+    const to = addDays(today, 6);
+    const existing = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM shift_occurrences
+      WHERE program_id = ${program}::uuid AND local_date BETWEEN ${today}::date AND ${to}::date`;
+    const extra = 1_500 - (existing[0]?.n ?? 0);
+    await prisma.$executeRaw`
+      WITH c AS (
+        SELECT a.id, a.person_id, a.program_id, a.position_id, d::date AS day, h
+        FROM assignments a, generate_series(${today}::date, ${to}::date, INTERVAL '1 day') d,
+             generate_series(13, 18) h
+        WHERE a.program_id = ${program}::uuid
+        ORDER BY h, a.id, d LIMIT ${extra}),
+      ins AS (
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          origin, local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+        SELECT gen_random_uuid(), c.id, c.person_id, c.program_id, c.position_id, 'ONE_OFF', c.day,
+               make_time(c.h, 0, 0), make_time(c.h, 30, 0),
+               (c.day + make_time(c.h, 0, 0)) AT TIME ZONE 'America/Toronto',
+               (c.day + make_time(c.h, 30, 0)) AT TIME ZONE 'America/Toronto', now()
+        FROM c RETURNING *)
+      INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+        program_id, position_id, origin, local_date, local_start_time, local_end_time,
+        end_day_offset, start_at, end_at, dst_flags, detached, status, self_prepared, change_reason)
+      SELECT id, 1, assignment_id, person_id, program_id, position_id, origin, local_date,
+             local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+             detached, status, self_prepared, 'CREATED' FROM ins`;
+    await prisma.$executeRawUnsafe('ANALYZE shift_occurrences');
+    // The calendar reads the whole week: pages of 500 until the cursor ends.
+    const { p50, p95 } = await timed('dense program week (all pages)', async () => {
+      let cursor: string | null = null;
+      let total = 0;
+      do {
+        const res = s.ok(
+          await s.call(
+            owner,
+            'get',
+            `/schedules/occurrences?from=${today}&to=${to}&programId=${program}&limit=500${
+              cursor ? `&cursor=${cursor}` : ''
+            }`,
+          ),
+          200,
+        );
+        const page = occurrenceListResponseSchema.parse(res.body);
+        total += page.items.length;
+        cursor = page.nextCursor;
+      } while (cursor);
+      return total;
+    });
+    expect(results['dense program week (all pages)']?.rows).toBe(1_500);
+    expect(p50).toBeLessThan(750);
+    expect(p95).toBeLessThan(1_800);
   });
 });

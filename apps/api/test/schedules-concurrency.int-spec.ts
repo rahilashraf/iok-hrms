@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import { problemDetailsSchema } from '@iok/contracts';
+import { personCreatedResponseSchema, problemDetailsSchema } from '@iok/contracts';
 import type pg from 'pg';
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import {
   cancelDuty,
   connect,
   insertDuty,
+  insertTemplateDuty,
   jitter,
   type Keys,
   moveDuty,
@@ -54,7 +55,18 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
   const STRESS_OPS = Number(process.env.SCHEDULE_STRESS_OPS ?? 2000);
 
   async function keys(): Promise<Keys> {
-    const person = await s.person(owner);
+    // Fully random synthetic names: hundreds of Persons are created here, and similar names
+    // would trip the Phase 2 duplicate-person check (409 POSSIBLE_DUPLICATE).
+    const person = personCreatedResponseSchema.parse(
+      s.ok(
+        await s.call(owner, 'post', '/people', {
+          legalGivenNames: `Syn${s.letters()}${s.letters()}`,
+          legalFamilyName: `Con${s.letters()}${s.letters()}`,
+          ageCategory: 'KNOWN_ADULT',
+        }),
+        201,
+      ).body,
+    ).id;
     const e = await s.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: '2026-01-01' });
     const asg = await s.assignment(owner, e.id, {
       positionId: position,
@@ -189,6 +201,38 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
     }
     expect(await violations()).toEqual([]);
   }, 600_000);
+
+  it('D1: concurrent materialization of one template date — exactly one live duty commits', async () => {
+    for (let run = 0; run < 50; run++) {
+      const k = await keys();
+      const t = await s.template(owner, {
+        assignmentId: k.assignment,
+        weekdays: [2],
+        startDate: '2027-06-01',
+        localStartTime: '09:00',
+        localEndTime: '10:00',
+      });
+      // Different slots, so only the template-date key (not I1) can refuse the second.
+      const [x, y] = await race(
+        async (c) => void (await insertTemplateDuty(c, k, t.template.id, 1)),
+        async (c) => void (await insertTemplateDuty(c, k, t.template.id, 5)),
+      );
+      expect({ run, committed: [x, y].filter((r) => r.ok).length }).toEqual({ run, committed: 1 });
+      for (const r of [x, y]) if (!r.ok) expect(['23P01', '40P01']).toContain(r.code);
+      // After the live duty is cancelled, the date can be materialized again (D1).
+      const live = (
+        await a.query<{ id: string }>(
+          `SELECT id FROM shift_occurrences WHERE template_id = $1 AND status <> 'CANCELLED'`,
+          [t.template.id],
+        )
+      ).rows[0]?.id as string;
+      expect((await attempt(a, (c) => cancelDuty(c, live))).ok).toBe(true);
+      expect(
+        (await attempt(a, async (c) => void (await insertTemplateDuty(c, k, t.template.id, 7)))).ok,
+      ).toBe(true);
+    }
+    expect(await violations()).toEqual([]);
+  }, 300_000);
 
   it('T2: an update into a slot races an insert into it — exactly one commits', async () => {
     const k = await keys();
@@ -330,6 +374,7 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
       }),
       ...dutyRows.map((d) =>
         s.call(owner, 'post', `/schedules/occurrences/${d.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: d.version,
           reason: 'Synthetic concurrent cancel',
         }),

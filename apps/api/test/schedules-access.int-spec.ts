@@ -147,6 +147,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
           localDate: date,
           localStartTime: '09:00',
           localEndTime: '10:00',
+          ...(key === 'xSchool' ? { backfill: true } : {}),
         })
       ).id;
     }
@@ -156,6 +157,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
         localDate: addDays(today, -1),
         localStartTime: '09:00',
         localEndTime: '10:00',
+        backfill: true,
       })
     ).id;
   });
@@ -363,6 +365,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
           'post',
           '/schedules/occurrences/00000000-0000-7000-8000-000000000000/cancel',
           {
+            reasonCategory: 'SCHEDULE_CHANGE',
             version: 1,
             reason: 'missing',
           },
@@ -459,6 +462,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
     it('refuses writes to a minor without age-protection access, even organization-wide', async () => {
       s.problem(
         await s.call(orgScheduler, 'post', `/schedules/occurrences/${duties.mWeekend}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: 1,
           reason: 'minor',
         }),
@@ -531,10 +535,11 @@ describe('scheduling authorization (PostgreSQL)', () => {
         localDate: addDays(today, -2),
         localStartTime: '09:00',
         localEndTime: '10:00',
+        backfill: true,
       });
       for (const [method, path, body] of [
         ['patch', `/schedules/occurrences/${past.id}`, { localEndTime: '09:30' }],
-        ['post', `/schedules/occurrences/${past.id}/cancel`, {}],
+        ['post', `/schedules/occurrences/${past.id}/cancel`, { reasonCategory: 'OTHER' }],
       ] as const) {
         s.problem(
           await s.call(own, method, path, {
@@ -580,6 +585,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
       });
       s.ok(
         await s.call(w.actors.owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+          reasonCategory: 'SCHEDULE_CHANGE',
           version: duty.version,
           reason: 'Synthetic cancellation',
         }),
@@ -622,5 +628,48 @@ describe('scheduling authorization (PostgreSQL)', () => {
         );
       }
     });
+  });
+  it("D5: backfills are organization-scope only and never of one's own assignment", async () => {
+    const past = {
+      localDate: addDays(today, -4),
+      localStartTime: '09:00',
+      localEndTime: '10:00',
+      backfill: true,
+      reason: 'Synthetic history',
+    };
+    s.problem(
+      await s.call(schoolScheduler, 'post', '/schedules/occurrences', {
+        assignmentId: w.assignments.cSchool,
+        ...past,
+      }),
+      403,
+      'FORBIDDEN',
+    );
+    const own = await actorWithPermissions(
+      app,
+      ['schedules.read', 'schedules.manage', 'workforce.read'],
+      'Synthetic Organization Scheduler S',
+    );
+    await prisma.user.update({ where: { id: own.user.id }, data: { personId: w.people.I } });
+    s.problem(
+      await s.call(own, 'post', '/schedules/occurrences/bulk', {
+        assignmentId: w.assignments.iMasjid,
+        items: [{ localDate: past.localDate, localStartTime: '09:00', localEndTime: '10:00' }],
+        backfill: true,
+        reason: 'Synthetic own history',
+      }),
+      403,
+      'FORBIDDEN',
+    );
+    const denied = await prisma.auditEvent.findMany({
+      where: {
+        actorUserId: { in: [schoolScheduler.user.id, own.user.id] },
+        action: 'access.denied',
+      },
+    });
+    const where = denied.map((d) => (d.details as { where?: string }).where);
+    expect(where).toContain('schedule:backfill');
+    expect(where).toContain('schedule:own_backfill');
+    await s.duty(orgScheduler, { assignmentId: w.assignments.cSchool, ...past });
   });
 });

@@ -44,6 +44,7 @@ import { fromDbDate, localDate, toDbDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import {
   Prisma,
+  type ScheduleCancellationCategory,
   type ScheduleChangeReason,
   type ScheduleTemplate as TemplateRow,
   type ShiftOccurrence as OccurrenceRow,
@@ -58,6 +59,7 @@ import {
   scheduleVisibleSql,
   scheduleWorkingSql,
 } from './scheduling-access.js';
+import { uuid7 } from './uuid7.js';
 import {
   addDays,
   daysBetween,
@@ -73,6 +75,8 @@ const NOT_FOUND_ASSIGNMENT = 'No assignment with this ID.';
 const NOT_FOUND_TEMPLATE = 'No schedule template with this ID.';
 const NOT_FOUND_OCCURRENCE = 'No duty with this ID.';
 const STALE = 'The record was changed by someone else. Reload it and try again.';
+const STARTED_PROBLEM = 'the duty would already have started; not created or changed';
+const LOCATION_PROBLEM = 'the work location is not active for the program on this date';
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 
 const DUTY_PROBLEMS: Record<string, string> = {
@@ -327,6 +331,27 @@ export class SchedulingService {
     }
   }
 
+  /**
+   * Security review I4: the dates on which `workLocationId` is NOT an active location linked to
+   * the assignment's program. Used for every way a duty gets a location (explicit, defaulted
+   * from the template or the assignment, materialized, regenerated), one query per call.
+   */
+  private async unavailableLocationDates(
+    ctx: WriteContext,
+    workLocationId: string | null,
+    dates: readonly string[],
+  ): Promise<Set<string>> {
+    if (workLocationId === null || dates.length === 0) return new Set();
+    const rows = await ctx.tx.$queryRaw<{ d: Date }[]>`
+      SELECT d::date AS d FROM unnest(${[...new Set(dates)]}::date[]) AS d
+      WHERE NOT EXISTS (
+        SELECT 1 FROM work_locations w JOIN program_work_locations l ON l.work_location_id = w.id
+        WHERE w.id = ${workLocationId}::uuid AND w.status = 'ACTIVE'
+          AND l.program_id = ${ctx.assignment.program_id}::uuid
+          AND l.start_date <= d AND (l.end_date IS NULL OR l.end_date >= d))`;
+    return new Set(rows.map((r) => fromDbDate(r.d)));
+  }
+
   /** The assignment's dates contain `date` (the attribution date, S6). */
   private within(ctx: WriteContext, date: string): boolean {
     const start = fromDbDate(ctx.assignment.start_date);
@@ -404,6 +429,7 @@ export class SchedulingService {
     reason: ScheduleChangeReason,
     note: string | null,
     actor: string,
+    cancellationCategory: ScheduleCancellationCategory | null = null,
   ): Prisma.ShiftOccurrenceRevisionCreateManyInput {
     return {
       occurrenceId: o.id,
@@ -427,6 +453,7 @@ export class SchedulingService {
       status: o.status,
       selfPrepared: o.selfPrepared,
       changeReason: reason,
+      cancellationCategory,
       reasonNote: note ? redactFreeText(note).slice(0, 500) : null,
       actorUserId: actor,
       correlationId: getRequestContext()?.correlationId ?? null,
@@ -446,31 +473,61 @@ export class SchedulingService {
     note: string | null,
   ): Promise<OccurrenceRow[]> {
     if (duties.length === 0) return [];
-    const created = await ctx.tx.shiftOccurrence.createManyAndReturn({
-      data: duties.map((d) => ({
-        assignmentId: ctx.assignment.id,
-        personId: ctx.assignment.person_id,
-        programId: ctx.assignment.program_id,
-        positionId: ctx.assignment.position_id,
-        workLocationId: d.workLocationId,
-        templateId: d.templateId,
-        occurrenceDate: d.templateId ? toDbDate(d.localDate) : null,
-        origin: d.templateId ? 'TEMPLATE' : 'ONE_OFF',
-        localDate: toDbDate(d.localDate),
-        localStartTime: timeToDb(d.localStartTime),
-        localEndTime: timeToDb(d.localEndTime),
-        endDayOffset: d.endDayOffset,
-        startAt: d.startAt,
-        endAt: d.endAt,
-        dstFlags: d.dstFlags,
-        label: d.label,
-        selfPrepared: ctx.self,
-        createdById: ctx.auth.user.id,
-        updatedById: ctx.auth.user.id,
-      })),
-    });
-    await ctx.tx.shiftOccurrenceRevision.createMany({
-      data: created.map((o) => this.revisionData(o, reason, note, ctx.auth.user.id)),
+    // One set-based statement inserts the duties and their revision-1 snapshots (performance
+    // review 2026-11-09: the ORM's per-row bulk path dominated 26-week materialization). The
+    // snapshot is copied from the inserted rows, so it equals the working copy by construction
+    // (the deferred revision check still verifies it at commit). Backfilled duties (start ≤ now,
+    // D5) are recorded as CORRECTION.
+    const ids = duties.map(() => uuid7());
+    const actor = ctx.auth.user.id;
+    const correlationId = getRequestContext()?.correlationId ?? null;
+    const reasonNote = note ? redactFreeText(note).slice(0, 500) : null;
+    await ctx.tx.$executeRaw`
+      WITH input AS (
+        SELECT * FROM unnest(
+          ${ids}::uuid[],
+          ${duties.map((d) => d.workLocationId)}::uuid[],
+          ${duties.map((d) => d.templateId)}::uuid[],
+          ${duties.map((d) => d.localDate)}::date[],
+          ${duties.map((d) => d.localStartTime)}::time[],
+          ${duties.map((d) => d.localEndTime)}::time[],
+          ${duties.map((d) => d.endDayOffset)}::smallint[],
+          ${duties.map((d) => d.startAt)}::timestamptz[],
+          ${duties.map((d) => d.endAt)}::timestamptz[],
+          ${duties.map((d) => d.dstFlags.join(','))}::text[],
+          ${duties.map((d) => d.label)}::text[]
+        ) AS i(id, work_location_id, template_id, local_date, local_start_time, local_end_time,
+               end_day_offset, start_at, end_at, dst_flags, label)
+      ), inserted AS (
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          work_location_id, template_id, occurrence_date, origin, local_date, local_start_time,
+          local_end_time, end_day_offset, start_at, end_at, dst_flags, label, self_prepared,
+          created_by_id, updated_by_id, updated_at)
+        SELECT i.id, ${ctx.assignment.id}::uuid, ${ctx.assignment.person_id}::uuid,
+               ${ctx.assignment.program_id}::uuid, ${ctx.assignment.position_id}::uuid,
+               i.work_location_id, i.template_id,
+               CASE WHEN i.template_id IS NULL THEN NULL ELSE i.local_date END,
+               (CASE WHEN i.template_id IS NULL THEN 'ONE_OFF' ELSE 'TEMPLATE' END)::occurrence_origin,
+               i.local_date, i.local_start_time, i.local_end_time, i.end_day_offset, i.start_at,
+               i.end_at, coalesce(string_to_array(nullif(i.dst_flags, ''), ','), ARRAY[]::text[]),
+               i.label, ${ctx.self}, ${actor}::uuid, ${actor}::uuid, CURRENT_TIMESTAMP
+        FROM input i
+        RETURNING *
+      )
+      INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+        program_id, position_id, work_location_id, template_id, origin, local_date,
+        local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags, label,
+        detached, status, self_prepared, change_reason, reason_note, actor_user_id, correlation_id)
+      SELECT o.id, o.revision, o.assignment_id, o.person_id, o.program_id, o.position_id,
+             o.work_location_id, o.template_id, o.origin, o.local_date, o.local_start_time,
+             o.local_end_time, o.end_day_offset, o.start_at, o.end_at, o.dst_flags, o.label,
+             o.detached, o.status, o.self_prepared,
+             (CASE WHEN o.start_at <= ${ctx.now}::timestamptz THEN 'CORRECTION' ELSE ${reason} END)::schedule_change_reason,
+             ${reasonNote}, ${actor}::uuid, ${correlationId}
+      FROM inserted o`;
+    const created = await ctx.tx.shiftOccurrence.findMany({
+      where: { id: { in: ids } },
+      orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
     });
     return created;
   }
@@ -482,6 +539,7 @@ export class SchedulingService {
     data: Prisma.ShiftOccurrenceUpdateInput,
     reason: ScheduleChangeReason,
     note: string | null,
+    cancellationCategory: ScheduleCancellationCategory | null = null,
   ): Promise<OccurrenceRow> {
     const updated = await ctx.tx.shiftOccurrence.update({
       where: { id: o.id },
@@ -495,7 +553,7 @@ export class SchedulingService {
       },
     });
     await ctx.tx.shiftOccurrenceRevision.create({
-      data: this.revisionData(updated, reason, note, ctx.auth.user.id),
+      data: this.revisionData(updated, reason, note, ctx.auth.user.id, cancellationCategory),
     });
     return updated;
   }
@@ -737,8 +795,26 @@ export class SchedulingService {
         skipped.push({ localDate: d, problem: DUTY_PROBLEMS[error.problem] ?? error.problem });
       }
     }
-    await this.assertNoOverlap(ctx, duties, []);
-    const created = await this.insertDuties(ctx, duties, 'CREATED', null);
+    // D5: materialization never creates a duty that has already started (no silent history),
+    // and I4: never one whose work location is unavailable on its date. Both are reported.
+    const unavailable = await this.unavailableLocationDates(
+      ctx,
+      t.workLocationId,
+      duties.map((d) => d.localDate),
+    );
+    const kept = [];
+    for (const d of duties) {
+      if (d.startAt <= ctx.now) {
+        skipped.push({ localDate: d.localDate, problem: STARTED_PROBLEM });
+      } else if (unavailable.has(d.localDate)) {
+        skipped.push({ localDate: d.localDate, problem: LOCATION_PROBLEM });
+      } else {
+        kept.push(d);
+      }
+    }
+    skipped.sort((a, b) => (a.localDate < b.localDate ? -1 : a.localDate > b.localDate ? 1 : 0));
+    await this.assertNoOverlap(ctx, kept, []);
+    const created = await this.insertDuties(ctx, kept, 'CREATED', null);
     return { created, skipped };
   }
 
@@ -1051,6 +1127,15 @@ export class SchedulingService {
           orderBy: { id: 'asc' },
         });
         const plan: { o: OccurrenceRow; cancel: boolean; duty?: ResolvedDuty }[] = [];
+        const regenSkipped: TemplateChangeResponse['skipped'] = [];
+        const locationChanged = next.workLocationId !== t.workLocationId;
+        const unavailable = locationChanged
+          ? await this.unavailableLocationDates(
+              ctx,
+              next.workLocationId,
+              future.map((o) => fromDbDate(o.localDate)),
+            )
+          : new Set<string>();
         for (const o of future) {
           const d = fromDbDate(o.localDate);
           if (o.detached) {
@@ -1075,6 +1160,16 @@ export class SchedulingService {
           } catch (error) {
             if (!(error instanceof DutyTimeError)) throw error;
             plan.push({ o, cancel: true });
+            continue;
+          }
+          // D5 / S24: a regenerated duty never moves to a start in the past; I4: never to an
+          // unavailable location. Such duties stay unchanged and are reported.
+          if (duty.startAt <= ctx.now) {
+            regenSkipped.push({ localDate: d, problem: STARTED_PROBLEM });
+            continue;
+          }
+          if (unavailable.has(d)) {
+            regenSkipped.push({ localDate: d, problem: LOCATION_PROBLEM });
             continue;
           }
           plan.push({ o, cancel: false, duty });
@@ -1139,6 +1234,7 @@ export class SchedulingService {
           created = m.created.length;
           skipped = m.skipped;
         }
+        skipped = [...regenSkipped, ...skipped];
       }
       await this.auditSchedule(
         ctx,
@@ -1340,6 +1436,7 @@ export class SchedulingService {
             input.reason,
             'localDate',
             input.workLocationId,
+            input.backfill === true,
           );
           if (!o) throw new Error('duty not created');
           if (template) {
@@ -1395,6 +1492,7 @@ export class SchedulingService {
             input.reason,
             'items',
             undefined,
+            input.backfill === true,
           );
           return {
             status: 201,
@@ -1412,6 +1510,7 @@ export class SchedulingService {
     reason: string,
     path: string,
     explicitLocation: string | null | undefined,
+    backfill: boolean,
   ): Promise<OccurrenceRow[]> {
     const resolved = [];
     for (const [index, d] of duties.entries()) {
@@ -1435,7 +1534,33 @@ export class SchedulingService {
       for (const d of duties) {
         await this.checkWorkLocation(ctx, explicitLocation, d.localDate, 'workLocationId');
       }
+    } else if (explicitLocation === undefined) {
+      // I4: a location defaulted from the template or the assignment is checked as strictly
+      // as an explicit one, for every duty date (one query per distinct location).
+      const byLocation = new Map<string, string[]>();
+      for (const d of duties) {
+        if (d.workLocationId === null) continue;
+        byLocation.set(d.workLocationId, [
+          ...(byLocation.get(d.workLocationId) ?? []),
+          d.localDate,
+        ]);
+      }
+      for (const [locationId, dates] of byLocation) {
+        const bad = await this.unavailableLocationDates(ctx, locationId, dates);
+        const first = [...bad].sort()[0];
+        if (first) {
+          throw validation(
+            'workLocationId',
+            `the default work location is not active for the program on ${first}; choose a location explicitly or none`,
+          );
+        }
+      }
     }
+    // D5 (owner decision 2026-11-09): a duty that would already have started is history. It is
+    // refused unless the request is an explicit, audited backfill by an organization-scope
+    // manager who is not the duty holder. It records nothing else (no attendance, no hours).
+    const historical = resolved.filter((d) => d.startAt <= ctx.now);
+    if (historical.length > 0) this.assertBackfill(ctx, backfill, historical[0]?.localDate ?? '');
     await this.assertNoOverlap(ctx, resolved, []);
     const created = await this.insertDuties(ctx, resolved, 'CREATED', reason);
     for (const o of created) {
@@ -1450,10 +1575,43 @@ export class SchedulingService {
           revision: o.revision,
           origin: o.origin,
           dstFlags: o.dstFlags,
+          backfill: o.startAt <= ctx.now,
         },
       );
     }
     return created;
+  }
+
+  /** D5: creating a duty in the past needs `backfill: true`, organization scope, not self. */
+  private assertBackfill(ctx: WriteContext, backfill: boolean, localDate: string): void {
+    if (!backfill) {
+      throw new AccessRefusal(
+        'OCCURRENCE_STARTED',
+        `A duty on ${localDate} would already have started. Historical duties are created only as an explicit backfill by an organization-wide schedule manager.`,
+      );
+    }
+    if (!ctx.acc.manage.org) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'Only an organization-wide schedule manager can backfill historical duties.',
+        {
+          action: 'access.denied',
+          subject: { type: 'assignment', id: ctx.assignment.id },
+          details: { required: ['schedules.manage'], where: 'schedule:backfill' },
+        },
+      );
+    }
+    if (ctx.self) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'You cannot backfill duties of your own assignment. Ask another manager.',
+        {
+          action: 'access.denied',
+          subject: { type: 'assignment', id: ctx.assignment.id },
+          details: { required: ['schedules.manage'], where: 'schedule:own_backfill' },
+        },
+      );
+    }
   }
 
   /**
@@ -1633,6 +1791,7 @@ export class SchedulingService {
         { status: 'CANCELLED', ...(isTemplateDuty ? { detached: true } : {}) },
         'CANCELLED',
         input.reason,
+        input.reasonCategory,
       );
       if (isTemplateDuty && o.templateId) {
         await ctx.tx.scheduleException.create({
@@ -1641,6 +1800,7 @@ export class SchedulingService {
             templateId: o.templateId,
             occurrenceDate: o.localDate,
             category: 'CANCELLED_DATE',
+            cancellationCategory: input.reasonCategory,
             reasonNote: redactFreeText(input.reason).slice(0, 500),
             occurrenceRevision: updated.revision,
             actorUserId: auth.user.id,
@@ -1654,6 +1814,7 @@ export class SchedulingService {
           {
             templateId: o.templateId,
             category: 'CANCELLED_DATE',
+            cancellationCategory: input.reasonCategory,
           },
         );
       }
@@ -1667,6 +1828,7 @@ export class SchedulingService {
           programId: o.programId,
           revision: updated.revision,
           origin: o.origin,
+          cancellationCategory: input.reasonCategory,
           exception: o.startAt <= ctx.now,
         },
       );
@@ -1886,6 +2048,7 @@ export class SchedulingService {
         detached: r.detached,
         status: r.status,
         changeReason: r.changeReason,
+        cancellationCategory: r.cancellationCategory,
         reasonNote: working ? r.reasonNote : null,
         recordedAt: r.recordedAt.toISOString(),
       })),

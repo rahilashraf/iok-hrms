@@ -120,6 +120,20 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { key: 'schedules.manage', status: 'ACTIVE' },
       { key: 'schedules.read', status: 'ACTIVE' },
     ]);
+    // D2 (20261116170000): the structured cancellation category, guarded by CHECKs.
+    expect(
+      await db.$queryRaw`SELECT conname FROM pg_constraint WHERE conname LIKE '%cancellation_category_check' ORDER BY 1`,
+    ).toEqual([
+      { conname: 'schedule_exceptions_cancellation_category_check' },
+      { conname: 'shift_occurrence_revisions_cancellation_category_check' },
+    ]);
+    expect(
+      await db.$queryRaw`SELECT enum_range(NULL::schedule_cancellation_category)::text AS v`,
+    ).toEqual([
+      {
+        v: '{ILLNESS,ABSENCE,SCHEDULE_CHANGE,PROGRAM_CHANGE,ASSIGNMENT_ENDED,ENTERED_IN_ERROR,OTHER}',
+      },
+    ]);
     for (const table of SCHEDULING_TABLES) {
       await expect(db.$executeRawUnsafe(`TRUNCATE ${table} CASCADE`), table).rejects.toThrow(
         /never deleted|append-only/,

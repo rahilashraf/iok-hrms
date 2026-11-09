@@ -499,57 +499,93 @@ export class WorkService {
     id: string,
     input: EndRecordRequest,
   ): Promise<EngagementEndResponse> {
-    return this.forEngagement(auth, ['workforce.manage'], id, async (tx, person, e, today) => {
-      if (e.status === 'CANCELLED')
-        throw new AccessRefusal('CONFLICT', 'A cancelled engagement cannot be ended.');
-      if (e.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-      const start = fromDbDate(e.start_date);
-      if (input.endDate < start) throw validation('endDate', 'must not be before the start date');
-      const current = iso(e.end_date);
-      if (current !== null && input.endDate > current) {
-        throw new AccessRefusal(
-          'CONFLICT',
-          'The engagement already ends earlier. Use a correction to extend it.',
+    return this.forEngagement(
+      auth,
+      ['workforce.manage'],
+      id,
+      async (tx, person, e, today, grants) => {
+        if (e.status === 'CANCELLED')
+          throw new AccessRefusal('CONFLICT', 'A cancelled engagement cannot be ended.');
+        if (e.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+        const start = fromDbDate(e.start_date);
+        if (input.endDate < start) throw validation('endDate', 'must not be before the start date');
+        const current = iso(e.end_date);
+        if (current !== null && input.endDate > current) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'The engagement already ends earlier. Use a correction to extend it.',
+          );
+        }
+        const assignments = await this.lockAssignments(
+          tx,
+          Prisma.sql`engagement_id = ${id}::uuid AND status = 'ACTIVE'`,
         );
-      }
-      const assignments = await this.lockAssignments(
-        tx,
-        Prisma.sql`engagement_id = ${id}::uuid AND status = 'ACTIVE'`,
-      );
-      const later = assignments.filter((a) => fromDbDate(a.start_date) > input.endDate);
-      if (later.length > 0) {
-        throw new AccessRefusal(
-          'CONFLICT',
-          `${later.length} assignment(s) start after this end date. Cancel or correct them first.`,
+        const later = assignments.filter((a) => fromDbDate(a.start_date) > input.endDate);
+        if (later.length > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `${later.length} assignment(s) start after this end date. Cancel or correct them first.`,
+          );
+        }
+        // Phase 3 (P3): refuse, before any write, if ending these assignments would strand
+        // scheduled duties or templates (resolutions are Batch 3.2).
+        await assertNoScheduleImpact(
+          tx,
+          assignments
+            .filter((a) => a.end_date === null || fromDbDate(a.end_date) > input.endDate)
+            .map((a): ScheduleChange => ({
+              assignmentId: a.id,
+              change: 'END',
+              date: input.endDate,
+            })),
+          { auth, grants, today },
         );
-      }
-      // Phase 3 (P3): refuse, before any write, if ending these assignments would strand
-      // scheduled duties or templates (resolutions are Batch 3.2).
-      await assertNoScheduleImpact(
-        tx,
-        assignments
-          .filter((a) => a.end_date === null || fromDbDate(a.end_date) > input.endDate)
-          .map((a): ScheduleChange => ({ assignmentId: a.id, change: 'END', date: input.endDate })),
-      );
-      const ended: string[] = [];
-      const endedSupervision: string[] = [];
-      for (const a of assignments) {
-        const aEnd = iso(a.end_date);
-        if (aEnd !== null && aEnd <= input.endDate) continue;
-        // Its supervision ends with it (Batch 2.7), before the assignment row changes.
-        endedSupervision.push(
-          ...(await this.supervision.cascadeForAssignment(
+        const ended: string[] = [];
+        const endedSupervision: string[] = [];
+        for (const a of assignments) {
+          const aEnd = iso(a.end_date);
+          if (aEnd !== null && aEnd <= input.endDate) continue;
+          // Its supervision ends with it (Batch 2.7), before the assignment row changes.
+          endedSupervision.push(
+            ...(await this.supervision.cascadeForAssignment(
+              tx,
+              auth,
+              a.id,
+              person,
+              { op: 'end', endDate: input.endDate },
+              input.reason,
+              today,
+            )),
+          );
+          await tx.assignment.update({
+            where: { id: a.id },
+            data: {
+              endDate: toDbDate(input.endDate),
+              endReasonCategory: input.endReasonCategory,
+              updatedById: auth.user.id,
+              version: { increment: 1 },
+            },
+          });
+          const updated = await this.reloadAssignment(tx, a.id, today);
+          await this.reviseAssignment(tx, auth, updated, person, 'ended', input.reason);
+          await this.auditWork(
             tx,
             auth,
+            'workforce.assignment.ended',
+            'assignment',
             a.id,
-            person,
-            { op: 'end', endDate: input.endDate },
             input.reason,
-            today,
-          )),
-        );
-        await tx.assignment.update({
-          where: { id: a.id },
+            {
+              personId: person.id,
+              engagementId: id,
+              endReasonCategory: input.endReasonCategory,
+              viaEngagement: true,
+            },
+          );
+          ended.push(a.id);
+        }
+        await tx.engagement.update({
+          where: { id },
           data: {
             endDate: toDbDate(input.endDate),
             endReasonCategory: input.endReasonCategory,
@@ -557,43 +593,25 @@ export class WorkService {
             version: { increment: 1 },
           },
         });
-        const updated = await this.reloadAssignment(tx, a.id, today);
-        await this.reviseAssignment(tx, auth, updated, person, 'ended', input.reason);
+        const engagement = await this.reloadEngagement(tx, id, today);
+        await this.reviseEngagement(tx, auth, engagement, person, 'ended', input.reason);
         await this.auditWork(
           tx,
           auth,
-          'workforce.assignment.ended',
-          'assignment',
-          a.id,
+          'workforce.engagement.ended',
+          'engagement',
+          id,
           input.reason,
           {
             personId: person.id,
-            engagementId: id,
             endReasonCategory: input.endReasonCategory,
-            viaEngagement: true,
+            endedAssignmentIds: ended,
+            endedSupervisionIds: endedSupervision,
           },
         );
-        ended.push(a.id);
-      }
-      await tx.engagement.update({
-        where: { id },
-        data: {
-          endDate: toDbDate(input.endDate),
-          endReasonCategory: input.endReasonCategory,
-          updatedById: auth.user.id,
-          version: { increment: 1 },
-        },
-      });
-      const engagement = await this.reloadEngagement(tx, id, today);
-      await this.reviseEngagement(tx, auth, engagement, person, 'ended', input.reason);
-      await this.auditWork(tx, auth, 'workforce.engagement.ended', 'engagement', id, input.reason, {
-        personId: person.id,
-        endReasonCategory: input.endReasonCategory,
-        endedAssignmentIds: ended,
-        endedSupervisionIds: endedSupervision,
-      });
-      return { engagement, endedAssignmentIds: ended, endedSupervisionIds: endedSupervision };
-    });
+        return { engagement, endedAssignmentIds: ended, endedSupervisionIds: endedSupervision };
+      },
+    );
   }
 
   /**
@@ -605,40 +623,70 @@ export class WorkService {
     id: string,
     input: CancelRecordRequest,
   ): Promise<Engagement> {
-    return this.forEngagement(auth, ['workforce.manage'], id, async (tx, person, e, today) => {
-      if (e.status === 'CANCELLED')
-        throw new AccessRefusal('CONFLICT', 'The engagement is already cancelled.');
-      if (e.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-      const assignments = await this.lockAssignments(
-        tx,
-        Prisma.sql`engagement_id = ${id}::uuid AND status = 'ACTIVE'`,
-      );
-      if (assignments.some((a) => fromDbDate(a.start_date) <= today)) {
-        throw new AccessRefusal(
-          'CONFLICT',
-          'An assignment of this engagement has already started, so it was not entered in error. End the engagement instead.',
+    return this.forEngagement(
+      auth,
+      ['workforce.manage'],
+      id,
+      async (tx, person, e, today, grants) => {
+        if (e.status === 'CANCELLED')
+          throw new AccessRefusal('CONFLICT', 'The engagement is already cancelled.');
+        if (e.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+        const assignments = await this.lockAssignments(
+          tx,
+          Prisma.sql`engagement_id = ${id}::uuid AND status = 'ACTIVE'`,
         );
-      }
-      await assertNoScheduleImpact(
-        tx,
-        assignments.map((a): ScheduleChange => ({ assignmentId: a.id, change: 'CANCEL' })),
-      );
-      const now = this.clock.now();
-      const cancelledSupervision: string[] = [];
-      for (const a of assignments) {
-        cancelledSupervision.push(
-          ...(await this.supervision.cascadeForAssignment(
+        if (assignments.some((a) => fromDbDate(a.start_date) <= today)) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'An assignment of this engagement has already started, so it was not entered in error. End the engagement instead.',
+          );
+        }
+        await assertNoScheduleImpact(
+          tx,
+          assignments.map((a): ScheduleChange => ({ assignmentId: a.id, change: 'CANCEL' })),
+          { auth, grants, today },
+        );
+        const now = this.clock.now();
+        const cancelledSupervision: string[] = [];
+        for (const a of assignments) {
+          cancelledSupervision.push(
+            ...(await this.supervision.cascadeForAssignment(
+              tx,
+              auth,
+              a.id,
+              person,
+              { op: 'cancel' },
+              input.reason,
+              today,
+            )),
+          );
+          await tx.assignment.update({
+            where: { id: a.id },
+            data: {
+              status: 'CANCELLED',
+              cancelledAt: now,
+              updatedById: auth.user.id,
+              version: { increment: 1 },
+            },
+          });
+          const updated = await this.reloadAssignment(tx, a.id, today);
+          await this.reviseAssignment(tx, auth, updated, person, 'cancelled', input.reason);
+          await this.auditWork(
             tx,
             auth,
+            'workforce.assignment.cancelled',
+            'assignment',
             a.id,
-            person,
-            { op: 'cancel' },
             input.reason,
-            today,
-          )),
-        );
-        await tx.assignment.update({
-          where: { id: a.id },
+            {
+              personId: person.id,
+              engagementId: id,
+              viaEngagement: true,
+            },
+          );
+        }
+        await tx.engagement.update({
+          where: { id },
           data: {
             status: 'CANCELLED',
             cancelledAt: now,
@@ -646,48 +694,24 @@ export class WorkService {
             version: { increment: 1 },
           },
         });
-        const updated = await this.reloadAssignment(tx, a.id, today);
-        await this.reviseAssignment(tx, auth, updated, person, 'cancelled', input.reason);
+        const engagement = await this.reloadEngagement(tx, id, today);
+        await this.reviseEngagement(tx, auth, engagement, person, 'cancelled', input.reason);
         await this.auditWork(
           tx,
           auth,
-          'workforce.assignment.cancelled',
-          'assignment',
-          a.id,
+          'workforce.engagement.cancelled',
+          'engagement',
+          id,
           input.reason,
           {
             personId: person.id,
-            engagementId: id,
-            viaEngagement: true,
+            cancelledAssignmentIds: assignments.map((a) => a.id),
+            cancelledSupervisionIds: cancelledSupervision,
           },
         );
-      }
-      await tx.engagement.update({
-        where: { id },
-        data: {
-          status: 'CANCELLED',
-          cancelledAt: now,
-          updatedById: auth.user.id,
-          version: { increment: 1 },
-        },
-      });
-      const engagement = await this.reloadEngagement(tx, id, today);
-      await this.reviseEngagement(tx, auth, engagement, person, 'cancelled', input.reason);
-      await this.auditWork(
-        tx,
-        auth,
-        'workforce.engagement.cancelled',
-        'engagement',
-        id,
-        input.reason,
-        {
-          personId: person.id,
-          cancelledAssignmentIds: assignments.map((a) => a.id),
-          cancelledSupervisionIds: cancelledSupervision,
-        },
-      );
-      return engagement;
-    });
+        return engagement;
+      },
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -916,7 +940,7 @@ export class WorkService {
       if (next.endDate !== null && (a.end_date === null || next.endDate < fromDbDate(a.end_date))) {
         scheduleChanges.push({ assignmentId: id, change: 'END', date: next.endDate });
       }
-      await assertNoScheduleImpact(tx, scheduleChanges);
+      await assertNoScheduleImpact(tx, scheduleChanges, { auth, grants, today });
       // Its ACTIVE supervision must still fit (Batch 2.7); a transfer is re-checked for
       // same-program mutual supervision by the database guard (P41), answered with 409.
       if (fields.includes('startDate') || fields.includes('endDate')) {
@@ -1035,7 +1059,11 @@ export class WorkService {
         );
       }
       this.assertWithin(e, fromDbDate(a.start_date), input.endDate);
-      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'END', date: input.endDate }]);
+      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'END', date: input.endDate }], {
+        auth,
+        grants,
+        today,
+      });
       const endedSupervisionIds = await this.supervision.cascadeForAssignment(
         tx,
         auth,
@@ -1076,7 +1104,11 @@ export class WorkService {
         throw new AccessRefusal('CONFLICT', 'The assignment is already cancelled.');
       if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       await this.assertProgramCovered(auth, grants, a.program_id, 'cancel', tx);
-      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'CANCEL' }]);
+      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'CANCEL' }], {
+        auth,
+        grants,
+        today,
+      });
       const cancelledSupervisionIds = await this.supervision.cascadeForAssignment(
         tx,
         auth,

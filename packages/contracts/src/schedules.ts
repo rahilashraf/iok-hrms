@@ -83,6 +83,19 @@ export const SCHEDULE_EXCEPTION_CATEGORIES = [
 ] as const;
 export const scheduleExceptionCategorySchema = z.enum(SCHEDULE_EXCEPTION_CATEGORIES);
 
+/** Owner decision D2 (2026-11-09): the structured reason an individual duty is cancelled. */
+export const SCHEDULE_CANCELLATION_CATEGORIES = [
+  'ILLNESS',
+  'ABSENCE',
+  'SCHEDULE_CHANGE',
+  'PROGRAM_CHANGE',
+  'ASSIGNMENT_ENDED',
+  'ENTERED_IN_ERROR',
+  'OTHER',
+] as const;
+export const scheduleCancellationCategorySchema = z.enum(SCHEDULE_CANCELLATION_CATEGORIES);
+export type ScheduleCancellationCategory = z.infer<typeof scheduleCancellationCategorySchema>;
+
 const isoDateTime = z.iso.datetime({ offset: true });
 const version = z.number().int().min(1);
 /** `HH:MM`, 24-hour wall time in the organization's zone. */
@@ -286,6 +299,11 @@ export const createOccurrenceRequestSchema = z.strictObject({
   workLocationId: z.uuid().nullable().optional(),
   /** Records an ADDED_DATE exception against this template (same assignment, ARCH §2.3). */
   templateId: z.uuid().optional(),
+  /**
+   * D5: required to create a duty that would already have started (organization-scope
+   * managers only, never for one's own assignment; recorded as a `CORRECTION` revision).
+   */
+  backfill: z.boolean().optional(),
   reason,
 });
 export type CreateOccurrenceRequest = z.infer<typeof createOccurrenceRequestSchema>;
@@ -301,6 +319,8 @@ export const bulkOccurrenceItemSchema = z.strictObject({
 export const bulkOccurrencesRequestSchema = z.strictObject({
   assignmentId: z.uuid(),
   items: z.array(bulkOccurrenceItemSchema).min(1).max(SCHEDULE_BULK_LIMIT),
+  /** D5: see `createOccurrenceRequestSchema.backfill`. */
+  backfill: z.boolean().optional(),
   reason,
 });
 export type BulkOccurrencesRequest = z.infer<typeof bulkOccurrencesRequestSchema>;
@@ -327,6 +347,8 @@ export const cancelOccurrenceRequestSchema = z.strictObject({
   version,
   /** S24: a started duty is cancelled only as an organization-scope exception. */
   exception: z.boolean().optional(),
+  /** D2: required structured category; `reason` stays the mandatory explanation. */
+  reasonCategory: scheduleCancellationCategorySchema,
   reason,
 });
 export type CancelOccurrenceRequest = z.infer<typeof cancelOccurrenceRequestSchema>;
@@ -411,6 +433,8 @@ export const occurrenceRevisionSchema = z
     detached: z.boolean(),
     status: occurrenceStatusSchema,
     changeReason: scheduleChangeReasonSchema,
+    /** D2: set on the revision that individually cancelled the duty. */
+    cancellationCategory: scheduleCancellationCategorySchema.nullable(),
     reasonNote: z.string().nullable(),
     recordedAt: isoDateTime,
   })

@@ -1446,6 +1446,19 @@ enum ScheduleChangeReason {
   @@map("schedule_change_reason")
 }
 
+/// Owner decision D2: why an individually cancelled duty was cancelled.
+enum ScheduleCancellationCategory {
+  ILLNESS
+  ABSENCE
+  SCHEDULE_CHANGE
+  PROGRAM_CHANGE
+  ASSIGNMENT_ENDED
+  ENTERED_IN_ERROR
+  OTHER
+
+  @@map("schedule_cancellation_category")
+}
+
 enum ScheduleExceptionCategory {
   CANCELLED_DATE
   TIME_CHANGED
@@ -1584,6 +1597,7 @@ model ShiftOccurrenceRevision {
   selfPrepared   Boolean              @map("self_prepared")
   changeReason   ScheduleChangeReason @map("change_reason")
   /// Redacted.
+  cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
   reasonNote     String?              @map("reason_note") @db.VarChar(500)
   actorUserId    String?              @map("actor_user_id") @db.Uuid
   correlationId  String?              @map("correlation_id") @db.VarChar(128)
@@ -1604,6 +1618,7 @@ model ScheduleException {
   occurrenceDate     DateTime                  @map("occurrence_date") @db.Date
   category           ScheduleExceptionCategory
   /// Redacted.
+  cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
   reasonNote         String?                   @map("reason_note") @db.VarChar(500)
   occurrenceRevision Int                       @map("occurrence_revision")
   actorUserId        String?                   @map("actor_user_id") @db.Uuid

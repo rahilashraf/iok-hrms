@@ -65,6 +65,38 @@ export async function insertDuty(c: pg.Client, k: Keys, h: number): Promise<stri
   return id;
 }
 
+/** Insert a draft TEMPLATE duty for `template` on {@link DAY} in slot `h`. */
+export async function insertTemplateDuty(
+  c: pg.Client,
+  k: Keys,
+  template: string,
+  h: number,
+): Promise<string> {
+  const id = randomUUID();
+  const s = slot(h);
+  await c.query(
+    `INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id, origin,
+       template_id, occurrence_date, local_date, local_start_time, local_end_time, start_at,
+       end_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, 'TEMPLATE', $6, $7, $7, $8, $9, $10, $11, now())`,
+    [
+      id,
+      k.assignment,
+      k.person,
+      k.program,
+      k.position,
+      template,
+      DAY,
+      s.from,
+      s.to,
+      s.start,
+      s.end,
+    ],
+  );
+  await snapshot(c, id, 'CREATED');
+  return id;
+}
+
 /** Move a duty's working copy to slot `h` (a new revision). */
 export async function moveDuty(c: pg.Client, id: string, h: number): Promise<void> {
   const s = slot(h);
