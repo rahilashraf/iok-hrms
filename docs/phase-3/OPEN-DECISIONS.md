@@ -119,6 +119,10 @@ protections, audit requirements and authorization predicates.
   4. Require the concurrency, invariant and mutation tests (R10.6) before accepting any
      fallback implementation.
 - **Approval of S11 is not approval of an unverified fallback.**
+- **Verified 2026-11-09:** `btree_gist` 1.7 on a disposable Railway PostgreSQL 17.11 database,
+  installed by the non-superuser migration role; deferrable exclusion constraints, the two-role
+  privilege model and the 24 existing migrations all passed. The condition is met; the fallback
+  is not required. Record and open items: [`S11-VERIFICATION.md`](S11-VERIFICATION.md).
 
 ### 0.5 Condition: safeguarding and eligibility enforcement (S13, S34, S35, S43)
 

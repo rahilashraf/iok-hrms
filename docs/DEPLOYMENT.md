@@ -93,6 +93,12 @@ Node.js 24 LTS (`.nvmrc`), pnpm 10.
   checked by the rehearsal script.
 - **Run migrations as a release step before the new API starts.** The Railway pre-deploy
   command for `api` is `pnpm --filter @iok/api db:migrate:deploy`.
+- **Phase 3 (S11):** the database must provide `btree_gist` (1.5 or later) installable by the
+  non-superuser migration owner. Verified on Railway PostgreSQL 17.11 on 2026-11-09
+  ([`phase-3/S11-VERIFICATION.md`](phase-3/S11-VERIFICATION.md)); re-check read-only on production
+  before its first migration. The production migration process is to run outside the API service
+  with the owner credential (B13-5); the pre-deploy wording above must be revised before any
+  production deployment.
 - **Existing data.** The Phase 1 migrations only create objects. One updates a catalogue row
   (`audit.read` → ACTIVE). None deletes data.
 

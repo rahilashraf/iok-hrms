@@ -40,6 +40,7 @@ Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257
 | 5   | Test and acceptance plan (scenarios SA1–SA96), synthetic world, performance datasets                                                                                                                                                                                  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md)       |
 | 6   | Batch roadmap and dependency graph                                                                                                                                                                                                                                    | [`ROADMAP.md`](ROADMAP.md)                                         |
 | 7   | Decision register (S1–S43, including Revisions 2 and 3), compatibility changes C1–C7 and specification deviations                                                                                                                                                     | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                           |
+| 8   | S11 prerequisite: `btree_gist` verification on Railway PostgreSQL 17 (2026-11-09)                                                                                                                                                                                     | [`S11-VERIFICATION.md`](S11-VERIFICATION.md)                       |
 
 ## Labels
 
