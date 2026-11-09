@@ -1,0 +1,278 @@
+import type { INestApplication } from '@nestjs/common';
+import {
+  materializeResponseSchema,
+  occurrenceListResponseSchema,
+  templateCreatedResponseSchema,
+} from '@iok/contracts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+import { startApp, testConfig } from './helpers.js';
+import { type Actor, actorWith } from './support/access.js';
+import { scheduleClient } from './support/schedules.js';
+import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
+import { addDays, torontoToday } from './support/work.js';
+
+const PERSONS = 400;
+const PROGRAMS = 20;
+const TEMPLATES = 1_500;
+/** Days of history per assignment: 800 × 1,062 ≈ 850,000 historical duties (S31). */
+const HISTORY_DAYS = Number(process.env.SCHEDULE_PERF_HISTORY_DAYS ?? 1_062);
+const HORIZON_DAYS = 182;
+const RUNS = 20;
+
+/**
+ * Phase 3, Batch 3.1A performance smoke at the S31 volumes (ARCHITECTURE §16; approved as test
+ * targets, not forecasts): 400 Persons, 800 assignments in 20 programs, 1,500 templates,
+ * ≈150,000 duties in the 26-week horizon and ≈850,000 historical, in a scratch database
+ * seeded by SQL. The seed disables the scratch database's USER triggers for speed (the table
+ * owner may; the exclusion constraints stay on), re-enables them, and checks the invariant
+ * view. Limits are generous smoke limits (×3 the §16 targets); the measured p50/p95 are
+ * printed for docs/perf/phase-3-3.1a.md. Synthetic data only.
+ */
+describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
+  let scratch: ScratchDatabase;
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let s: ReturnType<typeof scheduleClient>;
+  let owner: Actor;
+  let program: string;
+  let person: string;
+  let assignment: string;
+  const today = torontoToday();
+  const results: Record<string, { p50: number; p95: number; rows?: number }> = {};
+
+  async function timed(label: string, fn: () => Promise<number | undefined>) {
+    const samples: number[] = [];
+    let rows: number | undefined;
+    for (let i = 0; i < RUNS; i++) {
+      const start = performance.now();
+      rows = await fn();
+      samples.push(performance.now() - start);
+    }
+    samples.sort((x, y) => x - y);
+    const p50 = samples[Math.floor(RUNS * 0.5)] ?? 0;
+    const p95 = samples[Math.min(RUNS - 1, Math.floor(RUNS * 0.95))] ?? 0;
+    results[label] = { p50: Math.round(p50), p95: Math.round(p95), rows };
+    return { p50, p95 };
+  }
+
+  beforeAll(async () => {
+    scratch = await createScratchDatabase('schedperf');
+    app = await startApp(
+      testConfig({
+        DATABASE_URL: scratch.url,
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        RATE_LIMIT_MAX: '100000',
+      }),
+    );
+    prisma = app.get(PrismaService);
+    s = scheduleClient(app);
+    owner = await actorWith(app, ['OWNER']);
+    const start = addDays(today, -HISTORY_DAYS - 10);
+    const seedStart = performance.now();
+    await prisma.$executeRaw`
+      INSERT INTO programs (id, name, updated_at)
+      SELECT gen_random_uuid(), 'Perf Program ' || n, now() FROM generate_series(1, ${PROGRAMS}) n`;
+    await prisma.$executeRaw`
+      INSERT INTO positions (id, title, updated_at)
+      SELECT gen_random_uuid(), 'Perf Position ' || n, now() FROM generate_series(1, 10) n`;
+    await prisma.$executeRaw`
+      INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+      SELECT gen_random_uuid(), 'Given' || n, 'Family' || n, 'given' || n || '|family' || n,
+             (CASE WHEN n % 20 = 0 THEN 'KNOWN_MINOR' ELSE 'KNOWN_ADULT' END)::age_category, now()
+      FROM generate_series(1, ${PERSONS}) n`;
+    await prisma.$executeRaw`INSERT INTO person_protected_details (person_id, updated_at) SELECT id, now() FROM persons`;
+    await prisma.$executeRaw`
+      INSERT INTO engagements (id, person_id, kind, start_date, updated_at)
+      SELECT gen_random_uuid(), p.id, 'VOLUNTEER', ${start}::date, now() FROM persons p`;
+    // Two assignments per Person (800), in two different programs.
+    await prisma.$executeRaw`
+      WITH e AS (SELECT id, person_id, row_number() OVER (ORDER BY id) AS n FROM engagements),
+      pr AS (SELECT id, row_number() OVER (ORDER BY id) - 1 AS k FROM programs),
+      po AS (SELECT id, row_number() OVER (ORDER BY id) - 1 AS k FROM positions)
+      INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, start_date, updated_at)
+      SELECT gen_random_uuid(), e.id, e.person_id, (SELECT id FROM po WHERE k = (e.n + s) % 10),
+             (SELECT id FROM pr WHERE k = (e.n * 2 + s) % ${PROGRAMS}), ${start}::date, now()
+      FROM e, generate_series(0, 1) s`;
+    await prisma.$executeRawUnsafe('ALTER TABLE schedule_templates DISABLE TRIGGER USER');
+    await prisma.$executeRawUnsafe('ALTER TABLE shift_occurrences DISABLE TRIGGER USER');
+    try {
+      // 1,500 weekly templates (two per assignment, minus 100), each with its revision.
+      await prisma.$executeRaw`
+        WITH a AS (SELECT id, person_id, program_id, row_number() OVER (ORDER BY id) AS n FROM assignments)
+        INSERT INTO schedule_templates (id, assignment_id, person_id, program_id, weekdays,
+          interval_weeks, anchor_date, start_date, local_start_time, local_end_time, status,
+          materialized_through, updated_at)
+        SELECT gen_random_uuid(), a.id, a.person_id, a.program_id,
+               ARRAY[1 + (a.n + t) % 7]::smallint[], 1, ${start}::date, ${start}::date,
+               TIME '06:00', TIME '07:00', 'ACTIVE', ${addDays(today, HORIZON_DAYS)}::date, now()
+        FROM a, generate_series(0, 1) t WHERE (a.n - 1) * 2 + t < ${TEMPLATES}`;
+      await prisma.$executeRaw`
+        INSERT INTO schedule_template_revisions (template_id, revision, snapshot, change_reason)
+        SELECT id, 1, '{}'::jsonb, 'CREATED' FROM schedule_templates`;
+      // One duty a day per assignment: history and the 26-week horizon (≈1,000,000 rows).
+      await prisma.$executeRaw`
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          origin, local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+        SELECT gen_random_uuid(), a.id, a.person_id, a.program_id, a.position_id, 'ONE_OFF', d::date,
+               TIME '09:00', TIME '12:00',
+               (d::date + TIME '09:00') AT TIME ZONE 'America/Toronto',
+               (d::date + TIME '12:00') AT TIME ZONE 'America/Toronto', now()
+        FROM assignments a,
+             generate_series(${addDays(today, -HISTORY_DAYS)}::date, ${addDays(today, HORIZON_DAYS - 1)}::date, INTERVAL '1 day') d`;
+      await prisma.$executeRaw`
+        INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+          program_id, position_id, origin, local_date, local_start_time, local_end_time,
+          end_day_offset, start_at, end_at, dst_flags, detached, status, self_prepared, change_reason)
+        SELECT id, 1, assignment_id, person_id, program_id, position_id, origin, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               detached, status, self_prepared, 'CREATED' FROM shift_occurrences`;
+    } finally {
+      await prisma.$executeRawUnsafe('ALTER TABLE schedule_templates ENABLE TRIGGER USER');
+      await prisma.$executeRawUnsafe('ALTER TABLE shift_occurrences ENABLE TRIGGER USER');
+    }
+    await prisma.$executeRawUnsafe('ANALYZE');
+    process.stdout.write(`schedule perf seed: ${Math.round(performance.now() - seedStart)} ms\n`);
+    const pick = await prisma.$queryRaw<{ program_id: string; person_id: string; id: string }[]>`
+      SELECT a.program_id, a.person_id, a.id FROM assignments a JOIN persons p ON p.id = a.person_id
+      WHERE p.age_category = 'KNOWN_ADULT' ORDER BY a.id LIMIT 1`;
+    program = pick[0]?.program_id ?? '';
+    person = pick[0]?.person_id ?? '';
+    assignment = pick[0]?.id ?? '';
+  }, 900_000);
+
+  afterAll(async () => {
+    process.stdout.write(`schedule perf (ms): ${JSON.stringify(results)}\n`);
+    await app?.close();
+    await scratch?.drop();
+  });
+
+  it('holds the S31 volumes with no invariant violation', async () => {
+    const counts = await prisma.$queryRaw<{ a: number; t: number; o: number; h: number }[]>`
+      SELECT (SELECT count(*)::int FROM assignments) AS a,
+             (SELECT count(*)::int FROM schedule_templates) AS t,
+             (SELECT count(*)::int FROM shift_occurrences WHERE local_date >= ${today}::date) AS o,
+             (SELECT count(*)::int FROM shift_occurrences WHERE local_date < ${today}::date) AS h`;
+    expect(counts[0]?.a).toBe(800);
+    expect(counts[0]?.t).toBe(TEMPLATES);
+    expect(counts[0]?.o).toBeGreaterThanOrEqual(145_000);
+    process.stdout.write(`schedule perf volumes: ${JSON.stringify(counts[0])}\n`);
+    const start = performance.now();
+    expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
+    results['invariant view (full scan)'] = {
+      p50: Math.round(performance.now() - start),
+      p95: Math.round(performance.now() - start),
+    };
+  }, 300_000);
+
+  it('serves a program week calendar (§16: ≤ 250 / 600 ms)', async () => {
+    const to = addDays(today, 6);
+    const { p50, p95 } = await timed('program week', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/occurrences?from=${today}&to=${to}&programId=${program}&limit=500`,
+        ),
+        200,
+      );
+      return occurrenceListResponseSchema.parse(res.body).items.length;
+    });
+    expect(p50).toBeLessThan(750);
+    expect(p95).toBeLessThan(1_800);
+  });
+
+  it('serves an organization-wide week page of 500 duties', async () => {
+    const { p95 } = await timed('organization week page (500)', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/occurrences?from=${today}&to=${addDays(today, 6)}&limit=500`,
+        ),
+        200,
+      );
+      return occurrenceListResponseSchema.parse(res.body).items.length;
+    });
+    expect(p95).toBeLessThan(1_800);
+  });
+
+  it('serves a Person 4-week schedule (§16: ≤ 100 / 250 ms)', async () => {
+    const { p50, p95 } = await timed('person 4 weeks', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/occurrences?from=${today}&to=${addDays(today, 27)}&personId=${person}`,
+        ),
+        200,
+      );
+      return occurrenceListResponseSchema.parse(res.body).items.length;
+    });
+    expect(p50).toBeLessThan(300);
+    expect(p95).toBeLessThan(750);
+  });
+
+  it('checks overlaps per mutation on the index (§16: ≤ 20 ms)', async () => {
+    const plan = await prisma.$queryRawUnsafe<{ 'QUERY PLAN': string }[]>(
+      `EXPLAIN (ANALYZE, FORMAT TEXT) SELECT o.id FROM shift_occurrences o
+       WHERE o.assignment_id = '${assignment}'::uuid AND o.status <> 'CANCELLED'
+         AND tstzrange(o.start_at, o.end_at, '[)') && tstzrange(now(), now() + interval '3 hours', '[)')`,
+    );
+    const text = plan.map((r) => r['QUERY PLAN']).join('\n');
+    expect(text).not.toMatch(/Seq Scan on shift_occurrences/);
+    const exec = Number(/Execution Time: ([\d.]+) ms/.exec(text)?.[1] ?? '999');
+    results['overlap check (SQL)'] = { p50: Math.round(exec), p95: Math.round(exec) };
+    expect(exec).toBeLessThan(60);
+    // A whole one-off creation through the API (locks, checks, insert, revision, audit).
+    let n = 0;
+    const { p95 } = await timed('create one-off duty (API)', async () => {
+      n += 1;
+      s.ok(
+        await s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          localDate: addDays(today, n),
+          localStartTime: '18:00',
+          localEndTime: '19:00',
+          reason: 'Perf smoke',
+        }),
+        201,
+      );
+      return 1;
+    });
+    expect(p95).toBeLessThan(750);
+  });
+
+  it('materializes one template for 26 weeks (§16: ≤ 300 ms)', async () => {
+    const created = templateCreatedResponseSchema.parse(
+      s.ok(
+        await s.call(owner, 'post', '/schedules/templates', {
+          assignmentId: assignment,
+          weekdays: [1, 2, 3, 4, 5, 6, 7],
+          startDate: today,
+          localStartTime: '20:00',
+          localEndTime: '21:00',
+        }),
+        201,
+      ).body,
+    );
+    const start = performance.now();
+    const activated = materializeResponseSchema.parse(
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${created.template.id}/activate`, {
+          version: 1,
+        }),
+        200,
+      ).body,
+    );
+    const ms = performance.now() - start;
+    results['materialize 26 weeks (daily, API)'] = {
+      p50: Math.round(ms),
+      p95: Math.round(ms),
+      rows: activated.materialized,
+    };
+    expect(activated.materialized).toBeGreaterThanOrEqual(180);
+    expect(ms).toBeLessThan(900);
+  });
+});

@@ -14,3 +14,4 @@ export * from './work.js';
 export * from './account-link.js';
 export * from './supervision.js';
 export * from './documents.js';
+export * from './schedules.js';

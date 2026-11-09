@@ -63,6 +63,8 @@ describe('permission catalogue', () => {
       'roles.assign',
       'roles.manage',
       'roles.read',
+      'schedules.manage', // Phase 3 Batch 3.1A: /schedules writes (ORGANIZATION, PROGRAM)
+      'schedules.read', // Phase 3 Batch 3.1A: /schedules reads (SELF: /me/schedule, Batch 3.5)
       'users.manage',
       'users.read',
       'workforce.manage', // Phase 2 Batch 2.3: /people (organization-wide only, P32)

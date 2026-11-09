@@ -1,0 +1,150 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+
+/**
+ * Raw SQL writers for the Batch 3.1A concurrency suite (ARCHITECTURE-CLARIFICATIONS R10.6).
+ * They bypass the API on purpose: the database must hold the invariants by itself. Every
+ * writer keeps the revision rules (a snapshot per revision), so only the constraint under test
+ * can refuse the commit. Synthetic data only.
+ */
+
+export interface Keys {
+  readonly assignment: string;
+  readonly person: string;
+  readonly program: string;
+  readonly position: string;
+}
+
+/** Fixed test day (inside every fixture assignment, which starts on or before 2026-01-01). */
+export const DAY = '2027-06-01';
+
+/** Slot `h` is [h:00, h+1:00) UTC on {@link DAY}; wall times are synthetic but consistent. */
+export function slot(h: number): { start: string; end: string; from: string; to: string } {
+  const hh = (n: number) => String(n).padStart(2, '0');
+  return {
+    start: `${DAY}T${hh(h)}:00:00.000Z`,
+    end: `${DAY}T${hh(h + 1)}:00:00.000Z`,
+    from: `${hh(h)}:00`,
+    to: `${hh(h + 1)}:00`,
+  };
+}
+
+export async function connect(url = process.env.DATABASE_URL): Promise<pg.Client> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  return client;
+}
+
+/** Record the current working copy as its revision snapshot. */
+async function snapshot(c: pg.Client, id: string, reason: string): Promise<void> {
+  await c.query(
+    `INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+       program_id, position_id, work_location_id, template_id, origin, local_date,
+       local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags, label,
+       detached, status, self_prepared, change_reason)
+     SELECT id, revision, assignment_id, person_id, program_id, position_id, work_location_id,
+            template_id, origin, local_date, local_start_time, local_end_time, end_day_offset,
+            start_at, end_at, dst_flags, label, detached, status, self_prepared,
+            $2::schedule_change_reason
+     FROM shift_occurrences WHERE id = $1`,
+    [id, reason],
+  );
+}
+
+/** Insert a draft one-off duty in slot `h` (revision 1 with its snapshot). */
+export async function insertDuty(c: pg.Client, k: Keys, h: number): Promise<string> {
+  const id = randomUUID();
+  const s = slot(h);
+  await c.query(
+    `INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id, origin,
+       local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, 'ONE_OFF', $6, $7, $8, $9, $10, now())`,
+    [id, k.assignment, k.person, k.program, k.position, DAY, s.from, s.to, s.start, s.end],
+  );
+  await snapshot(c, id, 'CREATED');
+  return id;
+}
+
+/** Move a duty's working copy to slot `h` (a new revision). */
+export async function moveDuty(c: pg.Client, id: string, h: number): Promise<void> {
+  const s = slot(h);
+  await c.query(
+    `UPDATE shift_occurrences SET start_at = $2, end_at = $3, local_start_time = $4,
+       local_end_time = $5, revision = revision + 1, version = version + 1, updated_at = now()
+     WHERE id = $1`,
+    [id, s.start, s.end, s.from, s.to],
+  );
+  await snapshot(c, id, 'EDITED');
+}
+
+/** Cancel a duty's working copy (a new revision; a published revision stays live until
+ * republished, Batch 3.2). */
+export async function cancelDuty(c: pg.Client, id: string): Promise<void> {
+  await c.query(
+    `UPDATE shift_occurrences SET status = 'CANCELLED', revision = revision + 1,
+       version = version + 1, updated_at = now()
+     WHERE id = $1`,
+    [id],
+  );
+  await snapshot(c, id, 'CANCELLED');
+}
+
+/**
+ * Publish the working copy (what Batch 3.2 will do): a new PUBLISHED revision whose interval
+ * becomes the published one. Used here only to exercise I2 at the database level.
+ */
+export async function publishDuty(c: pg.Client, id: string): Promise<void> {
+  await c.query(
+    `UPDATE shift_occurrences SET status = 'PUBLISHED', revision = revision + 1,
+       published_revision = revision + 1, published_start_at = start_at,
+       published_end_at = end_at, published_live = true, version = version + 1,
+       updated_at = now()
+     WHERE id = $1`,
+    [id],
+  );
+  await snapshot(c, id, 'EDITED');
+}
+
+/** PostgreSQL error code of a failure (or `null`). */
+export function pgCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+/** Run `work` in a transaction on `c` and report the outcome (never throws). */
+export async function attempt(
+  c: pg.Client,
+  work: (c: pg.Client) => Promise<void>,
+  beforeCommit?: () => Promise<void>,
+): Promise<{ ok: true } | { ok: false; code: string | null; message: string }> {
+  try {
+    await c.query('BEGIN');
+    await work(c);
+    if (beforeCommit) await beforeCommit();
+    await c.query('COMMIT');
+    return { ok: true };
+  } catch (error) {
+    await c.query('ROLLBACK').catch(() => undefined);
+    return { ok: false, code: pgCode(error), message: String(error) };
+  }
+}
+
+/**
+ * A barrier: resolves for everyone once `n` parties arrived, or after `timeoutMs` (a party
+ * blocked on a row lock held by another must not stall that other's commit forever).
+ */
+export function barrier(n: number, timeoutMs = 200): () => Promise<void> {
+  let arrived = 0;
+  let release: () => void = () => undefined;
+  const all = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return async () => {
+    arrived += 1;
+    if (arrived >= n) release();
+    await Promise.race([all, new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))]);
+  };
+}
+
+export const jitter = (max = 3) =>
+  new Promise<void>((resolve) => setTimeout(resolve, Math.floor(Math.random() * max)));

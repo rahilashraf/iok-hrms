@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { scheduleImpactSchema, scheduleOverlapSchema } from './schedules.js';
 import { duplicateCandidateSchema } from './people.js';
 import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
@@ -30,6 +31,10 @@ export const ERROR_CODES = [
   'CONFLICT',
   /** Phase 2: a create resembles existing records; resubmit with the confirmation token. */
   'POSSIBLE_DUPLICATE',
+  /** Phase 3: a workforce change would strand scheduled duties (refused; counts attached). */
+  'SCHEDULE_IMPACT',
+  /** Phase 3 (S24): an ordinary edit of a duty that has already started. */
+  'OCCURRENCE_STARTED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -79,6 +84,10 @@ export const problemDetailsSchema = z
       .optional(),
     hiddenCandidates: z.boolean().optional(),
     duplicateConfirmationToken: z.string().optional(),
+    /** `SCHEDULE_IMPACT` extension (Phase 3): what the refused change would strand. */
+    scheduleImpact: scheduleImpactSchema.optional(),
+    /** `CONFLICT` extension (Phase 3, I1): same-assignment duties the change would overlap. */
+    scheduleOverlaps: z.array(scheduleOverlapSchema).optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

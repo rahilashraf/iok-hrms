@@ -6,7 +6,7 @@
 # 1. Refuses anything but a local *_test database (source and the restore target).
 # 2. Fingerprints the source: migrations, row counts, permission catalogue, role grants,
 #    audit events, people, engagements, assignments, supervision, oversight, documents and
-#    qualifications metadata, idempotency keys, constraints and triggers.
+#    qualifications metadata, schedules, idempotency keys, constraints and triggers.
 # 3. pg_dump (custom format) to a private temporary file, then pg_restore into a new
 #    *_test database, exactly as a production restore would (but without encryption, which
 #    the production procedure adds around the dump file).
@@ -82,6 +82,11 @@ SELECT 'person_qualification_revisions=' || count(*) || ' ' || coalesce(md5(stri
 SELECT 'qualification_verifications=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || qualification_id || qualification_version || decision, '|' ORDER BY id)), '-') FROM qualification_verifications;
 SELECT 'qualification_evidence=' || count(*) FROM qualification_evidence;
 SELECT 'idempotency_keys=' || count(*) FROM idempotency_keys;
+SELECT 'schedule_templates=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || assignment_id || status || revision || version || coalesce(materialized_through::text, '-'), '|' ORDER BY id)), '-') FROM schedule_templates;
+SELECT 'schedule_template_revisions=' || count(*) FROM schedule_template_revisions;
+SELECT 'shift_occurrences=' || count(*) || ' live=' || count(*) FILTER (WHERE status <> 'CANCELLED') || ' ' || coalesce(md5(string_agg(id::text || assignment_id || start_at || end_at || status || revision || coalesce(published_revision::text, '-') || version, '|' ORDER BY id)), '-') FROM shift_occurrences;
+SELECT 'shift_occurrence_revisions=' || count(*) FROM shift_occurrence_revisions;
+SELECT 'schedule_exceptions=' || count(*) FROM schedule_exceptions;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
 SQL
@@ -222,6 +227,31 @@ echo "PASS: documents and qualifications undeletable, history append-only, guard
 echo "NOTE: this dump holds document METADATA only. File contents live in the configured document"
 echo "      store (Google Drive in production) and need their own backup; after a real restore run"
 echo "      the documents reconciliation (docs/BACKUP-RECOVERY.md) against that store."
+
+# Core scheduling (Phase 3, Batch 3.1A; R10.6 T9 restore audit): undeletable, history
+# append-only, the deferrable exclusion constraints and commit checks present, and the
+# invariant audit view empty on the restored data.
+for table in schedule_templates shift_occurrences schedule_template_revisions \
+  shift_occurrence_revisions schedule_exceptions; do
+  OUT="$(psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" 2>&1 || true)"
+  if ! grep -qE "never deleted|append-only" <<<"$OUT"; then
+    echo "FAIL: $table TRUNCATE was not refused by its guard after restore: $OUT" >&2; exit 1
+  fi
+done
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE contype = 'x' AND condeferrable AND condeferred AND conname IN ('shift_occurrences_assignment_no_overlap', 'shift_occurrences_published_no_overlap')")" != "2" ]]; then
+  echo "FAIL: a deferrable schedule exclusion constraint is missing after restore" >&2; exit 1
+fi
+for trigger in shift_occurrences_guard schedule_templates_guard shift_occurrences_commit_check \
+  schedule_templates_commit_check assignments_schedule_guard; do
+  if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
+    echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
+  fi
+done
+VIOLATIONS="$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM schedule_invariant_violations")"
+if [[ "$VIOLATIONS" != "0" ]]; then
+  echo "FAIL: schedule_invariant_violations reports $VIOLATIONS row(s) after restore" >&2; exit 1
+fi
+echo "PASS: schedules undeletable, history append-only, constraints present, invariant view empty (T9)"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

@@ -72,6 +72,23 @@ function discoverRoutes(app: INestApplication): DiscoveredRoute[] {
 
 /** Every protected route and the access it requires. */
 const EXPECTED_PROTECTED: Record<string, string> = {
+  // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
+  // declare the permission for a resource; reach and age protection are decided in SQL.
+  'GET /api/v1/schedules/templates': 'resource:schedules.read',
+  'GET /api/v1/schedules/templates/:id': 'resource:schedules.read',
+  'POST /api/v1/schedules/templates': 'resource:schedules.manage',
+  'PATCH /api/v1/schedules/templates/:id': 'resource:schedules.manage',
+  'POST /api/v1/schedules/templates/:id/activate': 'resource:schedules.manage',
+  'POST /api/v1/schedules/templates/:id/extend': 'resource:schedules.manage',
+  'POST /api/v1/schedules/templates/:id/end': 'resource:schedules.manage',
+  'POST /api/v1/schedules/templates/:id/cancel': 'resource:schedules.manage',
+  'GET /api/v1/schedules/occurrences': 'resource:schedules.read',
+  'POST /api/v1/schedules/occurrences': 'resource:schedules.manage',
+  'POST /api/v1/schedules/occurrences/bulk': 'resource:schedules.manage',
+  'GET /api/v1/schedules/occurrences/:id': 'resource:schedules.read',
+  'GET /api/v1/schedules/occurrences/:id/revisions': 'resource:schedules.read',
+  'PATCH /api/v1/schedules/occurrences/:id': 'resource:schedules.manage',
+  'POST /api/v1/schedules/occurrences/:id/cancel': 'resource:schedules.manage',
   // Phase 2, Batch 2.10: documents, qualifications, eligibility and their configuration.
   'GET /api/v1/documents/:id/versions': 'resource:documents.read',
   'GET /api/v1/documents/:id/versions/:versionId/content': 'resource:documents.read',
@@ -253,10 +270,24 @@ describe('route protection', () => {
     expect(routes.length).toBeGreaterThanOrEqual(20);
   });
 
-  it('A18/A19: no payroll, scheduling, attendance, leave, compensation, volunteer-hours or department route exists, and no route enforces a RESERVED permission', () => {
+  it('A18/A19: no payroll, attendance, leave, compensation, volunteer-hours or department route exists (scheduling only under /schedules from Batch 3.1A), and no route enforces a RESERVED permission', () => {
     const later =
       /(payroll|pay-|compensation|wage|salary|schedul|shift|attendance|clock|timesheet|leave|volunteer-hours|service-hours|department)/i;
-    expect(routes.map((r) => `${r.method} ${r.path}`).filter((r) => later.test(r))).toEqual([]);
+    const coreScheduling = /^[A-Z]+ \/api\/v1\/schedules\/(templates|occurrences)(\/|$)/;
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter((r) => later.test(r) && !coreScheduling.test(r)),
+    ).toEqual([]);
+    // Core scheduling routes mention nothing of a later phase (publication is Batch 3.2).
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) =>
+            coreScheduling.test(r) && /(publish|attendance|payroll|overlap|swap|leave)/i.test(r),
+        ),
+    ).toEqual([]);
     const reservedKeys = [...PERMISSION_BY_KEY.values()]
       .filter((p) => p.status === 'RESERVED')
       .map((p) => p.key);

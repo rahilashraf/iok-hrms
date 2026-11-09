@@ -73,6 +73,8 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
       'assignments_lifecycle_guard',
       'assignments_no_delete',
       'assignments_no_truncate',
+      // Batch 3.1A: an assignment change must not strand schedules (deferred backstop).
+      'assignments_schedule_guard',
       // Batch 2.7: an assignment change re-validates its supervision.
       'assignments_supervision_guard',
       // Batch 2.8 review R1: a program change commits only with its transfer revision.
@@ -87,7 +89,8 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
     ]);
     // No exclusion constraint prohibits overlapping engagements (P15).
     const exclusions = await db.$queryRaw<{ n: bigint }[]>`
-      SELECT count(*) AS n FROM pg_constraint WHERE contype = 'x'`;
+      SELECT count(*) AS n FROM pg_constraint WHERE contype = 'x'
+        AND conrelid IN ('engagements'::regclass, 'assignments'::regclass)`;
     expect(Number(exclusions[0]?.n)).toBe(0);
     const before = await db.$queryRaw`SELECT count(*)::int AS n FROM _prisma_migrations`;
     const { stdout } = await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
@@ -132,7 +135,7 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'documents.%') AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
-           FROM permissions WHERE key <> 'assignments.manage' AND key NOT LIKE 'documents.%')
+           FROM permissions WHERE key <> 'assignments.manage' AND key NOT LIKE 'documents.%' AND key NOT LIKE 'schedules.%')
            AS other_permissions,
         (SELECT md5(string_agg(key::text || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles`;
     const before = await fingerprint();

@@ -272,16 +272,17 @@ export const PERMISSIONS = [
     allowedScopes: ANY,
     sensitivity: 'STANDARD',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
     module: 'Scheduling (Phase 3)',
   },
   {
     key: 'schedules.manage',
-    description: 'Create and publish schedules, coverage and overlap authorisations',
+    description:
+      'Create and edit draft schedules (templates, duties and exceptions) for assignments in scope',
     allowedScopes: ORG_UNITS,
     sensitivity: 'STANDARD',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
     module: 'Scheduling (Phase 3)',
   },
 
@@ -465,6 +466,8 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   Partial<Record<PermissionKey, readonly PermissionKey[]>>
 > = {
   'workforce.manage': ['workforce.read'],
+  // Phase 3 (PERMISSIONS-AND-SCOPES §1): managers must see the people they schedule.
+  'schedules.manage': ['schedules.read', 'workforce.read'],
 };
 
 /** The permissions in `keys` whose required companions are missing from `keys`. */

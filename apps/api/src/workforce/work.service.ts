@@ -35,6 +35,7 @@ import { effectivePhase, fromDbDate, toDbDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { assertNoScheduleImpact, type ScheduleChange } from '../scheduling/schedule-impact.js';
 import { type PersonAccess, PeopleService, type PersonRow } from './people.service.js';
 import { assertReaches, assignmentVisibleSql, nonSelf } from './scope-coverage.js';
 import {
@@ -522,6 +523,14 @@ export class WorkService {
           `${later.length} assignment(s) start after this end date. Cancel or correct them first.`,
         );
       }
+      // Phase 3 (P3): refuse, before any write, if ending these assignments would strand
+      // scheduled duties or templates (resolutions are Batch 3.2).
+      await assertNoScheduleImpact(
+        tx,
+        assignments
+          .filter((a) => a.end_date === null || fromDbDate(a.end_date) > input.endDate)
+          .map((a): ScheduleChange => ({ assignmentId: a.id, change: 'END', date: input.endDate })),
+      );
       const ended: string[] = [];
       const endedSupervision: string[] = [];
       for (const a of assignments) {
@@ -610,6 +619,10 @@ export class WorkService {
           'An assignment of this engagement has already started, so it was not entered in error. End the engagement instead.',
         );
       }
+      await assertNoScheduleImpact(
+        tx,
+        assignments.map((a): ScheduleChange => ({ assignmentId: a.id, change: 'CANCEL' })),
+      );
       const now = this.clock.now();
       const cancelledSupervision: string[] = [];
       for (const a of assignments) {
@@ -893,6 +906,17 @@ export class WorkService {
         workLocationId: fields.includes('workLocationId') ? next.workLocationId : null,
       });
       this.assertWithin(e, next.startDate, next.endDate);
+      // Phase 3 (P3): a correction that narrows the dates or transfers the assignment must not
+      // strand scheduled duties or templates (refused; resolutions are Batch 3.2).
+      const scheduleChanges: ScheduleChange[] = [];
+      if (transferred) scheduleChanges.push({ assignmentId: id, change: 'TRANSFER' });
+      if (next.startDate > fromDbDate(a.start_date)) {
+        scheduleChanges.push({ assignmentId: id, change: 'START_LATER', date: next.startDate });
+      }
+      if (next.endDate !== null && (a.end_date === null || next.endDate < fromDbDate(a.end_date))) {
+        scheduleChanges.push({ assignmentId: id, change: 'END', date: next.endDate });
+      }
+      await assertNoScheduleImpact(tx, scheduleChanges);
       // Its ACTIVE supervision must still fit (Batch 2.7); a transfer is re-checked for
       // same-program mutual supervision by the database guard (P41), answered with 409.
       if (fields.includes('startDate') || fields.includes('endDate')) {
@@ -1011,6 +1035,7 @@ export class WorkService {
         );
       }
       this.assertWithin(e, fromDbDate(a.start_date), input.endDate);
+      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'END', date: input.endDate }]);
       const endedSupervisionIds = await this.supervision.cascadeForAssignment(
         tx,
         auth,
@@ -1051,6 +1076,7 @@ export class WorkService {
         throw new AccessRefusal('CONFLICT', 'The assignment is already cancelled.');
       if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       await this.assertProgramCovered(auth, grants, a.program_id, 'cancel', tx);
+      await assertNoScheduleImpact(tx, [{ assignmentId: id, change: 'CANCEL' }]);
       const cancelledSupervisionIds = await this.supervision.cascadeForAssignment(
         tx,
         auth,

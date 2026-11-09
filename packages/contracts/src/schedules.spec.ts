@@ -1,0 +1,115 @@
+import { describe, expect, it } from 'vitest';
+import { PERMISSION_DEPENDENCIES, unmetPermissionDependencies } from './permissions.js';
+import {
+  bulkOccurrencesRequestSchema,
+  createOccurrenceRequestSchema,
+  createTemplateRequestSchema,
+  occurrenceListQuerySchema,
+  SCHEDULE_BULK_LIMIT,
+  updateOccurrenceRequestSchema,
+} from './schedules.js';
+
+const assignmentId = '0196f1a0-0000-7000-8000-000000000001';
+
+describe('scheduling contracts (Batch 3.1A)', () => {
+  it('accepts a weekly template and applies defaults', () => {
+    const parsed = createTemplateRequestSchema.parse({
+      assignmentId,
+      weekdays: [1, 2, 3, 4, 5],
+      startDate: '2026-11-02',
+      localStartTime: '08:30',
+      localEndTime: '15:30',
+    });
+    expect(parsed.intervalWeeks).toBe(1);
+    expect(parsed.endDayOffset).toBe(0);
+  });
+
+  it('SA13: local fields only; an offset or instant from the client is refused', () => {
+    const base = {
+      assignmentId,
+      localDate: '2026-11-02',
+      localStartTime: '08:30',
+      localEndTime: '15:30',
+      reason: 'Extra duty',
+    };
+    expect(createOccurrenceRequestSchema.safeParse(base).success).toBe(true);
+    expect(
+      createOccurrenceRequestSchema.safeParse({ ...base, startAt: '2026-11-02T13:30:00Z' }).success,
+    ).toBe(false);
+    expect(createOccurrenceRequestSchema.safeParse({ ...base, utcOffset: '-05:00' }).success).toBe(
+      false,
+    );
+    expect(
+      createOccurrenceRequestSchema.safeParse({ ...base, localStartTime: '08:30-05:00' }).success,
+    ).toBe(false);
+    expect(
+      createOccurrenceRequestSchema.safeParse({ ...base, localStartTime: '24:00' }).success,
+    ).toBe(false);
+  });
+
+  it('validates weekdays, intervals, overnight flag and date order', () => {
+    const t = {
+      assignmentId,
+      weekdays: [1],
+      startDate: '2026-11-02',
+      localStartTime: '22:00',
+      localEndTime: '06:00',
+      endDayOffset: 1,
+    };
+    expect(createTemplateRequestSchema.safeParse(t).success).toBe(true);
+    expect(createTemplateRequestSchema.safeParse({ ...t, weekdays: [] }).success).toBe(false);
+    expect(createTemplateRequestSchema.safeParse({ ...t, weekdays: [1, 1] }).success).toBe(false);
+    expect(createTemplateRequestSchema.safeParse({ ...t, weekdays: [0] }).success).toBe(false);
+    expect(createTemplateRequestSchema.safeParse({ ...t, intervalWeeks: 5 }).success).toBe(false);
+    expect(createTemplateRequestSchema.safeParse({ ...t, endDayOffset: 2 }).success).toBe(false);
+    expect(createTemplateRequestSchema.safeParse({ ...t, endDate: '2026-11-01' }).success).toBe(
+      false,
+    );
+  });
+
+  it('limits bulk creation to 200 items (S23)', () => {
+    const item = { localDate: '2026-11-02', localStartTime: '05:30', localEndTime: '06:15' };
+    const ok = {
+      assignmentId,
+      reason: 'Fajr list',
+      items: Array.from({ length: SCHEDULE_BULK_LIMIT }, () => item),
+    };
+    expect(bulkOccurrencesRequestSchema.safeParse(ok).success).toBe(true);
+    expect(
+      bulkOccurrencesRequestSchema.safeParse({ ...ok, items: [...ok.items, item] }).success,
+    ).toBe(false);
+    expect(bulkOccurrencesRequestSchema.safeParse({ ...ok, items: [] }).success).toBe(false);
+  });
+
+  it('requires a version and a reason for edits', () => {
+    expect(updateOccurrenceRequestSchema.safeParse({ version: 1, reason: 'x' }).success).toBe(true);
+    expect(updateOccurrenceRequestSchema.safeParse({ reason: 'x' }).success).toBe(false);
+    expect(updateOccurrenceRequestSchema.safeParse({ version: 1 }).success).toBe(false);
+  });
+
+  it('list queries need an ordered range and a bounded page size', () => {
+    expect(occurrenceListQuerySchema.parse({ from: '2026-11-01', to: '2026-11-30' }).limit).toBe(
+      200,
+    );
+    expect(
+      occurrenceListQuerySchema.safeParse({ from: '2026-11-30', to: '2026-11-01' }).success,
+    ).toBe(false);
+    expect(
+      occurrenceListQuerySchema.safeParse({ from: '2026-11-01', to: '2026-11-30', limit: '501' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('schedules.manage requires schedules.read and workforce.read (B13-4 mechanism)', () => {
+    expect(PERMISSION_DEPENDENCIES['schedules.manage']).toEqual([
+      'schedules.read',
+      'workforce.read',
+    ]);
+    expect(unmetPermissionDependencies(['schedules.manage', 'schedules.read'])).toEqual([
+      { permission: 'schedules.manage', requires: ['workforce.read'] },
+    ]);
+    expect(
+      unmetPermissionDependencies(['schedules.manage', 'schedules.read', 'workforce.read']),
+    ).toEqual([]);
+  });
+});

@@ -13,6 +13,7 @@ import {
   AppException,
   ERROR_DEFINITIONS,
   type PossibleDuplicateExtension,
+  type ScheduleExtension,
 } from './app-exception.js';
 
 /**
@@ -40,6 +41,7 @@ export interface NormalizedError {
   readonly errors: AppException['errors'];
   readonly headers: Readonly<Record<string, string>>;
   readonly duplicate?: PossibleDuplicateExtension;
+  readonly schedule?: ScheduleExtension;
   /** True when the error was unexpected and must be logged as a server fault. */
   readonly unexpected: boolean;
 }
@@ -60,6 +62,7 @@ export function normalizeError(error: unknown): NormalizedError {
       errors: error.errors,
       headers: error.headers,
       ...(error.duplicate ? { duplicate: error.duplicate } : {}),
+      ...(error.schedule ? { schedule: error.schedule } : {}),
       unexpected: false,
     };
   }
@@ -109,6 +112,12 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
             ? { duplicateConfirmationToken: error.duplicate.duplicateConfirmationToken }
             : {}),
         }
+      : {}),
+    ...(error.schedule?.scheduleImpact
+      ? { scheduleImpact: { ...error.schedule.scheduleImpact } }
+      : {}),
+    ...(error.schedule?.scheduleOverlaps
+      ? { scheduleOverlaps: error.schedule.scheduleOverlaps.map((o) => ({ ...o })) }
       : {}),
   };
   return problem;
