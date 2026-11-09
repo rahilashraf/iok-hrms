@@ -32,8 +32,9 @@ is raised to exactly **1,500 duties** (extra afternoon duties for its assignment
 | Materialize a daily template for 26 weeks (API, 20 runs) | ≤ 300 ms         | **139 / 150 ms**   | 182   |
 | Invariant view, full scan of ≈ 1 M duties                | —                | 5.8 s              | —     |
 
-The 15-check run on the final commit repeats this smoke; its figures are in the local
-verification report.
+The 15-check run on the final commit (`6280fec`, other suites running alongside on the same
+machine) repeated the smoke: materialization p50 170 / p95 191 ms, dense program week 74 / 88
+ms, person 4 weeks 7 / 13 ms, one-off creation 12 / 27 ms.
 
 ## Materialization: investigation and optimization (owner review, 2026-11-09)
 
