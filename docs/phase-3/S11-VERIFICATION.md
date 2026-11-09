@@ -14,16 +14,16 @@ disposable, non-production Railway PostgreSQL 17 database, using the two-role mo
 - `iok_app`: restricted runtime role (connect, schema usage, table DML, sequence use, function
   execution; no ownership, `CREATE`, `TEMP`, `TRUNCATE`, `REFERENCES` or `TRIGGER`).
 
-| Item                 | Value                                                                                                                                                                                                                             |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repository baseline  | `main` at `5cf5a639e1cc3fc08a6c2245547e921b3f7b5a57`                                                                                                                                                                              |
-| Environment          | Separate, disposable Railway project `iok-hrms-s11-nonprod`, service `postgres-ssl`, image `ghcr.io/railwayapp-templates/postgres-ssl:17`; region pending confirmation from Railway; synthetic data only; no application deployed |
-| PostgreSQL           | **17.11**, TLS connection                                                                                                                                                                                                         |
-| `btree_gist`         | **1.7**, installed by `iok_owner` (non-superuser)                                                                                                                                                                                 |
-| Verification package | `iok-hrms-s11-verification.tar.gz`, SHA-256 `e7f194afd586465279ac404c41e793526473a3227ccc95988fcc9bb206c2515a` (README, eight scripts, `SHA256SUMS`); archive and all eight script checksums verified before execution            |
-| Migrations rehearsed | The 24 existing Prisma migrations, applied by `iok_owner` from an operator machine                                                                                                                                                |
-| Date                 | 2026-11-09                                                                                                                                                                                                                        |
-| Operator             | The IOK-HRMS owner                                                                                                                                                                                                                |
+| Item                 | Value                                                                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repository baseline  | `main` at `5cf5a639e1cc3fc08a6c2245547e921b3f7b5a57`                                                                                                                                                                                                                      |
+| Environment          | Separate, disposable Railway project `iok-hrms-s11-nonprod`, service `postgres-ssl` (deployment Active during the test), image `ghcr.io/railwayapp-templates/postgres-ssl:17`, volume `postgres-ssl-volume`, region US East; synthetic data only; no application deployed |
+| PostgreSQL           | **17.11**, TLS connection                                                                                                                                                                                                                                                 |
+| `btree_gist`         | **1.7**, installed by `iok_owner` (non-superuser)                                                                                                                                                                                                                         |
+| Verification package | `iok-hrms-s11-verification.tar.gz`, SHA-256 `e7f194afd586465279ac404c41e793526473a3227ccc95988fcc9bb206c2515a` (README, eight scripts, `SHA256SUMS`); archive and all eight script checksums verified before execution                                                    |
+| Migrations rehearsed | The 24 existing Prisma migrations, applied by `iok_owner` from an operator machine                                                                                                                                                                                        |
+| Date                 | 2026-11-09                                                                                                                                                                                                                                                                |
+| Operator             | The IOK-HRMS owner                                                                                                                                                                                                                                                        |
 
 ## 2. Results (as reported by the operator)
 
@@ -49,14 +49,14 @@ required** and remains unapproved.
 
 ## 3. Evidence status (E1–E6)
 
-| #   | Evidence                                                 | Status                                                                                                                                                                                                               |
-| --- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| E1  | Environment identity, image, version                     | Recorded: project `iok-hrms-s11-nonprod`, service `postgres-ssl`, image `ghcr.io/railwayapp-templates/postgres-ssl:17`, PostgreSQL 17.11. **Open:** region (pending confirmation from Railway)                       |
-| E2  | Role attributes, `CREATE`, extension availability        | Reported PASS                                                                                                                                                                                                        |
-| E3  | Deferrable exclusion, `23P01`, unchanged extension state | Reported PASS                                                                                                                                                                                                        |
-| E4  | Runtime refusals, allowed actions, permission audit      | Reported PASS (21 refusals; audit 14 PASS, 1 INFO)                                                                                                                                                                   |
-| E5  | 24 migrations as `iok_owner`; status up to date          | Reported PASS                                                                                                                                                                                                        |
-| E6  | Operator, date, package checksum, deviations             | **Verified:** operator and date recorded; `sha256sum -c iok-hrms-s11-verification.tar.gz.sha256` returned `OK`, and `sha256sum -c SHA256SUMS` passed for all eight scripts, before execution; no deviations reported |
+| #   | Evidence                                                 | Status                                                                                                                                                                                                                               |
+| --- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| E1  | Environment identity, image, version                     | **Recorded** (confirmed in Railway): project `iok-hrms-s11-nonprod`, service `postgres-ssl`, image `ghcr.io/railwayapp-templates/postgres-ssl:17`, PostgreSQL 17.11, volume `postgres-ssl-volume`, region US East, deployment Active |
+| E2  | Role attributes, `CREATE`, extension availability        | Reported PASS                                                                                                                                                                                                                        |
+| E3  | Deferrable exclusion, `23P01`, unchanged extension state | Reported PASS                                                                                                                                                                                                                        |
+| E4  | Runtime refusals, allowed actions, permission audit      | Reported PASS (21 refusals; audit 14 PASS, 1 INFO)                                                                                                                                                                                   |
+| E5  | 24 migrations as `iok_owner`; status up to date          | Reported PASS                                                                                                                                                                                                                        |
+| E6  | Operator, date, package checksum, deviations             | **Verified:** operator and date recorded; `sha256sum -c iok-hrms-s11-verification.tar.gz.sha256` returned `OK`, and `sha256sum -c SHA256SUMS` passed for all eight scripts, before execution; no deviations reported                 |
 
 The redacted logs are held by the operator. They were not reviewed line by line for this record;
 the results above are the operator's summary.
@@ -91,9 +91,9 @@ the results above are the operator's summary.
 
 ## 6. Cleanup
 
-| Item                                      | Status                            |
-| ----------------------------------------- | --------------------------------- |
-| Temporary schema `s11_probe`              | Removed                           |
-| Temporary public connectivity (TCP proxy) | **Pending** operator confirmation |
-| Railway project, volume and backups       | **Pending** operator confirmation |
-| Temporary passwords and local clone       | **Pending** operator confirmation |
+| Item                                                        | Status                                                      |
+| ----------------------------------------------------------- | ----------------------------------------------------------- |
+| Temporary schema `s11_probe`                                | Removed                                                     |
+| Temporary public connectivity (TCP proxy)                   | **Pending** operator confirmation                           |
+| Railway project, volume (`postgres-ssl-volume`) and backups | **Pending** operator confirmation (deployment still Active) |
+| Temporary passwords and local clone                         | **Pending** operator confirmation                           |
