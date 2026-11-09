@@ -46,6 +46,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
   let orgScheduler: Actor; // ORGANIZATION schedules.* + workforce.read (no minors)
   let employee: Actor; // EMPLOYEE (SELF schedules.read), unlinked
   let selfScheduler: Actor; // linked to T; PROGRAM school scheduler
+  let schedulerRole: string;
 
   const list = async (actor: Actor, extra = '') => {
     const res = await s.call(
@@ -71,12 +72,12 @@ describe('scheduling authorization (PostgreSQL)', () => {
     w = await buildScopedWorld(app, today);
     const { owner } = w.actors;
 
-    const scheduler = await customRole(
+    const scheduler = (schedulerRole = await customRole(
       app,
       'Program Scheduler',
       ['schedules.read', 'schedules.manage', 'workforce.read'],
       ['PROGRAM'],
-    );
+    ));
     const reader = await customRole(
       app,
       'Program Schedule Reader',
@@ -474,6 +475,152 @@ describe('scheduling authorization (PostgreSQL)', () => {
         await s.call(safeguardingScheduler, 'get', `/schedules/occurrences/${duties.mWeekend}`),
         200,
       );
+    });
+  });
+  describe('security review fixes (M1, M2, L1, L3)', () => {
+    it('M1: moving a future duty into the past is an exception (program scope refused)', async () => {
+      const soon = await s.duty(w.actors.owner, {
+        assignmentId: w.assignments.cSchool,
+        localDate: today,
+        localStartTime: '23:00',
+        localEndTime: '23:30',
+      });
+      s.problem(
+        await s.call(schoolScheduler, 'patch', `/schedules/occurrences/${soon.id}`, {
+          version: soon.version,
+          localStartTime: '00:00',
+          reason: 'Synthetic move into the past',
+        }),
+        409,
+        'OCCURRENCE_STARTED',
+      );
+      s.problem(
+        await s.call(schoolScheduler, 'patch', `/schedules/occurrences/${soon.id}`, {
+          version: soon.version,
+          localStartTime: '00:00',
+          exception: true,
+          reason: 'Synthetic move into the past',
+        }),
+        403,
+        'FORBIDDEN',
+      );
+      const moved = s.ok(
+        await s.call(orgScheduler, 'patch', `/schedules/occurrences/${soon.id}`, {
+          version: soon.version,
+          localStartTime: '00:00',
+          exception: true,
+          reason: 'Synthetic recorded correction',
+        }),
+        200,
+      ).body as { revision: number };
+      const rev = await prisma.shiftOccurrenceRevision.findUniqueOrThrow({
+        where: { occurrenceId_revision: { occurrenceId: soon.id, revision: moved.revision } },
+      });
+      expect(rev.changeReason).toBe('EXCEPTION');
+    });
+
+    it('M2: nobody records an exception for their own started duty', async () => {
+      const own = await actorWithPermissions(
+        app,
+        ['schedules.read', 'schedules.manage', 'workforce.read'],
+        'Synthetic Organization Scheduler V',
+      );
+      await prisma.user.update({ where: { id: own.user.id }, data: { personId: w.people.V } });
+      const past = await s.duty(w.actors.owner, {
+        assignmentId: w.assignments.vMasjid,
+        localDate: addDays(today, -2),
+        localStartTime: '09:00',
+        localEndTime: '10:00',
+      });
+      for (const [method, path, body] of [
+        ['patch', `/schedules/occurrences/${past.id}`, { localEndTime: '09:30' }],
+        ['post', `/schedules/occurrences/${past.id}/cancel`, {}],
+      ] as const) {
+        s.problem(
+          await s.call(own, method, path, {
+            version: past.version,
+            exception: true,
+            reason: 'Synthetic own correction',
+            ...body,
+          }),
+          403,
+          'FORBIDDEN',
+        );
+      }
+      expect(
+        await prisma.auditEvent.count({
+          where: { actorUserId: own.user.id, action: 'access.denied' },
+        }),
+      ).toBe(2);
+    });
+
+    it('L1: a transfer never hands schedule history to the new program', async () => {
+      const weekendScheduler = await scopedActor(
+        app,
+        'Synthetic Weekend Scheduler',
+        schedulerRole,
+        'PROGRAM',
+        w.programs.weekend,
+      );
+      const person = await s.person(w.actors.owner);
+      const e = await s.engagement(w.actors.owner, person, {
+        kind: 'VOLUNTEER',
+        startDate: addDays(today, -30),
+      });
+      const asg = await s.assignment(w.actors.owner, e.id, {
+        positionId: w.positions.helper,
+        programId: w.programs.school,
+        startDate: addDays(today, -30),
+      });
+      const duty = await s.duty(w.actors.owner, {
+        assignmentId: asg.id,
+        localDate: addDays(today, 3),
+        localStartTime: '09:00',
+        localEndTime: '10:00',
+      });
+      s.ok(
+        await s.call(w.actors.owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {
+          version: duty.version,
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+      );
+      s.ok(await s.call(schoolScheduler, 'get', `/schedules/occurrences/${duty.id}`), 200);
+      s.ok(
+        await s.call(w.actors.owner, 'patch', `/assignments/${asg.id}`, {
+          version: (await prisma.assignment.findUniqueOrThrow({ where: { id: asg.id } })).version,
+          programId: w.programs.weekend,
+          reason: 'Synthetic transfer',
+        }),
+        200,
+      );
+      for (const actor of [weekendScheduler, schoolScheduler]) {
+        s.problem(
+          await s.call(actor, 'get', `/schedules/occurrences/${duty.id}`),
+          404,
+          'NOT_FOUND',
+        );
+      }
+      s.ok(await s.call(orgScheduler, 'get', `/schedules/occurrences/${duty.id}`), 200);
+    });
+
+    it('L3: a well-formed but impossible cursor is a 400, not a 500', async () => {
+      for (const raw of [
+        '2026-13-45|2026-01-01T00:00:00.000Z|0193c000-0000-7000-8000-000000000001',
+        '2026-01-01|2026-01-01T99:99:99.000Z|0193c000-0000-7000-8000-000000000001',
+        '2026-01-01|2026-01-01T00:00:00.000Z|------------------------------------',
+      ]) {
+        const cursor = Buffer.from(raw).toString('base64url');
+        s.problem(
+          await s.call(
+            w.actors.owner,
+            'get',
+            `/schedules/occurrences?from=${today}&to=${today}&cursor=${cursor}`,
+          ),
+          400,
+          'VALIDATION_FAILED',
+        );
+      }
     });
   });
 });

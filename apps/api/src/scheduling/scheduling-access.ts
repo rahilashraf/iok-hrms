@@ -62,18 +62,41 @@ export async function scheduleAccess(
   };
 }
 
-/** SQL: the assignment `alias` (and its Person) is visible to the caller. */
-export function scheduleVisibleSql(acc: ScheduleAccess, alias: string, today: string): Prisma.Sql {
+/**
+ * Below organization scope, a record (template or duty) whose frozen program (S17) is no longer
+ * its assignment's program is organization-wide only: a program never inherits another
+ * program's schedule history through a transfer (security review L1, PERMISSIONS-AND-SCOPES §3).
+ * `recordProgram` is a constant internal column reference (e.g. `o.program_id`), never input.
+ */
+function sameProgramSql(c: Coverage, alias: string, recordProgram?: string): Prisma.Sql {
+  if (c.org || !recordProgram) return Prisma.sql`TRUE`;
+  return Prisma.raw(`${recordProgram} = ${alias}.program_id`);
+}
+
+/** SQL: the assignment `alias` (and its Person; and the record, if given) is visible. */
+export function scheduleVisibleSql(
+  acc: ScheduleAccess,
+  alias: string,
+  today: string,
+  recordProgram?: string,
+): Prisma.Sql {
   if (!reaches(acc.read)) return Prisma.sql`FALSE`;
   return Prisma.sql`(${assignmentCoveredSql(acc.read, alias, today)}
+    AND ${sameProgramSql(acc.read, alias, recordProgram)}
     AND ${minorOkSql(acc.minors, Prisma.raw(`${alias}.person_id`), today)})`;
 }
 
-/** SQL: the caller has working (manager) access to the assignment `alias`. */
-export function scheduleWorkingSql(acc: ScheduleAccess, alias: string, today: string): Prisma.Sql {
+/** SQL: the caller has working (manager) access to the assignment `alias` (and the record). */
+export function scheduleWorkingSql(
+  acc: ScheduleAccess,
+  alias: string,
+  today: string,
+  recordProgram?: string,
+): Prisma.Sql {
   if (!reaches(acc.manage) || !reaches(acc.workforceRead)) return Prisma.sql`FALSE`;
   const person = Prisma.raw(`${alias}.person_id`);
   return Prisma.sql`(${assignmentCoveredSql(acc.manage, alias, today)}
+    AND ${sameProgramSql(acc.manage, alias, recordProgram)}
     AND ${personCoveredSql(acc.workforceRead, person, today)}
     AND ${minorOkSql(acc.minors, person, today)})`;
 }

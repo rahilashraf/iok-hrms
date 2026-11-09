@@ -751,8 +751,8 @@ export class SchedulingService {
     // Templates are manager planning tools (PERMISSIONS-AND-SCOPES §1: "templates
     // (managers)"): they need working access, like unpublished duties.
     const conditions: Prisma.Sql[] = [
-      scheduleVisibleSql(acc, 'a', today),
-      scheduleWorkingSql(acc, 'a', today),
+      scheduleVisibleSql(acc, 'a', today, 't.program_id'),
+      scheduleWorkingSql(acc, 'a', today, 't.program_id'),
     ];
     if (query.programId) conditions.push(Prisma.sql`t.program_id = ${query.programId}::uuid`);
     if (query.assignmentId)
@@ -774,8 +774,8 @@ export class SchedulingService {
     const { acc, today } = await this.readAccess(auth);
     const visible = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT t.id FROM schedule_templates t JOIN assignments a ON a.id = t.assignment_id
-      WHERE t.id = ${id}::uuid AND ${scheduleVisibleSql(acc, 'a', today)}
-        AND ${scheduleWorkingSql(acc, 'a', today)}`;
+      WHERE t.id = ${id}::uuid AND ${scheduleVisibleSql(acc, 'a', today, 't.program_id')}
+        AND ${scheduleWorkingSql(acc, 'a', today, 't.program_id')}`;
     if (visible.length === 0) throw notFound(NOT_FOUND_TEMPLATE);
     const t = await this.prisma.scheduleTemplate.findUniqueOrThrow({
       where: { id },
@@ -1457,11 +1457,17 @@ export class SchedulingService {
   }
 
   /**
-   * S24: a started duty (start ≤ now) changes only as an exception by an organization-scope
-   * manager with `exception: true` (and the reason the request already requires).
+   * S24: a started duty (start ≤ now), or an edit that would move a duty's start to or before
+   * now, is an exception: `exception: true`, an organization-scope manager, and never the duty
+   * holder (R6/S39: one's own schedule is draft-only; security review M1, M2).
    */
-  private assertEditable(ctx: WriteContext, o: OccurrenceRow, exception: boolean | undefined) {
-    if (o.startAt > ctx.now) return;
+  private assertEditable(
+    ctx: WriteContext,
+    startAt: Date,
+    occurrenceId: string,
+    exception: boolean | undefined,
+  ) {
+    if (startAt > ctx.now) return;
     if (!exception) {
       throw new AccessRefusal(
         'OCCURRENCE_STARTED',
@@ -1474,8 +1480,19 @@ export class SchedulingService {
         'Only an organization-wide schedule manager can record an exception for a started duty.',
         {
           action: 'access.denied',
-          subject: { type: 'shift_occurrence', id: o.id },
+          subject: { type: 'shift_occurrence', id: occurrenceId },
           details: { required: ['schedules.manage'], where: 'schedule:started_exception' },
+        },
+      );
+    }
+    if (ctx.self) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'You cannot record an exception for your own duty. Ask another manager.',
+        {
+          action: 'access.denied',
+          subject: { type: 'shift_occurrence', id: occurrenceId },
+          details: { required: ['schedules.manage'], where: 'schedule:own_exception' },
         },
       );
     }
@@ -1492,7 +1509,7 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'A cancelled duty cannot be changed.');
       }
-      this.assertEditable(ctx, o, input.exception);
+      this.assertEditable(ctx, o.startAt, o.id, input.exception);
       const next: NewDuty = {
         localDate: fromDbDate(o.localDate),
         localStartTime: input.localStartTime ?? timeFromDb(o.localStartTime),
@@ -1515,14 +1532,16 @@ export class SchedulingService {
         await this.checkWorkLocation(ctx, next.workLocationId, next.localDate, 'workLocationId');
       }
       const r = this.resolve(ctx, next, 'localEndTime');
+      // Moving a future duty's start to or before now is an exception too (review M1).
+      this.assertEditable(ctx, r.startAt, o.id, input.exception);
       await this.assertNoOverlap(
         ctx,
         [{ startAt: r.startAt, endAt: r.endAt, localDate: next.localDate }],
         [o.id],
       );
       const isTemplateDuty = o.templateId !== null;
-      const reason: ScheduleChangeReason =
-        o.startAt <= ctx.now ? 'EXCEPTION' : isTemplateDuty ? 'EXCEPTION' : 'EDITED';
+      const asException = o.startAt <= ctx.now || r.startAt <= ctx.now;
+      const reason: ScheduleChangeReason = asException || isTemplateDuty ? 'EXCEPTION' : 'EDITED';
       const updated = await this.reviseDuty(
         ctx,
         o,
@@ -1606,7 +1625,7 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'The duty is already cancelled.');
       }
-      this.assertEditable(ctx, o, input.exception);
+      this.assertEditable(ctx, o.startAt, o.id, input.exception);
       const isTemplateDuty = o.templateId !== null;
       const updated = await this.reviseDuty(
         ctx,
@@ -1773,10 +1792,10 @@ export class SchedulingService {
       });
     }
     const { acc, today, now } = await this.readAccess(auth);
-    const working = scheduleWorkingSql(acc, 'a', today);
+    const working = scheduleWorkingSql(acc, 'a', today, 'o.program_id');
     const conditions: Prisma.Sql[] = [
       Prisma.sql`o.local_date BETWEEN ${query.from}::date AND ${query.to}::date`,
-      scheduleVisibleSql(acc, 'a', today),
+      scheduleVisibleSql(acc, 'a', today, 'o.program_id'),
       Prisma.sql`(${working} OR o.published_revision IS NOT NULL)`,
     ];
     if (query.programId) conditions.push(Prisma.sql`o.program_id = ${query.programId}::uuid`);
@@ -1827,10 +1846,10 @@ export class SchedulingService {
   ): Promise<{ working: boolean; now: Date }> {
     const { acc, today, now } = await this.readAccess(auth);
     const rows = await this.prisma.$queryRaw<{ working: boolean; published: boolean }[]>`
-      SELECT ${scheduleWorkingSql(acc, 'a', today)} AS working,
+      SELECT ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')} AS working,
              (o.published_revision IS NOT NULL) AS published
       FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
-      WHERE o.id = ${id}::uuid AND ${scheduleVisibleSql(acc, 'a', today)}`;
+      WHERE o.id = ${id}::uuid AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')}`;
     const r = rows[0];
     if (!r || (!r.working && !r.published)) throw notFound(NOT_FOUND_OCCURRENCE);
     return { working: r.working, now };
@@ -1883,6 +1902,16 @@ function encodeCursor(date: string, start: string, id: string): string {
 
 function decodeCursor(value: string): { date: string; start: string; id: string } | null {
   const text = Buffer.from(value, 'base64url').toString('utf8');
-  const m = /^(\d{4}-\d{2}-\d{2})\|(\d{4}-\d{2}-\d{2}T[0-9:.]+Z)\|([0-9a-f-]{36})$/i.exec(text);
-  return m ? { date: m[1] as string, start: m[2] as string, id: m[3] as string } : null;
+  const m =
+    /^(\d{4}-\d{2}-\d{2})\|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\|([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(
+      text,
+    );
+  if (!m) return null;
+  const [, date, start, id] = m as unknown as [string, string, string, string];
+  // Reject values PostgreSQL would refuse (security review L3): real dates and instants only.
+  const day = new Date(`${date}T00:00:00.000Z`);
+  const at = new Date(start);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) return null;
+  if (Number.isNaN(at.getTime()) || at.toISOString() !== start) return null;
+  return { date, start, id };
 }

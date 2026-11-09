@@ -182,8 +182,11 @@ ALTER TABLE "shift_occurrences" ADD CONSTRAINT "shift_occurrences_publication_ch
 -- deviation from DATA-MODEL §2.2, recorded in the 3.1A notes): a date that a template change
 -- cancelled can be produced again if the rule later includes it; a date cancelled individually
 -- (an exception) is detached, and the service never re-materializes a date with a detached duty.
-CREATE UNIQUE INDEX "shift_occurrences_template_date_key"
-  ON "shift_occurrences"("template_id", "occurrence_date") WHERE ("status" <> 'CANCELLED');
+-- Expressed as a btree exclusion constraint (equality only, so equivalent to a partial UNIQUE
+-- index) because Prisma cannot model partial indexes and would report one as schema drift.
+ALTER TABLE "shift_occurrences" ADD CONSTRAINT "shift_occurrences_template_date_key"
+  EXCLUDE USING btree ("template_id" WITH =, "occurrence_date" WITH =)
+  WHERE ("status" <> 'CANCELLED');
 
 -- I1 (working state) and I2 (published state): two live duties of the SAME assignment never
 -- overlap. Half-open intervals, so adjacent duties are not an overlap. DEFERRABLE INITIALLY

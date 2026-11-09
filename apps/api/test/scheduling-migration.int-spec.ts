@@ -75,6 +75,11 @@ describe('core scheduling migration (PostgreSQL)', () => {
         condeferred: true,
       },
       { conname: 'shift_occurrences_published_no_overlap', condeferrable: true, condeferred: true },
+      {
+        conname: 'shift_occurrences_template_date_key',
+        condeferrable: false,
+        condeferred: false,
+      },
     ]);
     // Option A only: no scheduling function uses Option B's advisory locks.
     const functions = await db.$queryRaw<{ name: string }[]>`
