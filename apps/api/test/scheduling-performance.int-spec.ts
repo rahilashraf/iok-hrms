@@ -95,6 +95,11 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       SELECT gen_random_uuid(), e.id, e.person_id, (SELECT id FROM po WHERE k = (e.n + s) % 10),
              (SELECT id FROM pr WHERE k = (e.n * 2 + s) % ${PROGRAMS}), ${start}::date, now()
       FROM e, generate_series(0, 1) s`;
+    // Autovacuum on ~1M freshly inserted rows outlives the test and blocks the scratch drop
+    // (its worker belongs to another role); this database is analyzed explicitly instead.
+    for (const table of ['shift_occurrences', 'shift_occurrence_revisions']) {
+      await prisma.$executeRawUnsafe(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+    }
     await prisma.$executeRawUnsafe('ALTER TABLE schedule_templates DISABLE TRIGGER USER');
     await prisma.$executeRawUnsafe('ALTER TABLE shift_occurrences DISABLE TRIGGER USER');
     try {
