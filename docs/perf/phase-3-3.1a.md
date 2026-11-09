@@ -2,7 +2,7 @@
 
 Local smoke, not a benchmark: `apps/api/test/scheduling-performance.int-spec.ts`, run on a
 disposable PostgreSQL **17.11** container (local, 4 vCPU), API in-process over HTTP, synthetic
-data only, 20 runs per measurement.
+data only, 20 runs per measurement unless stated.
 
 ## Dataset (S31, seeded by SQL in a scratch database)
 
@@ -14,31 +14,57 @@ data only, 20 runs per measurement.
 | Duties in the 26-week horizon                                 | 145,600   |
 | Historical duties                                             | 849,600   |
 | Duty revisions                                                | ≈ 995,000 |
-| Seed time (triggers off for the bulk insert, then re-enabled) | 116 s     |
+| Seed time (triggers off for the bulk insert, then re-enabled) | 96–116 s  |
 
-The invariant view was empty after the seed.
+The invariant view was empty after the seed. For the dense calendar check, one program's week
+is raised to exactly **1,500 duties** (extra afternoon duties for its assignments).
 
-## Results (ARCHITECTURE §16 targets)
+## Results (ARCHITECTURE §16 targets), after the review optimization
 
-| Operation                                    | Target p50 / p95 | Measured p50 / p95                      | Rows |
-| -------------------------------------------- | ---------------- | --------------------------------------- | ---- |
-| Program week calendar                        | 250 / 600 ms     | **19 / 69 ms**                          | 280  |
-| Organization-wide week, one page of 500      | —                | 24 / 43 ms                              | 500  |
-| Person 4-week schedule                       | 100 / 250 ms     | **7 / 15 ms**                           | 56   |
-| Overlap check per mutation (SQL, index scan) | ≤ 20 ms          | **< 1 ms**                              | —    |
-| One-off duty creation (whole API request)    | —                | 15 / 24 ms                              | 1    |
-| Materialize one template for 26 weeks (API)  | ≤ 300 ms         | **305 / 325 ms** (1 run each, two runs) | 183  |
-| Invariant view, full scan of ≈ 1 M duties    | —                | 6.4 s                                   | —    |
+| Operation                                                | Target p50 / p95 | Measured p50 / p95 | Rows  |
+| -------------------------------------------------------- | ---------------- | ------------------ | ----- |
+| Program week calendar, dense (all pages of 500)          | 250 / 600 ms     | **59 / 67 ms**     | 1,500 |
+| Program week calendar, S31 spread (one page)             | 250 / 600 ms     | 17 / 55 ms         | 280   |
+| Organization-wide week, one page of 500                  | —                | 25 / 32 ms         | 500   |
+| Person 4-week schedule                                   | 100 / 250 ms     | **7 / 10 ms**      | 56    |
+| Overlap check per mutation (SQL, index scan)             | ≤ 20 ms          | **< 1 ms**         | —     |
+| One-off duty creation (whole API request)                | —                | 13 / 23 ms         | 1     |
+| Materialize a daily template for 26 weeks (API, 20 runs) | ≤ 300 ms         | **139 / 150 ms**   | 182   |
+| Invariant view, full scan of ≈ 1 M duties                | —                | 5.8 s              | —     |
+
+The 15-check run on the final commit repeats this smoke; its figures are in the local
+verification report.
+
+## Materialization: investigation and optimization (owner review, 2026-11-09)
+
+Before: 305 ms and 325 ms (one run each) for a daily 26-week template (183 duties). Phase
+timing on the S31 dataset showed where the time went:
+
+| Phase (one activation, S31 data)                        | Before   |
+| ------------------------------------------------------- | -------- |
+| Resolve wall times, read existing dates, location check | 53 ms    |
+| Overlap check                                           | 41 ms    |
+| Insert duties (`createManyAndReturn`)                   | 151 ms   |
+| Insert revision snapshots (`createMany`)                | 80 ms    |
+| Template update, revision, audit, commit                | ≈ 30 ms  |
+| **Total**                                               | ≈ 380 ms |
+
+The same 183-row insert as plain SQL took **16 ms** on the same data, including every index,
+the exclusion constraints and the triggers (removing the GiST person index, the I1 exclusion or
+the guard trigger saved only 2–5 ms each). The cost was the ORM's bulk path, not the database.
+
+**Change:** duties and their revision-1 snapshots are inserted by one set-based statement (a
+data-modifying CTE over `unnest` arrays, UUIDv7 ids), then read back once. The snapshot is
+copied from the inserted rows, so it equals the working copy by construction, and the deferred
+revision check still verifies it at commit. No guarantee was relaxed.
+
+**After:** p50 139 ms / p95 150 ms over 20 activations on 20 different S31 assignments; ≈ 60 ms
+on a small database. The 300 ms target is met without changing it.
 
 ## Notes
 
-- The program-week figure covers 280 duties (40 assignments × 7 days). §16 assumes ≈ 1,500 per
-  program week; the dataset has the S31 totals but spreads them across 20 programs.
-- Materialization of a **daily** 26-week template (183 duties, one HTTP request including
-  locks, overlap check, inserts, revisions and audit) took 305 ms and 325 ms in two separate runs (the second during the full
-  15-check run), 5–25 ms over the 300 ms target. **Marginally over target; recorded, not hidden.** Typical templates (1–5 weekdays) materialize 26–130 duties.
-- The invariant view is an audit tool (weekly, after restores), not a request path; 6.4 s for a
-  full scan of ≈ 1 M duties is acceptable for that use.
+- The program week in the S31 spread has 280 duties (40 assignments × 7 days); the dense
+  variant measures the §16 assumption of ≈ 1,500 duties per program week, read in three pages
+  of 500.
+- The invariant view is an audit tool (weekly, after restores), not a request path.
 - The overlap plan uses the GiST exclusion index (no sequential scan, asserted by the test).
-- The full 15-check run on `7cd1086` repeated the smoke: program week 19 / 66 ms, person 4 weeks
-  8 / 22 ms, one-off creation 17 / 31 ms, invariant view 6.0 s.

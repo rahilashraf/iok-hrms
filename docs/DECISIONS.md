@@ -560,3 +560,26 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
 - **Not authorized by this approval:** implementation, migrations, merging, deployment and
   Phase 3 acceptance.
 
+## Phase 3 Batch 3.1A review decisions (approved by IOK 2026-11-09, PR #27)
+
+- **D1 (approved):** the template-date uniqueness of duties ignores cancelled duties
+  (`shift_occurrences_template_date_key`, an equality-only exclusion constraint). Template
+  regeneration cancellations may be recreated when the rule changes again; individually
+  cancelled or detached duties are never silently recreated; revision and exception history
+  stays immutable.
+- **D2 (revised):** cancelling a duty requires a structured category (`ILLNESS`, `ABSENCE`,
+  `SCHEDULE_CHANGE`, `PROGRAM_CHANGE`, `ASSIGNMENT_ENDED`, `ENTERED_IN_ERROR`, `OTHER`) and the
+  mandatory free-text reason; both are stored and audited.
+- **D3 (approved):** optional `templateId` on one-off creation records an `ADDED_DATE`
+  exception (same assignment, authorized, consistent).
+- **D4 (approved for 3.1A):** a program transfer is refused while live duties exist, until
+  Batch 3.2 provides the effective-date and resolution workflow.
+- **D5 (revised):** creating a historical duty is refused by default; an explicit, audited
+  backfill by an organization-wide schedule manager with a mandatory reason is allowed, never
+  for one's own assignment. Historical schedules create no attendance, approved hours or payroll
+  entitlement.
+- **I1 (revised):** `409 SCHEDULE_IMPACT` carries schedule counts and dates only for callers
+  whose `schedules.read` covers the affected assignments.
+- **Performance (conditional):** the 300 ms 26-week materialization target stays; measured on
+  S31 volumes after optimization (see `docs/perf/phase-3-3.1a.md`).
+
