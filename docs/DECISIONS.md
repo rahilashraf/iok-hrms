@@ -570,8 +570,12 @@ Approved after the Batch 2.13 security review (`phase-2/BATCH-2.13-SECURITY-REVI
 - **D2 (revised):** cancelling a duty requires a structured category (`ILLNESS`, `ABSENCE`,
   `SCHEDULE_CHANGE`, `PROGRAM_CHANGE`, `ASSIGNMENT_ENDED`, `ENTERED_IN_ERROR`, `OTHER`) and the
   mandatory free-text reason; both are stored and audited.
-- **D3 (approved):** optional `templateId` on one-off creation records an `ADDED_DATE`
-  exception (same assignment, authorized, consistent).
+- **D3 (approved; refined 2026-11-09):** optional `templateId` on one-off creation records an
+  `ADDED_DATE` exception, which must represent a date **outside** the template's recurrence
+  rule and within its active dates: a date with a non-cancelled duty of the template is
+  `409 OCCURRENCE_ALREADY_SCHEDULED`; a date the rule includes is refused even before
+  materialization; individually cancelled or detached dates are not restored through
+  `ADDED_DATE`. All authorization, assignment, location and overlap checks apply.
 - **D4 (approved for 3.1A):** a program transfer is refused while live duties exist, until
   Batch 3.2 provides the effective-date and resolution workflow.
 - **D5 (revised):** creating a historical duty is refused by default; an explicit, audited

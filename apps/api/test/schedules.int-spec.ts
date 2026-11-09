@@ -51,6 +51,15 @@ describe('core scheduling (PostgreSQL)', () => {
     return { person, engagement: engagement.id, assignment: assignment.id };
   }
 
+  /** ISO weekday (1 = Monday … 7 = Sunday) of a calendar date. */
+  const isoWeekday = (date: string) => new Date(`${date}T12:00:00Z`).getUTCDay() || 7;
+  /** The first date on or after `from` whose ISO weekday is (or is not) `weekday`. */
+  const firstOn = (from: string, weekday: number, on = true) => {
+    let d = from;
+    while ((isoWeekday(d) === weekday) !== on) d = addDays(d, 1);
+    return d;
+  };
+
   const list = async (actor: Actor, query: string) =>
     occurrenceListResponseSchema.parse(
       s.ok(await s.call(actor, 'get', `/schedules/occurrences?${query}`), 200).body,
@@ -409,7 +418,7 @@ describe('core scheduling (PostgreSQL)', () => {
       const added = await s.duty(owner, {
         assignmentId: assignment,
         templateId: t.template.id,
-        localDate: addDays(today, 3),
+        localDate: firstOn(addDays(today, 3), 2, false),
         localStartTime: '15:00',
         localEndTime: '16:00',
       });
@@ -1532,7 +1541,7 @@ describe('core scheduling (PostgreSQL)', () => {
           reason: 'Synthetic added date',
         });
       s.problem(await added(addDays(today, 20)), 400, 'VALIDATION_FAILED');
-      s.ok(await added(addDays(today, 3)), 201);
+      s.ok(await added(firstOn(addDays(today, 3), 2, false)), 201);
       s.ok(
         await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
           version: 1,
@@ -1548,6 +1557,94 @@ describe('core scheduling (PostgreSQL)', () => {
         200,
       );
       s.problem(await added(addDays(today, 4)), 400, 'VALIDATION_FAILED');
+    });
+
+    it('D3: an added date lies outside the recurrence rule; scheduled or cancelled dates are not re-added', async () => {
+      const { assignment } = await fresh();
+      const start = addDays(today, 1);
+      const end = addDays(today, 34);
+      const t = await s.template(owner, {
+        assignmentId: assignment,
+        weekdays: [3],
+        startDate: start,
+        endDate: end,
+        localStartTime: '08:00',
+        localEndTime: '09:00',
+      });
+      const add = (localDate: string, template = t.template.id, at = '18:00') =>
+        s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          templateId: template,
+          localDate,
+          localStartTime: at,
+          localEndTime: `${String(Number(at.slice(0, 2)) + 1).padStart(2, '0')}:00`,
+          reason: 'Synthetic added date',
+        });
+      const wed1 = firstOn(start, 3);
+      const wed2 = addDays(wed1, 7);
+      const wed3 = addDays(wed1, 14);
+      const thu1 = addDays(wed1, 1);
+      // (2) A rule date is refused even before materialization (draft template, no duties).
+      const rule = s.problem(await add(wed1), 400, 'VALIDATION_FAILED');
+      expect(JSON.stringify(rule.errors)).toMatch(/recurrence rule/);
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+          version: 1,
+        }),
+        200,
+      );
+      // (1) A materialized, non-cancelled duty: 409 OCCURRENCE_ALREADY_SCHEDULED.
+      s.problem(await add(wed1), 409, 'OCCURRENCE_ALREADY_SCHEDULED');
+      // (4) Outside the rule and within the template's dates: allowed, recorded as ADDED_DATE.
+      const added = shiftOccurrenceSchema.parse(s.ok(await add(thu1), 201).body);
+      expect(
+        await s.prisma.scheduleException.count({
+          where: { occurrenceId: added.id, templateId: t.template.id, category: 'ADDED_DATE' },
+        }),
+      ).toBe(1);
+      // (1) The added date now has a non-cancelled duty of the template.
+      s.problem(await add(thu1, t.template.id, '20:00'), 409, 'OCCURRENCE_ALREADY_SCHEDULED');
+      // (3) Once cancelled individually it is not restored by adding the date again.
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${added.id}/cancel`, {
+          version: added.version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+      );
+      s.problem(await add(thu1), 409, 'CONFLICT');
+      // (3) An individually cancelled (detached) rule date is not restored either.
+      const ruleDuty = await s.prisma.shiftOccurrence.findFirstOrThrow({
+        where: { templateId: t.template.id, occurrenceDate: new Date(`${wed2}T00:00:00Z`) },
+      });
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${ruleDuty.id}/cancel`, {
+          version: ruleDuty.version,
+          reasonCategory: 'ABSENCE',
+          reason: 'Synthetic absence',
+        }),
+        200,
+      );
+      expect((await add(wed2)).status).not.toBe(201);
+      expect(
+        await s.prisma.shiftOccurrence.count({
+          where: { assignmentId: assignment, localDate: new Date(`${wed2}T00:00:00Z`) },
+        }),
+      ).toBe(1);
+      // A date the template no longer produces (rule changed; regeneration cancelled it, not
+      // detached) is outside the rule and may be added.
+      s.ok(
+        await s.call(owner, 'patch', `/schedules/templates/${t.template.id}`, {
+          version: await s.version('template', t.template.id),
+          weekdays: [5],
+          reason: 'Synthetic rule change',
+        }),
+        200,
+      );
+      s.ok(await add(wed3), 201);
+      // Outside the template's dates: 400.
+      s.problem(await add(firstOn(addDays(end, 1), 3, false)), 400, 'VALIDATION_FAILED');
     });
   });
 });

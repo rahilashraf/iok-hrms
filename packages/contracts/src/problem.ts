@@ -35,6 +35,7 @@ export const ERROR_CODES = [
   'SCHEDULE_IMPACT',
   /** Phase 3 (S24): an ordinary edit of a duty that has already started. */
   'OCCURRENCE_STARTED',
+  'OCCURRENCE_ALREADY_SCHEDULED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',

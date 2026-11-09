@@ -1427,6 +1427,7 @@ export class SchedulingService {
             ) {
               throw validation('localDate', 'must lie within the template’s dates');
             }
+            await this.assertAddableDate(ctx, template, input.localDate);
           }
           const duty: NewDuty = {
             localDate: input.localDate,
@@ -1593,6 +1594,56 @@ export class SchedulingService {
       );
     }
     return created;
+  }
+
+  /**
+   * Owner decision D3 (2026-11-09): an `ADDED_DATE` is a date OUTSIDE the template's rule. The
+   * template row is already locked `FOR UPDATE`, so concurrent additions to it are serialized.
+   * 1. A non-cancelled duty of the template on that date (materialized, or added earlier) →
+   *    `409 OCCURRENCE_ALREADY_SCHEDULED`.
+   * 2. A date the rule produces → refused even before materialization (`400`): rule dates come
+   *    from the template, never from a manual addition.
+   * 3. An individually cancelled (detached) duty on that date, or an earlier added date that
+   *    was cancelled → refused (`409 CONFLICT`): never silently restored.
+   * 4. Otherwise allowed, within the template's dates (checked by the caller) and subject to
+   *    every ordinary check (authorization, assignment, location, overlap, backfill).
+   */
+  private async assertAddableDate(ctx: WriteContext, t: TemplateRow, date: string): Promise<void> {
+    const rows = await ctx.tx.$queryRaw<{ live: boolean; cancelled_individually: boolean }[]>`
+      SELECT o.status <> 'CANCELLED' AS live,
+             (o.status = 'CANCELLED' AND (o.detached OR o.template_id IS NULL)) AS cancelled_individually
+      FROM shift_occurrences o
+      WHERE o.assignment_id = ${ctx.assignment.id}::uuid AND o.local_date = ${date}::date
+        AND (o.template_id = ${t.id}::uuid
+             OR EXISTS (SELECT 1 FROM schedule_exceptions e
+                        WHERE e.occurrence_id = o.id AND e.template_id = ${t.id}::uuid
+                          AND e.category = 'ADDED_DATE'))
+      ORDER BY o.id FOR UPDATE OF o`;
+    if (rows.some((r) => r.live)) {
+      throw new AccessRefusal(
+        'OCCURRENCE_ALREADY_SCHEDULED',
+        `This template already has a duty on ${date}. Edit that duty instead of adding the date.`,
+      );
+    }
+    const rule = this.rule({
+      weekdays: t.weekdays,
+      intervalWeeks: t.intervalWeeks,
+      anchorDate: fromDbDate(t.anchorDate),
+      startDate: fromDbDate(t.startDate),
+      endDate: t.endDate ? fromDbDate(t.endDate) : null,
+    });
+    if (expandRule(rule, date, date).includes(date)) {
+      throw validation(
+        'localDate',
+        'the template’s recurrence rule already includes this date; an added date must be outside the rule',
+      );
+    }
+    if (rows.some((r) => r.cancelled_individually)) {
+      throw new AccessRefusal(
+        'CONFLICT',
+        `The template's duty on ${date} was cancelled individually; it is not restored by adding the date.`,
+      );
+    }
   }
 
   /** D5: creating a duty in the past needs `backfill: true`, organization scope, not self. */

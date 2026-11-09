@@ -32,6 +32,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   POSSIBLE_DUPLICATE: { status: 409, title: 'Possible duplicate' },
   SCHEDULE_IMPACT: { status: 409, title: 'Scheduled duties would be affected' },
   OCCURRENCE_STARTED: { status: 409, title: 'Duty already started' },
+  OCCURRENCE_ALREADY_SCHEDULED: { status: 409, title: 'Date already scheduled' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },

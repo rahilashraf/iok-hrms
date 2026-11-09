@@ -297,7 +297,13 @@ export const createOccurrenceRequestSchema = z.strictObject({
   endDayOffset: endDayOffset.default(0),
   label: label.optional(),
   workLocationId: z.uuid().nullable().optional(),
-  /** Records an ADDED_DATE exception against this template (same assignment, ARCH §2.3). */
+  /**
+   * Records an ADDED_DATE exception against this template (same assignment, ARCH §2.3). D3: the
+   * date must be OUTSIDE the template's recurrence rule and within its dates, on a draft or
+   * active template. A date that already has a non-cancelled duty of the template is
+   * `409 OCCURRENCE_ALREADY_SCHEDULED`; a date the rule includes is `400`; an individually
+   * cancelled date is `409 CONFLICT` (never silently restored).
+   */
   templateId: z.uuid().optional(),
   /**
    * D5: required to create a duty that would already have started (organization-scope
