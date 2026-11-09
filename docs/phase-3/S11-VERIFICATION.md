@@ -1,8 +1,8 @@
 # Phase 3 · S11 prerequisite: `btree_gist` verification record
 
-**Status: condition met (2026-11-09), on operator-reported results. The temporary Railway
-project was deleted on 2026-11-09; permanent removal (Railway's 48-hour grace period) and
-credential cleanup are pending confirmation.** This record satisfies the S11 condition in
+**Status: S11 technical verification complete (2026-11-09); evidence E1–E6 complete. The
+remaining Railway deletion grace period is an administrative cleanup item, not a database
+compatibility blocker.** This record satisfies the S11 condition in
 [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0.4 for Batch 3.1A. It does **not** authorize Batch
 3.1A implementation, any deployment or any production change.
 
@@ -52,12 +52,12 @@ required** and remains unapproved.
 
 | #   | Evidence                                                 | Status                                                                                                                                                                                                                                                       |
 | --- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| E1  | Environment identity, image, version                     | **Recorded** (confirmed in Railway): project `iok-hrms-s11-nonprod`, service `postgres-ssl`, image `ghcr.io/railwayapp-templates/postgres-ssl:17`, PostgreSQL 17.11, volume `postgres-ssl-volume`, region US East, deployment Active at the time of the test |
-| E2  | Role attributes, `CREATE`, extension availability        | Reported PASS                                                                                                                                                                                                                                                |
-| E3  | Deferrable exclusion, `23P01`, unchanged extension state | Reported PASS                                                                                                                                                                                                                                                |
-| E4  | Runtime refusals, allowed actions, permission audit      | Reported PASS (21 refusals; audit 14 PASS, 1 INFO)                                                                                                                                                                                                           |
-| E5  | 24 migrations as `iok_owner`; status up to date          | Reported PASS                                                                                                                                                                                                                                                |
-| E6  | Operator, date, package checksum, deviations             | **Verified:** operator and date recorded; `sha256sum -c iok-hrms-s11-verification.tar.gz.sha256` returned `OK`, and `sha256sum -c SHA256SUMS` passed for all eight scripts, before execution; no deviations reported                                         |
+| E1  | Environment identity, image, version                     | **Complete** (confirmed in Railway): project `iok-hrms-s11-nonprod`, service `postgres-ssl`, image `ghcr.io/railwayapp-templates/postgres-ssl:17`, PostgreSQL 17.11, volume `postgres-ssl-volume`, region US East, deployment Active at the time of the test |
+| E2  | Role attributes, `CREATE`, extension availability        | **Complete:** PASS (operator-reported)                                                                                                                                                                                                                       |
+| E3  | Deferrable exclusion, `23P01`, unchanged extension state | **Complete:** PASS (operator-reported)                                                                                                                                                                                                                       |
+| E4  | Runtime refusals, allowed actions, permission audit      | **Complete:** PASS (operator-reported; 21 refusals; audit 14 PASS, 1 INFO)                                                                                                                                                                                   |
+| E5  | 24 migrations as `iok_owner`; status up to date          | **Complete:** PASS (operator-reported)                                                                                                                                                                                                                       |
+| E6  | Operator, date, package checksum, deviations             | **Complete (verified):** operator and date recorded; `sha256sum -c iok-hrms-s11-verification.tar.gz.sha256` returned `OK`, and `sha256sum -c SHA256SUMS` passed for all eight scripts, before execution; no deviations reported                              |
 
 The redacted logs are held by the operator. They were not reviewed line by line for this record;
 the results above are the operator's summary.
@@ -92,11 +92,14 @@ the results above are the operator's summary.
 
 ## 6. Cleanup
 
-| Item                                                                          | Status                                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Temporary schema `s11_probe`                                                  | Removed (step H3)                                                                                                                                                                                                |
-| Railway project `iok-hrms-s11-nonprod`                                        | **Deletion initiated and confirmed on the dashboard (2026-11-09).** The dashboard shows the project as deleted (2 active projects, `sis` and `hrms`, and 1 deleted project); the S11 project is no longer active |
-| PostgreSQL service `postgres-ssl`, volume `postgres-ssl-volume` and TCP proxy | Included in the project deletion. **Permanent removal pending:** subject to Railway's 48-hour grace period                                                                                                       |
-| Temporary database passwords (`iok_owner`, `iok_app`, admin)                  | **Pending** separate operator confirmation                                                                                                                                                                       |
-| Operator machine environment variables (macOS)                                | **Pending** separate operator confirmation                                                                                                                                                                       |
-| Local clone used for E5 and shell/`psql` history                              | **Pending** operator confirmation                                                                                                                                                                                |
+Final status as confirmed by the operator on 2026-11-09. None of these items affects the S11
+technical result.
+
+| Item                                                                          | Status                                                                                                                     |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Temporary schema `s11_probe`                                                  | Removed (step H3)                                                                                                          |
+| Railway project `iok-hrms-s11-nonprod`                                        | **Deletion initiated and confirmed on the Railway dashboard (2026-11-09).** No longer active                               |
+| PostgreSQL service `postgres-ssl`, volume `postgres-ssl-volume` and TCP proxy | Included in the project deletion                                                                                           |
+| Permanent deletion                                                            | **Administrative item:** subject to Railway's 48-hour grace period; not a database compatibility blocker                   |
+| Local database environment variables (operator machine)                       | **Cleared** (operator-confirmed)                                                                                           |
+| Temporary database passwords; local clone and shell/`psql` history            | Not separately confirmed in the final update. The temporary roles and their passwords existed only in the deleted database |
