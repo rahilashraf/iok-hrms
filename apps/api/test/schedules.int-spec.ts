@@ -1338,6 +1338,14 @@ describe('core scheduling (PostgreSQL)', () => {
         localEndTime: '13:00',
       });
       expect(t.template.workLocationId).toBe(site);
+      // Created while the location is still linked for that date (review L-b below).
+      const early = await s.duty(owner, {
+        assignmentId: asg.id,
+        localDate: addDays(today, 16),
+        localStartTime: '17:00',
+        localEndTime: '18:00',
+      });
+      expect(early.workLocationId).toBe(site);
       // The link ends in 10 days: later dates have no valid location.
       const linkEnd = addDays(today, 10);
       s.ok(
@@ -1383,6 +1391,37 @@ describe('core scheduling (PostgreSQL)', () => {
         }),
         400,
         'VALIDATION_FAILED',
+      );
+      // Review L-c: a bulk request may choose "no location" (or another location) for its items.
+      s.ok(
+        await s.call(owner, 'post', '/schedules/occurrences/bulk', {
+          assignmentId: asg.id,
+          workLocationId: null,
+          items: [
+            { localDate: addDays(today, 15), localStartTime: '13:00', localEndTime: '14:00' },
+          ],
+          reason: 'Synthetic bulk without location',
+        }),
+        201,
+      );
+      // Review L-b: rewriting a duty re-checks the location it keeps.
+      s.problem(
+        await s.call(owner, 'patch', `/schedules/occurrences/${early.id}`, {
+          version: early.version,
+          localEndTime: '18:30',
+          reason: 'Synthetic longer duty',
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      s.ok(
+        await s.call(owner, 'patch', `/schedules/occurrences/${early.id}`, {
+          version: early.version,
+          localEndTime: '18:30',
+          workLocationId: null,
+          reason: 'Synthetic longer duty, site closed',
+        }),
+        200,
       );
       // Choosing "no location" explicitly is allowed.
       await s.duty(owner, {
@@ -1471,6 +1510,44 @@ describe('core scheduling (PostgreSQL)', () => {
                  start_at + interval '12 hours', end_at + interval '12 hours', now()
           FROM shift_occurrences WHERE id = ${live.id}::uuid`,
       ).rejects.toThrow(/shift_occurrences_template_date_key/);
+    });
+
+    it('D3 / review L-d: an added date belongs to a draft or active template, within its dates', async () => {
+      const { assignment } = await fresh();
+      const t = await s.template(owner, {
+        assignmentId: assignment,
+        weekdays: [2],
+        startDate: addDays(today, 1),
+        endDate: addDays(today, 14),
+        localStartTime: '08:00',
+        localEndTime: '09:00',
+      });
+      const added = (localDate: string) =>
+        s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          templateId: t.template.id,
+          localDate,
+          localStartTime: '18:00',
+          localEndTime: '19:00',
+          reason: 'Synthetic added date',
+        });
+      s.problem(await added(addDays(today, 20)), 400, 'VALIDATION_FAILED');
+      s.ok(await added(addDays(today, 3)), 201);
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${t.template.id}/activate`, {
+          version: 1,
+        }),
+        200,
+      );
+      s.ok(
+        await s.call(owner, 'post', `/schedules/templates/${t.template.id}/end`, {
+          version: await s.version('template', t.template.id),
+          endDate: addDays(today, 7),
+          reason: 'Synthetic early end',
+        }),
+        200,
+      );
+      s.problem(await added(addDays(today, 4)), 400, 'VALIDATION_FAILED');
     });
   });
 });

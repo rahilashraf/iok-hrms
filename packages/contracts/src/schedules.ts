@@ -319,12 +319,18 @@ export const bulkOccurrenceItemSchema = z.strictObject({
 export const bulkOccurrencesRequestSchema = z.strictObject({
   assignmentId: z.uuid(),
   items: z.array(bulkOccurrenceItemSchema).min(1).max(SCHEDULE_BULK_LIMIT),
+  /**
+   * For every item; defaults to the assignment's location. `null`: no location. Must be active
+   * and linked to the program on each date (I4).
+   */
+  workLocationId: z.uuid().nullable().optional(),
   /** D5: see `createOccurrenceRequestSchema.backfill`. */
   backfill: z.boolean().optional(),
   reason,
 });
 export type BulkOccurrencesRequest = z.infer<typeof bulkOccurrencesRequestSchema>;
 
+/** `occurrenceIds` are in chronological order (start, then id), not request order. */
 export const bulkOccurrencesResponseSchema = z
   .object({ created: z.number().int().min(0), occurrenceIds: z.array(z.uuid()) })
   .strict();

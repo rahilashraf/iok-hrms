@@ -319,14 +319,8 @@ export class SchedulingService {
     date: string,
     path: string,
   ): Promise<void> {
-    const rows = await ctx.tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT EXISTS (
-        SELECT 1 FROM work_locations w JOIN program_work_locations l ON l.work_location_id = w.id
-        WHERE w.id = ${workLocationId}::uuid AND w.status = 'ACTIVE'
-          AND l.program_id = ${ctx.assignment.program_id}::uuid
-          AND l.start_date <= ${date}::date AND (l.end_date IS NULL OR l.end_date >= ${date}::date)
-      ) AS ok`;
-    if (!rows[0]?.ok) {
+    const bad = await this.unavailableLocationDates(ctx, workLocationId, [date]);
+    if (bad.size > 0) {
       throw validation(path, 'must be an active work location of the assignment’s program');
     }
   }
@@ -342,6 +336,15 @@ export class SchedulingService {
     dates: readonly string[],
   ): Promise<Set<string>> {
     if (workLocationId === null || dates.length === 0) return new Set();
+    // Review S-1: lock the location and its links to this program FOR SHARE, so a concurrent
+    // deactivation or link end waits for this transaction (and vice versa).
+    await ctx.tx.$queryRaw`
+      SELECT id FROM work_locations WHERE id = ${workLocationId}::uuid FOR SHARE`;
+    await ctx.tx.$queryRaw`
+      SELECT id FROM program_work_locations
+      WHERE work_location_id = ${workLocationId}::uuid
+        AND program_id = ${ctx.assignment.program_id}::uuid
+      ORDER BY id FOR SHARE`;
     const rows = await ctx.tx.$queryRaw<{ d: Date }[]>`
       SELECT d::date AS d FROM unnest(${[...new Set(dates)]}::date[]) AS d
       WHERE NOT EXISTS (
@@ -1128,14 +1131,13 @@ export class SchedulingService {
         });
         const plan: { o: OccurrenceRow; cancel: boolean; duty?: ResolvedDuty }[] = [];
         const regenSkipped: TemplateChangeResponse['skipped'] = [];
-        const locationChanged = next.workLocationId !== t.workLocationId;
-        const unavailable = locationChanged
-          ? await this.unavailableLocationDates(
-              ctx,
-              next.workLocationId,
-              future.map((o) => fromDbDate(o.localDate)),
-            )
-          : new Set<string>();
+        // I4 / review L-b: regenerated duties keep or get the template's location only where it
+        // is available on their date, whether or not the location changed.
+        const unavailable = await this.unavailableLocationDates(
+          ctx,
+          next.workLocationId,
+          future.map((o) => fromDbDate(o.localDate)),
+        );
         for (const o of future) {
           const d = fromDbDate(o.localDate);
           if (o.detached) {
@@ -1415,8 +1417,15 @@ export class SchedulingService {
           let template: TemplateRow | null = null;
           if (input.templateId) {
             template = await this.lockTemplate(ctx, input.templateId);
-            if (template.status === 'CANCELLED') {
-              throw validation('templateId', 'must not be a cancelled template');
+            const templateEnd = template.endDate ? fromDbDate(template.endDate) : null;
+            if (template.status === 'CANCELLED' || template.status === 'ENDED') {
+              throw validation('templateId', 'must be a draft or active template');
+            }
+            if (
+              input.localDate < fromDbDate(template.startDate) ||
+              (templateEnd !== null && input.localDate > templateEnd)
+            ) {
+              throw validation('localDate', 'must lie within the template’s dates');
             }
           }
           const duty: NewDuty = {
@@ -1487,11 +1496,14 @@ export class SchedulingService {
               localEndTime: i.localEndTime,
               endDayOffset: i.endDayOffset,
               label: i.label ?? null,
-              workLocationId: ctx.assignment.work_location_id,
+              workLocationId:
+                input.workLocationId !== undefined
+                  ? input.workLocationId
+                  : ctx.assignment.work_location_id,
             })),
             input.reason,
             'items',
-            undefined,
+            input.workLocationId,
             input.backfill === true,
           );
           return {
@@ -1560,7 +1572,8 @@ export class SchedulingService {
     // refused unless the request is an explicit, audited backfill by an organization-scope
     // manager who is not the duty holder. It records nothing else (no attendance, no hours).
     const historical = resolved.filter((d) => d.startAt <= ctx.now);
-    if (historical.length > 0) this.assertBackfill(ctx, backfill, historical[0]?.localDate ?? '');
+    const earliest = historical.map((d) => d.localDate).sort()[0];
+    if (earliest !== undefined) this.assertBackfill(ctx, backfill, earliest);
     await this.assertNoOverlap(ctx, resolved, []);
     const created = await this.insertDuties(ctx, resolved, 'CREATED', reason);
     for (const o of created) {
@@ -1686,7 +1699,8 @@ export class SchedulingService {
       if (!timesChanged && !locationChanged && !labelChanged) {
         return this.toOccurrence(o, 'working', ctx.now);
       }
-      if (locationChanged && next.workLocationId !== null) {
+      // I4 / review L-b: every rewrite re-checks the location it keeps, not only a new one.
+      if (next.workLocationId !== null) {
         await this.checkWorkLocation(ctx, next.workLocationId, next.localDate, 'workLocationId');
       }
       const r = this.resolve(ctx, next, 'localEndTime');
@@ -2048,7 +2062,8 @@ export class SchedulingService {
         detached: r.detached,
         status: r.status,
         changeReason: r.changeReason,
-        cancellationCategory: r.cancellationCategory,
+        // Review L-a: like the reason note, only for managers (working access).
+        cancellationCategory: working ? r.cancellationCategory : null,
         reasonNote: working ? r.reasonNote : null,
         recordedAt: r.recordedAt.toISOString(),
       })),
