@@ -3,18 +3,18 @@
 Local smoke, not a benchmark: `apps/api/test/timetable-performance.int-spec.ts` and
 `apps/api/test/schedules-timetable-concurrency.int-spec.ts`, disposable PostgreSQL **17.11**
 (local container), API in-process over HTTP, synthetic data only. "Full run" figures are from
-the final 15-check run on `00e1150`.
+the final 15-check run on `4dedc10`.
 
 ## Timetable (SA80)
 
 | Operation                                                  | Rows written                     | Time (dedicated run / full run) |
 | ---------------------------------------------------------- | -------------------------------- | ------------------------------- |
-| Save 93 days × 6 series (558 cells, one holder each)       | 558 slots, 558 duties, revisions | 705–761 ms / 755 ms             |
-| Resubmit the same 558 cells                                | **none** (idempotent)            | 62–68 ms / 67 ms                |
-| Reassign every Dhuhr (93 cells changed, 465 unchanged)     | 93 cancellations + 93 successors | 161–199 ms / 169 ms             |
+| Save 93 days × 6 series (558 cells, one holder each)       | 558 slots, 558 duties, revisions | 705–761 ms / 775 ms             |
+| Resubmit the same 558 cells                                | **none** (idempotent)            | 62–68 ms / 77 ms                |
+| Reassign every Dhuhr (93 cells changed, 465 unchanged)     | 93 cancellations + 93 successors | 161–199 ms / 175 ms             |
 | Read the 93-day grid (558 slots with holders)              | —                                | 27–32 ms / 26 ms                |
 | Save the 1,000-cell maximum (one holder each)              | 1,000 slots, 1,000 duties        | 1.06–1.22 s / 1.08 s            |
-| Worst case: 1,000 JOINT cells × 10 holders (≈ 0.7 MB body) | 1,000 slots, **10,000 duties**   | 3.4 s / 3.4 s                   |
+| Worst case: 1,000 JOINT cells × 10 holders (≈ 0.7 MB body) | 1,000 slots, **10,000 duties**   | 3.4 s / 3.7 s                   |
 
 Writes are set-based (one statement per kind: slots, slot revisions, cancellations, retimes,
 new duties, duty revisions); the deferred I9 check runs per changed row at commit. The save's
@@ -34,5 +34,5 @@ transaction limit is 60 s (Prisma's 5 s default is too short for the worst case;
 
 The Batch 3.1A suites (T1–T6, T8, T10, S31 smoke) were rerun unchanged in the same 15-check
 run; their figures are in the verification report. Within that run the 3.1A daily 26-week
-materialization was p50 / p95 161 / 190 ms (3.1A report: 170 / 191 ms) and the dense program
-week 81 / 106 ms: no regression from the slot columns, triggers or replaced functions.
+materialization was p50 / p95 157 / 172 ms (3.1A report: 170 / 191 ms) and the dense program
+week 77 / 86 ms: no regression from the slot columns, triggers or replaced functions.
