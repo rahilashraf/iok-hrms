@@ -33,6 +33,14 @@ export const SCHEDULE_ROUTES = {
   cancelOccurrence: (id: string) => `/schedules/occurrences/${id}/cancel`,
   /** Batch 3.1B: the Salah timetable over responsibility slots (R13, S40). */
   timetable: '/schedules/series/timetable',
+  /** Batch 3.2: publication (S7, S8, S10; R6) and pending-change discard. */
+  publications: '/schedules/publications',
+  publicationPreview: '/schedules/publications/preview',
+  awaitingOtherPublisher: '/schedules/publications/awaiting-other-publisher',
+  discardChange: (id: string) => `/schedules/occurrences/${id}/discard-change`,
+  /** Batch 3.2 (S16): position-change helper. */
+  moveFutureDuties: (assignmentId: string) =>
+    `/schedules/assignments/${assignmentId}/move-future-duties`,
 } as const;
 
 /** S3: materialization horizon (26 weeks). */
@@ -54,7 +62,8 @@ export const OCCURRENCE_STATUSES = ['DRAFT', 'PUBLISHED', 'CANCELLED'] as const;
 export const occurrenceStatusSchema = z.enum(OCCURRENCE_STATUSES);
 export type OccurrenceStatus = z.infer<typeof occurrenceStatusSchema>;
 
-export const OCCURRENCE_ORIGINS = ['TEMPLATE', 'ONE_OFF'] as const;
+/** Batch 3.2: `SUCCESSION` duties are created by a schedule-impact resolution (R4). */
+export const OCCURRENCE_ORIGINS = ['TEMPLATE', 'ONE_OFF', 'SUCCESSION'] as const;
 export const occurrenceOriginSchema = z.enum(OCCURRENCE_ORIGINS);
 
 /** S5: flags on a duty whose wall times met a daylight-saving change. */
@@ -76,6 +85,8 @@ export const SCHEDULE_CHANGE_REASONS = [
   'CORRECTION',
   /** Batch 3.1B: the slot's holder changed; the successor duty references this one. */
   'REASSIGNED',
+  /** Batch 3.2: the revision that turned a never-published draft into a published duty. */
+  'PUBLISHED',
 ] as const;
 export const scheduleChangeReasonSchema = z.enum(SCHEDULE_CHANGE_REASONS);
 
@@ -469,12 +480,22 @@ export type OccurrenceRevisionsResponse = z.infer<typeof occurrenceRevisionsResp
 // ---------------------------------------------------------------------------
 
 /** `409 SCHEDULE_IMPACT` (refusal only in Batch 3.1A; resolutions are Batch 3.2). */
+export const SCHEDULE_IMPACT_CHANGES = ['END', 'START_LATER', 'CANCEL', 'TRANSFER'] as const;
+export const scheduleImpactChangeSchema = z.enum(SCHEDULE_IMPACT_CHANGES);
+
 export const scheduleImpactSchema = z
   .object({
-    change: z.enum(['END', 'START_LATER', 'CANCEL', 'TRANSFER']),
+    change: scheduleImpactChangeSchema,
     occurrences: z.number().int().min(0),
     templates: z.number().int().min(0),
     earliestDate: calendarDateSchema.nullable(),
+    /**
+     * Batch 3.2 (R4): the token to send back in `scheduleResolution.impactToken`. Present only
+     * when the caller may resolve the impact (`schedules.manage` over every affected duty).
+     */
+    impactToken: z.string().optional(),
+    /** Batch 3.2 (S37, owner decision ST): affected duties that have already started. */
+    startedOccurrences: z.number().int().min(0).optional(),
   })
   .strict();
 export type ScheduleImpact = z.infer<typeof scheduleImpactSchema>;
@@ -691,3 +712,314 @@ export const timetableSaveResponseSchema = z
   })
   .strict();
 export type TimetableSaveResponse = z.infer<typeof timetableSaveResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Batch 3.2: publication (S7, S8, S10; R6/S39; API-CONTRACTS §3, §9.4)
+// ---------------------------------------------------------------------------
+
+export const PUBLICATION_CHANGES = ['ADDED', 'CHANGED', 'CANCELLED'] as const;
+export const publicationChangeSchema = z.enum(PUBLICATION_CHANGES);
+export const PUBLICATION_SUBJECTS = ['OCCURRENCE', 'SLOT'] as const;
+export const publicationSubjectSchema = z.enum(PUBLICATION_SUBJECTS);
+export const PUBLICATION_KINDS = ['MANUAL', 'IMPACT_RESOLUTION', 'DISCARD'] as const;
+export const publicationKindSchema = z.enum(PUBLICATION_KINDS);
+
+/** Blocking problems (422 PUBLICATION_BLOCKED); the whole publication is refused. */
+export const PUBLICATION_PROBLEM_CODES = [
+  /** R6/S39: the item involves the publisher's own Person; another publisher decides. */
+  'SELF_INVOLVED',
+  /** I2: the published intervals of one assignment would overlap. */
+  'PUBLISHED_OVERLAP',
+  /** A named occurrence is not a pending change this publisher may publish in the range. */
+  'NOT_PENDING',
+] as const;
+export const publicationProblemCodeSchema = z.enum(PUBLICATION_PROBLEM_CODES);
+
+/** Warnings (409 WARNINGS_UNACKNOWLEDGED until acknowledged; owner decision W, 2026-11-10). */
+export const PUBLICATION_WARNING_CODES = [
+  /** Items drafted by their own holder (R6 `self_prepared`). */
+  'SELF_PREPARED',
+  /** A change to a duty that has already started (an exception or correction). */
+  'STARTED_DUTY_CHANGE',
+] as const;
+export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
+
+export const publicationProblemSchema = z
+  .object({
+    code: publicationProblemCodeSchema,
+    subjectType: publicationSubjectSchema,
+    subjectId: z.uuid(),
+  })
+  .strict();
+export type PublicationProblem = z.infer<typeof publicationProblemSchema>;
+
+export const publicationWarningSchema = z
+  .object({ code: publicationWarningCodeSchema, subjectIds: z.array(z.uuid()) })
+  .strict();
+export type PublicationWarning = z.infer<typeof publicationWarningSchema>;
+
+/** One pending change in a preview: a duty or a responsibility slot. */
+export const publicationItemViewSchema = z
+  .object({
+    subjectType: publicationSubjectSchema,
+    subjectId: z.uuid(),
+    change: publicationChangeSchema,
+    /** The pending (working) revision and the currently published one, if any. */
+    revision: z.number().int().min(1),
+    publishedRevision: z.number().int().min(1).nullable(),
+    /** Items that must publish together share a unit (a slot and its duties; a succession). */
+    unit: z.string(),
+    assignmentId: z.uuid().nullable(),
+    slotId: z.uuid().nullable(),
+    seriesKey: z.string().nullable(),
+    localDate: calendarDateSchema,
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    label: z.string().nullable(),
+    /** Fields that differ from the published revision (CHANGED only). */
+    changedFields: z.array(z.string()),
+    started: z.boolean(),
+    selfPrepared: z.boolean(),
+  })
+  .strict();
+export type PublicationItemView = z.infer<typeof publicationItemViewSchema>;
+
+export const publicationPreviewQuerySchema = z
+  .strictObject({ programId: z.uuid(), from: calendarDateSchema, to: calendarDateSchema })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type PublicationPreviewQuery = z.infer<typeof publicationPreviewQuerySchema>;
+
+export const publicationPreviewSchema = z
+  .object({
+    programId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    added: z.array(publicationItemViewSchema),
+    changed: z.array(publicationItemViewSchema),
+    cancelled: z.array(publicationItemViewSchema),
+    blocking: z.array(publicationProblemSchema),
+    warnings: z.array(publicationWarningSchema),
+    /**
+     * The caller's own pending items (R6): never publishable by them. `otherPublisherAvailable`
+     * is false when nobody else may publish them (the R6.4 configuration warning).
+     */
+    selfInvolved: z
+      .object({ count: z.number().int().min(0), otherPublisherAvailable: z.boolean() })
+      .strict(),
+  })
+  .strict();
+export type PublicationPreview = z.infer<typeof publicationPreviewSchema>;
+
+/** At most this many named occurrences per publication request. */
+export const PUBLICATION_OCCURRENCE_LIMIT = 1000;
+
+export const publishRequestSchema = z
+  .strictObject({
+    programId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    /** Narrows the publication; each expands to its whole unit. */
+    occurrenceIds: z.array(z.uuid()).min(1).max(PUBLICATION_OCCURRENCE_LIMIT).optional(),
+    acknowledgeWarnings: z.array(publicationWarningCodeSchema).max(10).optional(),
+    /** R6.3: publish everything except the items involving the caller ("all except mine"). */
+    excludeSelfInvolved: z.boolean().optional(),
+  })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type PublishRequest = z.infer<typeof publishRequestSchema>;
+
+export const publishedItemSchema = z
+  .object({
+    subjectType: publicationSubjectSchema,
+    subjectId: z.uuid(),
+    revision: z.number().int().min(1),
+    change: publicationChangeSchema,
+  })
+  .strict();
+
+export const publicationSchema = z
+  .object({
+    id: z.uuid(),
+    kind: publicationKindSchema,
+    programId: z.uuid().nullable(),
+    from: calendarDateSchema.nullable(),
+    to: calendarDateSchema.nullable(),
+    narrowed: z.boolean(),
+    excludedSelfInvolved: z.boolean(),
+    warningsAcknowledged: z.array(z.string()),
+    itemCount: z.number().int().min(0),
+    items: z.array(publishedItemSchema),
+    publishedById: z.uuid(),
+    publishedAt: isoDateTime,
+  })
+  .strict();
+export type Publication = z.infer<typeof publicationSchema>;
+
+export const publicationListQuerySchema = z.strictObject({ programId: z.uuid() });
+export type PublicationListQuery = z.infer<typeof publicationListQuerySchema>;
+
+/** History entry. `itemCount` counts only the items the reader may see (never hidden ones). */
+export const publicationSummarySchema = z
+  .object({
+    id: z.uuid(),
+    kind: publicationKindSchema,
+    programId: z.uuid().nullable(),
+    from: calendarDateSchema.nullable(),
+    to: calendarDateSchema.nullable(),
+    itemCount: z.number().int().min(0),
+    warningsAcknowledged: z.array(z.string()),
+    publishedById: z.uuid(),
+    publishedAt: isoDateTime,
+  })
+  .strict();
+export const publicationListResponseSchema = z
+  .object({ items: z.array(publicationSummarySchema) })
+  .strict();
+export type PublicationListResponse = z.infer<typeof publicationListResponseSchema>;
+
+/** R6.4: items prepared by their own holder, waiting for a different publisher. */
+export const awaitingItemSchema = publicationItemViewSchema
+  .extend({ programId: z.uuid(), preparedAt: isoDateTime, startsWithin72h: z.boolean() })
+  .strict();
+export const awaitingResponseSchema = z.object({ items: z.array(awaitingItemSchema) }).strict();
+export type AwaitingResponse = z.infer<typeof awaitingResponseSchema>;
+
+/** `POST /schedules/occurrences/:id/discard-change`: restore the published revision. */
+export const discardChangeRequestSchema = z
+  .strictObject({
+    version,
+    /** S24: a started duty only as an organization-scope exception, with a reason. */
+    exception: z.boolean().optional(),
+    reason: reason.optional(),
+  })
+  .refine((v) => !v.exception || v.reason !== undefined, {
+    path: ['reason'],
+    message: 'an exception needs a reason',
+  });
+export type DiscardChangeRequest = z.infer<typeof discardChangeRequestSchema>;
+
+// ---------------------------------------------------------------------------
+// Batch 3.2: workforce impact (R4, S16, S17, S36, S37, S41; API-CONTRACTS §8, §9.1)
+// ---------------------------------------------------------------------------
+
+/** What happens to an affected future duty (H1). Coverage-based options are Batch 3.4. */
+export const impactActionSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('CANCEL') }),
+  /** A successor duty on another assignment in the duty's program (origin `SUCCESSION`). */
+  z.strictObject({ action: z.literal('REASSIGN'), toAssignmentId: z.uuid() }),
+]);
+export type ImpactAction = z.infer<typeof impactActionSchema>;
+
+/**
+ * `scheduleResolution` on the Phase 2 change (R4.3). `uncovered` resolves H1 (every affected
+ * duty in 3.2: H2, H3 and S1 need coverage, Batch 3.4, and are always empty); duties outside
+ * the new dates always use it. For duties affected only by a transfer,
+ * `transfer: MOVE_WITH_ASSIGNMENT` recreates each future duty on the same assignment in the new
+ * program instead; responsibility-slot duties then need `slotDuties` (owner decision SL,
+ * 2026-11-10), because a slot belongs to its program. Templates (T) are always ended at the
+ * cut-off (and copied as drafts into the new program on a transfer).
+ */
+export const scheduleResolutionSchema = z.strictObject({
+  impactToken: z.string().min(1).max(512),
+  uncovered: impactActionSchema.optional(),
+  transfer: z.strictObject({ action: z.literal('MOVE_WITH_ASSIGNMENT') }).optional(),
+  slotDuties: impactActionSchema.optional(),
+});
+export type ScheduleResolution = z.infer<typeof scheduleResolutionSchema>;
+
+export const scheduleImpactQuerySchema = z
+  .strictObject({
+    change: scheduleImpactChangeSchema,
+    date: calendarDateSchema.optional(),
+    toProgramId: z.uuid().optional(),
+  })
+  .refine((q) => !['END', 'START_LATER'].includes(q.change) || q.date !== undefined, {
+    path: ['date'],
+    message: 'required for END and START_LATER',
+  })
+  .refine((q) => q.change !== 'TRANSFER' || q.toProgramId !== undefined, {
+    path: ['toProgramId'],
+    message: 'required for TRANSFER',
+  });
+export type ScheduleImpactQuery = z.infer<typeof scheduleImpactQuerySchema>;
+
+export const impactDutySchema = z
+  .object({
+    occurrenceId: z.uuid(),
+    assignmentId: z.uuid(),
+    programId: z.uuid(),
+    slotId: z.uuid().nullable(),
+    localDate: calendarDateSchema,
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    status: occurrenceStatusSchema,
+    /** Published and live: employees see it now. */
+    published: z.boolean(),
+    /** A pending (unpublished) change exists; a successor copies the published values. */
+    pendingChange: z.boolean(),
+    started: z.boolean(),
+  })
+  .strict();
+
+export const impactTemplateSchema = z
+  .object({
+    templateId: z.uuid(),
+    assignmentId: z.uuid(),
+    status: z.string(),
+    startDate: calendarDateSchema,
+    endDate: calendarDateSchema.nullable(),
+    /** What the resolution does to it (always automatic, R4.3 T). */
+    action: z.enum(['END', 'CANCEL', 'END_AND_COPY', 'CANCEL_AND_COPY']),
+  })
+  .strict();
+
+export const scheduleImpactPreviewSchema = z
+  .object({
+    assignmentId: z.uuid(),
+    change: scheduleImpactChangeSchema,
+    date: calendarDateSchema.nullable(),
+    toProgramId: z.uuid().nullable(),
+    /** Present when the caller may resolve (schedules.manage over every affected duty). */
+    impactToken: z.string().nullable(),
+    /** Items are listed only with schedule access to them; otherwise counts only. */
+    detailed: z.boolean(),
+    counts: z
+      .object({
+        uncovered: z.number().int().min(0),
+        started: z.number().int().min(0),
+        slotDuties: z.number().int().min(0),
+        templates: z.number().int().min(0),
+      })
+      .strict(),
+    /** R4.2 categories. H2, H3 and S1 depend on coverage (Batch 3.4) and are empty in 3.2. */
+    categories: z
+      .object({
+        H1: z.array(impactDutySchema),
+        H2: z.array(impactDutySchema),
+        H3: z.array(impactDutySchema),
+        S1: z.array(impactDutySchema),
+        T: z.array(impactTemplateSchema),
+      })
+      .strict(),
+    /** Started duties would be stranded: the change is refused (S37, owner decision ST). */
+    blockedByStartedDuties: z.boolean(),
+  })
+  .strict();
+export type ScheduleImpactPreview = z.infer<typeof scheduleImpactPreviewSchema>;
+
+/** `POST /schedules/assignments/:id/move-future-duties` (S16 helper, e.g. a position change). */
+export const moveFutureDutiesRequestSchema = z.strictObject({
+  version: z.number().int().min(1),
+  toAssignmentId: z.uuid(),
+  fromDate: calendarDateSchema,
+  reason,
+});
+export type MoveFutureDutiesRequest = z.infer<typeof moveFutureDutiesRequestSchema>;
+
+export const moveFutureDutiesResponseSchema = z
+  .object({
+    moved: z.array(z.object({ from: z.uuid(), to: z.uuid() }).strict()),
+    publicationId: z.uuid().nullable(),
+  })
+  .strict();
+export type MoveFutureDutiesResponse = z.infer<typeof moveFutureDutiesResponseSchema>;
+

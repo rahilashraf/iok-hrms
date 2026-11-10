@@ -194,7 +194,7 @@ interface AssignmentContext {
   status: 'ACTIVE' | 'CANCELLED';
 }
 
-interface WriteContext {
+export interface WriteContext {
   tx: Tx;
   auth: AuthContext;
   acc: ScheduleAccess;
@@ -1987,6 +1987,67 @@ export class SchedulingService {
       );
       return this.toOccurrence(updated, 'working', ctx.now);
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Batch 3.2 helpers (publication service)
+  // -------------------------------------------------------------------------
+
+  /** Runs `work` on one duty under the write path's locks (the duty itself `FOR UPDATE`). */
+  async withOccurrence<T>(
+    auth: AuthContext,
+    id: string,
+    work: (ctx: WriteContext, o: OccurrenceRow) => Promise<T>,
+  ): Promise<T> {
+    return this.write(auth, await this.ownerOf('occurrence', id), async (ctx) =>
+      work(ctx, await this.lockOccurrence(ctx, id)),
+    );
+  }
+
+  /** The started-duty rule (S24): ordinary changes refused; exception at organization scope. */
+  assertStartedRule(
+    ctx: WriteContext,
+    startAt: Date,
+    occurrenceId: string,
+    exception: boolean | undefined,
+  ): void {
+    this.assertEditable(ctx, startAt, occurrenceId, exception);
+  }
+
+  /**
+   * A new revision restoring the published revision's values (reason `DISCARDED`). The duty
+   * stays detached from its template if it already was (a later template change does not
+   * silently overwrite it).
+   */
+  async reviseFromPublished(
+    ctx: WriteContext,
+    o: OccurrenceRow,
+    published: RevisionRow,
+    note: string | null,
+  ): Promise<OccurrenceRow> {
+    return this.reviseDuty(
+      ctx,
+      o,
+      {
+        workLocation: published.workLocationId
+          ? { connect: { id: published.workLocationId } }
+          : { disconnect: true },
+        localStartTime: published.localStartTime,
+        localEndTime: published.localEndTime,
+        endDayOffset: published.endDayOffset,
+        startAt: published.startAt,
+        endAt: published.endAt,
+        dstFlags: published.dstFlags,
+        label: published.label,
+        status: published.status,
+      },
+      'DISCARDED',
+      note,
+    );
+  }
+
+  workingView(o: OccurrenceRow, now: Date): ShiftOccurrence {
+    return this.toOccurrence(o, 'working', now);
   }
 
   // -------------------------------------------------------------------------

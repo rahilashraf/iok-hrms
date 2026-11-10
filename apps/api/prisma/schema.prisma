@@ -1741,6 +1741,7 @@ model ResponsibilitySlotRevision {
 enum SchedulePublicationKind {
   MANUAL
   IMPACT_RESOLUTION
+  DISCARD
 
   @@map("schedule_publication_kind")
 }

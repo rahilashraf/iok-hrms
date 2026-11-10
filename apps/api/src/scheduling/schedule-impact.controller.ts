@@ -1,0 +1,65 @@
+import { Controller, Get, HttpCode, Post, Res } from '@nestjs/common';
+import {
+  idParamsSchema,
+  type MoveFutureDutiesRequest,
+  moveFutureDutiesRequestSchema,
+  type MoveFutureDutiesResponse,
+  type ScheduleImpactPreview,
+  type ScheduleImpactQuery,
+  scheduleImpactQuerySchema,
+} from '@iok/contracts';
+import type { Response } from 'express';
+import { RequirePermissionsForResource } from '../access/access-decorators.js';
+import { type AuthContext, CurrentAuth } from '../auth/auth-context.js';
+import {
+  IDEMPOTENCY_REPLAYED_HEADER,
+  IdempotencyKeyHeader,
+} from '../common/idempotency/idempotency.js';
+import {
+  ValidatedBody,
+  ValidatedParams,
+  ValidatedQuery,
+} from '../common/validation/zod-validation.pipe.js';
+import { WorkforceImpactService } from './workforce-impact.service.js';
+
+type Id = { id: string };
+
+/**
+ * Workforce impact (Phase 3, Batch 3.2; R4.2, S16; API-CONTRACTS §9.1).
+ *
+ * - `GET /assignments/:id/schedule-impact`: `assignments.manage` covering the assignment gives
+ *   the counts; items need schedule access to them; the token needs `schedules.manage` over
+ *   every affected duty.
+ * - `POST /schedules/assignments/:id/move-future-duties`: `schedules.manage` over both
+ *   assignments (the same Person); `Idempotency-Key` required.
+ */
+@Controller()
+export class ScheduleImpactController {
+  constructor(private readonly impact: WorkforceImpactService) {}
+
+  @Get('assignments/:id/schedule-impact')
+  @RequirePermissionsForResource('assignments.manage')
+  preview(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedQuery(scheduleImpactQuerySchema) q: ScheduleImpactQuery,
+  ): Promise<ScheduleImpactPreview> {
+    return this.impact.preview(auth, p.id, q);
+  }
+
+  @Post('schedules/assignments/:id/move-future-duties')
+  @HttpCode(200)
+  @RequirePermissionsForResource('schedules.manage')
+  async moveFutureDuties(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(moveFutureDutiesRequestSchema) body: MoveFutureDutiesRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<MoveFutureDutiesResponse> {
+    const result = await this.impact.moveFutureDuties(auth, p.id, body, key);
+    res.status(result.status);
+    if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+    return result.body;
+  }
+}

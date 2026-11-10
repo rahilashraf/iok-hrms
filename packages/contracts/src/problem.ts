@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { scheduleImpactSchema, scheduleOverlapSchema } from './schedules.js';
+import {
+  publicationProblemSchema,
+  publicationWarningSchema,
+  scheduleImpactSchema,
+  scheduleOverlapSchema,
+} from './schedules.js';
 import { duplicateCandidateSchema } from './people.js';
 import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
@@ -39,6 +44,14 @@ export const ERROR_CODES = [
   'SLOT_HOLDER_LIMIT',
   'SUB_INTERVAL_OUTSIDE_SLOT',
   'SLOT_CLASSIFICATION_REQUIRED',
+  /** Batch 3.2: the publication is refused as a whole (problems listed). */
+  'PUBLICATION_BLOCKED',
+  /** Batch 3.2: warnings need explicit acknowledgement (`acknowledgeWarnings`). */
+  'WARNINGS_UNACKNOWLEDGED',
+  /** Batch 3.2 (R4): the impact token is stale; a fresh preview is returned. */
+  'SCHEDULE_IMPACT_CHANGED',
+  /** Batch 3.2 (S37; owner decision ST): duties that already started would be stranded. */
+  'ASSIGNMENT_HAS_STARTED_DUTIES',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -92,6 +105,9 @@ export const problemDetailsSchema = z
     scheduleImpact: scheduleImpactSchema.optional(),
     /** `CONFLICT` extension (Phase 3, I1): same-assignment duties the change would overlap. */
     scheduleOverlaps: z.array(scheduleOverlapSchema).optional(),
+    /** `PUBLICATION_BLOCKED` / `WARNINGS_UNACKNOWLEDGED` extensions (Batch 3.2). */
+    publicationProblems: z.array(publicationProblemSchema).optional(),
+    publicationWarnings: z.array(publicationWarningSchema).optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

@@ -119,6 +119,17 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.schedule?.scheduleOverlaps
       ? { scheduleOverlaps: error.schedule.scheduleOverlaps.map((o) => ({ ...o })) }
       : {}),
+    ...(error.schedule?.publicationProblems
+      ? { publicationProblems: error.schedule.publicationProblems.map((p) => ({ ...p })) }
+      : {}),
+    ...(error.schedule?.publicationWarnings
+      ? {
+          publicationWarnings: error.schedule.publicationWarnings.map((w) => ({
+            code: w.code,
+            subjectIds: [...w.subjectIds],
+          })),
+        }
+      : {}),
   };
   return problem;
 }

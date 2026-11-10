@@ -4,7 +4,19 @@ import {
   activateTemplateRequestSchema,
   type BulkOccurrencesRequest,
   bulkOccurrencesRequestSchema,
+  type AwaitingResponse,
   type BulkOccurrencesResponse,
+  type DiscardChangeRequest,
+  discardChangeRequestSchema,
+  type Publication,
+  type PublicationListQuery,
+  publicationListQuerySchema,
+  type PublicationListResponse,
+  type PublicationPreview,
+  type PublicationPreviewQuery,
+  publicationPreviewQuerySchema,
+  type PublishRequest,
+  publishRequestSchema,
   type CancelOccurrenceRequest,
   cancelOccurrenceRequestSchema,
   type CancelTemplateRequest,
@@ -54,6 +66,7 @@ import {
   ValidatedParams,
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
+import { PublicationService } from './publication.service.js';
 import { SchedulingService } from './scheduling.service.js';
 import { TimetableService } from './timetable.service.js';
 
@@ -68,14 +81,15 @@ type Id = { id: string };
  *   transaction, `schedules.manage` covering the assignment and `workforce.read` covering its
  *   Person. Duties of one's own assignments may be drafted and are marked `self_prepared`
  *   (R6, S39); publishing them is Batch 3.2 and needs a different person.
- * - Batch 3.1A creates drafts only: publication, discarding a draft change and moving future
- *   duties are Batch 3.2.
+ * - Batch 3.2: publication (`schedules.publish`), its history and the awaiting-other-publisher
+ *   queue, and discarding a pending change (`PublicationService`).
  */
 @Controller('schedules')
 export class SchedulesController {
   constructor(
     private readonly scheduling: SchedulingService,
     private readonly timetable: TimetableService,
+    private readonly publications: PublicationService,
   ) {}
 
   // Salah timetable over responsibility slots (Batch 3.1B; R13, S40) ----------
@@ -253,6 +267,54 @@ export class SchedulesController {
     @ValidatedBody(cancelOccurrenceRequestSchema) body: CancelOccurrenceRequest,
   ): Promise<ShiftOccurrence> {
     return this.scheduling.cancelOccurrence(auth, p.id, body);
+  }
+
+  @Post('occurrences/:id/discard-change')
+  @HttpCode(200)
+  @RequirePermissionsForResource('schedules.manage')
+  discardChange(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(discardChangeRequestSchema) body: DiscardChangeRequest,
+  ): Promise<ShiftOccurrence> {
+    return this.publications.discardChange(auth, p.id, body);
+  }
+
+  // Publication (Batch 3.2; S7, S8, S10, R6) ----------------------------------
+
+  @Get('publications/preview')
+  @RequirePermissionsForResource('schedules.publish')
+  publicationPreview(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(publicationPreviewQuerySchema) q: PublicationPreviewQuery,
+  ): Promise<PublicationPreview> {
+    return this.publications.preview(auth, q);
+  }
+
+  @Get('publications/awaiting-other-publisher')
+  @RequirePermissionsForResource('schedules.publish')
+  awaitingOtherPublisher(@CurrentAuth() auth: AuthContext): Promise<AwaitingResponse> {
+    return this.publications.awaiting(auth);
+  }
+
+  @Get('publications')
+  @RequirePermissionsForResource('schedules.read')
+  listPublications(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(publicationListQuerySchema) q: PublicationListQuery,
+  ): Promise<PublicationListResponse> {
+    return this.publications.list(auth, q);
+  }
+
+  @Post('publications')
+  @RequirePermissionsForResource('schedules.publish')
+  async publish(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(publishRequestSchema) body: PublishRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<Publication> {
+    return respond(res, await this.publications.publish(auth, body, key));
   }
 }
 

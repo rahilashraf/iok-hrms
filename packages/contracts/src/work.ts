@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { calendarDateSchema, effectivePhaseSchema, recordStatusSchema } from './organization.js';
+import { scheduleResolutionSchema } from './schedules.js';
 
 /**
  * Engagements and assignments (Phase 2, Batch 2.4). Design: ARCHITECTURE.md §5-§6,
@@ -283,6 +284,8 @@ export const endRecordRequestSchema = z
     endDate: calendarDateSchema,
     endReasonCategory: endReasonCategorySchema,
     reason,
+    /** Batch 3.2 (R4): resolves `409 SCHEDULE_IMPACT`; needs an Idempotency-Key. */
+    scheduleResolution: scheduleResolutionSchema.optional(),
   })
   .strict();
 export type EndRecordRequest = z.infer<typeof endRecordRequestSchema>;
@@ -290,6 +293,12 @@ export type EndRecordRequest = z.infer<typeof endRecordRequestSchema>;
 /** Cancel (entered in error). */
 export const cancelRecordRequestSchema = z.object({ version, reason }).strict();
 export type CancelRecordRequest = z.infer<typeof cancelRecordRequestSchema>;
+
+/** Cancel an engagement or assignment; Batch 3.2 adds `scheduleResolution` (R4.4). */
+export const cancelWorkRecordRequestSchema = z
+  .object({ version, reason, scheduleResolution: scheduleResolutionSchema.optional() })
+  .strict();
+export type CancelWorkRecordRequest = z.infer<typeof cancelWorkRecordRequestSchema>;
 
 /**
  * `POST /engagements/:id/assignments`. Position, program (required, P20) and work location
@@ -330,6 +339,8 @@ export const updateAssignmentRequestSchema = z
     endDate: calendarDateSchema.nullable().optional(),
     duplicateJustification: justification.optional(),
     reason,
+    /** Batch 3.2 (R4, R4.5): resolves `409 SCHEDULE_IMPACT`; needs an Idempotency-Key. */
+    scheduleResolution: scheduleResolutionSchema.optional(),
   })
   .strict()
   .refine(

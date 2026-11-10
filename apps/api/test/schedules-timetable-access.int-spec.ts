@@ -9,6 +9,7 @@ import {
   type ScopedWorld,
   scopedActor,
 } from './support/scoped-world.js';
+import { PUBLICATION_SQL } from './support/schedule-sql.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
 
@@ -274,6 +275,9 @@ describe('timetable authorization (PostgreSQL)', () => {
                template_id, slot_id, succeeds_occurrence_id, origin, local_date, local_start_time,
                local_end_time, end_day_offset, start_at, end_at, dst_flags, label, detached, status,
                self_prepared, 'EDITED' FROM shift_occurrences WHERE id = ${dutyId}::uuid`;
+      // Batch 3.2: a published revision must be backed by a publication item.
+      await tx.$executeRawUnsafe(PUBLICATION_SQL, 'SLOT', slotId);
+      await tx.$executeRawUnsafe(PUBLICATION_SQL, 'OCCURRENCE', dutyId);
     });
     // A manager now retimes the slot as a pending draft.
     await t.save(w.actors.owner, body([asr('10:30', '11:10')]));

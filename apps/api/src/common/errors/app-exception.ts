@@ -1,4 +1,6 @@
 import type {
+  PublicationProblem,
+  PublicationWarning,
   ScheduleImpact,
   AssignmentCandidate,
   DuplicateCandidate,
@@ -36,6 +38,10 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   SLOT_HOLDER_LIMIT: { status: 409, title: 'Too many holders for the slot' },
   SUB_INTERVAL_OUTSIDE_SLOT: { status: 422, title: 'Sub-interval outside the slot' },
   SLOT_CLASSIFICATION_REQUIRED: { status: 409, title: 'Slot classification required' },
+  PUBLICATION_BLOCKED: { status: 422, title: 'Publication blocked' },
+  WARNINGS_UNACKNOWLEDGED: { status: 409, title: 'Warnings not acknowledged' },
+  SCHEDULE_IMPACT_CHANGED: { status: 409, title: 'Schedule impact changed' },
+  ASSIGNMENT_HAS_STARTED_DUTIES: { status: 409, title: 'Assignment has started duties' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -70,6 +76,9 @@ export interface PossibleDuplicateExtension {
 export interface ScheduleExtension {
   readonly scheduleImpact?: ScheduleImpact;
   readonly scheduleOverlaps?: readonly { occurrenceId: string; localDate: string }[];
+  /** Batch 3.2: `PUBLICATION_BLOCKED` problems and `WARNINGS_UNACKNOWLEDGED` warnings. */
+  readonly publicationProblems?: readonly PublicationProblem[];
+  readonly publicationWarnings?: readonly PublicationWarning[];
 }
 
 /**

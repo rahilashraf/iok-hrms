@@ -17,7 +17,9 @@
 -- * `schedules.publish` (new, ACTIVE): ORGANIZATION or PROGRAM scope; OWNER and ADMIN (S27).
 
 -- Publications ---------------------------------------------------------------------------
-CREATE TYPE "schedule_publication_kind" AS ENUM ('MANUAL', 'IMPACT_RESOLUTION');
+-- DISCARD: a discarded pending change restores the published values as a new revision, and the
+-- published pointer moves to it (nothing employees see changes; the history records who did it).
+CREATE TYPE "schedule_publication_kind" AS ENUM ('MANUAL', 'IMPACT_RESOLUTION', 'DISCARD');
 CREATE TYPE "schedule_publication_subject" AS ENUM ('OCCURRENCE', 'SLOT');
 CREATE TYPE "schedule_publication_change" AS ENUM ('ADDED', 'CHANGED', 'CANCELLED');
 
