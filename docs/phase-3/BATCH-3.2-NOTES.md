@@ -133,6 +133,23 @@ New error codes: `422 PUBLICATION_BLOCKED`, `409 WARNINGS_UNACKNOWLEDGED`,
    audit event. The deferred constraints (I1, I2, I6, I8, I9, publication backing, succession)
    are checked at commit.
 
+## Security review fixes (independent review, 2026-11-10)
+
+Details and evidence: [`BATCH-3.2-SECURITY-REVIEW.md`](BATCH-3.2-SECURITY-REVIEW.md).
+
+- **M1:** a resolution affecting a duty of an organization-managed slot needs organization-scope
+  `schedules.manage` and organization-wide `workforce.read` (SM1 on every path).
+- **M2:** the impact preview applies the Phase 2 assignment visibility, including age
+  protection (`404`).
+- **L1:** a published duty's cancellation by a resolution carries its published values.
+- **L2:** "started" means the working **or** published start has passed, in the impact rules,
+  move-future-duties and the database I6 relaxation.
+- **L3:** below organization scope, history omits publications whose items are all hidden.
+- **L4:** every planned row is locked and must still be at its planned revision (`409` otherwise).
+- **I2:** move-future-duties locks the Person first and replays before its version check.
+- Found in testing: the stored idempotent publication record omits its items (they are read
+  back from the append-only item table), so large publications stay within the 64 KB limit.
+
 ## Residual risks tracked from Batch 3.1B (not resolved by this batch)
 
 - **F3** — accepted for 3.1B with mitigations. 3.2 adds no new inference path: the preview,
