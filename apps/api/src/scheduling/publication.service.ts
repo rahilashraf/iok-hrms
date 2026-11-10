@@ -366,7 +366,10 @@ export class PublicationService {
         async (tx, grants) => {
           const pa = await this.publishAccess(tx, auth, grants);
           await this.assertProgramPublisher(tx, pa, input.programId);
-          return this.idempotency.run(
+          // The stored (replayed) response is the publication without its items; the items are
+          // read back from the append-only item table, so a replay returns exactly the same
+          // body while the stored row stays small (idempotency responses are capped at 64 KB).
+          const result = await this.idempotency.run(
             tx,
             {
               actorUserId: auth.user.id,
@@ -375,8 +378,12 @@ export class PublicationService {
               body: input,
             },
             (stored) => publicationSchema.parse(stored),
-            async () => ({ status: 201, body: await this.publishLocked(tx, auth, pa, input) }),
+            async () => {
+              const full = await this.publishLocked(tx, auth, pa, input);
+              return { status: 201, body: { ...full, items: [] } };
+            },
           );
+          return { ...result, body: await PublicationService.withItems(tx, result.body) };
         },
         { lock: 'shared', transaction: { maxWait: 10_000, timeout: 60_000 } },
       ),
@@ -541,6 +548,30 @@ export class PublicationService {
       })),
       publishedById: auth.user.id,
       publishedAt: written.publishedAt.toISOString(),
+    };
+  }
+
+  /** A publication's items, in the order they were written (slots, then duties, by id). */
+  private static async withItems(tx: Tx, p: Publication): Promise<Publication> {
+    const items = await tx.$queryRaw<
+      {
+        subject_type: 'OCCURRENCE' | 'SLOT';
+        subject_id: string;
+        subject_revision: number;
+        change: 'ADDED' | 'CHANGED' | 'CANCELLED';
+      }[]
+    >`
+      SELECT subject_type::text AS subject_type, subject_id, subject_revision, change::text AS change
+      FROM schedule_publication_items WHERE publication_id = ${p.id}::uuid
+      ORDER BY (subject_type = 'SLOT') DESC, subject_id`;
+    return {
+      ...p,
+      items: items.map((i) => ({
+        subjectType: i.subject_type,
+        subjectId: i.subject_id,
+        revision: i.subject_revision,
+        change: i.change,
+      })),
     };
   }
 

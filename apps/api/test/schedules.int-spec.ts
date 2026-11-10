@@ -910,6 +910,8 @@ describe('core scheduling (PostgreSQL)', () => {
         occurrences: 1,
         templates: 0,
         earliestDate: duty.localDate,
+        // Batch 3.2 (R4): the Owner may resolve it, so the refusal carries the impact token.
+        impactToken: expect.any(String),
       });
       // Ending after the duty is fine; cancelling the duty unblocks the earlier end.
       s.ok(

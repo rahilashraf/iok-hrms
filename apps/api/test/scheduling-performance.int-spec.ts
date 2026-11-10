@@ -371,6 +371,13 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         FROM assignments a, generate_series(${from}::date, ${to}::date, INTERVAL '1 day') d,
              generate_series(19, 22) h
         WHERE a.program_id = ${program}::uuid
+          -- Clear of every live duty of the assignment (earlier tests in this file add some).
+          AND NOT EXISTS (
+            SELECT 1 FROM shift_occurrences x
+            WHERE x.assignment_id = a.id AND x.status <> 'CANCELLED'
+              AND tstzrange(x.start_at, x.end_at, '[)') && tstzrange(
+                (d::date + make_time(h, 0, 0)) AT TIME ZONE 'America/Toronto',
+                (d::date + make_time(h, 30, 0)) AT TIME ZONE 'America/Toronto', '[)'))
         ORDER BY h, a.id, d LIMIT ${extra}),
       ins AS (
         INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,

@@ -286,10 +286,21 @@ describe('route protection', () => {
       /(payroll|pay-|compensation|wage|salary|schedul|shift|attendance|clock|timesheet|leave|volunteer-hours|service-hours|department)/i;
     const coreScheduling =
       /^[A-Z]+ \/api\/v1\/schedules\/(templates|occurrences|series\/timetable)(\/|$)/;
+    // Batch 3.2 (authorized): publication, the impact preview and move-future-duties.
+    const publication =
+      /^[A-Z]+ \/api\/v1\/(schedules\/publications|schedules\/assignments\/:id\/move-future-duties|assignments\/:id\/schedule-impact)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
-        .filter((r) => later.test(r) && !coreScheduling.test(r)),
+        .filter((r) => later.test(r) && !coreScheduling.test(r) && !publication.test(r)),
+    ).toEqual([]);
+    // The Batch 3.2 routes mention nothing of a later phase either.
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) => publication.test(r) && /(attendance|payroll|overlap|swap|leave|coverage)/i.test(r),
+        ),
     ).toEqual([]);
     // Core scheduling routes mention nothing of a later phase (publication is Batch 3.2).
     expect(
