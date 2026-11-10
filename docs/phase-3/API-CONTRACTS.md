@@ -221,14 +221,40 @@ The earlier `POST /schedules/occurrences/bulk` (≤ 200) remains, for non-series
 
 | Method and path                                     | Requirement                                                         | Notes                                                                                                                                                                                                                                                                                                                        |
 | --------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /schedules/slots?programId&seriesKeys&from&to` | `schedules.read` covering the program                               | Slots with holders (holders filtered by the assignment predicate)                                                                                                                                                                                                                                                            |
+| `GET /schedules/slots?programId&seriesKeys&from&to` | `schedules.read` covering the program                               | **Deferred (owner decision 3.1B-D1, 2026-11-10); not implemented.** Slots with holders (holders filtered by the assignment predicate). Revisit point below                                                                                                                                                                   |
 | `PUT /schedules/series/timetable`                   | `schedules.manage` covering the program and every holder assignment | **Body replaced:** `{programId, from, to, cells: [{localDate, seriesKey, congregationKey?, localStartTime, localEndTime?, workLocationId?, holderMode?, holders: [{assignmentId, localStartTime?, localEndTime?}], cancelled?}] ≤ 1000}`. Upsert by slot key; reassignments cancel and succeed; idempotent; returns the diff |
-| `PATCH /schedules/slots/:id`                        | Same                                                                | Time, location, mode, holders for one slot (same semantics as a timetable cell)                                                                                                                                                                                                                                              |
+| `PATCH /schedules/slots/:id`                        | Same                                                                | **Deferred (owner decision 3.1B-D1, 2026-11-10); not implemented.** Time, location, mode, holders for one slot (same semantics as a timetable cell). Revisit point below                                                                                                                                                     |
 
 **Error codes:**
 
 - `409 SLOT_HOLDER_LIMIT` (`SINGLE` slot with two holders);
-- `422 SUB_INTERVAL_OUTSIDE_SLOT`.
+- `422 SUB_INTERVAL_OUTSIDE_SLOT`;
+- `409 CONFLICT` with one fixed, generic detail when a change touches a slot that has a holder
+  outside the caller's manageable scope (owner decision 3.1B-D6; see below).
+
+**Standalone slot endpoints (3.1B-D1):** the two `/schedules/slots` routes above are deferred.
+Until they exist, the timetable routes are the only slot API: `GET /schedules/series/timetable`
+(optionally narrowed by `seriesKeys`) reads slots, and a one-cell `PUT` changes one slot with the
+same semantics. **Revisit point:** the owner authorization of **Batch 3.6** (timetable grid UI),
+the first consumer that could need per-slot routes; if 3.6 does not need them, they are recorded
+as not required at the **Batch 3.8** acceptance review. Adding them later is additive (no
+migration; same service rules).
+
+§9.3's `items` body is superseded by the Revision 3 `cells` body above.
+
+## Batch 3.1B as implemented (owner decisions of 2026-11-10)
+
+`GET` and `PUT /schedules/series/timetable` are implemented as in §10.3 (contracts in
+`packages/contracts/src/schedules.ts` are normative). The owner decisions on PR #28:
+
+| Decision | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1       | `GET /schedules/slots` and `PATCH /schedules/slots/:id` deferred (revisit point in §10.3)                                                                                                                                                                                                                                                                                                                                               |
+| D5       | The timetable never changes a slot that has started (`409 OCCURRENCE_STARTED`); no backfill flag                                                                                                                                                                                                                                                                                                                                        |
+| D6       | A cell that would change a slot (holders, time, location, mode, cancellation) which has a live holder outside the caller's manageable scope is refused with `409 CONFLICT` and one fixed detail that names no cell, slot, holder, count or reason; the whole save is rolled back. Nothing is changed partly. A cell equal to the caller's own view (the holders they can see) is `UNCHANGED`. Each refusal is audited (`access.denied`) |
+| D8       | `reason` required; `localEndTime` required for a new slot, else the slot's; a new slot is `SINGLE` unless stated                                                                                                                                                                                                                                                                                                                        |
+| D10      | `PUT` is an upsert of the named cells; slots not named are unchanged                                                                                                                                                                                                                                                                                                                                                                    |
+| D12      | One audit event per changed slot (`schedule.slot.created`, `changed`, `cancelled`) naming every added, removed, reassigned (from/to) and retimed duty with its assignment id, plus a `schedule.timetable.saved` summary; all share the request's correlation id with the revision rows                                                                                                                                                  |
 
 ## Batch 3.1A as implemented (owner decisions of 2026-11-09)
 

@@ -157,13 +157,15 @@ describe('timetable authorization (PostgreSQL)', () => {
     // An organization-wide manager without read_minors: counted, never named.
     const org = (await t.read(orgScheduler, query())).slots.find((s) => s.slotId === slotId);
     expect(org).toMatchObject({ holders: [], hiddenHolders: 1, unstaffed: false });
-    // Neither may change that slot; naming the protected holder is "not found".
+    // Neither may change that slot (owner decision D6: a generic 409; see
+    // schedules-timetable-scope-conflict); resubmitting their own view changes nothing.
+    // Naming the protected holder is "not found".
     t.problem(
       await t.put(masjidScheduler, body([isha([w.assignments.iMasjid])])),
-      403,
-      'FORBIDDEN',
+      409,
+      'CONFLICT',
     );
-    t.problem(await t.put(orgScheduler, body([isha([])])), 403, 'FORBIDDEN');
+    expect((await t.save(orgScheduler, body([isha([])]))).cells[0]?.outcome).toBe('UNCHANGED');
     t.problem(
       await t.put(
         masjidScheduler,

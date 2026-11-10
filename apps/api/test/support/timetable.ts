@@ -26,12 +26,15 @@ export function timetableClient(app: INestApplication) {
   return {
     ...s,
     /** A synthetic adult with a distinctive name (see {@link distinctName}). */
-    async imamPerson(actor: Actor): Promise<string> {
+    async imamPerson(
+      actor: Actor,
+      ageCategory: 'KNOWN_ADULT' | 'KNOWN_MINOR' | 'UNKNOWN' = 'KNOWN_ADULT',
+    ): Promise<string> {
       const res = s.ok(
         await s.call(actor, 'post', '/people', {
           legalGivenNames: `Imam ${distinctName(6)}`,
           legalFamilyName: `Slot ${distinctName(10)}`,
-          ageCategory: 'KNOWN_ADULT',
+          ageCategory,
         }),
         201,
       );

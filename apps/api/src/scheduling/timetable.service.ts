@@ -48,6 +48,13 @@ const validation = (path: string, message: string) =>
   new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
     errors: [{ location: 'body', path, code: 'custom', message }],
   });
+/**
+ * Owner decision D6: the one refusal for a change to a slot that has a holder outside the
+ * caller's manageable scope. Deliberately names no cell, slot, holder, count or reason.
+ */
+export const TIMETABLE_SCOPE_CONFLICT =
+  'One or more slots in this timetable cannot be changed with your access. Nothing was saved.';
+
 /** The same refusal before any transaction (AccessRefusal is converted inside mutations only). */
 const shapeError = (path: string, message: string) =>
   new AppException('VALIDATION_FAILED', {
@@ -580,19 +587,28 @@ export class TimetableService {
         reassigned: [],
         retimed: [],
       };
-      const touchesHidden = (slotId: string) => {
-        // Holders the caller cannot manage are never changed (nor named): refuse the cell.
-        if (current.some((h) => !assignments.get(h.assignment_id)?.working)) {
-          throw new AccessRefusal(
-            'FORBIDDEN',
-            'This slot has holders you cannot manage. Ask an organization-wide manager.',
-            {
-              action: 'access.denied',
-              subject: { type: 'responsibility_slot', id: slotId },
-              details: { required: ['schedules.manage'], where: 'timetable:hidden_holder' },
-            },
-          );
-        }
+      // Owner decision D6: a slot with a live holder outside the caller's manageable scope
+      // (in practice a protected Person the caller may not see: B13-4 gives every program
+      // manager workforce.read over the program's other Persons) is never changed,
+      // neither wholly nor partly. Any change to it is refused with one generic 409 that names
+      // no cell, slot, holder, count or reason, and the whole save is rolled back. The caller's
+      // view of the slot is the holders they can see, so resubmitting that view is UNCHANGED.
+      const outsideScope = current.some((h) => !assignments.get(h.assignment_id)?.working);
+      const seen = current.filter((h) => {
+        const a = assignments.get(h.assignment_id);
+        return a?.visible === true || a?.working === true;
+      });
+      const refuseOutsideScope = (slotId: string) => {
+        if (!outsideScope) return;
+        throw new AccessRefusal('CONFLICT', TIMETABLE_SCOPE_CONFLICT, {
+          action: 'access.denied',
+          subject: { type: 'responsibility_slot', id: slotId },
+          details: {
+            required: ['schedules.manage', 'workforce.read'],
+            where: 'timetable:holder_outside_scope',
+            cell: index,
+          },
+        });
       };
       const started = (instant: Date) => instant <= now;
 
@@ -603,13 +619,13 @@ export class TimetableService {
           diffs.push(diff);
           return;
         }
-        touchesHidden(slot.id);
         if (started(slot.start_at)) {
           throw new AccessRefusal(
             'OCCURRENCE_STARTED',
             `The ${cell.seriesKey} slot on ${cell.localDate} has already started; it is not changed by the timetable.`,
           );
         }
+        refuseOutsideScope(slot.id);
         cancelledSlots.push(slot.id);
         for (const h of current) {
           cancels.push({ id: h.id, reason: 'CANCELLED' });
@@ -671,9 +687,9 @@ export class TimetableService {
           timeFromDb(slot.local_end_time) !== endTime ||
           slot.work_location_id !== workLocationId ||
           slot.holder_mode !== mode);
-      const currentBy = new Map(current.map((h) => [h.assignment_id, h]));
+      const currentBy = new Map(seen.map((h) => [h.assignment_id, h]));
       const desiredIds = new Set(desired.map((d) => d.a.id));
-      const removed = current.filter((h) => !desiredIds.has(h.assignment_id));
+      const removed = seen.filter((h) => !desiredIds.has(h.assignment_id));
       const added = desired.filter((d) => !currentBy.has(d.a.id));
       const kept = desired.filter((d) => currentBy.has(d.a.id));
       const retimed = kept.filter((d) => {
@@ -693,13 +709,13 @@ export class TimetableService {
         diffs.push(diff);
         return;
       }
-      if (slot) touchesHidden(slot.id);
       if ((slot && started(slot.start_at)) || started(slotDuty.startAt)) {
         throw new AccessRefusal(
           'OCCURRENCE_STARTED',
           `The ${cell.seriesKey} slot on ${cell.localDate} has already started; it is not changed by the timetable.`,
         );
       }
+      if (slot) refuseOutsideScope(slot.id);
       if (workLocationId !== null) {
         locationChecks.push({ workLocationId, date: cell.localDate, path: `${at}.workLocationId` });
       }
@@ -818,7 +834,7 @@ export class TimetableService {
     await this.retimeDuties(tx, retimes, actorPerson, note, actorId, correlationId);
     await this.insertDuties(tx, creates, actorPerson, note, actorId, correlationId);
 
-    // 6. Audit: one event per changed slot (its holder changes by id) and a summary.
+    // 6. Audit: one event per changed slot (every changed duty by id) and a summary.
     for (const d of diffs) {
       if (d.outcome === 'UNCHANGED' || d.outcome === 'ABSENT' || !d.slotId) continue;
       await this.audit.record(
@@ -839,13 +855,13 @@ export class TimetableService {
             congregationKey: d.congregationKey,
             localDate: d.localDate,
             slotChanged: d.slotChanged,
-            added: d.added.map((x) => x.occurrenceId),
-            removed: d.removed.map((x) => x.occurrenceId),
-            reassigned: d.reassigned.map((x) => ({
-              from: x.fromOccurrenceId,
-              to: x.toOccurrenceId,
-            })),
-            retimed: d.retimed.map((x) => x.occurrenceId),
+            // Owner decision D12: every duty the save created, cancelled or revised is named
+            // here with its assignment (ids only), so each duty revision written by this save
+            // (same correlation id) is traceable to exactly one slot event.
+            added: d.added,
+            removed: d.removed,
+            reassigned: d.reassigned,
+            retimed: d.retimed,
           },
         },
         tx,
