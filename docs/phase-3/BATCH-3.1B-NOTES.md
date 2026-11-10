@@ -147,14 +147,14 @@ holders.
 
 _Every path that can make a Person protected_ (unrestricted → protected) was inventoried:
 
-| Path                                                               | Before                                    | Now                                                                                    |
-| ------------------------------------------------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------- |
-| `POST /people/:id/age-classification` (`PeopleService.reclassify`) | Unchecked against slots                   | Guarded: refused or resolved atomically (below)                                        |
-| `PUT /people/:id/protected-details` (`updateProtectedDetails`): date of birth under 18 for a `KNOWN_ADULT` | Unchecked | Guarded likewise                                                                        |
-| Person creation (`POST /people`), details insertion                | A new Person holds no slot                 | Covered by the database check anyway                                                   |
-| Time passing                                                       | Protection only ends (18th birthday)      | No action needed                                                                       |
-| Merge                                                              | Not implemented (Phase 2 optional batch)  | Would be covered by the database check (any `age_category` / `date_of_birth` change)  |
-| Any other service, script or direct SQL                            | —                                         | Refused at commit by `person_slot_protection_check` (deferred triggers on `persons.age_category` and `person_protected_details.date_of_birth`) |
+| Path                                                                                                       | Before                                   | Now                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /people/:id/age-classification` (`PeopleService.reclassify`)                                         | Unchecked against slots                  | Guarded: refused or resolved atomically (below)                                                                                                |
+| `PUT /people/:id/protected-details` (`updateProtectedDetails`): date of birth under 18 for a `KNOWN_ADULT` | Unchecked                                | Guarded likewise                                                                                                                               |
+| Person creation (`POST /people`), details insertion                                                        | A new Person holds no slot               | Covered by the database check anyway                                                                                                           |
+| Time passing                                                                                               | Protection only ends (18th birthday)     | No action needed                                                                                                                               |
+| Merge                                                                                                      | Not implemented (Phase 2 optional batch) | Would be covered by the database check (any `age_category` / `date_of_birth` change)                                                           |
+| Any other service, script or direct SQL                                                                    | —                                        | Refused at commit by `person_slot_protection_check` (deferred triggers on `persons.age_category` and `person_protected_details.date_of_birth`) |
 
 _Rule:_ a correction that makes the Person age-protected while they hold a live duty in a live,
 not-yet-started `PROGRAM` slot is refused with `409 SLOT_CLASSIFICATION_REQUIRED` and changes
@@ -179,7 +179,7 @@ _Authorized remediation procedure:_
 2. Either (a) **resubmit with `slotResolution: CLASSIFY_ORGANIZATION`**: the correction and the
    classification of every affected future slot happen together; or (b) **coordinate**: an
    organization-scope schedule manager classifies the affected series (`management:
-   ORGANIZATION`, preferably whole series, RM3-B) through the timetable, then the correction is
+ORGANIZATION`, preferably whole series, RM3-B) through the timetable, then the correction is
    resubmitted without the flag.
 3. Afterwards an organization-scope schedule manager with `workforce.read_minors` reviews the
    now organization-managed slots (keep, reassign or remove the protected holder) through the

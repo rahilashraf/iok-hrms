@@ -36,3 +36,33 @@ The Batch 3.1A suites (T1–T6, T8, T10, S31 smoke) were rerun unchanged in the 
 run; their figures are in the verification report. Within that run the 3.1A daily 26-week
 materialization was p50 / p95 157 / 172 ms (3.1A report: 170 / 191 ms) and the dense program
 week 77 / 86 ms: no regression from the slot columns, triggers or replaced functions.
+
+## Invariant view: query-plan investigation (owner request, 2026-11-10)
+
+The full-scan time of `schedule_invariant_violations` at S31 volumes (≈ 995,000 duties) rose
+from ≈ 6.0 s (runs before R-M3) to 15.6 s in the 15-check run on `f4306e2`. To find out
+whether this was the machine or the query, the S31 seed was rerun with a temporary,
+uncommitted probe that times the view three times, times each branch, and captures
+`EXPLAIN (ANALYZE, BUFFERS)`. The probe was run on the pre-R-M3 commit `4dedc10` (in a
+separate worktree and database) and on the current code, one after the other on the same
+machine.
+
+| Code                                           | View (3 runs)        | I1 branch alone | I9P branch | Plan                                                                           |
+| ---------------------------------------------- | -------------------- | --------------- | ---------- | ------------------------------------------------------------------------------ |
+| `4dedc10` (before R-M3; no I9P)                | 5.82 / 5.75 / 5.68 s | 4.61 s          | —          | `Append` → `Gather` → **Parallel** Seq Scan on `shift_occurrences` (3 workers) |
+| `f4306e2` (I9P calling `organization_today()`) | 15.5 / 15.4 / 15.9 s | —               | —          | `Append` → Nested Loop over a **serial** Seq Scan (995,200 rows): no `Gather`  |
+| Current (I9P computes the date inline)         | 6.40 / 6.47 / 6.43 s | 5.15 s          | 28–32 ms   | `Append` → `Gather` → Parallel Seq Scan again                                  |
+
+**Finding: a real query-plan regression caused by I9P, not environmental variance.** The I9P
+row called `organization_today()`, a Phase 2 function declared `STABLE` but not `PARALLEL SAFE`
+(`proparallel = u`). One parallel-unsafe function anywhere in a query makes PostgreSQL plan the
+whole query serially, so the expensive 3.1A I1 overlap branch (≈ 4.6 s in parallel) lost its
+parallel workers.
+
+**Fix (migration `20261119120000_slot_protection_corrections`):** the I9P row computes the
+organization's date inline, with the same expression as `organization_today()`. `now()` and
+`person_age_protected` are parallel safe, so the semantics are unchanged. The Phase 2 function
+itself is not altered. With the fix the view is 6.4 s against 5.8 s before R-M3; the remaining
+≈ 0.6 s is within run-to-run variance plus the I9P branch's 30 ms. The integrity triggers
+still call `organization_today()`: they run row by row in PL/pgSQL, where parallelism does not
+apply. The view is an audit query, not on any request path.
