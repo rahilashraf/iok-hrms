@@ -1,0 +1,29 @@
+# Phase 3, Batch 3.1B — Independent Security Review
+
+A read-only review of the Batch 3.1B backend (migration `20261117120000_responsibility_slots`,
+`timetable.service.ts`, the 3.1A functions it replaces, contracts and the route body limit) by a
+separate reviewer agent, given the code and the design documents, told to verify the notes
+rather than trust them. Reviewed on `30cac47`; fixes in `2f575f3`.
+
+**Result: no High-severity findings.** Verified sound: I8 and I9 (immediate exclusions plus the
+deferred lock-then-search integrity check, READ COMMITTED only, on both duty and slot writes,
+including JOINT→SINGLE and slot cancellation); the replaced 3.1A guard and commit check (they
+only add `slot_id`/`succeeds_occurrence_id` immutability and snapshot comparison; every 3.1A
+invariant-view row is kept); revision snapshots for every slot and duty change; parameterized
+SQL throughout; program, holder and age-protection authorization; SELF ignored; self-prepared
+marking; the lock order against 3.1A and Phase 2 paths; input bounds and idempotency.
+
+| #   | Severity       | Finding                                                                                                                                                                                                                                                                  | Disposition                                                                                                                                                           |
+| --- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Medium, latent | The published (reader) view projected holders' working-copy times, status and revision instead of their published revision (breaks 3.1A D6 once 3.2 publishes)                                                                                                           | **Fixed:** holders are projected from the published revision; regression test (published, then retimed as a draft: readers see the published values) + mutation check |
+| M2  | Medium         | Prisma's 5 s interactive-transaction default could turn a large save, or one waiting for another save of the program, into a `500`; the worst case was untested                                                                                                          | **Fixed:** 60 s limit (10 s wait) for timetable saves; a timeout (P2028) is `409`; worst case (1,000 JOINT cells × 10 holders = 10,000 duties) tested: 3.4 s          |
+| M3  | Medium         | A program manager editing a slot with a holder they cannot see (a protected Person) gets `403`, learning that such a holder exists                                                                                                                                       | **Owner decision D6** (alternatives: leave hidden holders untouched and apply the rest — conflicts with SINGLE semantics — or a non-specific `409`)                   |
+| L1  | Low            | Persons of every requested assignment id were locked before authorization (other programs, hidden Persons)                                                                                                                                                               | **Fixed:** only Persons of in-program assignments the caller can reach are locked; the others are refused without locking                                             |
+| L2  | Low            | Slot-key and slot-assignment exclusion violations were reported as "overlap"; a `schedule_revision` violation was a `500`                                                                                                                                                | **Fixed:** specific `409` messages; `schedule_revision` → `409`                                                                                                       |
+| L3  | Low            | The notes referenced verification, review and performance documents not yet written, and described the lock order imprecisely                                                                                                                                            | **Fixed:** documents written; lock order corrected (program row `FOR SHARE` precedes the timetable lock)                                                              |
+| L4  | Low            | Audit records are written one by one; the integrity check runs per changed row, not per slot                                                                                                                                                                             | **Recorded:** the worst case (10,000 duties, 1,000 slot events) takes 3.4 s within the 60 s limit; batching is a later optimization                                   |
+| I   | Info           | GET reveals whether a program id exists (`404` before scope); the 1.5 MB parser runs before authentication on that one route; a kept JOINT holder without a sub-interval is retimed to the whole slot; 3.2 must publish a reassignment's cancellation with its successor | Recorded (program ids are organization structure, not secret; the larger parser is bounded; sub-interval behaviour documented; noted for 3.2)                         |
+
+Suspected, not proven: commit-time slot locks in a future multi-slot path could deadlock
+(mapped to `409`); a future path that reinstates a cancelled slot duty would need the Person
+lock before the timetable reload. Neither exists in 3.1B.
