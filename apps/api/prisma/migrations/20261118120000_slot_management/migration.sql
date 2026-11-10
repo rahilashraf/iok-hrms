@@ -23,7 +23,7 @@ BEGIN
     JOIN "responsibility_slots" s ON s."id" = o."slot_id"
     JOIN "persons" pp ON pp."id" = o."person_id"
     LEFT JOIN "person_protected_details" pd ON pd."person_id" = pp."id"
-    WHERE o."status" <> 'CANCELLED' AND s."status" <> 'CANCELLED'
+    WHERE o."status" <> 'CANCELLED' AND s."status" <> 'CANCELLED' AND o."start_at" > now()
       AND "person_age_protected"(pp."age_category", pd."date_of_birth", "organization_today"())
   ) THEN
     RAISE EXCEPTION 'slot_management preflight: live slot duties of age-protected Persons exist; classify their slots before migrating';
@@ -64,12 +64,14 @@ BEGIN
   END IF;
   -- R-M3 (owner decision, option 2): an age-protected Person (as of the organization's date)
   -- may hold only an organization-managed slot, so program managers never face a holder they
-  -- may not see. Checked whenever a duty of the slot or the slot itself is written.
+  -- may not see. Checked whenever a duty of the slot or the slot itself is written, for duties
+  -- that have not started (a started slot is never changed by the timetable, D5, and an
+  -- age-data correction must not freeze history).
   IF s."management" = 'PROGRAM' THEN
     SELECT count(*) INTO bad FROM "shift_occurrences" o
     JOIN "persons" pp ON pp."id" = o."person_id"
     LEFT JOIN "person_protected_details" pd ON pd."person_id" = pp."id"
-    WHERE o."slot_id" = slot AND o."status" <> 'CANCELLED'
+    WHERE o."slot_id" = slot AND o."status" <> 'CANCELLED' AND o."start_at" > now()
       AND "person_age_protected"(pp."age_category", pd."date_of_birth", "organization_today"());
     IF bad > 0 THEN
       RAISE EXCEPTION 'slot_management: an age-protected Person may hold only an organization-managed slot'
@@ -203,11 +205,13 @@ WHERE r."slot_id" IS NULL OR r."start_at" <> s."start_at" OR r."end_at" <> s."en
    OR r."status" <> s."status" OR r."holder_mode" <> s."holder_mode"
    OR r."management" <> s."management"
 UNION ALL
--- I9P (R-M3): a live duty of an age-protected Person in a program-managed slot. Refused at
--- write time; can appear later only if a Person's age data is corrected to protected.
+-- I9P (R-M3): a live, not yet started duty of an age-protected Person in a program-managed
+-- slot. Refused at write time; can appear later only if a Person's age data is corrected to
+-- protected (Phase 2 reclassification or date of birth).
 SELECT 'I9P', 'shift_occurrence', o."id", 'slot ' || s."id"
 FROM "shift_occurrences" o JOIN "responsibility_slots" s ON s."id" = o."slot_id"
 JOIN "persons" pp ON pp."id" = o."person_id"
 LEFT JOIN "person_protected_details" pd ON pd."person_id" = pp."id"
 WHERE o."status" <> 'CANCELLED' AND s."status" <> 'CANCELLED' AND s."management" = 'PROGRAM'
+  AND o."start_at" > now()
   AND "person_age_protected"(pp."age_category", pd."date_of_birth", "organization_today"());

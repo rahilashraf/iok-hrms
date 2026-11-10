@@ -567,8 +567,9 @@ export class TimetableService {
     const diffs: TimetableSaveResponse['cells'] = [];
     /** Cells that would change a slot with a holder outside the caller's scope (D6). */
     const refusedSlots: { slotId: string; cell: number }[] = [];
-    /** Each changed slot's management after the save (for its audit event). */
+    /** Each changed slot's management after the save, and before it (audit, review L-8). */
     const managementOf = new Map<string, SlotManagement>();
+    const managementBefore = new Map<string, SlotManagement>();
     const summary = {
       slotsCreated: 0,
       slotsChanged: 0,
@@ -659,6 +660,7 @@ export class TimetableService {
         refuseOutsideScope(slot.id);
         cancelledSlots.push(slot.id);
         managementOf.set(slot.id, slot.management);
+        managementBefore.set(slot.id, slot.management);
         for (const h of current) {
           cancels.push({ id: h.id, reason: 'CANCELLED' });
           diff.removed.push({ assignmentId: h.assignment_id, occurrenceId: h.id });
@@ -805,6 +807,7 @@ export class TimetableService {
       }
       diff.slotId = slotId;
       managementOf.set(slotId, management);
+      if (slot) managementBefore.set(slotId, slot.management);
       const label = (
         cell.congregationKey === 'main'
           ? cell.seriesKey
@@ -935,6 +938,7 @@ export class TimetableService {
             localDate: d.localDate,
             slotChanged: d.slotChanged,
             management: managementOf.get(d.slotId),
+            managementBefore: managementBefore.get(d.slotId) ?? null,
             // Owner decision D12: every duty the save created, cancelled or revised is named
             // here with its assignment (ids only), so each duty revision written by this save
             // (same correlation id) is traceable to exactly one slot event.

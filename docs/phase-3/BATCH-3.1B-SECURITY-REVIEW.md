@@ -75,3 +75,49 @@ protected Persons out of timetable slots and schedule them through a restricted 
 
 **Verdicts:** M3 **mitigated, not resolved** (residual Low–Medium oracle, requires an owner
 decision); D12 **met** (traceability tested against the revision rows).
+
+## Round 3: organization-managed slots (owner decision R-M3, option 2) and single-duty cancellation (2026-11-10)
+
+Independent read-only review of `ed107b3` and `4758ad2` (after `6b3e92d`): migration
+`20261118120000_slot_management`, the classification and protected-holder rules in
+`timetable.service.ts`, the cancel guard in `scheduling.service.ts`, contracts and tests.
+
+**Verified sound:**
+
+- **Classification:** only organization-scope working authority sets it. A new slot is
+  `PROGRAM`, and no path derives or flips the classification.
+- **Program managers:** a cell naming `ORGANIZATION`, or any change to an `ORGANIZATION` slot, is
+  refused before anything about the holders is read.
+- **Resubmission:** a caller resubmitting their own view gets `UNCHANGED`.
+- **Snapshots:** the commit check and SREV include `management`.
+- **Database concurrency:** a direct-SQL declassification is refused at commit, and the
+  lock-then-search order is kept.
+- **Other paths:** no route other than the timetable writes slot duties. PATCH and cancel
+  refuse them; a hidden duty is `404` for read, history and cancel; the audit log is
+  organization-scope only.
+- **Unchanged rules:** I8, I9 and the 3.1A rules.
+- **Error ordering:** every error a program manager can receive depends only on the request or
+  on visible data.
+
+**Verdicts:**
+
+- **R-M3 oracle for program managers:** resolved in the steady state, with or without
+  program-scoped `read_minors`. **Not resolved** when a holder's age data is corrected after
+  placement (M-2).
+- **L-1 (single-duty cancellation):** resolved. The started-duty exception is not a bypass.
+
+| #   | Severity      | Finding                                                                                                                                                                                                                                                   | Disposition                                                                                                                                                                                                           |
+| --- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M-1 | Medium        | A Phase 2 age reclassification (or date-of-birth correction) made every PROGRAM slot the Person ever held a violation. Started slots were then frozen (any commit touching them failed) and could not be remediated (the timetable refuses started slots) | **Fixed** (`round-3 fixes`): the database rule and I9P apply to duties that have not started; started slots are unaffected (test added)                                                                               |
+| M-2 | Medium        | The residual is reachable through ordinary API use (Phase 2 reclassification); on future PROGRAM slots the program manager's D6 `409` then again means "a protected Person holds this slot"                                                               | **Owner decision RM3-A** (Phase 2 interaction); detected by I9P meanwhile; not resolved                                                                                                                               |
+| M-3 | Medium policy | Because minors may hold only ORGANIZATION slots, a PROGRAM→ORGANIZATION change with unchanged visible holders can itself signal a placement                                                                                                               | **Owner decision RM3-B** (operational rule / `unstaffed`)                                                                                                                                                             |
+| L-1 | Low           | The database error for the protected rule named age protection                                                                                                                                                                                            | **Fixed:** generic text                                                                                                                                                                                               |
+| L-2 | Low/Info      | Organization managers without `read_minors` keep the D6 `409` on ORGANIZATION slots with hidden holders (they already see the count, R13); remediation needs `read_minors`                                                                                | Accepted, documented                                                                                                                                                                                                  |
+| L-3 | Low           | A JOINT sub-interval duty not yet started, in a started slot, cannot be cancelled by anyone until it starts (timetable D5 vs cancel guard)                                                                                                                | **Owner decision RM3-C**                                                                                                                                                                                              |
+| L-4 | Low policy    | Program-scoped safeguarding schedulers (with `read_minors`) can no longer schedule minors in slots                                                                                                                                                        | **Owner decision** (SM1/SM3 approval)                                                                                                                                                                                 |
+| L-5 | Info          | The comment on the cancel path's unlocked classification read cited D5; correctness rests on the duty row lock and the timetable locking all live duties                                                                                                  | **Fixed** (comment)                                                                                                                                                                                                   |
+| L-6 | Info          | Cancelled-but-published duties are outside the rule and I9P                                                                                                                                                                                               | Revisit in Batch 3.2 (publication)                                                                                                                                                                                    |
+| L-7 | Info          | The organization-wide `workforce.read` check on the started-exception path is unreachable under B13-4                                                                                                                                                     | Kept as defence in depth; documented                                                                                                                                                                                  |
+| L-8 | Info          | Slot audit events recorded only the new classification                                                                                                                                                                                                    | **Fixed:** `managementBefore` added                                                                                                                                                                                   |
+| T-1 | Low           | The concurrency test did not prove both interleavings, and the revocation test could pass trivially                                                                                                                                                       | **Improved:** both serial orders now asserted deterministically; concurrent rounds still check ordering by UUIDv7 audit ids. The revocation race remains best-effort, backed by a deterministic post-revocation `403` |
+| T-2 | Low           | Missing: a started-slot residual, and probe-resistance of the program manager's responses                                                                                                                                                                 | **Added** both. A date-of-birth correction test is not added (same rule as reclassification)                                                                                                                          |

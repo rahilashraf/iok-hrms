@@ -586,6 +586,23 @@ describe('timetable: organization-managed slots (R-M3)', () => {
         orderBy: { id: 'desc' },
         select: { id: true },
       });
+    // Both serial orders, deterministically: the program save before the classification
+    // succeeds; after it, it is refused.
+    for (const programFirst of [true, false]) {
+      const date = nextDate();
+      await t.save(orgScheduler, body([cell(date, 'salah:dhuhr', [w.assignments.iMasjid])]));
+      const pm = () =>
+        t.put(masjidScheduler, body([cell(date, 'salah:dhuhr', [w.assignments.vMasjid])]));
+      const classify = () =>
+        t.save(orgScheduler, body([cell(date, 'salah:dhuhr', [w.assignments.iMasjid], ORG)]));
+      if (programFirst) {
+        t.ok(await pm(), 200);
+        await classify();
+      } else {
+        await classify();
+        t.problem(await pm(), 403, 'FORBIDDEN');
+      }
+    }
     const outcomes = new Set<number>();
     for (let round = 0; round < 10; round++) {
       const date = nextDate();
@@ -620,7 +637,8 @@ describe('timetable: organization-managed slots (R-M3)', () => {
         expect(pm).toBeNull();
       }
     }
-    expect(outcomes.size).toBeGreaterThanOrEqual(1);
+    // Every concurrent round ended in one of the two serial outcomes (asserted above).
+    expect([...outcomes].every((o) => o === 200 || o === 403)).toBe(true);
   });
 
   it('a grant revoked during program-manager saves: no save succeeds after the revocation', async () => {
@@ -667,6 +685,111 @@ describe('timetable: organization-managed slots (R-M3)', () => {
       await t.put(actor, body([cell(nextDate(), 'salah:dhuhr', [w.assignments.iMasjid])])),
       403,
       'FORBIDDEN',
+    );
+  });
+  it('a program manager’s answers never vary with protected holders, alone or mixed with other errors', async () => {
+    const date = nextDate();
+    await t.save(
+      w.actors.owner,
+      body([
+        cell(date, 'salah:dhuhr', [w.assignments.uMasjid], ORG),
+        cell(date, 'salah:asr', [], { localStartTime: '15:30', localEndTime: '16:00', ...ORG }),
+      ]),
+    );
+    const unlinked = await t.location(w.actors.owner);
+    const invalid = cell(nextDate(), 'salah:fajr', [], {
+      localStartTime: '05:30',
+      localEndTime: '06:00',
+      workLocationId: unlinked,
+    });
+    const target = (seriesKey: string) =>
+      seriesKey === 'salah:dhuhr'
+        ? cell(date, 'salah:dhuhr', [w.assignments.iMasjid])
+        : cell(date, 'salah:asr', [w.assignments.iMasjid], {
+            localStartTime: '15:30',
+            localEndTime: '16:00',
+          });
+    for (const [label, cells] of [
+      ['alone', (k: string) => [target(k)]],
+      ['before invalid', (k: string) => [target(k), invalid]],
+      ['after invalid', (k: string) => [invalid, target(k)]],
+    ] as const) {
+      const a = await t.put(masjidScheduler, body(cells('salah:dhuhr')));
+      const b = await t.put(masjidScheduler, body(cells('salah:asr')));
+      expect({ label, status: a.status }).toEqual({ label, status: b.status });
+      const normalize = (r: request.Response) =>
+        JSON.stringify(strip(r)).replace(/salah:(dhuhr|asr)/g, 'KEY');
+      expect(normalize(a)).toBe(normalize(b));
+    }
+  });
+
+  it('residual on a started slot: a later age correction neither freezes it nor is reported', async () => {
+    const a = await adultAssignment();
+    const b = await adultAssignment();
+    const yesterday = addDays(today, -1);
+    // A started JOINT program slot with two adult holders (inserted directly).
+    const slotId = randomUUID();
+    const duties = [randomUUID(), randomUUID()];
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        INSERT INTO responsibility_slots (id, program_id, series_key, local_date,
+          local_start_time, local_end_time, start_at, end_at, holder_mode, updated_at)
+        VALUES (${slotId}::uuid, ${w.programs.masjid}::uuid, 'salah:isha', ${yesterday}::date,
+          '19:30', '20:00', (${yesterday}::date + time '19:30') AT TIME ZONE 'America/Toronto',
+          (${yesterday}::date + time '20:00') AT TIME ZONE 'America/Toronto', 'JOINT', now())`;
+      await tx.$executeRaw`
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason)
+        SELECT id, revision, program_id, series_key, congregation_key, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               work_location_id, holder_mode, management, status, 'CREATED'
+        FROM responsibility_slots WHERE id = ${slotId}::uuid`;
+      for (const [i, holder] of [a, b].entries()) {
+        const id = duties[i] as string;
+        await tx.$executeRaw`
+          INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+            slot_id, origin, local_date, local_start_time, local_end_time, start_at, end_at,
+            updated_at)
+          SELECT ${id}::uuid, x.id, x.person_id, x.program_id, x.position_id, s.id, 'ONE_OFF',
+                 s.local_date, s.local_start_time, s.local_end_time, s.start_at, s.end_at, now()
+          FROM responsibility_slots s, assignments x
+          WHERE s.id = ${slotId}::uuid AND x.id = ${holder.assignment}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
+            person_id, program_id, position_id, work_location_id, template_id, slot_id,
+            succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+            end_day_offset, start_at, end_at, dst_flags, label, detached, status, self_prepared,
+            change_reason)
+          SELECT id, revision, assignment_id, person_id, program_id, position_id,
+                 work_location_id, template_id, slot_id, succeeds_occurrence_id, origin,
+                 local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+                 dst_flags, label, detached, status, self_prepared, 'CREATED'
+          FROM shift_occurrences WHERE id = ${id}::uuid`;
+      }
+    });
+    const person = t.ok(await t.call(w.actors.owner, 'get', `/people/${a.person}`), 200).body as {
+      version: number;
+    };
+    t.ok(
+      await t.call(w.actors.owner, 'post', `/people/${a.person}/age-classification`, {
+        version: person.version,
+        ageCategory: 'KNOWN_MINOR',
+        reason: 'Synthetic correction',
+      }),
+      200,
+    );
+    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toEqual([]);
+    // The co-holder's started duty can still be cancelled as the organization exception.
+    t.ok(
+      await t.call(orgScheduler, 'post', `/schedules/occurrences/${duties[1]}/cancel`, {
+        version: 1,
+        reasonCategory: 'ABSENCE',
+        reason: 'Synthetic absence',
+        exception: true,
+      }),
+      200,
     );
   });
 });

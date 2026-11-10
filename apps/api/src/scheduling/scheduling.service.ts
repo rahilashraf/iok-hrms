@@ -164,7 +164,10 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
     }
     if (cause.code === '23514' && cause.message?.includes('slot_management')) {
       throw new AppException('CONFLICT', {
-        detail: 'An age-protected Person may hold only an organization-managed slot.',
+        // Generic on purpose (review L-1): the API refuses every case its caller may know
+        // about first; this database refusal must not name age protection.
+        detail:
+          'The responsibility slot cannot be saved in its current state. Reload and try again.',
       });
     }
     if (cause.code === '23514' && cause.message?.includes('slot_integrity')) {
@@ -1907,9 +1910,10 @@ export class SchedulingService {
       this.assertEditable(ctx, o.startAt, o.id, input.exception);
       if (o.slotId !== null) {
         // The exception for a started slot duty: an organization-managed slot also needs
-        // organization-wide workforce.read, as for every change to it (R-M3). No lock is
-        // needed: the duty has started, so its slot has too, and the timetable never changes
-        // a started slot (D5), so the classification cannot change meanwhile.
+        // organization-wide workforce.read, as for every change to it (R-M3). (Unreachable
+        // under B13-4, which ties the two scopes: defence in depth.) No extra lock: the duty
+        // row is locked FOR UPDATE above, and every timetable write to this slot locks all its
+        // live duties first, so its classification cannot change meanwhile.
         const slot = await ctx.tx.$queryRaw<{ management: string }[]>`
           SELECT management::text AS management FROM responsibility_slots
           WHERE id = ${o.slotId}::uuid`;
