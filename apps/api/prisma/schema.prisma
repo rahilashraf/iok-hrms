@@ -158,6 +158,9 @@ model User {
   recoveryCodes      RecoveryCode[]
   mfaChallenges      MfaChallenge[]
 
+  schedulePublications      SchedulePublication[]
+  scheduleImpactResolutions ScheduleImpactResolution[]
+
   @@map("users")
 }
 
@@ -583,6 +586,9 @@ model Program {
   scheduleTemplates   ScheduleTemplate[]
   shiftOccurrences    ShiftOccurrence[]
   responsibilitySlots ResponsibilitySlot[]
+
+  schedulePublications     SchedulePublication[]
+  schedulePublicationItems SchedulePublicationItem[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -1431,6 +1437,8 @@ enum OccurrenceStatus {
 enum OccurrenceOrigin {
   TEMPLATE
   ONE_OFF
+  /// Batch 3.2 (R4): created by a schedule-impact resolution; always succeeds a cancelled duty.
+  SUCCESSION
 
   @@map("occurrence_origin")
 }
@@ -1445,6 +1453,8 @@ enum ScheduleChangeReason {
   DISCARDED
   CORRECTION
   REASSIGNED
+  /// Batch 3.2: the revision that turns a never-published draft into a published one.
+  PUBLISHED
 
   @@map("schedule_change_reason")
 }
@@ -1725,4 +1735,89 @@ model ResponsibilitySlotRevision {
 
   @@id([slotId, revision], map: "responsibility_slot_revisions_pkey")
   @@map("responsibility_slot_revisions")
+}
+
+/// Batch 3.2: kinds of publication (S8; R4.7 automatic publication of an impact resolution).
+enum SchedulePublicationKind {
+  MANUAL
+  IMPACT_RESOLUTION
+
+  @@map("schedule_publication_kind")
+}
+
+enum SchedulePublicationSubject {
+  OCCURRENCE
+  SLOT
+
+  @@map("schedule_publication_subject")
+}
+
+enum SchedulePublicationChange {
+  ADDED
+  CHANGED
+  CANCELLED
+
+  @@map("schedule_publication_change")
+}
+
+/// Batch 3.2: one publication (append-only). MANUAL: a program and a local date range of at
+/// most 93 days; IMPACT_RESOLUTION: the automatic publication of a workforce-impact resolution.
+model SchedulePublication {
+  id                   String                  @id @default(uuid(7)) @db.Uuid
+  kind                 SchedulePublicationKind
+  programId            String?                 @map("program_id") @db.Uuid
+  rangeStart           DateTime?               @map("range_start") @db.Date
+  rangeEnd             DateTime?               @map("range_end") @db.Date
+  narrowed             Boolean                 @default(false)
+  excludedSelfInvolved Boolean                 @default(false) @map("excluded_self_involved")
+  warningsAcknowledged String[]                @default([]) @map("warnings_acknowledged")
+  itemCount            Int                     @map("item_count")
+  publishedById        String                  @map("published_by_id") @db.Uuid
+  publishedAt          DateTime                @default(now()) @map("published_at") @db.Timestamptz(3)
+  correlationId        String?                 @map("correlation_id") @db.VarChar(128)
+
+  program     Program?                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_program_id_fkey")
+  publishedBy User                       @relation(fields: [publishedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_published_by_id_fkey")
+  items       SchedulePublicationItem[]
+  resolutions ScheduleImpactResolution[]
+
+  @@index([programId, publishedAt], map: "schedule_publications_program_idx")
+  @@map("schedule_publications")
+}
+
+/// Batch 3.2: one revision of a duty or slot that a publication published (append-only).
+model SchedulePublicationItem {
+  publicationId   String                     @map("publication_id") @db.Uuid
+  subjectType     SchedulePublicationSubject @map("subject_type")
+  subjectId       String                     @map("subject_id") @db.Uuid
+  subjectRevision Int                        @map("subject_revision")
+  programId       String                     @map("program_id") @db.Uuid
+  change          SchedulePublicationChange
+
+  publication SchedulePublication @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publication_items_publication_id_fkey")
+  program     Program             @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publication_items_program_id_fkey")
+
+  @@id([publicationId, subjectType, subjectId], map: "schedule_publication_items_pkey")
+  @@index([subjectType, subjectId, subjectRevision], map: "schedule_publication_items_subject_idx")
+  @@map("schedule_publication_items")
+}
+
+/// Batch 3.2 (R4): one resolved workforce change with schedule impact (append-only).
+model ScheduleImpactResolution {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  change        String    @db.VarChar(20)
+  assignmentIds String[]  @map("assignment_ids") @db.Uuid
+  cutoffDate    DateTime? @map("cutoff_date") @db.Date
+  impactToken   String    @map("impact_token") @db.VarChar(128)
+  resolution    Json
+  counts        Json
+  publicationId String?   @map("publication_id") @db.Uuid
+  actorUserId   String    @map("actor_user_id") @db.Uuid
+  correlationId String?   @map("correlation_id") @db.VarChar(128)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  publication SchedulePublication? @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_impact_resolutions_publication_id_fkey")
+  actor       User                 @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_impact_resolutions_actor_user_id_fkey")
+
+  @@map("schedule_impact_resolutions")
 }
