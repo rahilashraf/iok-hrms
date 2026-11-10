@@ -192,7 +192,7 @@ F1, F2, F4, F5, F6, N1, T2 fixed; F3 and F8 await owner acknowledgement.
 | 2. Head changes since the verified code are authorized documentation only | Since `aeff0dd` (the last product/test commit), only documentation files changed                                                                    |
 | 3. 15-check evidence matches the final product code                       | The 15 checks above ran on `aeff0dd` with a clean tree; no product or test file changed after it                                                    |
 | 4. No unresolved High/Medium security finding                             | None, apart from the owner-accepted residual risks F3 and F8 (see the security review)                                                              |
-| 5. Review threads and merge conflicts                                     | Checked on GitHub at acceptance (see the PR)                                                                                                        |
+| 5. Review threads and merge conflicts                                     | GitHub: base `2da9b58`, `mergeable_state: clean` (no conflicts), 0 review threads, 0 reviews, 0 comments; the PR is still a draft                   |
 
 The owner's acceptance of F3 and F8 leaves these pre-production requirements open:
 
