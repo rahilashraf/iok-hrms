@@ -79,8 +79,11 @@ describe('schedule publication (PostgreSQL)', () => {
       ).body,
     );
 
-  const publish = (actor: Actor, body: Record<string, unknown>, key: string | null = randomUUID()) =>
-    s.call(actor, 'post', '/schedules/publications', body, key ?? undefined);
+  const publish = (
+    actor: Actor,
+    body: Record<string, unknown>,
+    key: string | null = randomUUID(),
+  ) => s.call(actor, 'post', '/schedules/publications', body, key ?? undefined);
 
   const published = async (actor: Actor, body: Record<string, unknown>) =>
     publicationSchema.parse(s.ok(await publish(actor, body), 201).body);
@@ -176,15 +179,31 @@ describe('schedule publication (PostgreSQL)', () => {
     it('requires an Idempotency-Key; a replay returns the stored publication; a changed body is refused (SA18)', async () => {
       const a = await fresh();
       await duty(a.assignment, d(5));
-      s.problem(await publish(w.actors.owner, { programId: program, from: d(5), to: d(5) }, null), 400, 'VALIDATION_FAILED');
+      s.problem(
+        await publish(w.actors.owner, { programId: program, from: d(5), to: d(5) }, null),
+        400,
+        'VALIDATION_FAILED',
+      );
       const key = randomUUID();
-      const first = await publish(w.actors.owner, { programId: program, from: d(5), to: d(5) }, key);
+      const first = await publish(
+        w.actors.owner,
+        { programId: program, from: d(5), to: d(5) },
+        key,
+      );
       s.ok(first, 201);
-      const again = await publish(w.actors.owner, { programId: program, from: d(5), to: d(5) }, key);
+      const again = await publish(
+        w.actors.owner,
+        { programId: program, from: d(5), to: d(5) },
+        key,
+      );
       s.ok(again, 201);
       expect(again.headers['idempotency-replayed']).toBe('true');
       expect(again.body).toEqual(first.body);
-      expect(await prisma.schedulePublication.count({ where: { id: first.body.id } })).toBe(1);
+      expect(
+        await prisma.schedulePublication.count({
+          where: { id: publicationSchema.parse(first.body).id },
+        }),
+      ).toBe(1);
       s.problem(
         await publish(w.actors.owner, { programId: program, from: d(5), to: d(6) }, key),
         409,
@@ -196,7 +215,9 @@ describe('schedule publication (PostgreSQL)', () => {
       const empty = await published(w.actors.owner, { programId: program, from: d(80), to: d(81) });
       expect(empty.itemCount).toBe(0);
       expect(empty.items).toEqual([]);
-      expect(await prisma.schedulePublication.findUniqueOrThrow({ where: { id: empty.id } })).toMatchObject({
+      expect(
+        await prisma.schedulePublication.findUniqueOrThrow({ where: { id: empty.id } }),
+      ).toMatchObject({
         itemCount: 0,
         kind: 'MANUAL',
       });
@@ -252,9 +273,9 @@ describe('schedule publication (PostgreSQL)', () => {
       expect(await occurrences(reader, a.assignment, d(7), d(7))).toEqual([
         expect.objectContaining({ id: x.id, status: 'CANCELLED', view: 'published' }),
       ]);
-      expect(
-        await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } }),
-      ).toMatchObject({ publishedLive: false, status: 'CANCELLED' });
+      expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } })).toMatchObject(
+        { publishedLive: false, status: 'CANCELLED' },
+      );
     });
 
     it('a never-published cancelled draft is not pending (nothing to publish)', async () => {
@@ -288,7 +309,12 @@ describe('schedule publication (PostgreSQL)', () => {
       const y = await duty(a.assignment, d(9), '09:00', '10:00');
       const before = await prisma.schedulePublication.count();
       const body = s.problem(
-        await publish(w.actors.owner, { programId: program, from: d(9), to: d(9), occurrenceIds: [y.id] }),
+        await publish(w.actors.owner, {
+          programId: program,
+          from: d(9),
+          to: d(9),
+          occurrenceIds: [y.id],
+        }),
         422,
         'PUBLICATION_BLOCKED',
       );
@@ -296,10 +322,12 @@ describe('schedule publication (PostgreSQL)', () => {
         { code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: y.id },
       ]);
       expect(await prisma.schedulePublication.count()).toBe(before);
-      expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: y.id } })).toMatchObject({
-        status: 'DRAFT',
-        publishedRevision: null,
-      });
+      expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: y.id } })).toMatchObject(
+        {
+          status: 'DRAFT',
+          publishedRevision: null,
+        },
+      );
       expect(
         await prisma.auditEvent.count({
           where: { action: 'schedule.publication.blocked', outcome: 'DENIED', subjectId: program },
@@ -396,7 +424,10 @@ describe('schedule publication (PostgreSQL)', () => {
       const own = await duty(a.assignment, d(15));
       const other = await duty(b.assignment, d(15));
       // The Admin is linked to Person a.
-      await prisma.user.update({ where: { id: w.actors.admin.user.id }, data: { personId: a.person } });
+      await prisma.user.update({
+        where: { id: w.actors.admin.user.id },
+        data: { personId: a.person },
+      });
       try {
         const p = await preview(w.actors.admin, program, d(15), d(15));
         expect(p.blocking).toContainEqual({
@@ -423,7 +454,10 @@ describe('schedule publication (PostgreSQL)', () => {
         const ownAfter = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: own.id } });
         expect(ownAfter.publishedRevision).toBeNull();
       } finally {
-        await prisma.user.update({ where: { id: w.actors.admin.user.id }, data: { personId: null } });
+        await prisma.user.update({
+          where: { id: w.actors.admin.user.id },
+          data: { personId: null },
+        });
       }
       // The Owner (not involved) publishes it.
       const done = await published(w.actors.owner, { programId: program, from: d(15), to: d(15) });
@@ -433,7 +467,10 @@ describe('schedule publication (PostgreSQL)', () => {
     it('a self-prepared draft needs the SELF_PREPARED warning acknowledged and appears in the queue', async () => {
       const a = await fresh();
       // The Admin, linked to Person a, drafts their own duty (self_prepared).
-      await prisma.user.update({ where: { id: w.actors.admin.user.id }, data: { personId: a.person } });
+      await prisma.user.update({
+        where: { id: w.actors.admin.user.id },
+        data: { personId: a.person },
+      });
       let own: string;
       try {
         own = (
@@ -445,11 +482,16 @@ describe('schedule publication (PostgreSQL)', () => {
           })
         ).id;
       } finally {
-        await prisma.user.update({ where: { id: w.actors.admin.user.id }, data: { personId: null } });
+        await prisma.user.update({
+          where: { id: w.actors.admin.user.id },
+          data: { personId: null },
+        });
       }
       const queue = awaitingResponseSchema.parse(
-        s.ok(await s.call(w.actors.owner, 'get', '/schedules/publications/awaiting-other-publisher'), 200)
-          .body,
+        s.ok(
+          await s.call(w.actors.owner, 'get', '/schedules/publications/awaiting-other-publisher'),
+          200,
+        ).body,
       );
       expect(queue.items.find((i) => i.subjectId === own)).toMatchObject({
         selfPrepared: true,
@@ -520,7 +562,11 @@ describe('schedule publication (PostgreSQL)', () => {
       // The history counts only what the reader may see.
       const history = publicationListResponseSchema.parse(
         s.ok(
-          await s.call(weekendPublisher, 'get', `/schedules/publications?programId=${w.programs.weekend}`),
+          await s.call(
+            weekendPublisher,
+            'get',
+            `/schedules/publications?programId=${w.programs.weekend}`,
+          ),
           200,
         ).body,
       );
@@ -534,7 +580,11 @@ describe('schedule publication (PostgreSQL)', () => {
       expect(ownerPub.items.map((i) => i.subjectId)).toEqual([minorDuty.id]);
       const historyAfter = publicationListResponseSchema.parse(
         s.ok(
-          await s.call(weekendPublisher, 'get', `/schedules/publications?programId=${w.programs.weekend}`),
+          await s.call(
+            weekendPublisher,
+            'get',
+            `/schedules/publications?programId=${w.programs.weekend}`,
+          ),
           200,
         ).body,
       );
@@ -595,7 +645,9 @@ describe('schedule publication (PostgreSQL)', () => {
       });
       expect(orgPub.items.map((i) => i.subjectId)).toContain(orgSlot?.slotId);
       expect(
-        await prisma.responsibilitySlot.findUniqueOrThrow({ where: { id: orgSlot?.slotId as string } }),
+        await prisma.responsibilitySlot.findUniqueOrThrow({
+          where: { id: orgSlot?.slotId as string },
+        }),
       ).toMatchObject({ status: 'PUBLISHED' });
     });
   });

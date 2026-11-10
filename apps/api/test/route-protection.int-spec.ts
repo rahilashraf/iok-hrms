@@ -92,6 +92,14 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // Phase 3, Batch 3.1B: the Salah timetable over responsibility slots (R13, S40).
   'GET /api/v1/schedules/series/timetable': 'resource:schedules.read',
   'PUT /api/v1/schedules/series/timetable': 'resource:schedules.manage',
+  // Phase 3, Batch 3.2: publication (S7, S8, S10, R6), discard-change and workforce impact (R4).
+  'GET /api/v1/schedules/publications': 'resource:schedules.read',
+  'POST /api/v1/schedules/publications': 'resource:schedules.publish',
+  'GET /api/v1/schedules/publications/preview': 'resource:schedules.publish',
+  'GET /api/v1/schedules/publications/awaiting-other-publisher': 'resource:schedules.publish',
+  'POST /api/v1/schedules/occurrences/:id/discard-change': 'resource:schedules.manage',
+  'GET /api/v1/assignments/:id/schedule-impact': 'resource:assignments.manage',
+  'POST /api/v1/schedules/assignments/:id/move-future-duties': 'resource:schedules.manage',
   // Phase 2, Batch 2.10: documents, qualifications, eligibility and their configuration.
   'GET /api/v1/documents/:id/versions': 'resource:documents.read',
   'GET /api/v1/documents/:id/versions/:versionId/content': 'resource:documents.read',

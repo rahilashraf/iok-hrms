@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
+  assignmentEndResponseSchema,
   moveFutureDutiesResponseSchema,
   scheduleImpactPreviewSchema,
   type ShiftOccurrence,
@@ -147,7 +148,7 @@ describe('workforce impact (PostgreSQL)', () => {
         scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
       };
       const ok = s.ok(await end(owner, a.assignment, body, key), 200);
-      expect(ok.body.assignment.endDate).toBe(d(5));
+      expect(assignmentEndResponseSchema.parse(ok.body).assignment.endDate).toBe(d(5));
       // Replay: same result, nothing new.
       const again = s.ok(await end(owner, a.assignment, body, key), 200);
       expect(again.headers['idempotency-replayed']).toBe('true');
@@ -333,7 +334,13 @@ describe('workforce impact (PostgreSQL)', () => {
         ['workforce.read', 'assignments.manage'],
         ['PROGRAM'],
       );
-      const manager = await scopedActor(app, 'Synthetic Assignment Manager', role, 'PROGRAM', program);
+      const manager = await scopedActor(
+        app,
+        'Synthetic Assignment Manager',
+        role,
+        'PROGRAM',
+        program,
+      );
       const problem = s.problem(
         await end(manager, a.assignment, {
           version: await assignmentVersion(app, a.assignment),
@@ -548,9 +555,8 @@ describe('workforce impact (PostgreSQL)', () => {
       });
       const x = await duty(one.id, d(20));
       const y = await duty(two.id, d(21));
-      const version = (
-        await prisma.engagement.findUniqueOrThrow({ where: { id: engagement.id } })
-      ).version;
+      const version = (await prisma.engagement.findUniqueOrThrow({ where: { id: engagement.id } }))
+        .version;
       const call = (extra: Record<string, unknown>, key?: string) =>
         s.call(
           owner,

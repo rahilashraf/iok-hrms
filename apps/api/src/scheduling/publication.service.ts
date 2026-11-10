@@ -11,7 +11,6 @@ import {
   type PublicationPreviewQuery,
   type PublicationProblem,
   publicationSchema,
-  type PublicationWarning,
   type PublishRequest,
   SCHEDULE_MAX_RANGE_DAYS,
   type ShiftOccurrence,
@@ -39,9 +38,16 @@ import {
   nonSelf,
   reaches,
 } from '../workforce/scope-coverage.js';
+import {
+  itemView,
+  type PendingRow,
+  planUnits,
+  publicationWarnings,
+  type Unit,
+} from './publication-plan.js';
 import { writePublication } from './publication-writer.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
-import { mapScheduleDatabaseErrors, SchedulingService, timeFromDb } from './scheduling.service.js';
+import { mapScheduleDatabaseErrors, SchedulingService } from './scheduling.service.js';
 import { daysBetween } from './wall-time.js';
 
 type Tx = Prisma.TransactionClient;
@@ -54,45 +60,6 @@ const NOT_FOUND_PROGRAM = 'No program with this ID.';
 interface PublishAccess {
   readonly publish: Coverage;
   readonly acc: ScheduleAccess;
-}
-
-/** One pending subject (a duty or a responsibility slot) in a program and range. */
-interface PendingRow {
-  subject_type: 'OCCURRENCE' | 'SLOT';
-  id: string;
-  program_id: string;
-  assignment_id: string | null;
-  person_id: string | null;
-  slot_id: string | null;
-  succeeds_id: string | null;
-  series_key: string | null;
-  local_date: Date;
-  local_start_time: Date;
-  local_end_time: Date;
-  label: string | null;
-  status: string;
-  revision: number;
-  published_revision: number | null;
-  start_at: Date;
-  published_start_at: Date | null;
-  self_prepared: boolean;
-  updated_at: Date;
-  publishable: boolean;
-  changed_fields: string[];
-}
-
-interface Unit {
-  key: string;
-  members: PendingRow[];
-}
-
-/** The computed publication set and its checks (preview and publish share this). */
-interface Plan {
-  /** Authorized pending units (every member publishable), in a stable order. */
-  units: Unit[];
-  /** Units involving the caller's own Person (R6). */
-  selfUnits: Set<string>;
-  callerPersonId: string | null;
 }
 
 /**
@@ -254,95 +221,6 @@ export class PublicationService {
     return [...slots, ...duties];
   }
 
-  /** Groups pending rows into units and keeps only the units the caller may publish. */
-  private static plan(rows: PendingRow[], callerPersonId: string | null): Plan {
-    const parent = new Map<string, string>();
-    const find = (k: string): string => {
-      let r = k;
-      while (parent.get(r) !== r) r = parent.get(r) ?? r;
-      parent.set(k, r);
-      return r;
-    };
-    const union = (a: string, b: string) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent.set(ra < rb ? rb : ra, ra < rb ? ra : rb);
-    };
-    const keyOf = (r: PendingRow) =>
-      r.slot_id !== null ? `slot:${r.slot_id}` : `occurrence:${r.id}`;
-    const byId = new Map(rows.filter((r) => r.subject_type === 'OCCURRENCE').map((r) => [r.id, r]));
-    for (const r of rows) {
-      const k = keyOf(r);
-      if (!parent.has(k)) parent.set(k, k);
-    }
-    for (const r of rows) {
-      const predecessor = r.succeeds_id ? byId.get(r.succeeds_id) : undefined;
-      if (predecessor) union(keyOf(r), keyOf(predecessor));
-    }
-    const groups = new Map<string, PendingRow[]>();
-    for (const r of rows) {
-      const k = find(keyOf(r));
-      groups.set(k, [...(groups.get(k) ?? []), r]);
-    }
-    const units: Unit[] = [];
-    const selfUnits = new Set<string>();
-    for (const [key, members] of [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
-      if (!members.every((m) => m.publishable)) continue; // withheld silently (F3)
-      members.sort((a, b) =>
-        a.subject_type !== b.subject_type
-          ? a.subject_type === 'SLOT'
-            ? -1
-            : 1
-          : a.start_at.getTime() - b.start_at.getTime() || (a.id < b.id ? -1 : 1),
-      );
-      units.push({ key, members });
-      if (callerPersonId !== null && members.some((m) => m.person_id === callerPersonId)) {
-        selfUnits.add(key);
-      }
-    }
-    return { units, selfUnits, callerPersonId };
-  }
-
-  private static view(r: PendingRow, unit: string, now: Date): PublicationItemView {
-    return {
-      subjectType: r.subject_type,
-      subjectId: r.id,
-      change: PublicationService.change(r),
-      revision: r.revision,
-      publishedRevision: r.published_revision,
-      unit,
-      assignmentId: r.assignment_id,
-      slotId: r.subject_type === 'OCCURRENCE' ? r.slot_id : r.id,
-      seriesKey: r.series_key,
-      localDate: fromDbDate(r.local_date),
-      localStartTime: timeFromDb(r.local_start_time),
-      localEndTime: timeFromDb(r.local_end_time),
-      label: r.label,
-      changedFields: r.published_revision === null ? [] : r.changed_fields,
-      started: PublicationService.started(r, now),
-      selfPrepared: r.self_prepared,
-    };
-  }
-
-  private static change(r: PendingRow): 'ADDED' | 'CHANGED' | 'CANCELLED' {
-    if (r.published_revision === null) return 'ADDED';
-    return r.status === 'CANCELLED' ? 'CANCELLED' : 'CHANGED';
-  }
-
-  /** A change to something that has started (working or published start ≤ now). */
-  private static started(r: PendingRow, now: Date): boolean {
-    return r.start_at <= now || (r.published_start_at !== null && r.published_start_at <= now);
-  }
-
-  private static warnings(members: PendingRow[], now: Date): PublicationWarning[] {
-    const out: PublicationWarning[] = [];
-    const selfPrepared = members.filter((m) => m.self_prepared).map((m) => m.id);
-    if (selfPrepared.length > 0) out.push({ code: 'SELF_PREPARED', subjectIds: selfPrepared });
-    const started = members.filter((m) => PublicationService.started(m, now)).map((m) => m.id);
-    if (started.length > 0) out.push({ code: 'STARTED_DUTY_CHANGE', subjectIds: started });
-    return out;
-  }
-
   /** I2 precheck: duties in `ids` whose published interval would overlap another live one. */
   private static async overlaps(reader: Reader, ids: string[]): Promise<string[]> {
     if (ids.length === 0) return [];
@@ -412,7 +290,7 @@ export class PublicationService {
       const today = localDate(now, await this.timeZone(this.prisma));
       const callerPersonId = await PublicationService.callerPerson(this.prisma, auth);
       const rows = await this.pending(this.prisma, pa, q.programId, q.from, q.to, today);
-      const plan = PublicationService.plan(rows, callerPersonId);
+      const plan = planUnits(rows, callerPersonId);
       const added: PublicationItemView[] = [];
       const changed: PublicationItemView[] = [];
       const cancelled: PublicationItemView[] = [];
@@ -421,7 +299,7 @@ export class PublicationService {
       let selfCount = 0;
       for (const unit of plan.units) {
         for (const m of unit.members) {
-          const v = PublicationService.view(m, unit.key, now);
+          const v = itemView(m, unit.key, now);
           (v.change === 'ADDED' ? added : v.change === 'CHANGED' ? changed : cancelled).push(v);
           all.push(m);
           if (m.subject_type === 'OCCURRENCE' && m.person_id === callerPersonId) {
@@ -444,7 +322,7 @@ export class PublicationService {
         changed,
         cancelled,
         blocking,
-        warnings: PublicationService.warnings(all, now),
+        warnings: publicationWarnings(all, now),
         selfInvolved: {
           count: selfCount,
           otherPublisherAvailable:
@@ -549,7 +427,7 @@ export class PublicationService {
     // Recompute under the locks (a change that committed while we waited is included or
     // excluded exactly as its final state says).
     rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
-    const plan = PublicationService.plan(rows, callerPersonId);
+    const plan = planUnits(rows, callerPersonId);
 
     // Select the units: all, or those containing the named duties.
     const problems: PublicationProblem[] = [];
@@ -599,7 +477,7 @@ export class PublicationService {
         { schedule: { publicationProblems: problems } },
       );
     }
-    const warnings = PublicationService.warnings(members, now);
+    const warnings = publicationWarnings(members, now);
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
     if (missing.length > 0) {
@@ -781,7 +659,7 @@ export class PublicationService {
       LIMIT 500`;
     return awaitingResponseSchema.parse({
       items: rows.map((r) => ({
-        ...PublicationService.view(r, r.slot_id ? `slot:${r.slot_id}` : `occurrence:${r.id}`, now),
+        ...itemView(r, r.slot_id ? `slot:${r.slot_id}` : `occurrence:${r.id}`, now),
         programId: r.program_id,
         preparedAt: r.updated_at.toISOString(),
         startsWithin72h: r.start_at.getTime() - now.getTime() <= HOURS_72,
