@@ -1,5 +1,7 @@
+import { randomInt } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
+  personCreatedResponseSchema,
   type TimetableResponse,
   timetableResponseSchema,
   type TimetableSaveResponse,
@@ -10,10 +12,31 @@ import type { Actor } from './access.js';
 import { scheduleClient } from './schedules.js';
 
 /** Synthetic Salah timetable fixtures for the Batch 3.1B suites (real API). */
+/**
+ * Synthetic names from letters g–z only, so they never contain the random a–f strings other
+ * suites search for, and are distinct enough not to trip duplicate-person detection.
+ */
+export function distinctName(length = 10): string {
+  const letters = 'ghijklmnopqrstuvwxyz';
+  return Array.from({ length }, () => letters[randomInt(letters.length)]).join('');
+}
+
 export function timetableClient(app: INestApplication) {
   const s = scheduleClient(app);
   return {
     ...s,
+    /** A synthetic adult with a distinctive name (see {@link distinctName}). */
+    async imamPerson(actor: Actor): Promise<string> {
+      const res = s.ok(
+        await s.call(actor, 'post', '/people', {
+          legalGivenNames: `Imam ${distinctName(6)}`,
+          legalFamilyName: `Slot ${distinctName(10)}`,
+          ageCategory: 'KNOWN_ADULT',
+        }),
+        201,
+      );
+      return personCreatedResponseSchema.parse(res.body).id;
+    },
     put(actor: Actor, body: Record<string, unknown>): Promise<request.Response> {
       return s.call(actor, 'put', '/schedules/series/timetable', {
         reason: 'Synthetic timetable',

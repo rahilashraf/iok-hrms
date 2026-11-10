@@ -32,7 +32,7 @@ describe('timetable performance (PostgreSQL)', () => {
   const results: Record<string, number> = {};
 
   async function imam(): Promise<string> {
-    const person = await t.person(owner);
+    const person = await t.imamPerson(owner);
     const e = await t.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: '2026-01-01' });
     return (
       await t.assignment(owner, e.id, {

@@ -1,5 +1,5 @@
 import type { INestApplication } from '@nestjs/common';
-import { personCreatedResponseSchema, timetableSaveResponseSchema } from '@iok/contracts';
+import { timetableSaveResponseSchema } from '@iok/contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startApp, testConfig } from './helpers.js';
@@ -43,16 +43,7 @@ describe('timetable concurrency (PostgreSQL)', () => {
     programId = program,
     positionId = position,
   ): Promise<Keys> {
-    const person = personCreatedResponseSchema.parse(
-      client.ok(
-        await client.call(by, 'post', '/people', {
-          legalGivenNames: `Syn${client.letters()}${client.letters()}`,
-          legalFamilyName: `Slot${client.letters()}${client.letters()}`,
-          ageCategory: 'KNOWN_ADULT',
-        }),
-        201,
-      ).body,
-    ).id;
+    const person = await client.imamPerson(by);
     const e = await client.engagement(by, person, { kind: 'EMPLOYMENT', startDate: '2026-01-01' });
     const asg = await client.assignment(by, e.id, {
       positionId,

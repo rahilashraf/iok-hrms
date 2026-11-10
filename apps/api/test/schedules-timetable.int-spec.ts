@@ -26,7 +26,7 @@ describe('Salah timetable and responsibility slots (PostgreSQL)', () => {
 
   /** An adult with one open-ended assignment in `program` (default Masjid). */
   async function imamAssignment(programId = masjid) {
-    const person = await t.person(owner);
+    const person = await t.imamPerson(owner);
     const e = await t.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: '2026-01-01' });
     const a = await t.assignment(owner, e.id, {
       positionId: imam,
@@ -448,7 +448,7 @@ describe('Salah timetable and responsibility slots (PostgreSQL)', () => {
       'VALIDATION_FAILED',
     );
     // A date outside the holder's assignment.
-    const late = await t.person(owner);
+    const late = await t.imamPerson(owner);
     const e = await t.engagement(owner, late, {
       kind: 'EMPLOYMENT',
       startDate: addDays(today, 30),
