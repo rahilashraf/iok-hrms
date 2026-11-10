@@ -131,3 +131,48 @@ start; shared generic text). F-2 (Info): an unremediated I9P row disappears once
 a periodic invariant check or alert is recommended for operations (Batch 3.8). Verdict unchanged:
 R-M3 resolved for program managers in the steady state; the residual M-2 needs owner decision
 RM3-A.
+
+## Round 4: age corrections (RM3-A), started JOINT slots (RM3-C) (2026-11-10)
+
+Independent read-only review of `32a7974..6461db3`, then of the fixes (`3451fda`, `5c5bc90`).
+The owner asked for a focus on age-correction races, authorization bypasses and
+protected-person information leakage.
+
+**Verdicts (after the fixes):**
+
+- **RM3-A requirements: satisfied.**
+  - A correction that leaves a Person protected while they hold future program-managed slots is refused unless the caller asks for the resolution; with the resolution, those slots are classified atomically and the change is audited.
+  - "Never indefinitely blocked" holds, including for Persons already in that state from earlier data. Verification-only edits and corrections that remove protection are never checked against slots.
+  - The resolution only ever moves this Person's future, live program-managed slots to organization-managed.
+- **Race safety: sound, no write skew.**
+  - Every age path locks the Person row before searching.
+  - Every duty or slot write locks its holders' Person rows `FOR SHARE` before the protected-holder search.
+  - Searches are separate statements under READ COMMITTED.
+  - Deadlocks are retryable `409`s on both the people and the scheduling paths.
+- **Bypass resistance: good.**
+  - Age-correction authority is unchanged.
+  - No merge, import or account-link path writes age data.
+  - The new triggers ignore `iok.allow_age_reclassification`.
+- **Leakage: no direct leak.**
+  - The scheduling-path refusal is generic.
+  - Slot revisions and slot audit events carry only a fixed note.
+  - Audit events require organization-scope `audit.read`.
+- **RM3-C: correct.**
+  - The effective start is the earlier of the slot's start and the duty's start, so the 3.1A exception rules apply: the exception flag, organization scope, and not one's own duty.
+  - Program managers and self-cancellation are refused.
+
+| #   | Severity | Finding                                                                                                                                                                                                                                   | Disposition                                                                                                                                                          |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Medium   | The resolution ran only on the unprotected→protected transition. A Person already protected and holding future PROGRAM slots (earlier data) could not be corrected at all, and a verification-only update fired the date-of-birth trigger | **Fixed:** the resolution runs on the resulting protected state; the date-of-birth trigger fires only on an actual change. Test with an earlier-data Person          |
+| F2  | Low      | A deadlock, serialization failure or timeout on the people paths was a `500`                                                                                                                                                              | **Fixed:** `mapSlotProtectionErrors` (SQLSTATE plus message prefix) returns `409`; unit-tested                                                                       |
+| F3  | Low      | After `CLASSIFY_ORGANIZATION`, program managers see exactly those slots become organization-managed as the holder disappears from their view, which links the disappearance to age protection                                             | **Owner acknowledgement needed.** Mitigation: the remediation procedure prefers whole-series classification (RM3-B); `unstaffed: null` remains an option             |
+| F4  | Low      | The free-text correction reason was copied into slot revisions and slot audit events                                                                                                                                                      | **Fixed:** a fixed note (`SAFEGUARDING_CLASSIFICATION_NOTE`); the reason stays on the Person's records                                                               |
+| F5  | Low      | `person.age_protected` could be stale after waiting for the lock (the details row came from the old snapshot)                                                                                                                             | **Fixed:** protection is recomputed by a fresh statement after the lock                                                                                              |
+| F6  | Low      | The API clock and the database clock could disagree near midnight or a birthday                                                                                                                                                           | **Fixed:** the database decides (`organization_today()`), the same date as the commit-time check                                                                     |
+| N1  | Low/Info | The protected-details `read_minors` requirement used the API date while the slot rule used the database date                                                                                                                              | **Fixed:** the requirement applies if either date makes the Person protected                                                                                         |
+| F7  | Info     | The `409` tells the corrector (who has organization-wide `workforce.manage` and `read_minors`) that the Person holds future program slots, without a count or ids                                                                         | Accepted; recorded                                                                                                                                                   |
+| F8  | Info     | The database backstop is trigger-based; a table-owning role could disable the triggers                                                                                                                                                    | Recorded for operations: run the application as a non-owner role; run a periodic invariant check (I9P)                                                               |
+| N2  | Info     | `slot-safeguarding.ts` imports `databaseCause` from `scheduling.service.ts`                                                                                                                                                               | No cycle (`scheduling.service` does not import the people module); may move to `common/errors` later                                                                 |
+| T1  | Low      | Concurrency coverage: the database backstop is not exercised under concurrency through the API, because both API paths lock the Person first                                                                                              | Partly addressed: date-of-birth race rounds and a Person-unchanged assertion were added. The database backstop is covered by direct-SQL tests and mutation SM-d/RA-d |
+| T2  | Low      | The RM3-C test silently passed near local midnight                                                                                                                                                                                        | **Fixed:** it now reports itself as skipped (`ctx.skip()`)                                                                                                           |
+| T3  | Info     | The direct-SQL test checks the database message, not the HTTP mapping                                                                                                                                                                     | The HTTP mapping is unit-tested (F2)                                                                                                                                 |
