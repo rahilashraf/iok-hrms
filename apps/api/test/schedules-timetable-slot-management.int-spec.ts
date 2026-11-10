@@ -542,35 +542,39 @@ describe('timetable: organization-managed slots (R-M3)', () => {
     }
   });
 
-  it('residual: a holder whose age data is later corrected to protected (reported, D6 fallback)', async () => {
+  it('an age correction can no longer leave a protected holder in a program-managed slot (RM3-A)', async () => {
     const date = nextDate();
     const adult = await adultAssignment();
     await t.save(masjidScheduler, body([cell(date, 'salah:dhuhr', [adult.assignment])]));
-    // An age correction through the Phase 2 reclassification route makes the holder protected.
-    const person = t.ok(await t.call(w.actors.owner, 'get', `/people/${adult.person}`), 200)
-      .body as { version: number };
-    t.ok(
-      await t.call(w.actors.owner, 'post', `/people/${adult.person}/age-classification`, {
+    const correct = async (extra: Record<string, unknown>) => {
+      const person = t.ok(await t.call(w.actors.owner, 'get', `/people/${adult.person}`), 200)
+        .body as { version: number };
+      return t.call(w.actors.owner, 'post', `/people/${adult.person}/age-classification`, {
         version: person.version,
         ageCategory: 'UNKNOWN',
         reason: 'Synthetic correction',
-      }),
-      200,
-    );
-    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toHaveLength(1);
-    // The program manager no longer sees the holder and gets the generic D6 conflict.
+        ...extra,
+      });
+    };
+    // Formerly the residual SM4: the correction is now refused and changes nothing ...
+    t.problem(await correct({}), 409, 'SLOT_CLASSIFICATION_REQUIRED');
     expect(await slotOf(masjidScheduler, date, 'salah:dhuhr')).toMatchObject({
-      holders: [],
+      holders: [expect.objectContaining({ assignmentId: adult.assignment })],
       management: 'PROGRAM',
     });
+    // ... or classifies the slot in the same change; never an I9P state.
+    t.ok(await correct({ slotResolution: 'CLASSIFY_ORGANIZATION' }), 200);
+    expect(await slotOf(masjidScheduler, date, 'salah:dhuhr')).toMatchObject({
+      holders: [],
+      management: 'ORGANIZATION',
+    });
+    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toHaveLength(0);
+    // The program manager's change is the usual organization-managed refusal, not D6.
     t.problem(
       await t.put(masjidScheduler, body([cell(date, 'salah:dhuhr', [w.assignments.iMasjid])])),
-      409,
-      'CONFLICT',
+      403,
+      'FORBIDDEN',
     );
-    // Remediation: an organization manager classifies the slot.
-    await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [adult.assignment], ORG)]));
-    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toHaveLength(0);
   });
 
   it('concurrent classification and program-manager saves serialize (never a program write after classification)', async () => {
