@@ -740,6 +740,19 @@ describe('schedule publication (PostgreSQL)', () => {
           where: { id: orgSlot?.slotId as string },
         }),
       ).toMatchObject({ status: 'PUBLISHED' });
+      // With the slot already published, only its holder changes (the duties are pending, the
+      // slot is not): a program publisher still cannot publish them (SM1, P32-2).
+      await t.save(w.actors.owner, {
+        programId: w.programs.masjid,
+        from: date,
+        to: date,
+        cells: [{ ...cell('ORGANIZATION'), holders: [{ assignmentId: w.assignments.vMasjid }] }],
+      });
+      const programView = await preview(masjidPublisher, w.programs.masjid, date, date);
+      expect(programView.added.length + programView.cancelled.length).toBe(0);
+      const ownerView = await preview(w.actors.owner, w.programs.masjid, date, date);
+      expect(ownerView.added.map((i) => i.slotId)).toContain(orgSlot?.slotId);
+      expect(ownerView.cancelled.map((i) => i.slotId)).toContain(orgSlot?.slotId);
     });
   });
 
