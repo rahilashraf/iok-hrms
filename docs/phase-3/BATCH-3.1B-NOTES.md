@@ -92,6 +92,12 @@ SUB_INTERVAL_OUTSIDE_SLOT`; sub-intervals on `SINGLE` are `400`).
   `timetable:holder_outside_scope`, slot id and cell index, for auditors only). The started
   check runs first. Under B13-4 (`schedules.manage` requires `workforce.read` in the same role)
   the only reachable cause is a protected Person the caller may not see.
+  The refusal is raised only **after every other check** and before any write (review R-M3),
+  so a request that is invalid in another way gets the same answer with or without such a
+  holder. Residual: a valid change still answers `409` (nothing written) or `200` (written), a
+  one-bit "a protected Person holds one of these slots" signal; owner options in the security
+  review. Open owner question (review L-1): the 3.1A per-duty cancel route can still cancel a
+  visible holder's slot duty in such a slot.
 - **Audit (D12):** one event per changed slot (`schedule.slot.created|changed|cancelled`) naming
   every added, removed, reassigned (from/to) and retimed duty with its assignment id, and a
   `schedule.timetable.saved` summary; slot and duty revision rows carry the same correlation id.
