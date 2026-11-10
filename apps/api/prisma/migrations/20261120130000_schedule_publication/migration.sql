@@ -11,7 +11,8 @@
 -- * A published revision can only come from a publication: the duty and slot commit checks
 --   require the matching publication item (invariant view row PUBI).
 -- * SUCCESSION duties: always linked to a cancelled predecessor (CHECK + commit check).
--- * I6 relaxed for started duties only (owner decision TR): a duty that has started keeps the
+-- * I6 relaxed for started duties only (owner decision TR; started = its working OR published
+--   start has passed, security review L2): a duty that has started keeps the
 --   program it was frozen with when its assignment is later transferred (R4.5); every duty that
 --   has not started must still match its assignment's program.
 -- * `schedules.publish` (new, ACTIVE): ORGANIZATION or PROGRAM scope; OWNER and ADMIN (S27).
@@ -137,7 +138,8 @@ BEGIN
     WHERE "id" = o."assignment_id" FOR SHARE;
     IF a."status" <> 'ACTIVE' OR o."local_date" < a."start_date"
        OR (a."end_date" IS NOT NULL AND o."local_date" > a."end_date")
-       OR (o."program_id" <> a."program_id" AND o."start_at" > now()) THEN
+       OR (o."program_id" <> a."program_id"
+           AND least(o."start_at", coalesce(o."published_start_at", o."start_at")) > now()) THEN
       RAISE EXCEPTION 'schedule_containment: a live duty must lie within its active assignment''s dates and program'
         USING ERRCODE = 'check_violation';
     END IF;
@@ -237,7 +239,8 @@ BEGIN
     WHERE o."assignment_id" = a."id" AND (o."status" <> 'CANCELLED' OR o."published_live")
       AND (a."status" <> 'ACTIVE' OR o."local_date" < a."start_date"
            OR (a."end_date" IS NOT NULL AND o."local_date" > a."end_date")
-           OR (o."program_id" <> a."program_id" AND o."start_at" > now())))
+           OR (o."program_id" <> a."program_id"
+           AND least(o."start_at", coalesce(o."published_start_at", o."start_at")) > now())))
   OR EXISTS (
     SELECT 1 FROM "schedule_templates" t
     WHERE t."assignment_id" = a."id" AND t."status" IN ('DRAFT', 'ACTIVE')
@@ -286,7 +289,8 @@ FROM "shift_occurrences" o JOIN "assignments" a ON a."id" = o."assignment_id"
 WHERE (o."status" <> 'CANCELLED' OR o."published_live")
   AND (a."status" <> 'ACTIVE' OR o."local_date" < a."start_date"
        OR (a."end_date" IS NOT NULL AND o."local_date" > a."end_date")
-       OR (o."program_id" <> a."program_id" AND o."start_at" > now())
+       OR (o."program_id" <> a."program_id"
+           AND least(o."start_at", coalesce(o."published_start_at", o."start_at")) > now())
        OR o."person_id" <> a."person_id")
 UNION ALL
 SELECT 'I6T', 'schedule_template', t."id", 'outside assignment ' || a."id"

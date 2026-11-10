@@ -26,7 +26,7 @@ import { fromDbDate, localDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { nonSelf } from '../workforce/scope-coverage.js';
+import { assignmentVisibleSql, coverageFor, nonSelf } from '../workforce/scope-coverage.js';
 import { writePublication } from './publication-writer.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
@@ -57,6 +57,10 @@ interface DutyRow {
   local_start_time: Date;
   local_end_time: Date;
   start_at: Date;
+  /** Published start, if published (a change has started if either start has passed). */
+  published_start_at: Date | null;
+  /** The slot's management, for slot duties (organization-managed slots: SM1). */
+  slot_management: 'PROGRAM' | 'ORGANIZATION' | null;
   status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED';
   revision: number;
   published_revision: number | null;
@@ -108,6 +112,14 @@ export interface ImpactContext {
   readonly auth: AuthContext;
   readonly grants: readonly EffectiveGrant[];
   readonly today: string;
+}
+
+/** A duty has started when its working or its published start has passed (review L2). */
+export function dutyStarted(
+  d: { start_at: Date; published_start_at: Date | null },
+  now: Date,
+): boolean {
+  return d.start_at <= now || (d.published_start_at !== null && d.published_start_at <= now);
 }
 
 const CATEGORY: Record<ScheduleImpact['change'], 'ASSIGNMENT_ENDED' | 'PROGRAM_CHANGE'> = {
@@ -182,14 +194,15 @@ export class WorkforceImpactService {
           : c.change === 'START_LATER'
             ? Prisma.sql`o.local_date < ${c.date}::date`
             : c.change === 'TRANSFER'
-              ? Prisma.sql`o.start_at > ${now}::timestamptz`
+              ? Prisma.sql`least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
               : Prisma.sql`TRUE`;
       const rows = await reader.$queryRaw<Omit<DutyRow, 'dates'>[]>`
         SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
                o.local_date, o.local_start_time, o.local_end_time, o.start_at,
+               o.published_start_at, s.management::text AS slot_management,
                o.status::text AS status, o.revision, o.published_revision, o.published_live,
                o.version
-        FROM shift_occurrences o
+        FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
         WHERE o.assignment_id = ${c.assignmentId}::uuid
           AND (o.status <> 'CANCELLED' OR o.published_live) AND ${cut}
         ORDER BY o.id`;
@@ -248,7 +261,9 @@ export class WorkforceImpactService {
       }
     }
     const all = [...duties.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
-    const started = all.filter((d) => d.dates && d.status !== 'CANCELLED' && d.start_at <= now);
+    // Review L2: a duty has started when its working OR published start has passed; a pending
+    // cancellation of a started duty counts too (publishing it would change a started duty).
+    const started = all.filter((d) => d.dates && dutyStarted(d, now));
     const tList = [...templates.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     return {
       changes,
@@ -333,6 +348,14 @@ export class WorkforceImpactService {
         WHERE o.id = ANY(${dutyIds}::uuid[])
           AND ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')}`;
       if (Number(covered[0]?.n ?? 0n) !== dutyIds.length) return false;
+    }
+    // Review M1 (SM1, P32-2): duties of organization-managed slots are changed only by an
+    // organization-scope manager with organization-wide workforce.read, whatever the path.
+    if (
+      s.duties.some((d) => d.slot_management === 'ORGANIZATION') &&
+      !(acc.manage.org && acc.workforceRead.org)
+    ) {
+      return false;
     }
     for (const c of s.changes) {
       if (c.change === 'TRANSFER' && c.toProgramId) {
@@ -584,10 +607,22 @@ export class WorkforceImpactService {
       await ctx.tx.$executeRaw`
         WITH u AS (
           UPDATE shift_occurrences o SET status = 'CANCELLED',
+            -- Review L1: a published original's cancellation carries its PUBLISHED values (an
+            -- unpublished pending change is never published by a resolution).
+            work_location_id = CASE WHEN p.revision IS NULL THEN o.work_location_id ELSE p.work_location_id END,
+            local_start_time = coalesce(p.local_start_time, o.local_start_time),
+            local_end_time = coalesce(p.local_end_time, o.local_end_time),
+            end_day_offset = coalesce(p.end_day_offset, o.end_day_offset),
+            start_at = coalesce(p.start_at, o.start_at), end_at = coalesce(p.end_at, o.end_at),
+            dst_flags = coalesce(p.dst_flags, o.dst_flags),
+            label = CASE WHEN p.revision IS NULL THEN o.label ELSE p.label END,
             detached = o.detached OR o.template_id IS NOT NULL, revision = o.revision + 1,
             version = o.version + 1, self_prepared = false, updated_by_id = ${actor}::uuid,
             updated_at = CURRENT_TIMESTAMP
-          WHERE o.id = ANY(${cancelIds}::uuid[]) RETURNING o.*)
+          FROM shift_occurrences x
+          LEFT JOIN shift_occurrence_revisions p
+            ON p.occurrence_id = x.id AND p.revision = x.published_revision AND x.published_live
+          WHERE x.id = o.id AND o.id = ANY(${cancelIds}::uuid[]) RETURNING o.*)
         INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
           program_id, position_id, work_location_id, template_id, slot_id, succeeds_occurrence_id,
           origin, local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
@@ -851,6 +886,18 @@ export class WorkforceImpactService {
     ) {
       throw new AppException('NOT_FOUND', { detail: 'No assignment with this ID.' });
     }
+    // Review M2: the same visibility as the Phase 2 routes (workforce.read and age protection):
+    // a hidden assignment, e.g. a minor's without read_minors, is a 404 here too.
+    const wf = await coverageFor(this.prisma, auth.user.id, nonSelf(grants), [
+      'workforce.read',
+      'workforce.read_minors',
+    ] as const);
+    const seen = await this.prisma.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${assignmentVisibleSql(wf['workforce.read'], wf['workforce.read_minors'], 'a', today)} AS ok
+      FROM assignments a WHERE a.id = ${assignmentId}::uuid`;
+    if (seen[0]?.ok !== true) {
+      throw new AppException('NOT_FOUND', { detail: 'No assignment with this ID.' });
+    }
     const change: ImpactChange = {
       assignmentId,
       change: q.change,
@@ -888,7 +935,7 @@ export class WorkforceImpactService {
       status: d.status,
       published: d.published_live,
       pendingChange: d.published_revision !== null && d.published_revision !== d.revision,
-      started: d.start_at <= now,
+      started: dutyStarted(d, now),
     });
     return {
       assignmentId,
@@ -919,7 +966,7 @@ export class WorkforceImpactService {
             }))
           : [],
       },
-      blockedByStartedDuties: s.started.length > 0 || s.cancelBlocked,
+      blockedByStartedDuties: detailed && (s.started.length > 0 || s.cancelBlocked),
     };
   }
 
@@ -952,6 +999,10 @@ export class WorkforceImpactService {
           const now = this.clock.now();
           const today = localDate(now, await this.timeZone(tx));
           const acc = await scheduleAccess(tx, auth, grants);
+          // Review I2: the Phase 2 lock order, Person first, then the assignment rows.
+          await tx.$queryRaw`
+            SELECT id FROM persons WHERE id = (SELECT person_id FROM assignments
+                                              WHERE id = ${assignmentId}::uuid) FOR UPDATE`;
           const rows = await tx.$queryRaw<
             {
               id: string;
@@ -978,12 +1029,6 @@ export class WorkforceImpactService {
               subject: { type: 'assignment', id: assignmentId },
               details: { required: ['schedules.manage'], where: 'schedule:move_future' },
             });
-          }
-          if (from.version !== input.version) {
-            throw new AccessRefusal(
-              'CONFLICT',
-              'The record was changed by someone else. Reload it and try again.',
-            );
           }
           if (to.person_id !== from.person_id || to.id === from.id) {
             throw new AccessRefusal(
@@ -1019,7 +1064,6 @@ export class WorkforceImpactService {
               },
             );
           }
-          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${from.person_id}::uuid FOR UPDATE`;
           return this.idempotency.run(
             tx,
             {
@@ -1030,14 +1074,23 @@ export class WorkforceImpactService {
             },
             (stored) => stored as MoveFutureDutiesResponse,
             async () => {
+              // After the replay check (review I2): a replay returns the stored result.
+              if (from.version !== input.version) {
+                throw new AccessRefusal(
+                  'CONFLICT',
+                  'The record was changed by someone else. Reload it and try again.',
+                );
+              }
               const duties = await tx.$queryRaw<(DutyRow & { started: boolean })[]>`
                 SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
                        o.local_date, o.local_start_time, o.local_end_time, o.start_at,
+                       o.published_start_at, NULL::text AS slot_management,
                        o.status::text AS status, o.revision, o.published_revision,
                        o.published_live, o.version, true AS dates
                 FROM shift_occurrences o
                 WHERE o.assignment_id = ${assignmentId}::uuid AND o.status <> 'CANCELLED'
-                  AND o.local_date >= ${input.fromDate}::date AND o.start_at > ${now}::timestamptz
+                  AND o.local_date >= ${input.fromDate}::date
+                  AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz
                 ORDER BY o.id FOR UPDATE`;
               if (duties.some((d) => d.slot_id !== null)) {
                 throw new AccessRefusal(
@@ -1052,10 +1105,22 @@ export class WorkforceImpactService {
                 await tx.$executeRaw`
                   WITH u AS (
                     UPDATE shift_occurrences o SET status = 'CANCELLED',
+                      work_location_id = CASE WHEN p.revision IS NULL THEN o.work_location_id ELSE p.work_location_id END,
+                      local_start_time = coalesce(p.local_start_time, o.local_start_time),
+                      local_end_time = coalesce(p.local_end_time, o.local_end_time),
+                      end_day_offset = coalesce(p.end_day_offset, o.end_day_offset),
+                      start_at = coalesce(p.start_at, o.start_at),
+                      end_at = coalesce(p.end_at, o.end_at),
+                      dst_flags = coalesce(p.dst_flags, o.dst_flags),
+                      label = CASE WHEN p.revision IS NULL THEN o.label ELSE p.label END,
                       detached = o.detached OR o.template_id IS NOT NULL,
                       revision = o.revision + 1, version = o.version + 1, self_prepared = false,
                       updated_by_id = ${auth.user.id}::uuid, updated_at = CURRENT_TIMESTAMP
-                    WHERE o.id = ANY(${ids}::uuid[]) RETURNING o.*)
+                    FROM shift_occurrences x
+                    LEFT JOIN shift_occurrence_revisions p
+                      ON p.occurrence_id = x.id AND p.revision = x.published_revision
+                         AND x.published_live
+                    WHERE x.id = o.id AND o.id = ANY(${ids}::uuid[]) RETURNING o.*)
                   INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
                     person_id, program_id, position_id, work_location_id, template_id, slot_id,
                     succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,

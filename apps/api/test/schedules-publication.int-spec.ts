@@ -629,7 +629,57 @@ describe('schedule publication (PostgreSQL)', () => {
           200,
         ).body,
       );
-      expect(historyAfter.items.find((h) => h.id === ownerPub.id)?.itemCount).toBe(0);
+      // Review L3: a publication whose items are all hidden from the reader is not listed.
+      expect(historyAfter.items.map((h) => h.id)).not.toContain(ownerPub.id);
+      // Nor is a DISCARD of the minor's change (one item, hidden): no inference about it.
+      s.ok(
+        await s.call(w.actors.owner, 'patch', `/schedules/occurrences/${minorDuty.id}`, {
+          version: await s.version('occurrence', minorDuty.id),
+          localStartTime: '11:00',
+          localEndTime: '12:00',
+          reason: 'Synthetic retime',
+        }),
+        200,
+      );
+      s.ok(
+        await s.call(
+          w.actors.owner,
+          'post',
+          `/schedules/occurrences/${minorDuty.id}/discard-change`,
+          {
+            version: await s.version('occurrence', minorDuty.id),
+          },
+        ),
+        200,
+      );
+      const discard = await prisma.schedulePublication.findFirstOrThrow({
+        where: { kind: 'DISCARD', items: { some: { subjectId: minorDuty.id } } },
+      });
+      const historyLast = publicationListResponseSchema.parse(
+        s.ok(
+          await s.call(
+            weekendPublisher,
+            'get',
+            `/schedules/publications?programId=${w.programs.weekend}`,
+          ),
+          200,
+        ).body,
+      );
+      expect(historyLast.items.map((h) => h.id)).not.toContain(discard.id);
+      // The organization-scope owner sees both.
+      const ownerHistory = publicationListResponseSchema.parse(
+        s.ok(
+          await s.call(
+            w.actors.owner,
+            'get',
+            `/schedules/publications?programId=${w.programs.weekend}`,
+          ),
+          200,
+        ).body,
+      );
+      expect(ownerHistory.items.map((h) => h.id)).toEqual(
+        expect.arrayContaining([ownerPub.id, discard.id]),
+      );
     });
 
     it('Payroll and plain readers cannot publish or preview', async () => {

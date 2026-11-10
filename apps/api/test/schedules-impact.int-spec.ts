@@ -366,6 +366,135 @@ describe('workforce impact (PostgreSQL)', () => {
     });
   });
 
+  describe('security review fixes (M1, M2, L1)', () => {
+    it('M1: a program-scoped manager cannot resolve an impact on an organization-managed slot', async () => {
+      const a = await fresh();
+      const date = d(24);
+      await t.save(owner, {
+        programId: program,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:maghrib',
+            localStartTime: '17:00',
+            localEndTime: '17:30',
+            management: 'ORGANIZATION',
+            holders: [{ assignmentId: a.assignment }],
+          },
+        ],
+      });
+      const role = await customRole(
+        app,
+        'Program scheduler',
+        ['workforce.read', 'assignments.manage', 'schedules.read', 'schedules.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(
+        app,
+        'Synthetic Program Scheduler',
+        role,
+        'PROGRAM',
+        program,
+      );
+      // The manager's refusal carries no token (they may not resolve it).
+      const refusal = s.problem(
+        await end(manager, a.assignment, {
+          version: await assignmentVersion(app, a.assignment),
+          endDate: d(9),
+        }),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      expect(refusal.scheduleImpact?.impactToken).toBeUndefined();
+      // Even with a valid token (the Owner's), the resolution is refused.
+      const token = await endToken(owner, a.assignment, d(9));
+      s.problem(
+        await end(
+          manager,
+          a.assignment,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(9),
+            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+          },
+          randomUUID(),
+        ),
+        403,
+        'FORBIDDEN',
+      );
+      const held = await prisma.shiftOccurrence.findMany({
+        where: { assignmentId: a.assignment, slotId: { not: null } },
+      });
+      expect(held.every((o) => o.status !== 'CANCELLED')).toBe(true);
+    });
+
+    it('M2: the impact preview of an assignment hidden by age protection is a 404', async () => {
+      const minor = await s.person(owner, 'KNOWN_MINOR');
+      const engagement = await s.engagement(owner, minor, {
+        kind: 'VOLUNTEER',
+        startDate: d(-30),
+      });
+      const assignment = await s.assignment(owner, engagement.id, {
+        positionId: position,
+        programId: program,
+        startDate: d(-30),
+      });
+      const role = await customRole(
+        app,
+        'Assignment manager (no minors)',
+        ['workforce.read', 'assignments.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(app, 'Synthetic Manager', role, 'PROGRAM', program);
+      s.problem(
+        await s.call(manager, 'get', `/assignments/${assignment.id}/schedule-impact?change=CANCEL`),
+        404,
+        'NOT_FOUND',
+      );
+      // The Owner (organization scope, read_minors) gets the preview.
+      s.ok(
+        await s.call(owner, 'get', `/assignments/${assignment.id}/schedule-impact?change=CANCEL`),
+        200,
+      );
+    });
+
+    it('L1: a published duty’s cancellation carries its published values, not an unpublished edit', async () => {
+      const a = await fresh();
+      const x = await duty(a.assignment, d(26), '09:00', '10:00');
+      await publishRange(program, d(26), d(26));
+      s.ok(
+        await s.call(owner, 'patch', `/schedules/occurrences/${x.id}`, {
+          version: (await row(x.id)).version,
+          localStartTime: '13:00',
+          localEndTime: '14:00',
+          reason: 'Synthetic unpublished retime',
+        }),
+        200,
+      );
+      const published = await row(x.id);
+      const token = await endToken(owner, a.assignment, d(9));
+      s.ok(
+        await end(
+          owner,
+          a.assignment,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(9),
+            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+          },
+          randomUUID(),
+        ),
+        200,
+      );
+      const after = await row(x.id);
+      expect(after).toMatchObject({ status: 'CANCELLED', publishedLive: false });
+      expect(after.publishedStartAt?.toISOString()).toBe(published.publishedStartAt?.toISOString());
+      expect(after.startAt.toISOString()).toBe(published.publishedStartAt?.toISOString());
+    });
+  });
+
   describe('assignment cancel (S37)', () => {
     it('is refused with a published duty; with drafts only, CANCEL resolves it', async () => {
       const a = await fresh();

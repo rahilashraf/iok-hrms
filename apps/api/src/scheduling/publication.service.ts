@@ -457,6 +457,7 @@ export class PublicationService {
     const members = units.flatMap((u) => u.members);
     const duties = members.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
     const slots = members.filter((m) => m.subject_type === 'SLOT').map((m) => m.id);
+    await PublicationService.lockAsPlanned(tx, members);
     for (const id of await PublicationService.overlaps(tx, duties)) {
       problems.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
     }
@@ -544,6 +545,44 @@ export class PublicationService {
   }
 
   /**
+   * Review L4: every planned row is locked (rows that became pending after the first read
+   * included) and must still be at the planned revision; otherwise the request is a retryable
+   * `409 CONFLICT` and nothing is published (never a revision the plan did not check).
+   */
+  private static async lockAsPlanned(tx: Tx, members: PendingRow[]): Promise<void> {
+    const check = async (
+      table: 'shift_occurrences' | 'responsibility_slots',
+      rows: PendingRow[],
+    ) => {
+      if (rows.length === 0) return;
+      const ids = rows.map((r) => r.id).sort();
+      const current =
+        table === 'shift_occurrences'
+          ? await tx.$queryRaw<{ id: string; revision: number }[]>`
+              SELECT id, revision FROM shift_occurrences WHERE id = ANY(${ids}::uuid[])
+              ORDER BY id FOR UPDATE`
+          : await tx.$queryRaw<{ id: string; revision: number }[]>`
+              SELECT id, revision FROM responsibility_slots WHERE id = ANY(${ids}::uuid[])
+              ORDER BY id FOR UPDATE`;
+      const now = new Map(current.map((r) => [r.id, r.revision]));
+      if (rows.some((r) => now.get(r.id) !== r.revision)) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'The schedule changed while it was being published. Review the preview and try again.',
+        );
+      }
+    };
+    await check(
+      'responsibility_slots',
+      members.filter((m) => m.subject_type === 'SLOT'),
+    );
+    await check(
+      'shift_occurrences',
+      members.filter((m) => m.subject_type === 'OCCURRENCE'),
+    );
+  }
+
+  /**
    * Locks the Persons of the program's pending duties in the range, ascending. A duty created
    * for another Person after this read is caught by the recomputation: its Person's writer held
    * that Person's lock and committed before we read, or is not yet visible and stays pending.
@@ -586,11 +625,12 @@ export class PublicationService {
         warnings_acknowledged: string[];
         published_by_id: string;
         published_at: Date;
+        item_count: number;
         visible: number;
       }[]
     >`
       SELECT p.id, p.kind::text AS kind, p.program_id, p.range_start, p.range_end,
-             p.warnings_acknowledged, p.published_by_id, p.published_at,
+             p.warnings_acknowledged, p.published_by_id, p.published_at, p.item_count,
              (SELECT count(*)::int FROM schedule_publication_items i
               LEFT JOIN shift_occurrences o ON i.subject_type = 'OCCURRENCE' AND o.id = i.subject_id
               LEFT JOIN assignments a ON a.id = o.assignment_id
@@ -608,8 +648,14 @@ export class PublicationService {
       LIMIT 200`;
     return {
       items: rows
-        // Impact and discard publications of other programs' items only are not listed.
-        .filter((r) => r.program_id !== null || r.visible > 0)
+        // Impact publications of other programs' items only are not listed. Review L3: below
+        // organization scope, a publication whose items are all hidden from the reader is not
+        // listed either (a one-item DISCARD would otherwise reveal a hidden duty's change).
+        .filter(
+          (r) =>
+            (r.program_id !== null || r.visible > 0) &&
+            (acc.read.org || r.visible > 0 || r.item_count === 0),
+        )
         .map((r) => ({
           id: r.id,
           kind: r.kind,
