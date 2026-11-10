@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, Patch, Post, Res } from '@nestjs/common';
+import { Controller, Get, HttpCode, Patch, Post, Put, Res } from '@nestjs/common';
 import {
   type ActivateTemplateRequest,
   activateTemplateRequestSchema,
@@ -23,6 +23,12 @@ import {
   occurrenceListQuerySchema,
   type OccurrenceListResponse,
   type OccurrenceRevisionsResponse,
+  type PutTimetableRequest,
+  putTimetableRequestSchema,
+  type TimetableQuery,
+  timetableQuerySchema,
+  type TimetableResponse,
+  type TimetableSaveResponse,
   type ScheduleTemplate,
   type ShiftOccurrence,
   type TemplateChangeResponse,
@@ -49,6 +55,7 @@ import {
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
 import { SchedulingService } from './scheduling.service.js';
+import { TimetableService } from './timetable.service.js';
 
 type Id = { id: string };
 
@@ -66,7 +73,30 @@ type Id = { id: string };
  */
 @Controller('schedules')
 export class SchedulesController {
-  constructor(private readonly scheduling: SchedulingService) {}
+  constructor(
+    private readonly scheduling: SchedulingService,
+    private readonly timetable: TimetableService,
+  ) {}
+
+  // Salah timetable over responsibility slots (Batch 3.1B; R13, S40) ----------
+
+  @Get('series/timetable')
+  @RequirePermissionsForResource('schedules.read')
+  getTimetable(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(timetableQuerySchema) q: TimetableQuery,
+  ): Promise<TimetableResponse> {
+    return this.timetable.getTimetable(auth, q);
+  }
+
+  @Put('series/timetable')
+  @RequirePermissionsForResource('schedules.manage')
+  putTimetable(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(putTimetableRequestSchema) body: PutTimetableRequest,
+  ): Promise<TimetableSaveResponse> {
+    return this.timetable.putTimetable(auth, body);
+  }
 
   // Templates ----------------------------------------------------------------
 

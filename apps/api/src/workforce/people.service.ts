@@ -36,6 +36,11 @@ import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService, forbidden } from '../access/authorization.service.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
+import {
+  mapSlotProtectionErrors,
+  protectedByDatabase,
+  resolveSlotsForProtection,
+} from '../scheduling/slot-safeguarding.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -711,44 +716,56 @@ export class PeopleService {
     id: string,
     input: AgeReclassificationRequest,
   ): Promise<PersonDetail> {
-    return this.mutate(
-      auth,
-      ['workforce.manage', 'workforce.read_minors'],
-      id,
-      async (tx, access, person) => {
-        if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-        if (person.age_category === input.ageCategory) {
-          throw new AccessRefusal('CONFLICT', 'The person already has this age category.');
-        }
-        // The guard trigger refuses any other path that changes the category.
-        await tx.$executeRaw`SELECT set_config('iok.allow_age_reclassification', 'on', true)`;
-        await tx.person.update({
-          where: { id },
-          data: {
-            ageCategory: input.ageCategory,
-            updatedById: auth.user.id,
-            version: { increment: 1 },
-          },
-        });
-        await tx.$executeRaw`SELECT set_config('iok.allow_age_reclassification', '', true)`;
-        const updated = await this.reload(tx, id);
-        await this.revise(tx, auth, {
-          entityType: 'person',
-          entityId: id,
-          personId: id,
-          changeKind: 'age_reclassified',
-          snapshot: personSnapshot(updated),
-          subjectAgeProtected: person.age_protected || updated.age_protected,
-          reason: input.reason,
-        });
-        await this.auditPerson(tx, auth, 'workforce.person.age_reclassified', id, input.reason, {
-          from: person.age_category,
-          to: input.ageCategory,
-          ageProtectedBefore: person.age_protected,
-          ageProtectedAfter: updated.age_protected,
-        });
-        return this.toDetail(tx, updated, access);
-      },
+    return mapSlotProtectionErrors(
+      this.mutate(
+        auth,
+        ['workforce.manage', 'workforce.read_minors'],
+        id,
+        async (tx, access, person) => {
+          if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+          if (person.age_category === input.ageCategory) {
+            throw new AccessRefusal('CONFLICT', 'The person already has this age category.');
+          }
+          // Batch 3.1B RM3-A: an age correction must not leave an age-protected Person in future
+          // program-managed slots: refused, or resolved in this transaction on request. Decided
+          // on the resulting state (also for a Person already protected, review F1) with fresh
+          // reads after the Person lock and the database clock (reviews F5, F6).
+          const details = await this.lockDetails(tx, id, false);
+          const dob = details.date_of_birth ? fromDbDate(details.date_of_birth) : null;
+          const classifiedSlots = (await protectedByDatabase(tx, input.ageCategory, dob))
+            ? await resolveSlotsForProtection(tx, this.audit, auth, id, input.slotResolution)
+            : [];
+          // The guard trigger refuses any other path that changes the category.
+          await tx.$executeRaw`SELECT set_config('iok.allow_age_reclassification', 'on', true)`;
+          await tx.person.update({
+            where: { id },
+            data: {
+              ageCategory: input.ageCategory,
+              updatedById: auth.user.id,
+              version: { increment: 1 },
+            },
+          });
+          await tx.$executeRaw`SELECT set_config('iok.allow_age_reclassification', '', true)`;
+          const updated = await this.reload(tx, id);
+          await this.revise(tx, auth, {
+            entityType: 'person',
+            entityId: id,
+            personId: id,
+            changeKind: 'age_reclassified',
+            snapshot: personSnapshot(updated),
+            subjectAgeProtected: person.age_protected || updated.age_protected,
+            reason: input.reason,
+          });
+          await this.auditPerson(tx, auth, 'workforce.person.age_reclassified', id, input.reason, {
+            from: person.age_category,
+            to: input.ageCategory,
+            ageProtectedBefore: person.age_protected,
+            ageProtectedAfter: updated.age_protected,
+            ...(classifiedSlots.length > 0 ? { classifiedSlots } : {}),
+          });
+          return this.toDetail(tx, updated, access);
+        },
+      ),
     );
   }
 
@@ -897,99 +914,117 @@ export class PeopleService {
     id: string,
     input: UpdateProtectedDetailsRequest,
   ): Promise<ProtectedDetails> {
-    return this.mutate(
-      auth,
-      ['workforce.manage', 'workforce.read_protected'],
-      id,
-      async (tx, access, person, today) => {
-        const current = await this.lockDetails(tx, id);
-        if (current.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-        const currentDob = current.date_of_birth ? fromDbDate(current.date_of_birth) : null;
-        const dob = input.dateOfBirth !== undefined ? input.dateOfBirth : currentDob;
-        if (dob !== null && dob > today) {
-          throw new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
-            errors: [
+    return mapSlotProtectionErrors(
+      this.mutate(
+        auth,
+        ['workforce.manage', 'workforce.read_protected'],
+        id,
+        async (tx, access, person, today) => {
+          const current = await this.lockDetails(tx, id);
+          if (current.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+          const currentDob = current.date_of_birth ? fromDbDate(current.date_of_birth) : null;
+          const dob = input.dateOfBirth !== undefined ? input.dateOfBirth : currentDob;
+          if (dob !== null && dob > today) {
+            throw new AccessRefusal(
+              'VALIDATION_FAILED',
+              'The request body is invalid.',
+              undefined,
               {
-                location: 'body',
-                path: 'dateOfBirth',
-                code: 'too_big',
-                message: 'must not be in the future',
+                errors: [
+                  {
+                    location: 'body',
+                    path: 'dateOfBirth',
+                    code: 'too_big',
+                    message: 'must not be in the future',
+                  },
+                ],
               },
-            ],
-          });
-        }
-        const verification = input.ageVerification ?? {
-          status: current.age_verification_status,
-          method: current.age_verification_method ?? undefined,
-        };
-        const changed: string[] = [];
-        if (dob !== currentDob) changed.push('dateOfBirth');
-        if (
-          verification.status !== current.age_verification_status ||
-          (verification.method ?? null) !== current.age_verification_method
-        ) {
-          changed.push('ageVerification');
-        }
-        if (changed.length === 0) return this.toProtected(tx, person, today);
+            );
+          }
+          const verification = input.ageVerification ?? {
+            status: current.age_verification_status,
+            method: current.age_verification_method ?? undefined,
+          };
+          const changed: string[] = [];
+          if (dob !== currentDob) changed.push('dateOfBirth');
+          if (
+            verification.status !== current.age_verification_status ||
+            (verification.method ?? null) !== current.age_verification_method
+          ) {
+            changed.push('ageVerification');
+          }
+          if (changed.length === 0) return this.toProtected(tx, person, today);
 
-        // A change that affects (or concerns) an age-protected status needs read_minors: so
-        // nobody can hide or reveal a record they could not otherwise manage, and a date of
-        // birth never lowers protection without that authority (P39).
-        const after = await this.ageProtected(tx, person.age_category, dob, today);
-        if ((person.age_protected || after) && !access.readMinors) {
-          throw new AccessRefusal(
-            'FORBIDDEN',
-            'This change affects an age-protected record. It needs permission to manage minors and people of unknown age.',
-            {
-              action: 'access.denied',
-              subject: { type: 'person', id },
-              details: { required: ['workforce.read_minors'], where: 'protected_details' },
+          // A change that affects (or concerns) an age-protected status needs read_minors: so
+          // nobody can hide or reveal a record they could not otherwise manage, and a date of
+          // birth never lowers protection without that authority (P39).
+          // Review N1: protected by the API date or the database's (the slot rule's) date, so
+          // the read_minors requirement below can never be weaker than the slot rule near the
+          // organization's midnight.
+          const after =
+            (await this.ageProtected(tx, person.age_category, dob, today)) ||
+            (await protectedByDatabase(tx, person.age_category, dob));
+          if ((person.age_protected || after) && !access.readMinors) {
+            throw new AccessRefusal(
+              'FORBIDDEN',
+              'This change affects an age-protected record. It needs permission to manage minors and people of unknown age.',
+              {
+                action: 'access.denied',
+                subject: { type: 'person', id },
+                details: { required: ['workforce.read_minors'], where: 'protected_details' },
+              },
+            );
+          }
+          // Batch 3.1B RM3-A: as for reclassification, when the date of birth changes.
+          const classifiedSlots =
+            dob !== currentDob && (await protectedByDatabase(tx, person.age_category, dob))
+              ? await resolveSlotsForProtection(tx, this.audit, auth, id, input.slotResolution)
+              : [];
+          const verified = verification.status === 'VERIFIED';
+          const keepVerifier =
+            verified &&
+            current.age_verification_status === 'VERIFIED' &&
+            current.age_verification_method === (verification.method ?? null);
+          await tx.personProtectedDetails.update({
+            where: { personId: id },
+            data: {
+              dateOfBirth: dob === null ? null : toDbDate(dob),
+              ageVerificationStatus: verification.status,
+              ageVerificationMethod: verified ? (verification.method ?? null) : null,
+              ageVerifiedById: verified
+                ? keepVerifier
+                  ? current.age_verified_by_id
+                  : auth.user.id
+                : null,
+              ageVerifiedAt: verified
+                ? keepVerifier
+                  ? current.age_verified_at
+                  : this.clock.now()
+                : null,
+              updatedById: auth.user.id,
+              version: { increment: 1 },
             },
-          );
-        }
-        const verified = verification.status === 'VERIFIED';
-        const keepVerifier =
-          verified &&
-          current.age_verification_status === 'VERIFIED' &&
-          current.age_verification_method === (verification.method ?? null);
-        await tx.personProtectedDetails.update({
-          where: { personId: id },
-          data: {
-            dateOfBirth: dob === null ? null : toDbDate(dob),
-            ageVerificationStatus: verification.status,
-            ageVerificationMethod: verified ? (verification.method ?? null) : null,
-            ageVerifiedById: verified
-              ? keepVerifier
-                ? current.age_verified_by_id
-                : auth.user.id
-              : null,
-            ageVerifiedAt: verified
-              ? keepVerifier
-                ? current.age_verified_at
-                : this.clock.now()
-              : null,
-            updatedById: auth.user.id,
-            version: { increment: 1 },
-          },
-        });
-        const updatedDetails = await this.lockDetails(tx, id);
-        await this.revise(tx, auth, {
-          entityType: 'person_protected_details',
-          entityId: id,
-          personId: id,
-          changeKind: 'updated',
-          snapshot: {},
-          protectedSnapshot: detailsSnapshot(updatedDetails),
-          subjectAgeProtected: person.age_protected || after,
-          reason: input.reason,
-        });
-        await this.auditPerson(tx, auth, 'workforce.person.protected_updated', id, input.reason, {
-          fields: changed,
-          ageProtectionChanged: person.age_protected !== after,
-        });
-        const refreshed = await this.reload(tx, id);
-        return this.toProtected(tx, refreshed, today);
-      },
+          });
+          const updatedDetails = await this.lockDetails(tx, id);
+          await this.revise(tx, auth, {
+            entityType: 'person_protected_details',
+            entityId: id,
+            personId: id,
+            changeKind: 'updated',
+            snapshot: {},
+            protectedSnapshot: detailsSnapshot(updatedDetails),
+            subjectAgeProtected: person.age_protected || after,
+            reason: input.reason,
+          });
+          await this.auditPerson(tx, auth, 'workforce.person.protected_updated', id, input.reason, {
+            fields: changed,
+            ageProtectionChanged: person.age_protected !== after,
+            ...(classifiedSlots.length > 0 ? { classifiedSlots } : {}),
+          });
+          const refreshed = await this.reload(tx, id);
+          return this.toProtected(tx, refreshed, today);
+        },
+      ),
     );
   }
 

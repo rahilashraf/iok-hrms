@@ -1093,6 +1093,11 @@ describe('core scheduling (PostgreSQL)', () => {
           condeferred: true,
         },
         {
+          conname: 'shift_occurrences_slot_assignment_key',
+          condeferrable: false,
+          condeferred: false,
+        },
+        {
           conname: 'shift_occurrences_template_date_key',
           condeferrable: false,
           condeferred: false,

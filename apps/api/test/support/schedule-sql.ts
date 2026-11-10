@@ -180,3 +180,60 @@ export function barrier(n: number, timeoutMs = 200): () => Promise<void> {
 
 export const jitter = (max = 3) =>
   new Promise<void>((resolve) => setTimeout(resolve, Math.floor(Math.random() * max)));
+
+/** Batch 3.1B: insert a draft responsibility slot in slot `h` of {@link DAY} (with revision). */
+export async function insertSlot(
+  c: pg.Client,
+  programId: string,
+  seriesKey: string,
+  h: number,
+  mode: 'SINGLE' | 'JOINT' = 'SINGLE',
+  hours = 1,
+): Promise<string> {
+  const id = randomUUID();
+  const s = slot(h);
+  const end = slot(h + hours - 1);
+  await c.query(
+    `INSERT INTO responsibility_slots (id, program_id, series_key, local_date, local_start_time,
+       local_end_time, start_at, end_at, holder_mode, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::slot_holder_mode, now())`,
+    [id, programId, seriesKey, DAY, s.from, end.to, s.start, end.end, mode],
+  );
+  await c.query(
+    `INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+       congregation_key, local_date, local_start_time, local_end_time, end_day_offset, start_at,
+       end_at, dst_flags, work_location_id, holder_mode, status, change_reason)
+     SELECT id, revision, program_id, series_key, congregation_key, local_date, local_start_time,
+            local_end_time, end_day_offset, start_at, end_at, dst_flags, work_location_id,
+            holder_mode, status, 'CREATED'
+     FROM responsibility_slots WHERE id = $1`,
+    [id],
+  );
+  return id;
+}
+
+/** Batch 3.1B: insert a draft holder duty for `k` in `slotId`, over the slot's interval. */
+export async function insertSlotDuty(c: pg.Client, k: Keys, slotId: string): Promise<string> {
+  const id = randomUUID();
+  await c.query(
+    `INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+       slot_id, origin, local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+     SELECT $1, $2, $3, $4, $5, s.id, 'ONE_OFF', s.local_date, s.local_start_time,
+            s.local_end_time, s.start_at, s.end_at, now()
+     FROM responsibility_slots s WHERE s.id = $6`,
+    [id, k.assignment, k.person, k.program, k.position, slotId],
+  );
+  await c.query(
+    `INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+       program_id, position_id, work_location_id, template_id, slot_id, succeeds_occurrence_id,
+       origin, local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+       dst_flags, label, detached, status, self_prepared, change_reason)
+     SELECT id, revision, assignment_id, person_id, program_id, position_id, work_location_id,
+            template_id, slot_id, succeeds_occurrence_id, origin, local_date, local_start_time,
+            local_end_time, end_day_offset, start_at, end_at, dst_flags, label, detached, status,
+            self_prepared, 'CREATED'
+     FROM shift_occurrences WHERE id = $1`,
+    [id],
+  );
+  return id;
+}

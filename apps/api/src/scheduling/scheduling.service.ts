@@ -102,7 +102,7 @@ export function timeFromDb(value: Date): string {
 }
 
 /** The PostgreSQL error code and message behind a Prisma error (driver adapter), if any. */
-function databaseCause(error: unknown): { code?: string; message?: string } {
+export function databaseCause(error: unknown): { code?: string; message?: string } {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
     const c = current as Record<string, unknown>;
@@ -119,14 +119,35 @@ function databaseCause(error: unknown): { code?: string; message?: string } {
  * Commit-time database refusals (deferred constraints and triggers) become client errors. Only
  * reachable when the service's own checks were bypassed by a race the locks do not order.
  */
-async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
+export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
     const cause = databaseCause(error);
+    if (cause.code === '23P01' && cause.message?.includes('responsibility_slots_key')) {
+      throw new AppException('CONFLICT', {
+        detail: 'This responsibility slot was created at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === '23P01' && cause.message?.includes('slot_assignment_key')) {
+      throw new AppException('CONFLICT', {
+        detail: 'This assignment already holds the responsibility slot.',
+      });
+    }
     if (cause.code === '23P01') {
       throw new AppException('CONFLICT', {
         detail: 'The duty would overlap another duty of the same assignment.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('schedule_revision')) {
+      throw new AppException('CONFLICT', {
+        detail: 'The schedule changed at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === 'P2028' || (error as { code?: unknown })?.code === 'P2028') {
+      // The interactive transaction outlived its limit (review M2): nothing was written.
+      throw new AppException('CONFLICT', {
+        detail: 'The schedule is busy. Try again in a moment.',
       });
     }
     if (cause.code === '40P01' || cause.code === '40001') {
@@ -134,6 +155,23 @@ async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
       // written; the client may retry.
       throw new AppException('CONFLICT', {
         detail: 'The schedule changed at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('slot_holder_limit')) {
+      throw new AppException('SLOT_HOLDER_LIMIT', {
+        detail: 'A single-holder responsibility slot can have only one responsible holder.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('slot_management')) {
+      throw new AppException('CONFLICT', {
+        // Generic on purpose (review L-1): the API refuses every case its caller may know
+        // about first; this database refusal must not name age protection.
+        detail: 'The schedule changed at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('slot_integrity')) {
+      throw new AppException('CONFLICT', {
+        detail: 'The duty does not fit its responsibility slot (program, date or interval).',
       });
     }
     if (cause.code === '23514' && cause.message?.includes('schedule_containment')) {
@@ -443,6 +481,8 @@ export class SchedulingService {
       positionId: o.positionId,
       workLocationId: o.workLocationId,
       templateId: o.templateId,
+      slotId: o.slotId,
+      succeedsOccurrenceId: o.succeedsOccurrenceId,
       origin: o.origin,
       localDate: o.localDate,
       localStartTime: o.localStartTime,
@@ -1731,6 +1771,14 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'A cancelled duty cannot be changed.');
       }
+      if (o.slotId !== null) {
+        // Batch 3.1B (R13): a slot duty takes its time and place from its responsibility slot;
+        // change it through the timetable (cancelling it here removes the holder).
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This duty belongs to a responsibility slot. Change it through the timetable.',
+        );
+      }
       this.assertEditable(ctx, o.startAt, o.id, input.exception);
       const next: NewDuty = {
         localDate: fromDbDate(o.localDate),
@@ -1848,7 +1896,47 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'The duty is already cancelled.');
       }
-      this.assertEditable(ctx, o.startAt, o.id, input.exception);
+      // Owner decisions (PR #28 reviews): a slot holder is removed or replaced through the
+      // timetable only, which keeps the change atomic, its succession history and its
+      // organization-managed and D6 checks. Once the SLOT has started (RM3-C: also a JOINT
+      // holder's later sub-interval duty), a slot duty can be cancelled only as the 3.1A
+      // organization-scope exception (exception flag, organization scope, not one's own).
+      // No extra lock for the slot read: the duty row is locked FOR UPDATE above, and every
+      // timetable write to this slot locks all its live duties first.
+      let effectiveStart = o.startAt;
+      if (o.slotId !== null) {
+        const slot = await ctx.tx.$queryRaw<{ management: string; start_at: Date }[]>`
+          SELECT management::text AS management, start_at FROM responsibility_slots
+          WHERE id = ${o.slotId}::uuid`;
+        const slotStart = slot[0]?.start_at ?? o.startAt;
+        if (slotStart > ctx.now) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'This duty belongs to a responsibility slot. Change its holders through the timetable.',
+          );
+        }
+        effectiveStart = slotStart < o.startAt ? slotStart : o.startAt;
+        this.assertEditable(ctx, effectiveStart, o.id, input.exception);
+        // An organization-managed slot also needs organization-wide workforce.read, as for
+        // every change to it (R-M3). (Unreachable under B13-4, which ties the two scopes:
+        // defence in depth.)
+        if (slot[0]?.management === 'ORGANIZATION' && !ctx.acc.workforceRead.org) {
+          throw new AccessRefusal(
+            'FORBIDDEN',
+            'This slot is organization-managed: only an organization-wide schedule manager can change it.',
+            {
+              action: 'access.denied',
+              subject: { type: 'shift_occurrence', id: o.id },
+              details: {
+                required: ['schedules.manage', 'workforce.read'],
+                where: 'schedule:organization_managed_slot',
+              },
+            },
+          );
+        }
+      } else {
+        this.assertEditable(ctx, o.startAt, o.id, input.exception);
+      }
       const isTemplateDuty = o.templateId !== null;
       const updated = await this.reviseDuty(
         ctx,
@@ -1894,7 +1982,7 @@ export class SchedulingService {
           revision: updated.revision,
           origin: o.origin,
           cancellationCategory: input.reasonCategory,
-          exception: o.startAt <= ctx.now,
+          exception: effectiveStart <= ctx.now,
         },
       );
       return this.toOccurrence(updated, 'working', ctx.now);
@@ -1918,6 +2006,8 @@ export class SchedulingService {
       positionId: o.positionId,
       workLocationId: o.workLocationId,
       templateId: o.templateId,
+      slotId: o.slotId,
+      succeedsOccurrenceId: o.succeedsOccurrenceId,
       origin: o.origin,
       localDate: fromDbDate(o.localDate),
       localStartTime: timeFromDb(o.localStartTime),

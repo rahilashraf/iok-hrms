@@ -300,7 +300,9 @@ export const personCreatedResponseSchema = z
 export type PersonCreatedResponse = z.infer<typeof personCreatedResponseSchema>;
 
 const hasChange = (body: Record<string, unknown>) =>
-  Object.keys(body).some((key) => key !== 'version' && key !== 'reason');
+  Object.keys(body).some(
+    (key) => key !== 'version' && key !== 'reason' && key !== 'slotResolution',
+  );
 
 /**
  * `PATCH /people/:id`: names only. A legal-name change requires a reason. The age category
@@ -325,8 +327,23 @@ export const updatePersonRequestSchema = z
 export type UpdatePersonRequest = z.infer<typeof updatePersonRequestSchema>;
 
 /** `POST /people/:id/age-classification` (`workforce.manage` + `workforce.read_minors`). */
+/**
+ * Batch 3.1B, owner decision RM3-A: how an age correction that makes a Person protected
+ * resolves the Person's future program-managed Salah slots in the same transaction.
+ * `CLASSIFY_ORGANIZATION` classifies those slots as organization-managed (audited). Without it
+ * such a correction is refused with `409 SLOT_CLASSIFICATION_REQUIRED` and nothing changes.
+ */
+export const SLOT_RESOLUTIONS = ['CLASSIFY_ORGANIZATION'] as const;
+export const slotResolutionSchema = z.enum(SLOT_RESOLUTIONS);
+export type SlotResolution = z.infer<typeof slotResolutionSchema>;
+
 export const ageReclassificationRequestSchema = z
-  .object({ version, ageCategory: ageCategorySchema, reason })
+  .object({
+    version,
+    ageCategory: ageCategorySchema,
+    reason,
+    slotResolution: slotResolutionSchema.optional(),
+  })
   .strict();
 export type AgeReclassificationRequest = z.infer<typeof ageReclassificationRequestSchema>;
 
@@ -415,6 +432,8 @@ export const updateProtectedDetailsRequestSchema = z
       })
       .optional(),
     reason,
+    /** Batch 3.1B RM3-A: see {@link slotResolutionSchema}. */
+    slotResolution: slotResolutionSchema.optional(),
   })
   .strict()
   .refine(hasChange, { message: 'must change at least one field', path: ['dateOfBirth'] });

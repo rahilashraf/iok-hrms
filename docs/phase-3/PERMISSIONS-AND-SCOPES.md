@@ -132,3 +132,14 @@ Refusals are audited `access.denied` or `access.escalation_blocked`, with the re
 - **Slots (R13):** slots confer no access. Readers see a slot's holders only where the
   assignment predicate covers them; other holders are counted, not named, for organization
   scope only.
+- **Slot management (Batch 3.1B, owner decision R-M3 option 2):** a slot is `PROGRAM`- or
+  `ORGANIZATION`-managed. Program schedule managers change `PROGRAM` slots of their program;
+  only organization-scope working authority (`schedules.manage` at organization scope with
+  organization-wide `workforce.read`) creates, classifies, declassifies or changes an
+  `ORGANIZATION` slot; program managers read it. The classification never depends on the
+  holders. An age-protected Person may hold only an `ORGANIZATION` slot (API and database), so a
+  program manager never faces a holder hidden by age protection in a slot they manage. No
+  permission is added and `workforce.read_minors` is never implied.
+- **Slot duties outside the timetable:** `PATCH` and ordinary cancellation of a slot duty are
+  refused (`409`); a started slot duty is cancelled only as the 3.1A organization-scope
+  exception (not one's own).

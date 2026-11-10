@@ -576,12 +576,13 @@ model Program {
   updatedAt            DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version              Int          @default(1)
 
-  workLocations     ProgramWorkLocation[]
-  assignments       Assignment[]
-  oversight         ProgramOversight[]
-  requirements      EligibilityRequirement[]
-  scheduleTemplates ScheduleTemplate[]
-  shiftOccurrences  ShiftOccurrence[]
+  workLocations       ProgramWorkLocation[]
+  assignments         Assignment[]
+  oversight           ProgramOversight[]
+  requirements        EligibilityRequirement[]
+  scheduleTemplates   ScheduleTemplate[]
+  shiftOccurrences    ShiftOccurrence[]
+  responsibilitySlots ResponsibilitySlot[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -625,10 +626,11 @@ model WorkLocation {
   updatedAt    DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version      Int          @default(1)
 
-  programs          ProgramWorkLocation[]
-  assignments       Assignment[]
-  scheduleTemplates ScheduleTemplate[]
-  shiftOccurrences  ShiftOccurrence[]
+  programs            ProgramWorkLocation[]
+  assignments         Assignment[]
+  scheduleTemplates   ScheduleTemplate[]
+  shiftOccurrences    ShiftOccurrence[]
+  responsibilitySlots ResponsibilitySlot[]
 
   @@index([status], map: "work_locations_status_idx")
   @@map("work_locations")
@@ -1442,6 +1444,7 @@ enum ScheduleChangeReason {
   CANCELLED
   DISCARDED
   CORRECTION
+  REASSIGNED
 
   @@map("schedule_change_reason")
 }
@@ -1528,80 +1531,90 @@ model ScheduleTemplateRevision {
 
 /// One dated duty of one assignment (stable id). Working fields plus the published pointer.
 model ShiftOccurrence {
-  id                String           @id @default(uuid(7)) @db.Uuid
-  assignmentId      String           @map("assignment_id") @db.Uuid
-  personId          String           @map("person_id") @db.Uuid
-  programId         String           @map("program_id") @db.Uuid
-  positionId        String           @map("position_id") @db.Uuid
-  workLocationId    String?          @map("work_location_id") @db.Uuid
-  templateId        String?          @map("template_id") @db.Uuid
-  occurrenceDate    DateTime?        @map("occurrence_date") @db.Date
-  origin            OccurrenceOrigin
+  id                   String           @id @default(uuid(7)) @db.Uuid
+  assignmentId         String           @map("assignment_id") @db.Uuid
+  personId             String           @map("person_id") @db.Uuid
+  programId            String           @map("program_id") @db.Uuid
+  positionId           String           @map("position_id") @db.Uuid
+  workLocationId       String?          @map("work_location_id") @db.Uuid
+  templateId           String?          @map("template_id") @db.Uuid
+  occurrenceDate       DateTime?        @map("occurrence_date") @db.Date
+  origin               OccurrenceOrigin
+  /// Batch 3.1B: the responsibility slot this duty holds (R13), and the duty it succeeds.
+  slotId               String?          @map("slot_id") @db.Uuid
+  succeedsOccurrenceId String?          @map("succeeds_occurrence_id") @db.Uuid
   /// Attribution date = local date of the start (S6).
-  localDate         DateTime         @map("local_date") @db.Date
-  localStartTime    DateTime         @map("local_start_time") @db.Time(0)
-  localEndTime      DateTime         @map("local_end_time") @db.Time(0)
-  endDayOffset      Int              @default(0) @map("end_day_offset") @db.SmallInt
-  startAt           DateTime         @map("start_at") @db.Timestamptz(3)
-  endAt             DateTime         @map("end_at") @db.Timestamptz(3)
-  dstFlags          String[]         @default([]) @map("dst_flags")
-  label             String?          @db.VarChar(100)
-  detached          Boolean          @default(false)
-  status            OccurrenceStatus @default(DRAFT)
-  selfPrepared      Boolean          @default(false) @map("self_prepared")
-  revision          Int              @default(1)
-  publishedRevision Int?             @map("published_revision")
-  publishedStartAt  DateTime?        @map("published_start_at") @db.Timestamptz(3)
-  publishedEndAt    DateTime?        @map("published_end_at") @db.Timestamptz(3)
-  publishedLive     Boolean          @default(false) @map("published_live")
-  createdById       String?          @map("created_by_id") @db.Uuid
-  updatedById       String?          @map("updated_by_id") @db.Uuid
-  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  version           Int              @default(1)
+  localDate            DateTime         @map("local_date") @db.Date
+  localStartTime       DateTime         @map("local_start_time") @db.Time(0)
+  localEndTime         DateTime         @map("local_end_time") @db.Time(0)
+  endDayOffset         Int              @default(0) @map("end_day_offset") @db.SmallInt
+  startAt              DateTime         @map("start_at") @db.Timestamptz(3)
+  endAt                DateTime         @map("end_at") @db.Timestamptz(3)
+  dstFlags             String[]         @default([]) @map("dst_flags")
+  label                String?          @db.VarChar(100)
+  detached             Boolean          @default(false)
+  status               OccurrenceStatus @default(DRAFT)
+  selfPrepared         Boolean          @default(false) @map("self_prepared")
+  revision             Int              @default(1)
+  publishedRevision    Int?             @map("published_revision")
+  publishedStartAt     DateTime?        @map("published_start_at") @db.Timestamptz(3)
+  publishedEndAt       DateTime?        @map("published_end_at") @db.Timestamptz(3)
+  publishedLive        Boolean          @default(false) @map("published_live")
+  createdById          String?          @map("created_by_id") @db.Uuid
+  updatedById          String?          @map("updated_by_id") @db.Uuid
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version              Int              @default(1)
 
   assignment   Assignment                @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_assignment_person_fkey")
   program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_program_id_fkey")
   position     Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_position_id_fkey")
   workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_work_location_id_fkey")
   template     ScheduleTemplate?         @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_template_id_fkey")
+  slot         ResponsibilitySlot?       @relation(fields: [slotId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_slot_id_fkey")
+  succeeds     ShiftOccurrence?          @relation("OccurrenceSuccession", fields: [succeedsOccurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_succeeds_occurrence_id_fkey")
+  successors   ShiftOccurrence[]         @relation("OccurrenceSuccession")
   revisions    ShiftOccurrenceRevision[]
 
   @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
   @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
   @@index([assignmentId, startAt], map: "shift_occurrences_assignment_start_idx")
+  @@index([slotId], map: "shift_occurrences_slot_idx")
+  @@index([succeedsOccurrenceId], map: "shift_occurrences_succeeds_idx")
   @@map("shift_occurrences")
 }
 
 /// Append-only typed snapshot of a duty at each revision (Phase 4 joins these).
 model ShiftOccurrenceRevision {
-  occurrenceId   String               @map("occurrence_id") @db.Uuid
-  revision       Int
-  assignmentId   String               @map("assignment_id") @db.Uuid
-  personId       String               @map("person_id") @db.Uuid
-  programId      String               @map("program_id") @db.Uuid
-  positionId     String               @map("position_id") @db.Uuid
-  workLocationId String?              @map("work_location_id") @db.Uuid
-  templateId     String?              @map("template_id") @db.Uuid
-  origin         OccurrenceOrigin
-  localDate      DateTime             @map("local_date") @db.Date
-  localStartTime DateTime             @map("local_start_time") @db.Time(0)
-  localEndTime   DateTime             @map("local_end_time") @db.Time(0)
-  endDayOffset   Int                  @map("end_day_offset") @db.SmallInt
-  startAt        DateTime             @map("start_at") @db.Timestamptz(3)
-  endAt          DateTime             @map("end_at") @db.Timestamptz(3)
-  dstFlags       String[]             @map("dst_flags")
-  label          String?              @db.VarChar(100)
-  detached       Boolean
-  status         OccurrenceStatus
-  selfPrepared   Boolean              @map("self_prepared")
-  changeReason   ScheduleChangeReason @map("change_reason")
+  occurrenceId         String                        @map("occurrence_id") @db.Uuid
+  revision             Int
+  assignmentId         String                        @map("assignment_id") @db.Uuid
+  personId             String                        @map("person_id") @db.Uuid
+  programId            String                        @map("program_id") @db.Uuid
+  positionId           String                        @map("position_id") @db.Uuid
+  workLocationId       String?                       @map("work_location_id") @db.Uuid
+  templateId           String?                       @map("template_id") @db.Uuid
+  slotId               String?                       @map("slot_id") @db.Uuid
+  succeedsOccurrenceId String?                       @map("succeeds_occurrence_id") @db.Uuid
+  origin               OccurrenceOrigin
+  localDate            DateTime                      @map("local_date") @db.Date
+  localStartTime       DateTime                      @map("local_start_time") @db.Time(0)
+  localEndTime         DateTime                      @map("local_end_time") @db.Time(0)
+  endDayOffset         Int                           @map("end_day_offset") @db.SmallInt
+  startAt              DateTime                      @map("start_at") @db.Timestamptz(3)
+  endAt                DateTime                      @map("end_at") @db.Timestamptz(3)
+  dstFlags             String[]                      @map("dst_flags")
+  label                String?                       @db.VarChar(100)
+  detached             Boolean
+  status               OccurrenceStatus
+  selfPrepared         Boolean                       @map("self_prepared")
+  changeReason         ScheduleChangeReason          @map("change_reason")
   /// Redacted.
   cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
-  reasonNote     String?              @map("reason_note") @db.VarChar(500)
-  actorUserId    String?              @map("actor_user_id") @db.Uuid
-  correlationId  String?              @map("correlation_id") @db.VarChar(128)
-  recordedAt     DateTime             @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  reasonNote           String?                       @map("reason_note") @db.VarChar(500)
+  actorUserId          String?                       @map("actor_user_id") @db.Uuid
+  correlationId        String?                       @map("correlation_id") @db.VarChar(128)
+  recordedAt           DateTime                      @default(now()) @map("recorded_at") @db.Timestamptz(3)
 
   occurrence ShiftOccurrence     @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrence_revisions_occurrence_id_fkey")
   exceptions ScheduleException[]
@@ -1612,17 +1625,17 @@ model ShiftOccurrenceRevision {
 
 /// A reason-coded deviation from a template on one date (append-only).
 model ScheduleException {
-  id                 String                    @id @default(uuid(7)) @db.Uuid
-  occurrenceId       String                    @map("occurrence_id") @db.Uuid
-  templateId         String                    @map("template_id") @db.Uuid
-  occurrenceDate     DateTime                  @map("occurrence_date") @db.Date
-  category           ScheduleExceptionCategory
+  id                   String                        @id @default(uuid(7)) @db.Uuid
+  occurrenceId         String                        @map("occurrence_id") @db.Uuid
+  templateId           String                        @map("template_id") @db.Uuid
+  occurrenceDate       DateTime                      @map("occurrence_date") @db.Date
+  category             ScheduleExceptionCategory
   /// Redacted.
   cancellationCategory ScheduleCancellationCategory? @map("cancellation_category")
-  reasonNote         String?                   @map("reason_note") @db.VarChar(500)
-  occurrenceRevision Int                       @map("occurrence_revision")
-  actorUserId        String?                   @map("actor_user_id") @db.Uuid
-  recordedAt         DateTime                  @default(now()) @map("recorded_at") @db.Timestamptz(3)
+  reasonNote           String?                       @map("reason_note") @db.VarChar(500)
+  occurrenceRevision   Int                           @map("occurrence_revision")
+  actorUserId          String?                       @map("actor_user_id") @db.Uuid
+  recordedAt           DateTime                      @default(now()) @map("recorded_at") @db.Timestamptz(3)
 
   revision ShiftOccurrenceRevision @relation(fields: [occurrenceId, occurrenceRevision], references: [occurrenceId, revision], onDelete: Restrict, onUpdate: Restrict, map: "schedule_exceptions_occurrence_revision_fkey")
   template ScheduleTemplate        @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_exceptions_template_id_fkey")
@@ -1630,4 +1643,86 @@ model ScheduleException {
   @@index([templateId, occurrenceDate], map: "schedule_exceptions_template_idx")
   @@index([occurrenceId], map: "schedule_exceptions_occurrence_idx")
   @@map("schedule_exceptions")
+}
+
+/// Batch 3.1B (R13, S40): who holds a responsibility slot: one Imam, or several jointly.
+enum SlotHolderMode {
+  SINGLE
+  JOINT
+
+  @@map("slot_holder_mode")
+}
+
+/// Who manages a responsibility slot (Batch 3.1B, owner decision R-M3 option 2).
+enum SlotManagement {
+  PROGRAM
+  ORGANIZATION
+
+  @@map("slot_management")
+}
+
+/// A program-level responsibility (e.g. Dhuhr on one date, one congregation). Its identity
+/// (program, series, congregation, date) never changes; it confers no access and has no
+/// attendance. I8: one live slot per key (exclusion constraint `responsibility_slots_key`).
+model ResponsibilitySlot {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  programId         String           @map("program_id") @db.Uuid
+  seriesKey         String           @map("series_key") @db.VarChar(60)
+  congregationKey   String           @default("main") @map("congregation_key") @db.VarChar(40)
+  localDate         DateTime         @map("local_date") @db.Date
+  localStartTime    DateTime         @map("local_start_time") @db.Time(0)
+  localEndTime      DateTime         @map("local_end_time") @db.Time(0)
+  endDayOffset      Int              @default(0) @map("end_day_offset") @db.SmallInt
+  startAt           DateTime         @map("start_at") @db.Timestamptz(3)
+  endAt             DateTime         @map("end_at") @db.Timestamptz(3)
+  dstFlags          String[]         @default([]) @map("dst_flags")
+  workLocationId    String?          @map("work_location_id") @db.Uuid
+  holderMode        SlotHolderMode   @default(SINGLE) @map("holder_mode")
+  management        SlotManagement   @default(PROGRAM)
+  status            OccurrenceStatus @default(DRAFT)
+  revision          Int              @default(1)
+  publishedRevision Int?             @map("published_revision")
+  version           Int              @default(1)
+  createdById       String?          @map("created_by_id") @db.Uuid
+  updatedById       String?          @map("updated_by_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  program      Program                      @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "responsibility_slots_program_id_fkey")
+  workLocation WorkLocation?                @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "responsibility_slots_work_location_id_fkey")
+  occurrences  ShiftOccurrence[]
+  revisions    ResponsibilitySlotRevision[]
+
+  @@index([programId, localDate], map: "responsibility_slots_program_date_idx")
+  @@map("responsibility_slots")
+}
+
+/// Append-only snapshot of every slot revision.
+model ResponsibilitySlotRevision {
+  slotId          String               @map("slot_id") @db.Uuid
+  revision        Int
+  programId       String               @map("program_id") @db.Uuid
+  seriesKey       String               @map("series_key") @db.VarChar(60)
+  congregationKey String               @map("congregation_key") @db.VarChar(40)
+  localDate       DateTime             @map("local_date") @db.Date
+  localStartTime  DateTime             @map("local_start_time") @db.Time(0)
+  localEndTime    DateTime             @map("local_end_time") @db.Time(0)
+  endDayOffset    Int                  @map("end_day_offset") @db.SmallInt
+  startAt         DateTime             @map("start_at") @db.Timestamptz(3)
+  endAt           DateTime             @map("end_at") @db.Timestamptz(3)
+  dstFlags        String[]             @map("dst_flags")
+  workLocationId  String?              @map("work_location_id") @db.Uuid
+  holderMode      SlotHolderMode       @map("holder_mode")
+  management      SlotManagement       @default(PROGRAM)
+  status          OccurrenceStatus
+  changeReason    ScheduleChangeReason @map("change_reason")
+  reasonNote      String?              @map("reason_note") @db.VarChar(500)
+  actorUserId     String?              @map("actor_user_id") @db.Uuid
+  correlationId   String?              @map("correlation_id") @db.VarChar(128)
+  recordedAt      DateTime             @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  slot ResponsibilitySlot @relation(fields: [slotId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "responsibility_slot_revisions_slot_id_fkey")
+
+  @@id([slotId, revision], map: "responsibility_slot_revisions_pkey")
+  @@map("responsibility_slot_revisions")
 }

@@ -6,8 +6,12 @@ import {
   createOccurrenceRequestSchema,
   createTemplateRequestSchema,
   occurrenceListQuerySchema,
+  putTimetableRequestSchema,
   SCHEDULE_BULK_LIMIT,
   SCHEDULE_CANCELLATION_CATEGORIES,
+  SLOT_HOLDER_LIMIT,
+  TIMETABLE_CELL_LIMIT,
+  timetableQuerySchema,
   updateOccurrenceRequestSchema,
 } from './schedules.js';
 
@@ -145,5 +149,66 @@ describe('scheduling contracts (Batch 3.1A)', () => {
     expect(createOccurrenceRequestSchema.safeParse({ ...duty, backfill: 'yes' }).success).toBe(
       false,
     );
+  });
+  it('shapes the Salah timetable (Batch 3.1B, R13.5)', () => {
+    const programId = '0193c000-0000-7000-8000-000000000001';
+    const holder = { assignmentId: '0193c000-0000-7000-8000-000000000002' };
+    const base = { programId, from: '2026-11-10', to: '2026-12-10', reason: 'Ramadan timetable' };
+    const cell = {
+      localDate: '2026-11-12',
+      seriesKey: 'salah:dhuhr',
+      localStartTime: '13:15',
+      localEndTime: '13:45',
+      holders: [holder],
+    };
+    const parsed = putTimetableRequestSchema.parse({ ...base, cells: [cell] });
+    expect(parsed.cells[0]).toMatchObject({ congregationKey: 'main', holders: [holder] });
+    expect(
+      putTimetableRequestSchema.parse({ ...base, cells: [{ ...cell, holders: undefined }] })
+        .cells[0]?.holders,
+    ).toEqual([]);
+    for (const bad of [
+      { ...cell, seriesKey: 'Salah Dhuhr' },
+      { ...cell, congregationKey: 'Main Hall' },
+      { ...cell, holders: [{ ...holder, localStartTime: '13:15' }] },
+      { ...cell, holders: Array.from({ length: SLOT_HOLDER_LIMIT + 1 }, () => holder) },
+      { ...cell, extra: true },
+    ]) {
+      expect(putTimetableRequestSchema.safeParse({ ...base, cells: [bad] }).success).toBe(false);
+    }
+    expect(
+      putTimetableRequestSchema.safeParse({
+        ...base,
+        cells: Array.from({ length: TIMETABLE_CELL_LIMIT }, () => cell),
+      }).success,
+    ).toBe(true);
+    expect(
+      putTimetableRequestSchema.safeParse({
+        ...base,
+        cells: Array.from({ length: TIMETABLE_CELL_LIMIT + 1 }, () => cell),
+      }).success,
+    ).toBe(false);
+    expect(
+      putTimetableRequestSchema.safeParse({ ...base, to: '2026-11-01', cells: [] }).success,
+    ).toBe(false);
+    expect(putTimetableRequestSchema.safeParse({ ...base, cells: [], reason: '' }).success).toBe(
+      false,
+    );
+    expect(
+      timetableQuerySchema.parse({
+        programId,
+        from: '2026-11-10',
+        to: '2026-11-17',
+        seriesKeys: 'salah:fajr,salah:jumuah',
+      }).seriesKeys,
+    ).toEqual(['salah:fajr', 'salah:jumuah']);
+    expect(
+      timetableQuerySchema.safeParse({
+        programId,
+        from: '2026-11-10',
+        to: '2026-11-17',
+        seriesKeys: 'Fajr',
+      }).success,
+    ).toBe(false);
   });
 });

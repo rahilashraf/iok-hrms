@@ -53,7 +53,14 @@ export class AccessMutations {
     auth: AuthContext,
     permissions: readonly PermissionKey[],
     work: (tx: Prisma.TransactionClient, actorGrants: EffectiveGrant[]) => Promise<T>,
-    options: { readonly lock?: 'exclusive' | 'shared' } = {},
+    options: {
+      readonly lock?: 'exclusive' | 'shared';
+      /**
+       * Interactive-transaction limits (Prisma defaults: wait 2 s, run 5 s). Raised only by
+       * bulk writers such as the Salah timetable (Batch 3.1B).
+       */
+      readonly transaction?: { readonly maxWait?: number; readonly timeout?: number };
+    } = {},
   ): Promise<T> {
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -110,7 +117,7 @@ export class AccessMutations {
           }
         }
         return work(tx, actorGrants);
-      });
+      }, options.transaction);
     } catch (error) {
       if (!(error instanceof AccessRefusal)) throw error;
       if (error.audit) {

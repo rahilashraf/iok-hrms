@@ -69,12 +69,18 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { conname: string; condeferrable: boolean; condeferred: boolean }[]
     >`SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE contype = 'x' ORDER BY 1`;
     expect(exclusions).toEqual([
+      { conname: 'responsibility_slots_key', condeferrable: false, condeferred: false },
       {
         conname: 'shift_occurrences_assignment_no_overlap',
         condeferrable: true,
         condeferred: true,
       },
       { conname: 'shift_occurrences_published_no_overlap', condeferrable: true, condeferred: true },
+      {
+        conname: 'shift_occurrences_slot_assignment_key',
+        condeferrable: false,
+        condeferred: false,
+      },
       {
         conname: 'shift_occurrences_template_date_key',
         condeferrable: false,
@@ -110,6 +116,8 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { t: 'shift_occurrences_guard', deferred: false },
       { t: 'shift_occurrences_no_delete', deferred: false },
       { t: 'shift_occurrences_no_truncate', deferred: false },
+      // Batch 3.1B: I9 for slot duties (deferred, lock-then-search).
+      { t: 'shift_occurrences_slot_check', deferred: true },
     ]);
     expect(
       await db.$queryRaw`SELECT count(*)::int AS n FROM schedule_invariant_violations`,

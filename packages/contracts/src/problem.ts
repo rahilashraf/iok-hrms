@@ -36,6 +36,9 @@ export const ERROR_CODES = [
   /** Phase 3 (S24): an ordinary edit of a duty that has already started. */
   'OCCURRENCE_STARTED',
   'OCCURRENCE_ALREADY_SCHEDULED',
+  'SLOT_HOLDER_LIMIT',
+  'SUB_INTERVAL_OUTSIDE_SLOT',
+  'SLOT_CLASSIFICATION_REQUIRED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',

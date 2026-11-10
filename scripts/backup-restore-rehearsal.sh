@@ -87,6 +87,9 @@ SELECT 'schedule_template_revisions=' || count(*) FROM schedule_template_revisio
 SELECT 'shift_occurrences=' || count(*) || ' live=' || count(*) FILTER (WHERE status <> 'CANCELLED') || ' ' || coalesce(md5(string_agg(id::text || assignment_id || start_at || end_at || status || revision || coalesce(published_revision::text, '-') || version, '|' ORDER BY id)), '-') FROM shift_occurrences;
 SELECT 'shift_occurrence_revisions=' || count(*) FROM shift_occurrence_revisions;
 SELECT 'schedule_exceptions=' || count(*) FROM schedule_exceptions;
+SELECT 'responsibility_slots=' || count(*) || ' live=' || count(*) FILTER (WHERE status <> 'CANCELLED') || ' ' || coalesce(md5(string_agg(id::text || program_id || series_key || congregation_key || local_date || start_at || holder_mode || status || revision || version, '|' ORDER BY id)), '-') FROM responsibility_slots;
+SELECT 'responsibility_slot_revisions=' || count(*) FROM responsibility_slot_revisions;
+SELECT 'slot_duties=' || count(*) FILTER (WHERE slot_id IS NOT NULL) || ' successors=' || count(*) FILTER (WHERE succeeds_occurrence_id IS NOT NULL) FROM shift_occurrences;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
 SQL
@@ -232,7 +235,7 @@ echo "      the documents reconciliation (docs/BACKUP-RECOVERY.md) against that 
 # append-only, the deferrable exclusion constraints and commit checks present, and the
 # invariant audit view empty on the restored data.
 for table in schedule_templates shift_occurrences schedule_template_revisions \
-  shift_occurrence_revisions schedule_exceptions; do
+  shift_occurrence_revisions schedule_exceptions responsibility_slots responsibility_slot_revisions; do
   OUT="$(psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" 2>&1 || true)"
   if ! grep -qE "never deleted|append-only" <<<"$OUT"; then
     echo "FAIL: $table TRUNCATE was not refused by its guard after restore: $OUT" >&2; exit 1
@@ -241,8 +244,13 @@ done
 if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE contype = 'x' AND condeferrable AND condeferred AND conname IN ('shift_occurrences_assignment_no_overlap', 'shift_occurrences_published_no_overlap')")" != "2" ]]; then
   echo "FAIL: a deferrable schedule exclusion constraint is missing after restore" >&2; exit 1
 fi
+# Batch 3.1B: I8 (one live slot per key) and I9 (one live duty per assignment per slot).
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE contype = 'x' AND conname IN ('responsibility_slots_key', 'shift_occurrences_slot_assignment_key')")" != "2" ]]; then
+  echo "FAIL: a responsibility-slot constraint (I8/I9) is missing after restore" >&2; exit 1
+fi
 for trigger in shift_occurrences_guard schedule_templates_guard shift_occurrences_commit_check \
-  schedule_templates_commit_check assignments_schedule_guard; do
+  schedule_templates_commit_check assignments_schedule_guard responsibility_slots_guard \
+  responsibility_slots_commit_check shift_occurrences_slot_check; do
   if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
     echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
   fi
@@ -251,7 +259,7 @@ VIOLATIONS="$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM schedule_invariant
 if [[ "$VIOLATIONS" != "0" ]]; then
   echo "FAIL: schedule_invariant_violations reports $VIOLATIONS row(s) after restore" >&2; exit 1
 fi
-echo "PASS: schedules undeletable, history append-only, constraints present, invariant view empty (T9)"
+echo "PASS: schedules and slots undeletable, history append-only, I1/I2/I8/I9 present, invariant view empty (T9)"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

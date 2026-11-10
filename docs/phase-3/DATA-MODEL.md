@@ -350,6 +350,9 @@ NULL AND status <> 'CANCELLED'`. This gives the timetable upsert its key.
   - `id`, `program_id`, `series_key`, `congregation_key` (default `'main'`), `local_date`;
   - `local_start_time`, `local_end_time`, `end_day_offset` (always 0 for `salah:*`, CHECK);
   - `work_location_id?`, `holder_mode` (`SINGLE` / `JOINT`), `status`;
+  - `management` (`PROGRAM` / `ORGANIZATION`, default `PROGRAM`) **[Batch 3.1B, owner decision
+    R-M3 option 2, 2026-11-10]**: who may change the slot; set explicitly, versioned in the
+    revision snapshot, never derived from the holders;
   - `revision`, `published_revision`, `version`, audit columns;
   - an append-only revision table.
 - **I8:** a unique index `(program_id, series_key, congregation_key, local_date)` WHERE
@@ -358,6 +361,9 @@ NULL AND status <> 'CANCELLED'`. This gives the timetable upsert its key.
   - **I9:** unique `(slot_id, assignment_id)` WHERE live.
   - A deferred trigger enforces `SINGLE` mode (at most one live occurrence), program and date
     equality, and that any sub-interval lies within the slot.
+  - **R-M3:** the same deferred check refuses a live occurrence of an age-protected Person
+    (`person_age_protected` as of `organization_today()`) in a `PROGRAM` slot; the invariant
+    view reports later violations (age-data corrections) as `I9P`.
 - **Removed from the Revision 2 proposal:** `shift_occurrences.series_key` and its unique
   index (§5.5). The series key lives on the slot.
 - **`duty_groups.kind`** loses `ROTA`.
