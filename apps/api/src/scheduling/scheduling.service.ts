@@ -166,8 +166,7 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
       throw new AppException('CONFLICT', {
         // Generic on purpose (review L-1): the API refuses every case its caller may know
         // about first; this database refusal must not name age protection.
-        detail:
-          'The responsibility slot cannot be saved in its current state. Reload and try again.',
+        detail: 'The schedule changed at the same time. Reload and try again.',
       });
     }
     if (cause.code === '23514' && cause.message?.includes('slot_integrity')) {

@@ -143,7 +143,7 @@ holders.
 | Organization manager with `read_minors` / Owner   | Manages; cannot place a protected Person (`400`) | Manages, including protected holders                                                      |
 
 **Residual (SM4):** Phase 2 age reclassification (`POST /people/:id/age-classification`) can
-make an existing holder of a `PROGRAM` slot protected. It is not blocked (Phase 2 unchanged);
+make an existing holder of a future `PROGRAM` slot protected. It is not blocked (Phase 2 unchanged; owner choice RM3-A); the database rule and `I9P` apply to slots that have not started, so started slots are never frozen;
 `I9P` reports it, the program manager then sees the slot without that holder and gets the D6
 `409` on a change, and an organization manager remediates by classifying the slot (tested).
 
