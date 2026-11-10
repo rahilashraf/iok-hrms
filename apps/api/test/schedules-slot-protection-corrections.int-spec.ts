@@ -43,7 +43,7 @@ describe('age corrections and responsibility slots (RM3-A, RM3-C)', () => {
   const body = (cells: object[]) => ({
     programId: w.programs.masjid,
     from: today,
-    to: addDays(today, 120),
+    to: addDays(today, 90),
     cells,
   });
   const cell = (

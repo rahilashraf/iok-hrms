@@ -142,15 +142,56 @@ holders.
 | Organization manager without `read_minors`        | Manages                                          | Manages; a slot with a hidden holder: D6 `409` (count already shown by R13)               |
 | Organization manager with `read_minors` / Owner   | Manages; cannot place a protected Person (`400`) | Manages, including protected holders                                                      |
 
-**Residual (SM4):** Phase 2 age reclassification (`POST /people/:id/age-classification`) can
-make an existing holder of a future `PROGRAM` slot protected. It is not blocked (Phase 2 unchanged; owner choice RM3-A); the database rule and `I9P` apply to slots that have not started, so started slots are never frozen;
-`I9P` reports it, the program manager then sees the slot without that holder and gets the D6
-`409` on a change, and an organization manager remediates by classifying the slot (tested).
+**Age corrections (owner decision RM3-A / SM4, implemented; migration
+`20261119120000_slot_protection_corrections`).**
 
-**Single-duty cancellation (owner decision on review L-1):** `POST /schedules/occurrences/:id/cancel`
-refuses a slot duty that has not started (`409`, with or without `exception`); holder changes go
-through the timetable (atomic, succession history, D6 and classification checks). A started slot
-duty keeps the 3.1A exception (organization scope, not one's own; for an `ORGANIZATION` slot also
+_Every path that can make a Person protected_ (unrestricted → protected) was inventoried:
+
+| Path                                                               | Before                                    | Now                                                                                    |
+| ------------------------------------------------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `POST /people/:id/age-classification` (`PeopleService.reclassify`) | Unchecked against slots                   | Guarded: refused or resolved atomically (below)                                        |
+| `PUT /people/:id/protected-details` (`updateProtectedDetails`): date of birth under 18 for a `KNOWN_ADULT` | Unchecked | Guarded likewise                                                                        |
+| Person creation (`POST /people`), details insertion                | A new Person holds no slot                 | Covered by the database check anyway                                                   |
+| Time passing                                                       | Protection only ends (18th birthday)      | No action needed                                                                       |
+| Merge                                                              | Not implemented (Phase 2 optional batch)  | Would be covered by the database check (any `age_category` / `date_of_birth` change)  |
+| Any other service, script or direct SQL                            | —                                         | Refused at commit by `person_slot_protection_check` (deferred triggers on `persons.age_category` and `person_protected_details.date_of_birth`) |
+
+_Rule:_ a correction that makes the Person age-protected while they hold a live duty in a live,
+not-yet-started `PROGRAM` slot is refused with `409 SLOT_CLASSIFICATION_REQUIRED` and changes
+nothing, unless the request carries `slotResolution: "CLASSIFY_ORGANIZATION"`; then, in the same
+transaction, those slots are locked (Person row first, then the slots, ascending: the
+timetable's order) and classified `ORGANIZATION` (slot revisions carrying the correction's
+reason and actor; `schedule.slot.changed` events with `cause: age_correction`; the Person's
+correction audit event lists `classifiedSlots`). Classification is never derived silently: it
+happens only on that explicit request by a caller authorized for the age correction
+(`workforce.manage` + `workforce.read_minors`). Restricting a slot to organization management is
+the safe direction; it grants nobody new access, and the correction is never blocked by
+scheduling permissions.
+
+_Database serialization:_ the Person check locks the Person row before searching; the slot
+integrity check now locks its holders' Person rows (shared) before its protected-holder search,
+so a correction and a concurrent duty write can never both commit (write skew).
+
+_Authorized remediation procedure:_
+
+1. A safeguarding administrator (age-correction authority) submits the correction. If it is
+   refused with `SLOT_CLASSIFICATION_REQUIRED`, nothing has changed.
+2. Either (a) **resubmit with `slotResolution: CLASSIFY_ORGANIZATION`**: the correction and the
+   classification of every affected future slot happen together; or (b) **coordinate**: an
+   organization-scope schedule manager classifies the affected series (`management:
+   ORGANIZATION`, preferably whole series, RM3-B) through the timetable, then the correction is
+   resubmitted without the flag.
+3. Afterwards an organization-scope schedule manager with `workforce.read_minors` reviews the
+   now organization-managed slots (keep, reassign or remove the protected holder) through the
+   timetable. Program managers see the slots as organization-managed and can no longer change
+   them; they no longer see the protected holder.
+4. Started slots are not touched (the rule ignores them; they are history).
+
+**Single-duty cancellation (owner decisions L-1 and RM3-C):** `POST /schedules/occurrences/:id/cancel`
+refuses a slot duty whose slot has not started (`409`, with or without `exception`); holder changes go
+through the timetable (atomic, succession history, D6 and classification checks). Once the slot
+has started (RM3-C: including a JOINT holder's later sub-interval duty that has not started
+itself), a slot duty is cancelled only through the 3.1A exception (organization scope, not one's own; for an `ORGANIZATION` slot also
 organization-wide `workforce.read`). `PATCH` still refuses every slot duty. Other paths were
 checked: duty reads, revision history and cancellation of a protected holder's duty are `404`
 below the minors scope; Phase 2 lifecycle changes are refused by the 3.1A schedule-impact guards;
