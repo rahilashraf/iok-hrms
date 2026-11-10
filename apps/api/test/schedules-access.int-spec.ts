@@ -48,15 +48,22 @@ describe('scheduling authorization (PostgreSQL)', () => {
   let selfScheduler: Actor; // linked to T; PROGRAM school scheduler
   let schedulerRole: string;
 
-  const list = async (actor: Actor, extra = '') => {
-    const res = await s.call(
-      actor,
-      'get',
-      `/schedules/occurrences?from=${from}&to=${to}&limit=500${extra}`,
-    );
-    return res.status === 200
-      ? occurrenceListResponseSchema.parse(res.body).items.map((i) => i.id)
-      : res.status;
+  /** Every visible duty in the range: all pages (other suites share the database). */
+  const list = async (actor: Actor, extra = ''): Promise<string[] | number> => {
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const res = await s.call(
+        actor,
+        'get',
+        `/schedules/occurrences?from=${from}&to=${to}&limit=500${extra}${cursor ? `&cursor=${cursor}` : ''}`,
+      );
+      if (res.status !== 200) return res.status;
+      const page = occurrenceListResponseSchema.parse(res.body);
+      ids.push(...page.items.map((i) => i.id));
+      cursor = page.nextCursor;
+    } while (cursor);
+    return ids;
   };
 
   beforeAll(async () => {
