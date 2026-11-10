@@ -958,7 +958,12 @@ export class PeopleService {
           // A change that affects (or concerns) an age-protected status needs read_minors: so
           // nobody can hide or reveal a record they could not otherwise manage, and a date of
           // birth never lowers protection without that authority (P39).
-          const after = await this.ageProtected(tx, person.age_category, dob, today);
+          // Review N1: protected by the API date or the database's (the slot rule's) date, so
+          // the read_minors requirement below can never be weaker than the slot rule near the
+          // organization's midnight.
+          const after =
+            (await this.ageProtected(tx, person.age_category, dob, today)) ||
+            (await protectedByDatabase(tx, person.age_category, dob));
           if ((person.age_protected || after) && !access.readMinors) {
             throw new AccessRefusal(
               'FORBIDDEN',
