@@ -3,38 +3,41 @@
 **This is not GitHub CI.** The suite ran in the Claude Code development environment; commits
 carry `[skip ci]` and no GitHub Action was triggered.
 
-| Item            | Value                                                                                                                                         |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.1B: Salah responsibility slots (R13, S40 r3), I8/I9 and the timetable API (backend only)                                     |
-| Commit verified | `4dedc10b5c992ffdea9c775f45af858d979dc976` (after the owner review of PR #28: D6, D12, review R-M3/L-2; later commits are documentation only) |
-| Working tree    | Clean at the start of the run                                                                                                                 |
-| Baseline        | `main` at `2da9b581baec4d6cd4466807304f70ee97f2cb5b` (Batch 3.1A, PR #27)                                                                     |
-| Date            | 2026-11-10 (UTC)                                                                                                                              |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** (disposable local container), non-superuser owner role                             |
-| Data            | Synthetic only; disposable `*_test` databases                                                                                                 |
-| Production      | **Not touched.** No Railway, deployment or production data change                                                                             |
+| Item            | Value                                                                                                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.1B: Salah responsibility slots (R13, S40 r3), I8/I9 and the timetable API (backend only)                                                                                           |
+| Commit verified | `f4306e2d0566240fa64c5beaadb02c7b966250c3` (after the second owner review of PR #28: organization-managed slots, R-M3 option 2, and single-duty cancellation; later commits are documentation only) |
+| Working tree    | Clean at the start of the run                                                                                                                                                                       |
+| Baseline        | `main` at `2da9b581baec4d6cd4466807304f70ee97f2cb5b` (Batch 3.1A, PR #27)                                                                                                                           |
+| Date            | 2026-11-10 (UTC)                                                                                                                                                                                    |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** (disposable local container), non-superuser owner role                                                                                   |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                       |
+| Production      | **Not touched.** No Railway, deployment or production data change                                                                                                                                   |
 
-## The 15 checks (`4dedc10`)
+## The 15 checks (`f4306e2`)
 
 | #   | Check                         | Exit | Duration | Result                                                                                                                  |
 | --- | ----------------------------- | ---- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
-| 1   | Formatting                    | 0    | 10 s     | Clean                                                                                                                   |
-| 2   | Linting                       | 0    | 36 s     | No errors, no warnings                                                                                                  |
-| 3   | Typechecking                  | 0    | 12 s     | All packages                                                                                                            |
+| 1   | Formatting                    | 0    | 11 s     | Clean                                                                                                                   |
+| 2   | Linting                       | 0    | 41 s     | No errors, no warnings                                                                                                  |
+| 3   | Typechecking                  | 0    | 13 s     | All packages                                                                                                            |
 | 4   | Unit tests                    | 0    | 10 s     | contracts **137/137**, web **102/102**, API **482/482**                                                                 |
 | 5   | Prisma validate               | 0    | 1 s      | Valid                                                                                                                   |
 | 6   | Fresh database                | 0    | 1 s      | Dropped and recreated                                                                                                   |
-| 7   | Migrations                    | 0    | 1 s      | **31** migrations (1 new in 3.1B) as the non-superuser owner                                                            |
+| 7   | Migrations                    | 0    | 2 s      | **32** migrations (2 new in 3.1B) as the non-superuser owner                                                            |
 | 8   | Drift                         | 0    | 2 s      | No difference                                                                                                           |
 | 9   | Migration status              | 0    | 1 s      | Up to date                                                                                                              |
-| 10  | API integration               | 0    | 1,109 s  | **914/914** tests, **82/82** files (all Phase 1, Phase 2 and 3.1A suites green, including R10.6 and the S31 smoke)      |
-| 11  | Production builds             | 0    | 12 s     | All three                                                                                                               |
-| 12  | Browser + accessibility       | 0    | 351 s    | **130/130** (frontend unchanged; regression only)                                                                       |
+| 10  | API integration               | 0    | 1,111 s  | **926/926** tests, **83/83** files (all Phase 1, Phase 2 and 3.1A suites green, including R10.6 and the S31 smoke)      |
+| 11  | Production builds             | 0    | 26 s     | All three                                                                                                               |
+| 12  | Browser + accessibility       | 0    | 353 s    | **130/130** (frontend unchanged; regression only)                                                                       |
 | 13  | Dependency audit              | 0    | 1 s      | No known vulnerabilities                                                                                                |
-| 14  | Secret scan (gitleaks 8.30.1) | 0    | 1 s      | 162 commits; no leaks                                                                                                   |
+| 14  | Secret scan (gitleaks 8.30.1) | 0    | 9 s      | 167 commits; no leaks                                                                                                   |
 | 15  | Backup and restore            | 0    | 7 s      | All 11 PASS, including slot fingerprints, slot TRUNCATE guards and triggers, I8/I9 constraints, and the empty view (T9) |
 
-Runs after the owner review: `be1e86d` passed 13 checks; formatting flagged one test file
+Runs after the second owner review (R-M3 option 2): `4758ad2` and `767bb44` were superseded
+by review fixes before their runs finished (stopped, not failed); `f4306e2` is the final code.
+
+Runs after the first owner review: `be1e86d` passed 13 checks; formatting flagged one test file
 (fixed) and one Batch 3.1A test failed (`schedules-access` "M1: moving a future duty into the
 past"): it created a duty at a fixed 23:00 Toronto time and the run reached it during the 23:00
 hour, so the duty had already started. `4dedc10` makes that test choose its start from the clock
@@ -59,16 +62,45 @@ the shared database grew; `f864f91` pages through all results (test-only).
 | `schedules-timetable-scope-conflict.int-spec.ts` | 8     | **Owner decision D6:** SINGLE and JOINT slots with protected holders (unknown age and known minor); own view resubmitted is `UNCHANGED`; add, remove, reassign, retime, sub-interval, mode change and cancellation all refused with one identical `409` and nothing written (fingerprint of slots, duties and revisions); organization and program managers; mixed-authority bulk saves with the refused cell first, middle or last (atomic); program isolation (`403` first, never the conflict); no free probe (invalid location, unknown holder and holder-limit requests answer identically with and without a protected holder); every 409 body identical and free of ids, counts and protection terms; refusals audited. **D12:** every (duty, assignment) pair revised by a save is named in exactly one slot audit event |
 | `timetable-performance.int-spec.ts`              | 3     | 558-cell save, resubmission, reassignment and read; 1,000 cells; worst case 1,000 JOINT × 10 holders                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
+## Organization-managed slots and single-duty cancellation (R-M3 option 2, L-1)
+
+`schedules-timetable-slot-management.int-spec.ts` (11 tests) and one new migration test:
+
+| Test                                                        | Evidence                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Classification authority                                    | New slots `PROGRAM`; program managers (also with program-scoped `read_minors`) cannot create or (de)classify `ORGANIZATION` (`403`, audited, nothing written); organization manager can; revisions carry it                                                              |
+| Program managers vs `ORGANIZATION` slots (SINGLE and JOINT) | Empty, adult, unknown-age and adult+minor JOINT slots: own view `UNCHANGED`; add, remove, retime, mode and cancel all `403` with **identical bodies**; nothing written; GET shows only `management`                                                                      |
+| Protected placement                                         | Unknown age and known minor, SINGLE and JOINT, Owner and program safeguarding scheduler: `400` at the holder's path; allowed in `ORGANIZATION`; declassifying with a protected holder `400` / D6 `409`                                                                   |
+| Database (direct SQL)                                       | Protected duty into a `PROGRAM` slot refused at commit (`slot_management`); allowed in `ORGANIZATION`; declassification with matching revision refused; unrecorded classification change refused (`SREV`)                                                                |
+| Single-duty cancellation                                    | Not-started slot duties: cancel `409` with and without `exception`, PATCH `409`, for program, organization managers and the Owner; started slot duty: plain `409 OCCURRENCE_STARTED`, program manager exception `403`, other program `404`, organization exception `200` |
+| Alternative paths                                           | Protected holder's duty: read, revisions and cancel `404` for program, organization (no `read_minors`) and other-program managers; not in lists; `/audit/events` `403` below organization `audit.read`                                                                   |
+| Probe resistance (program manager)                          | A change to an `ORGANIZATION` slot alone, before or after an invalid cell: identical status and body with or without a protected holder                                                                                                                                  |
+| Residual (Phase 2 age reclassification)                     | Future `PROGRAM` slot: I9P reported, program manager gets D6 `409`, organization classification remediates; started JOINT slot: no I9P, co-holder's started duty still cancellable                                                                                       |
+| Concurrency                                                 | Both serial orders deterministic (program save then classification `200`; classification then program save `403`); 10 concurrent rounds: only those outcomes, never a program write after classification (UUIDv7 audit order)                                            |
+| Grant revocation during saves                               | 12 staggered saves and a revocation: every successful save precedes the revocation (audit order); a save after it is `403`                                                                                                                                               |
+| Migration `20261118120000_slot_management`                  | Adult slot holders upgrade (`PROGRAM`, no violations); a protected live holder stops the migration in its preflight, leaving the schema unchanged                                                                                                                        |
+
+Mutation checks (each control disabled; the suite must fail):
+
+| Control                                                        | Failures |
+| -------------------------------------------------------------- | -------- |
+| SM-a organization-managed refusal (changes)                    | 4 of 14  |
+| SM-b organization-managed refusal (cancelled cells)            | 1 of 14  |
+| SM-c protected-placement validation (API)                      | 1 of 14  |
+| SM-d protected-holder rule in the database (function replaced) | 2 of 9   |
+| SM-e single-duty cancel guard                                  | 3 of 24  |
+| SM-g classification not counted as a slot change               | 4 of 14  |
+
 ## Concurrency
 
-| Test                                                 | Result                                                                                                            |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| 6 identical 15-cell saves in parallel                | All `200`; slots and duties written exactly once                                                                  |
-| 5 rounds of two competing reassignments of one slot  | Serialized; one live holder; valid succession chain                                                               |
-| I8 raw SQL races (200 runs)                          | Exactly one commit each run (`23P01` or `40P01` for the loser)                                                    |
-| I9 SINGLE raw SQL races, fresh holders per run (100) | Exactly one commit each run (`slot_holder_limit` at commit, or `40P01`)                                           |
-| I9 JOINT, different assignments                      | Both commit                                                                                                       |
-| 3.1A R10.6 (rerun unchanged)                         | T4 20/20 raw deadlocks recorded, no violation; T6 30 races; T8 9,398 ok / 6,165 `23P01` / 437 `40P01`, view empty |
+| Test                                                 | Result                                                                                                                                                                             |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 6 identical 15-cell saves in parallel                | All `200`; slots and duties written exactly once                                                                                                                                   |
+| 5 rounds of two competing reassignments of one slot  | Serialized; one live holder; valid succession chain                                                                                                                                |
+| I8 raw SQL races (200 runs)                          | Exactly one commit each run (`23P01` or `40P01` for the loser)                                                                                                                     |
+| I9 SINGLE raw SQL races, fresh holders per run (100) | Exactly one commit each run (`slot_holder_limit` at commit, or `40P01`)                                                                                                            |
+| I9 JOINT, different assignments                      | Both commit                                                                                                                                                                        |
+| 3.1A R10.6 (rerun unchanged)                         | T4 19/20 raw deadlocks recorded (the other run serialized without a deadlock; never a violation), no violation; T6 30 races; T8 9,307 ok / 6,360 `23P01` / 333 `40P01`, view empty |
 
 ## Mutation checks (each control disabled in turn; the suite must fail)
 
@@ -95,9 +127,13 @@ the shared database grew; `f864f91` pages through all results (test-only).
 
 ## Performance
 
-Full-run figures (`4dedc10`): 558-cell save 775 ms; resubmission 77 ms; 93 reassignments
-175 ms; 93-day grid read 26 ms; 1,000 cells 1.08 s; worst case (10,000 duties) 3.7 s. 3.1A
-materialization p50 / p95 157 / 172 ms (unchanged). The D6 change adds no query. Details:
+Full-run figures (`f4306e2`): 558-cell save 1.03 s; resubmission 71 ms; 93 reassignments
+244 ms; 93-day grid read 30 ms; 1,000 cells 1.49 s; worst case (10,000 duties) 5.6 s (within the
+60 s limit). 3.1A materialization p50 / p95 162 / 282 ms; the invariant view full scan (an audit
+query, not on a request path) 15.6 s versus 6.0 s before. All figures of this run are higher,
+consistent with a slower machine; the view's extra I9P row is not on any request path. The
+per-save cost of R-M3 is one `protected` column on the assignment read and a per-slot check at
+commit. Details:
 [`../perf/phase-3-3.1b.md`](../perf/phase-3-3.1b.md).
 
 ## Review
@@ -106,4 +142,8 @@ Independent read-only review: [`BATCH-3.1B-SECURITY-REVIEW.md`](BATCH-3.1B-SECUR
 No High findings; M1, M2, L1, L2, L3 fixed; L4 recorded. Round 2 (D6): M3 **mitigated, not
 resolved**: a residual one-bit oracle (a 409 still means "a protected Person holds one of these
 slots"), each negative probe now costing a committed, audited change; owner options listed. L-1
-(per-duty cancel route) is an owner question; L-2 fixed; L-3, I-1, I-2 recorded.
+(per-duty cancel route) is an owner question; L-2 fixed; L-3, I-1, I-2 recorded. Round 3
+(R-M3 option 2, with a follow-up pass): the program-manager oracle is **resolved in the steady
+state**; single-duty cancellation **resolved**; M-1, L-1, L-5, L-8, F-1 fixed; tests strengthened
+(T-1, T-2); **M-2 (age correction after placement), M-3, L-3, L-4 await owner decisions RM3-A..C
+and SM1/SM3** (`OPEN-DECISIONS.md` §10).
