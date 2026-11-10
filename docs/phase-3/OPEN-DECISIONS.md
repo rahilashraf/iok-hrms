@@ -411,3 +411,43 @@ Current state of these requirements in the Batch 3.1B code (no product code was 
 - **F3 (3):** satisfied today. No API reads slot revisions (standalone slot routes are deferred, D1). Slot revisions and slot audit events carry only a fixed note, never the correction's reason. Audit events require organization-scope `audit.read`. Any future slot-history route must keep this restriction.
 - **F3 (4):** recorded for the pre-production review (Batch 3.8 or the deployment gate).
 - **F8 (1)–(4):** recorded for the deployment gate and Batch 3.8. The local verification already migrates as a non-superuser owner role; the application/migration role split is a deployment configuration, not code.
+
+## 11. Batch 3.2: publication and workforce impact (2026-11-10)
+
+Details: [`BATCH-3.2-NOTES.md`](BATCH-3.2-NOTES.md),
+[`BATCH-3.2-SECURITY-REVIEW.md`](BATCH-3.2-SECURITY-REVIEW.md).
+
+**Owner decisions taken before implementation (answers to the 3.2 questions):**
+
+| ID  | Decision                                                                                                                                                   | Status                |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| W   | Publication warnings in 3.2: `SELF_PREPARED` and `STARTED_DUTY_CHANGE`, acknowledged through `acknowledgeWarnings`                                         | Approved; implemented |
+| ST  | An END or later start that would strand a started duty is refused (`409 ASSIGNMENT_HAS_STARTED_DUTIES`), as S37 for CANCEL                                 | Approved; implemented |
+| TR  | A transfer cuts at "not yet started"; started duties keep the old program; I6 is relaxed only for started duties whose program differs                     | Approved; implemented |
+| SL  | A transfer with `MOVE_WITH_ASSIGNMENT` and slot duties needs an explicit `slotDuties` (`CANCEL`, or `REASSIGN` within the slot's program); otherwise `400` | Approved; implemented |
+
+**Design choices made while implementing — confirmation requested** (P32-1 … P32-15 in the
+notes; summary):
+
+| ID     | Choice                                                                                                                                                              | Status                 |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| P32-1  | Publish only the authorized, visible set; a unit with any member outside it is withheld silently (no count below organization scope); naming it gives `NOT_PENDING` | Confirmation requested |
+| P32-2  | Organization-managed slots are published only by organization-scope publishers                                                                                      | Confirmation requested |
+| P32-3  | Slot groups and succession pairs publish as one unit                                                                                                                | Confirmation requested |
+| P32-4  | Self-involved units give `422 SELF_INVOLVED` unless `excludeSelfInvolved` (API-CONTRACTS §9.4 governs R6.3)                                                         | Confirmation requested |
+| P32-7  | Discard-change records a `DISCARD` publication that moves the published pointer to the restored revision (a new publication kind)                                   | Confirmation requested |
+| P32-8  | History counts only items the reader may see; organization-managed slot items only at organization scope                                                            | Confirmation requested |
+| P32-9  | Awaiting queue = pending `self_prepared` duties the caller may publish (not the caller's own); `otherPublisherAvailable` is advisory                                | Confirmation requested |
+| P32-10 | A resolution needs `schedules.manage` over every affected duty and the new program; its automatic publication does not need `schedules.publish` (I6 requires it)    | Confirmation requested |
+| P32-11 | Successors of published duties copy the published revision and are published; a pending unpublished change is not published by a resolution                         | Confirmation requested |
+| P32-12 | Later start with an ACTIVE template that began before it: no automatic resolution; the 3.1A refusal stays                                                           | Confirmation requested |
+| P32-13 | Transfer templates: started ACTIVE templates end today and are copied as drafts from tomorrow; others are cancelled and copied                                      | Confirmation requested |
+| P32-14 | Coverage-dependent resolution fields (and `acknowledgeWarnings`) are refused with `400` until 3.4/3.5, not ignored                                                  | Confirmation requested |
+
+**Still outstanding (no code written for them):**
+
+| ID  | Question                                                                                                                                                                                                          | Notes                                                                                                                                                                                                                                                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SM5 | Authorized time corrections of slot duties (revisited in 3.2 by the owner's 3.1B decision)                                                                                                                        | Unchanged in 3.2: `PATCH` of slot duties stays refused; started slot duties can only be cancelled as the organization exception. Options: (1) keep; (2) allow an organization-scope exception edit of a started slot duty within its slot's interval |
+| F3  | Accepted residual risk (3.1B). Pre-production items open: `unstaffed` on organization-managed slots for program-scoped readers; re-review before production                                                       | 3.2 adds no new inference path (see the notes and the security review)                                                                                                                                                                               |
+| F8  | Accepted residual risk (3.1B). Deployment controls open: non-owner application role; separated migration ownership; periodic invariant verification (3.8, now including PUBI); privilege and trigger verification | 3.2 adds further trigger-based backstops; the controls are not waived                                                                                                                                                                                |

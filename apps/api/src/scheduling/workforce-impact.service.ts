@@ -551,7 +551,6 @@ export class WorkforceImpactService {
    */
   async apply(ctx: ImpactContext, plan: ImpactPlan): Promise<{ publicationId: string | null }> {
     const { state: s, resolution: r } = plan;
-    const now = this.clock.now();
     const actor = ctx.auth.user.id;
     const note = redactFreeText(plan.reason).slice(0, 500);
     const correlationId = getRequestContext()?.correlationId ?? null;
@@ -667,7 +666,6 @@ export class WorkforceImpactService {
       },
       ctx.tx,
     );
-    void now;
     return { publicationId };
   }
 
@@ -746,7 +744,6 @@ export class WorkforceImpactService {
     note: string,
   ): Promise<void> {
     if (templates.length === 0) return;
-    const correlationId = getRequestContext()?.correlationId ?? null;
     await ctx.tx.$queryRaw`
       SELECT id FROM schedule_templates WHERE id = ANY(${templates.map((t) => t.id)}::uuid[])
       ORDER BY id FOR UPDATE`;
@@ -789,7 +786,6 @@ export class WorkforceImpactService {
           RETURNING id`;
         if (rows.length > 0) await this.templateRevision(ctx.tx, copyId, 'CREATED', note, actor);
       }
-      void correlationId;
     }
   }
 

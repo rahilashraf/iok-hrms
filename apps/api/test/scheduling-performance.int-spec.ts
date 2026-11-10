@@ -1,7 +1,10 @@
 import type { INestApplication } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import {
   materializeResponseSchema,
   occurrenceListResponseSchema,
+  publicationPreviewSchema,
+  publicationSchema,
   templateCreatedResponseSchema,
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -352,4 +355,114 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(p50).toBeLessThan(750);
     expect(p95).toBeLessThan(1_800);
   });
+  it('previews and publishes a program month of ≈ 3,000 pending changes in one transaction (§16: ≤ 5 s)', async () => {
+    // Batch 3.2. The S31 seed leaves every horizon duty as a draft; densify one program month
+    // to ≈ 3,000 pending duties (evening half-hours, clear of the seeded and dense-week duties).
+    const from = addDays(today, 7);
+    const to = addDays(today, 36);
+    const existing = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM shift_occurrences
+      WHERE program_id = ${program}::uuid AND local_date BETWEEN ${from}::date AND ${to}::date
+        AND published_revision IS DISTINCT FROM revision`;
+    const extra = Math.max(0, 3_000 - (existing[0]?.n ?? 0));
+    await prisma.$executeRaw`
+      WITH c AS (
+        SELECT a.id, a.person_id, a.program_id, a.position_id, d::date AS day, h
+        FROM assignments a, generate_series(${from}::date, ${to}::date, INTERVAL '1 day') d,
+             generate_series(19, 22) h
+        WHERE a.program_id = ${program}::uuid
+        ORDER BY h, a.id, d LIMIT ${extra}),
+      ins AS (
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          origin, local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+        SELECT gen_random_uuid(), c.id, c.person_id, c.program_id, c.position_id, 'ONE_OFF', c.day,
+               make_time(c.h, 0, 0), make_time(c.h, 30, 0),
+               (c.day + make_time(c.h, 0, 0)) AT TIME ZONE 'America/Toronto',
+               (c.day + make_time(c.h, 30, 0)) AT TIME ZONE 'America/Toronto', now()
+        FROM c RETURNING *)
+      INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+        program_id, position_id, origin, local_date, local_start_time, local_end_time,
+        end_day_offset, start_at, end_at, dst_flags, detached, status, self_prepared, change_reason)
+      SELECT id, 1, assignment_id, person_id, program_id, position_id, origin, local_date,
+             local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+             detached, status, self_prepared, 'CREATED' FROM ins`;
+    await prisma.$executeRawUnsafe('ANALYZE shift_occurrences');
+    const query = `programId=${program}&from=${from}&to=${to}`;
+    const preview = await timed('publication preview (program month)', async () => {
+      const res = s.ok(await s.call(owner, 'get', `/schedules/publications/preview?${query}`), 200);
+      const body = publicationPreviewSchema.parse(res.body);
+      return body.added.length + body.changed.length + body.cancelled.length;
+    });
+    const pending = results['publication preview (program month)']?.rows ?? 0;
+    expect(pending).toBeGreaterThanOrEqual(2_900);
+    expect(preview.p95).toBeLessThan(2_500);
+    // One publication: it consumes the pending set, so it is measured once.
+    const start = performance.now();
+    const res = s.ok(
+      await s.call(
+        owner,
+        'post',
+        '/schedules/publications',
+        { programId: program, from, to },
+        randomUUID(),
+      ),
+      201,
+    );
+    const elapsed = Math.round(performance.now() - start);
+    const published = publicationSchema.parse(res.body);
+    results['publish program month (one transaction)'] = {
+      p50: elapsed,
+      p95: elapsed,
+      rows: published.itemCount,
+    };
+    expect(published.itemCount).toBe(pending);
+    expect(elapsed).toBeLessThan(5_000);
+    expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
+  }, 300_000);
+
+  it('resolves an assignment end over 26 weeks of future duties in one transaction', async () => {
+    // Batch 3.2 (R4.7): the impact token, then the end with CANCEL (≈ 180 duties, published
+    // ones published-cancelled), on S31 data, under the exclusive access lock.
+    const pick = await prisma.$queryRaw<{ id: string; version: number }[]>`
+      SELECT a.id, a.version FROM assignments a JOIN persons p ON p.id = a.person_id
+      WHERE p.age_category = 'KNOWN_ADULT' AND a.program_id <> ${program}::uuid
+      ORDER BY a.id DESC LIMIT 1`;
+    const target = pick[0];
+    const body = {
+      version: target?.version,
+      endDate: today,
+      endReasonCategory: 'COMPLETED',
+      reason: 'Synthetic perf end',
+    };
+    const refusal = s.problem(
+      await s.call(owner, 'post', `/assignments/${target?.id}/end`, body),
+      409,
+      'SCHEDULE_IMPACT',
+    );
+    const start = performance.now();
+    s.ok(
+      await s.call(
+        owner,
+        'post',
+        `/assignments/${target?.id}/end`,
+        {
+          ...body,
+          scheduleResolution: {
+            impactToken: refusal.scheduleImpact?.impactToken,
+            uncovered: { action: 'CANCEL' },
+          },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    const elapsed = Math.round(performance.now() - start);
+    results['assignment end with impact resolution'] = {
+      p50: elapsed,
+      p95: elapsed,
+      rows: refusal.scheduleImpact?.occurrences,
+    };
+    expect(refusal.scheduleImpact?.occurrences).toBeGreaterThan(150);
+    expect(elapsed).toBeLessThan(5_000);
+  }, 300_000);
 });

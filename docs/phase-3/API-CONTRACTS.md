@@ -278,3 +278,28 @@ routes with these approved refinements (`packages/contracts/src/schedules.ts` is
 | `POST /schedules/occurrences/:id/cancel`          | `{version, reasonCategory, reason, exception?}`; **D2** `reasonCategory` ∈ `ILLNESS`, `ABSENCE`, `SCHEDULE_CHANGE`, `PROGRAM_CHANGE`, `ASSIGNMENT_ENDED`, `ENTERED_IN_ERROR`, `OTHER` (required) plus the required free-text `reason`; both stored and audited                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Every write                                       | **I4:** a duty's work location (explicit or defaulted) must be active and linked to the program on the duty's date (`400`); materialization and template regeneration skip and report such dates                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Phase 2 lifecycle changes (`409 SCHEDULE_IMPACT`) | **I1:** the `scheduleImpact` counts and earliest date are included only when the caller's `schedules.read` covers every affected assignment                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+
+## Batch 3.2 as implemented (owner decisions of 2026-11-10)
+
+The publication and impact contracts are in `packages/contracts/src/schedules.ts` and
+`work.ts`; details and the confirmation list are in
+[`BATCH-3.2-NOTES.md`](BATCH-3.2-NOTES.md). Differences from §3, §8 and §9 above:
+
+- **§3 Publication:** `POST /schedules/publications` also accepts `excludeSelfInvolved` (§9.4).
+  Blocking problems in 3.2 are `SELF_INVOLVED`, `PUBLISHED_OVERLAP` and `NOT_PENDING`
+  (`SAFEGUARDING_REQUIREMENT_UNMET` arrives with eligibility in 3.4); warnings are
+  `SELF_PREPARED` and `STARTED_DUTY_CHANGE` (`409 WARNINGS_UNACKNOWLEDGED`;
+  `UNDELIVERABLE_RECIPIENTS` arrives in 3.5). Problems and warnings are returned in the
+  problem extensions `publicationProblems` and `publicationWarnings`. A publication has a
+  `kind`: `MANUAL`, `IMPACT_RESOLUTION` or `DISCARD`.
+- **§2 discard-change:** body `{version, exception?, reason?}` (an exception needs a reason);
+  refused for slot duties.
+- **§8, §9.1 Impact:** `scheduleResolution` is `{impactToken, uncovered?, transfer?,
+slotDuties?}`; `uncovered` and `slotDuties` are `CANCEL` or `REASSIGN {toAssignmentId}`;
+  `transfer` is `MOVE_WITH_ASSIGNMENT`. The coverage fields (`partlyCovered`, `fullyCovered`,
+  `providedCoverage`) and `acknowledgeWarnings` are not accepted until 3.4/3.5 (`400`). The
+  `409 SCHEDULE_IMPACT` extension gains `impactToken` (only for callers who may resolve) and
+  `startedOccurrences`. The preview's categories H2, H3 and S1 are always empty in 3.2.
+- **New:** `POST /schedules/assignments/:id/move-future-duties` `{version, toAssignmentId,
+fromDate, reason}` with `Idempotency-Key` → `{moved: [{from, to}], publicationId}`.
+- **Program deactivation** is refused (`409 CONFLICT`) while future duties exist (C3).

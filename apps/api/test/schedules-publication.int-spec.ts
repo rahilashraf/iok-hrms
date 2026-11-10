@@ -417,6 +417,47 @@ describe('schedule publication (PostgreSQL)', () => {
     });
   });
 
+  it('discard-change refuses slot duties (their holders change through the timetable)', async () => {
+    const date = d(21);
+    const saved = await t.save(w.actors.owner, {
+      programId: w.programs.masjid,
+      from: date,
+      to: date,
+      cells: [
+        {
+          localDate: date,
+          seriesKey: 'salah:isha',
+          localStartTime: '20:30',
+          localEndTime: '21:00',
+          holders: [{ assignmentId: w.assignments.iMasjid }],
+        },
+      ],
+    });
+    const dutyId = saved.cells[0]?.added[0]?.occurrenceId as string;
+    await published(w.actors.owner, { programId: w.programs.masjid, from: date, to: date });
+    // A direct, consistent working change (new revision) so that a change is pending.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE shift_occurrences SET label = 'renamed', revision = revision + 1,
+        version = version + 1 WHERE id = ${dutyId}::uuid`;
+      await tx.$executeRaw`INSERT INTO shift_occurrence_revisions (occurrence_id, revision,
+          assignment_id, person_id, program_id, position_id, slot_id, origin, local_date,
+          local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags, label,
+          detached, status, self_prepared, change_reason)
+        SELECT id, revision, assignment_id, person_id, program_id, position_id, slot_id, origin,
+               local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+               dst_flags, label, detached, status, self_prepared, 'EDITED'
+        FROM shift_occurrences WHERE id = ${dutyId}::uuid`;
+    });
+    const body = s.problem(
+      await s.call(w.actors.owner, 'post', `/schedules/occurrences/${dutyId}/discard-change`, {
+        version: await s.version('occurrence', dutyId),
+      }),
+      409,
+      'CONFLICT',
+    );
+    expect(body.detail).toMatch(/timetable/);
+  });
+
   describe('self-involvement (R6, S39)', () => {
     it('refuses the caller’s own duty unless excluded; another publisher publishes it; preview counts it', async () => {
       const a = await fresh();
@@ -653,6 +694,31 @@ describe('schedule publication (PostgreSQL)', () => {
   });
 
   describe('database backstops', () => {
+    it('a successor must follow a cancelled duty (schedule_succession)', async () => {
+      const a = await fresh();
+      const x = await duty(a.assignment, d(20));
+      const successor = randomUUID();
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`INSERT INTO shift_occurrences (id, assignment_id, person_id,
+              program_id, position_id, succeeds_occurrence_id, origin, local_date,
+              local_start_time, local_end_time, start_at, end_at, updated_at)
+            SELECT ${successor}::uuid, assignment_id, person_id, program_id, position_id, id,
+                   'SUCCESSION', local_date, TIME '11:00', TIME '12:00', start_at + INTERVAL '2 hours',
+                   end_at + INTERVAL '2 hours', now()
+            FROM shift_occurrences WHERE id = ${x.id}::uuid`;
+          await tx.$executeRaw`INSERT INTO shift_occurrence_revisions (occurrence_id, revision,
+              assignment_id, person_id, program_id, position_id, succeeds_occurrence_id, origin,
+              local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+              dst_flags, detached, status, self_prepared, change_reason)
+            SELECT id, revision, assignment_id, person_id, program_id, position_id,
+                   succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+                   end_day_offset, start_at, end_at, dst_flags, detached, status, self_prepared,
+                   'ASSIGNMENT_IMPACT' FROM shift_occurrences WHERE id = ${successor}::uuid`;
+        }),
+      ).rejects.toThrow(/schedule_succession/);
+    });
+
     it('a published revision without a publication item is refused at commit; history is append-only', async () => {
       const a = await fresh();
       const x = await duty(a.assignment, d(19));
