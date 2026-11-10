@@ -160,11 +160,7 @@ describe('timetable authorization (PostgreSQL)', () => {
     // Neither may change that slot (owner decision D6: a generic 409; see
     // schedules-timetable-scope-conflict); resubmitting their own view changes nothing.
     // Naming the protected holder is "not found".
-    t.problem(
-      await t.put(masjidScheduler, body([isha([w.assignments.iMasjid])])),
-      409,
-      'CONFLICT',
-    );
+    t.problem(await t.put(masjidScheduler, body([isha([w.assignments.iMasjid])])), 409, 'CONFLICT');
     expect((await t.save(orgScheduler, body([isha([])]))).cells[0]?.outcome).toBe('UNCHANGED');
     t.problem(
       await t.put(

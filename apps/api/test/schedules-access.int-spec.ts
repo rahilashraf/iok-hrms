@@ -490,11 +490,32 @@ describe('scheduling authorization (PostgreSQL)', () => {
   });
   describe('security review fixes (M1, M2, L1, L3)', () => {
     it('M1: moving a future duty into the past is an exception (program scope refused)', async () => {
+      // The duty must not have started when created and is then moved to 00:00 the same day
+      // (already past). A fixed 23:00 start failed when the suite ran in the 23:00 hour
+      // (Toronto); the start now follows the clock, waiting past midnight in the last minutes.
+      const torontoMinutes = () => {
+        const [h, m] = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'America/Toronto',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        })
+          .format(new Date())
+          .split(':')
+          .map(Number);
+        return (h as number) * 60 + (m as number);
+      };
+      const hhmm = (min: number) =>
+        `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+      if (torontoMinutes() >= 23 * 60 + 55) {
+        await new Promise((r) => setTimeout(r, (24 * 60 + 1 - torontoMinutes()) * 60_000));
+      }
+      const start = Math.max(23 * 60, torontoMinutes() + 2);
       const soon = await s.duty(w.actors.owner, {
         assignmentId: w.assignments.cSchool,
-        localDate: today,
-        localStartTime: '23:00',
-        localEndTime: '23:30',
+        localDate: torontoToday(),
+        localStartTime: hhmm(start),
+        localEndTime: hhmm(Math.min(start + 30, 23 * 60 + 59)),
       });
       s.problem(
         await s.call(schoolScheduler, 'patch', `/schedules/occurrences/${soon.id}`, {
@@ -528,7 +549,7 @@ describe('scheduling authorization (PostgreSQL)', () => {
         where: { occurrenceId_revision: { occurrenceId: soon.id, revision: moved.revision } },
       });
       expect(rev.changeReason).toBe('EXCEPTION');
-    });
+    }, 600_000);
 
     it('M2: nobody records an exception for their own started duty', async () => {
       const own = await actorWithPermissions(
