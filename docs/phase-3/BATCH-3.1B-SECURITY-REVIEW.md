@@ -176,3 +176,15 @@ protected-person information leakage.
 | T1  | Low      | Concurrency coverage: the database backstop is not exercised under concurrency through the API, because both API paths lock the Person first                                                                                              | Partly addressed: date-of-birth race rounds and a Person-unchanged assertion were added. The database backstop is covered by direct-SQL tests and mutation SM-d/RA-d |
 | T2  | Low      | The RM3-C test silently passed near local midnight                                                                                                                                                                                        | **Fixed:** it now reports itself as skipped (`ctx.skip()`)                                                                                                           |
 | T3  | Info     | The direct-SQL test checks the database message, not the HTTP mapping                                                                                                                                                                     | The HTTP mapping is unit-tested (F2)                                                                                                                                 |
+
+## Owner acceptance of the residual findings (2026-11-10)
+
+| #   | Disposition                                                                                                                                                                                                                                                                                                                              |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F3  | **Accepted for Batch 3.1B with mitigation requirements:** classify appropriate Salah series in advance; hide `unstaffed` on organization-managed slots from program-scoped managers (**open: not implemented in 3.1B**); keep classification history and reasons restricted (holds today); **review again before production deployment** |
+| F8  | **Accepted for code merge with mandatory deployment controls (not waived):** non-owner application role; migration ownership separated from application access; periodic invariant verification in Batch 3.8; privileges and trigger protections verified before production deployment                                                   |
+
+No High-severity finding was raised in any round. Every Medium finding is fixed (M1, M2, R-M3
+via D6 and option 2, M-1, M-2 via RM3-A, F1) or explicitly accepted by the owner (F3 for the
+3.1B residual inference; M-3 is the same inference, mitigated by RM3-B and F3). No Low or Info
+finding is open beyond the accepted and recorded items.

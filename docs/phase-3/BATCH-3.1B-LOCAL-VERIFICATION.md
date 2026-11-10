@@ -183,3 +183,23 @@ state**; single-duty cancellation **resolved**; M-1, L-1, L-5, L-8, F-1 fixed; t
 and SM1/SM3** (`OPEN-DECISIONS.md` §10). Round 4 (RM3-A, RM3-C, with a follow-up pass): RM3-A
 requirements **satisfied**, races **sound**, bypass resistance **good**, no direct leak;
 F1, F2, F4, F5, F6, N1, T2 fixed; F3 and F8 await owner acknowledgement.
+
+## Acceptance state (2026-11-10)
+
+| Pre-merge check                                                           | Result                                                                                                                                              |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Based on the expected `main`                                           | `origin/main` is `2da9b581baec4d6cd4466807304f70ee97f2cb5b` (the Batch 3.1A merge), which is also the branch's merge base: no new commits on `main` |
+| 2. Head changes since the verified code are authorized documentation only | Since `aeff0dd` (the last product/test commit), only documentation files changed                                                                    |
+| 3. 15-check evidence matches the final product code                       | The 15 checks above ran on `aeff0dd` with a clean tree; no product or test file changed after it                                                    |
+| 4. No unresolved High/Medium security finding                             | None, apart from the owner-accepted residual risks F3 and F8 (see the security review)                                                              |
+| 5. Review threads and merge conflicts                                     | Checked on GitHub at acceptance (see the PR)                                                                                                        |
+
+The owner's acceptance of F3 and F8 leaves these pre-production requirements open:
+
+- F3: `unstaffed` hidden on organization-managed slots for program-scoped readers;
+- F3: a renewed residual-risk review before production deployment;
+- F8: a non-owner application role, migration and application access separated, periodic
+  invariant verification (Batch 3.8), and privileges and trigger protections verified before
+  production deployment.
+
+**Merge is not authorized yet; it awaits the owner's separate explicit authorization.**

@@ -223,3 +223,23 @@ templates and bulk one-offs cannot create slot duties; the audit log is organiza
 - `mapScheduleDatabaseErrors` maps `slot_holder_limit` and `slot_integrity`.
 - Regression pins updated for the new routes, triggers and constraints (route protection, 3.1A
   migration and core suites); the backup rehearsal fingerprints and checks the slot tables.
+
+## Owner acceptance: residual risks and pre-production requirements (2026-11-10)
+
+- **F3 (slot-classification inference): accepted for Batch 3.1B, with mitigation
+  requirements.**
+  - Appropriate Salah series are classified organization-managed in advance.
+  - Organization-managed slots must not expose `unstaffed` to program-scoped managers. This is
+    **not implemented in 3.1B**: no product-code change was authorized for it, so it is a tracked
+    pre-production change.
+  - Classification history and reasons stay restricted. This holds today: there is no reader
+    route, slot records carry a fixed note, and the audit log is organization-scope only.
+  - The residual risk is reviewed again before production deployment.
+- **F8 (trigger-based database backstop): accepted for code merge, with mandatory deployment
+  controls that acceptance does not waive.**
+  - Application connections use a non-owner role.
+  - Migration ownership is separated from application access.
+  - A periodic invariant verification is part of Batch 3.8.
+  - Privileges and trigger protections are verified before production deployment.
+
+Register: `OPEN-DECISIONS.md` §10 (owner acceptance decisions).
