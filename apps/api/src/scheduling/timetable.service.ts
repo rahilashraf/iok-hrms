@@ -535,6 +535,8 @@ export class TimetableService {
     const creates: PlannedDuty[] = [];
     const locationChecks: { workLocationId: string; date: string; path: string }[] = [];
     const diffs: TimetableSaveResponse['cells'] = [];
+    /** Cells that would change a slot with a holder outside the caller's scope (D6). */
+    const refusedSlots: { slotId: string; cell: number }[] = [];
     const summary = {
       slotsCreated: 0,
       slotsChanged: 0,
@@ -591,7 +593,7 @@ export class TimetableService {
       // (in practice a protected Person the caller may not see: B13-4 gives every program
       // manager workforce.read over the program's other Persons) is never changed,
       // neither wholly nor partly. Any change to it is refused with one generic 409 that names
-      // no cell, slot, holder, count or reason, and the whole save is rolled back. The caller's
+      // no cell, slot, holder, count or reason, after all other checks; nothing is written. The caller's
       // view of the slot is the holders they can see, so resubmitting that view is UNCHANGED.
       const outsideScope = current.some((h) => !assignments.get(h.assignment_id)?.working);
       const seen = current.filter((h) => {
@@ -599,16 +601,10 @@ export class TimetableService {
         return a?.visible === true || a?.working === true;
       });
       const refuseOutsideScope = (slotId: string) => {
-        if (!outsideScope) return;
-        throw new AccessRefusal('CONFLICT', TIMETABLE_SCOPE_CONFLICT, {
-          action: 'access.denied',
-          subject: { type: 'responsibility_slot', id: slotId },
-          details: {
-            required: ['schedules.manage', 'workforce.read'],
-            where: 'timetable:holder_outside_scope',
-            cell: index,
-          },
-        });
+        // Recorded, not thrown here: the refusal comes only after every other check (review
+        // R-M3), so it cannot be told apart from a valid save by a request that is invalid in
+        // some other way; a probe must be a real change, which is written and audited.
+        if (outsideScope) refusedSlots.push({ slotId, cell: index });
       };
       const started = (instant: Date) => instant <= now;
 
@@ -823,6 +819,23 @@ export class TimetableService {
       ],
       [...cancels.map((c) => c.id), ...retimes.map((r) => r.id)],
     );
+
+    // Owner decision D6: after every other check and before any write, one generic refusal
+    // (no cell, slot, holder, count or reason in the response; details for auditors only).
+    if (refusedSlots.length > 0) {
+      throw new AccessRefusal('CONFLICT', TIMETABLE_SCOPE_CONFLICT, {
+        action: 'access.denied',
+        subject: {
+          type: 'responsibility_slot',
+          id: (refusedSlots[0] as { slotId: string }).slotId,
+        },
+        details: {
+          required: ['schedules.manage', 'workforce.read'],
+          where: 'timetable:holder_outside_scope',
+          slots: refusedSlots,
+        },
+      });
+    }
 
     // 5. Writes, only the differences (deferred checks run at commit).
     const note = redactFreeText(input.reason).slice(0, 500);

@@ -268,6 +268,76 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
     }
   });
 
+  it('no free probe: every other error takes precedence over the conflict (review R-M3)', async () => {
+    const date = nextDate();
+    // H holds a protected Person; N a holder the manager can see. Both look the same otherwise.
+    await t.save(
+      w.actors.owner,
+      body([
+        cell(date, 'salah:dhuhr', [w.assignments.uMasjid]),
+        cell(date, 'salah:asr', [], { localStartTime: '15:30', localEndTime: '16:00' }),
+      ]),
+    );
+    const unlinked = await t.location(w.actors.owner);
+    const probes: [
+      string,
+      number,
+      string,
+      (seriesKey: string, times: Record<string, unknown>) => object[],
+    ][] = [
+      // An invalid location on an otherwise unchanged cell.
+      [
+        'location',
+        400,
+        'VALIDATION_FAILED',
+        (k, times) => [cell(date, k, [], { ...times, workLocationId: unlinked })],
+      ],
+      // A cancellation plus an unknown holder in another cell.
+      [
+        'unknown holder',
+        404,
+        'NOT_FOUND',
+        (k, times) => [
+          cell(date, k, [], { ...times, cancelled: true }),
+          cell(nextDate(), 'salah:fajr', ['01900000-0000-7000-8000-000000000000'], {
+            localStartTime: '05:30',
+            localEndTime: '06:00',
+          }),
+        ],
+      ],
+      // Two holders in a SINGLE slot.
+      [
+        'holder limit',
+        409,
+        'SLOT_HOLDER_LIMIT',
+        (k, times) => [cell(date, k, [w.assignments.iMasjid, w.assignments.vMasjid], times)],
+      ],
+    ];
+    for (const [label, status, code, cells] of probes) {
+      const before = await fingerprint();
+      const hidden = t.problem(
+        await t.put(masjidScheduler, body(cells('salah:dhuhr', {}))),
+        status,
+        code,
+      );
+      const plain = t.problem(
+        await t.put(
+          masjidScheduler,
+          body(cells('salah:asr', { localStartTime: '15:30', localEndTime: '16:00' })),
+        ),
+        status,
+        code,
+      );
+      // Details echo only the request (e.g. the series key), never anything about the holders.
+      const strip = ({ correlationId: _c, instance: _i, detail, ...rest }: typeof hidden) => ({
+        ...rest,
+        detail: detail?.replace(/salah:(dhuhr|asr)/g, 'KEY'),
+      });
+      expect({ label, ...strip(hidden) }).toEqual({ label, ...strip(plain) });
+      expect(await fingerprint()).toEqual(before);
+    }
+  });
+
   it('mixed-authority bulk save: one refused cell rolls back every cell, wherever it is', async () => {
     const date = nextDate();
     const other = nextDate();
@@ -409,7 +479,7 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
     expect(correlationId).toBeTruthy();
     const revised = await prisma.shiftOccurrenceRevision.findMany({
       where: { correlationId },
-      select: { occurrenceId: true },
+      select: { occurrenceId: true, assignmentId: true },
     });
     const events = await prisma.auditEvent.findMany({
       where: { correlationId, action: { startsWith: 'schedule.slot.' } },
@@ -422,18 +492,23 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
       fromAssignmentId: string;
       toAssignmentId: string;
     };
+    // Each (duty, assignment) pair named by the audit events matches the revision rows.
     const named = events.flatMap((e) => {
       const d = e.details as { added: Ref[]; removed: Ref[]; reassigned: Move[]; retimed: Ref[] };
-      for (const r of [...d.added, ...d.removed, ...d.retimed]) expect(r.assignmentId).toBeTruthy();
       return [
-        ...d.added.map((r) => r.occurrenceId),
-        ...d.removed.map((r) => r.occurrenceId),
-        ...d.retimed.map((r) => r.occurrenceId),
-        ...d.reassigned.flatMap((r) => [r.fromOccurrenceId, r.toOccurrenceId]),
+        ...[...d.added, ...d.removed, ...d.retimed].map(
+          (r) => `${r.occurrenceId}/${r.assignmentId}`,
+        ),
+        ...d.reassigned.flatMap((r) => [
+          `${r.fromOccurrenceId}/${r.fromAssignmentId}`,
+          `${r.toOccurrenceId}/${r.toAssignmentId}`,
+        ]),
       ];
     });
     expect(new Set(named).size).toBe(named.length);
-    expect([...named].sort()).toEqual(revised.map((r) => r.occurrenceId).sort());
+    expect([...named].sort()).toEqual(
+      revised.map((r) => `${r.occurrenceId}/${r.assignmentId}`).sort(),
+    );
     expect(revised).toHaveLength(5); // 2 reassignment + 1 removal + 1 retime + 1 removal
     const slotRevisions = await prisma.responsibilitySlotRevision.findMany({
       where: { correlationId },
