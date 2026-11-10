@@ -29,7 +29,6 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
   let t: ReturnType<typeof timetableClient>;
   let w: ScopedWorld;
   const today = torontoToday();
-  let masjidScheduler: Actor;
   let schoolScheduler: Actor;
   let orgScheduler: Actor;
   /** Extra protected (unknown-age) holders in the Masjid. */
@@ -39,6 +38,8 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
   let day = 20;
 
   const nextDate = () => addDays(today, day++);
+  /** R-M3: a protected Person may hold only an organization-managed slot. */
+  const ORG = { management: 'ORGANIZATION' } as const;
   const body = (cells: object[]) => ({
     programId: w.programs.masjid,
     from: today,
@@ -131,13 +132,6 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
       ['schedules.read', 'schedules.manage', 'workforce.read'],
       ['PROGRAM'],
     );
-    masjidScheduler = await scopedActor(
-      app,
-      'Synthetic Masjid Scheduler',
-      scheduler,
-      'PROGRAM',
-      w.programs.masjid,
-    );
     schoolScheduler = await scopedActor(
       app,
       'Synthetic School Scheduler',
@@ -169,37 +163,36 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
         localEndTime: '20:00',
         ...extra,
       });
-    const saved = await t.save(w.actors.owner, body([isha([w.assignments.uMasjid])]));
+    const saved = await t.save(w.actors.owner, body([isha([w.assignments.uMasjid], ORG)]));
     const slotId = saved.cells[0]?.slotId as string;
     const duty = saved.cells[0]?.added[0]?.occurrenceId as string;
-    // The program manager sees an unstaffed slot; resubmitting that view writes nothing.
-    expect(await slotOf(masjidScheduler, date, 'salah:isha')).toMatchObject({
+    // The organization manager without read_minors sees a count (R13), never the holder;
+    // resubmitting that view writes nothing.
+    expect(await slotOf(orgScheduler, date, 'salah:isha')).toMatchObject({
       slotId,
+      management: 'ORGANIZATION',
       holders: [],
-      hiddenHolders: null,
-      unstaffed: true,
+      hiddenHolders: 1,
+      unstaffed: false,
     });
     const before = await fingerprint();
-    const same = await t.save(masjidScheduler, body([isha([])]));
+    const same = await t.save(orgScheduler, body([isha([])]));
     expect(same.cells[0]).toMatchObject({ slotId, outcome: 'UNCHANGED', removed: [], added: [] });
     expect(await fingerprint()).toEqual(before);
     // Every change is refused identically: add, retime, mode change, cancel.
-    await conflict('single:add', masjidScheduler, [isha([w.assignments.iMasjid])]);
-    await conflict('single:retime', masjidScheduler, [isha([], { localEndTime: '20:05' })]);
-    await conflict('single:mode', masjidScheduler, [isha([], { holderMode: 'JOINT' })]);
-    await conflict('single:cancel', masjidScheduler, [isha([], { cancelled: true })]);
-    // The organization manager without read_minors: same view rule, same refusal.
-    const org = await t.save(orgScheduler, body([isha([])]));
-    expect(org.cells[0]?.outcome).toBe('UNCHANGED');
-    await conflict('single:org-add', orgScheduler, [isha([w.assignments.iMasjid])]);
+    await conflict('single:add', orgScheduler, [isha([w.assignments.iMasjid])]);
+    await conflict('single:retime', orgScheduler, [isha([], { localEndTime: '20:05' })]);
+    await conflict('single:mode', orgScheduler, [isha([], { holderMode: 'JOINT' })]);
+    await conflict('single:cancel', orgScheduler, [isha([], { cancelled: true })]);
+    await conflict('single:to-program', orgScheduler, [isha([], { management: 'PROGRAM' })]);
     // Naming the protected holder is "not found", exactly as for an unknown id.
     const unknown = t.problem(
-      await t.put(masjidScheduler, body([isha([w.assignments.uMasjid])])),
+      await t.put(orgScheduler, body([isha([w.assignments.uMasjid])])),
       404,
       'NOT_FOUND',
     );
     const missing = t.problem(
-      await t.put(masjidScheduler, body([isha(['01900000-0000-7000-8000-000000000000'])])),
+      await t.put(orgScheduler, body([isha(['01900000-0000-7000-8000-000000000000'])])),
       404,
       'NOT_FOUND',
     );
@@ -224,21 +217,21 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
       });
     const saved = await t.save(
       w.actors.owner,
-      body([joint([w.assignments.iMasjid, w.assignments.uMasjid, ...protectedHolders])]),
+      body([joint([w.assignments.iMasjid, w.assignments.uMasjid, ...protectedHolders], ORG)]),
     );
     expect(saved.summary.holdersAdded).toBe(4);
-    const slot = await slotOf(masjidScheduler, date, 'salah:maghrib');
+    const slot = await slotOf(orgScheduler, date, 'salah:maghrib');
     expect(slot?.holders.map((h) => h.assignmentId)).toEqual([w.assignments.iMasjid]);
-    expect(slot).toMatchObject({ hiddenHolders: null, unstaffed: false });
+    expect(slot).toMatchObject({ hiddenHolders: 3, unstaffed: false });
     expect(
-      (await t.save(masjidScheduler, body([joint([w.assignments.iMasjid])]))).summary,
+      (await t.save(orgScheduler, body([joint([w.assignments.iMasjid])]))).summary,
     ).toMatchObject({ unchanged: 1 });
-    await conflict('joint:remove-visible', masjidScheduler, [joint([])]);
-    await conflict('joint:add', masjidScheduler, [
+    await conflict('joint:remove-visible', orgScheduler, [joint([])]);
+    await conflict('joint:add', orgScheduler, [
       joint([w.assignments.iMasjid, w.assignments.vMasjid]),
     ]);
-    await conflict('joint:reassign', masjidScheduler, [joint([w.assignments.vMasjid])]);
-    await conflict('joint:sub-interval', masjidScheduler, [
+    await conflict('joint:reassign', orgScheduler, [joint([w.assignments.vMasjid])]);
+    await conflict('joint:sub-interval', orgScheduler, [
       cell(date, 'salah:maghrib', [], {
         localStartTime: '17:00',
         localEndTime: '17:20',
@@ -248,7 +241,7 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
         ],
       }),
     ]);
-    await conflict('joint:to-single', masjidScheduler, [
+    await conflict('joint:to-single', orgScheduler, [
       joint([w.assignments.iMasjid], { holderMode: 'SINGLE' }),
     ]);
   });
@@ -257,12 +250,12 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
     // protectedHolders[0] is of unknown age, [1] a known minor.
     for (const [n, holder] of protectedHolders.entries()) {
       const date = nextDate();
-      await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [holder])]));
-      expect(await slotOf(masjidScheduler, date, 'salah:dhuhr')).toMatchObject({
+      await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [holder], ORG)]));
+      expect(await slotOf(orgScheduler, date, 'salah:dhuhr')).toMatchObject({
         holders: [],
-        unstaffed: true,
+        hiddenHolders: 1,
       });
-      await conflict(`category:${n}`, masjidScheduler, [
+      await conflict(`category:${n}`, orgScheduler, [
         cell(date, 'salah:dhuhr', [w.assignments.iMasjid]),
       ]);
     }
@@ -274,8 +267,8 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
     await t.save(
       w.actors.owner,
       body([
-        cell(date, 'salah:dhuhr', [w.assignments.uMasjid]),
-        cell(date, 'salah:asr', [], { localStartTime: '15:30', localEndTime: '16:00' }),
+        cell(date, 'salah:dhuhr', [w.assignments.uMasjid], ORG),
+        cell(date, 'salah:asr', [], { localStartTime: '15:30', localEndTime: '16:00', ...ORG }),
       ]),
     );
     const unlinked = await t.location(w.actors.owner);
@@ -316,13 +309,13 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
     for (const [label, status, code, cells] of probes) {
       const before = await fingerprint();
       const hidden = t.problem(
-        await t.put(masjidScheduler, body(cells('salah:dhuhr', {}))),
+        await t.put(orgScheduler, body(cells('salah:dhuhr', {}))),
         status,
         code,
       );
       const plain = t.problem(
         await t.put(
-          masjidScheduler,
+          orgScheduler,
           body(cells('salah:asr', { localStartTime: '15:30', localEndTime: '16:00' })),
         ),
         status,
@@ -341,9 +334,9 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
   it('mixed-authority bulk save: one refused cell rolls back every cell, wherever it is', async () => {
     const date = nextDate();
     const other = nextDate();
-    await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [w.assignments.uMasjid])]));
+    await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [w.assignments.uMasjid], ORG)]));
     const own = await t.save(
-      masjidScheduler,
+      orgScheduler,
       body([
         cell(date, 'salah:asr', [w.assignments.iMasjid], {
           localStartTime: '15:30',
@@ -364,21 +357,21 @@ describe('timetable: holders outside the caller’s scope (D6)', () => {
       }),
     ];
     const refused = cell(date, 'salah:dhuhr', [w.assignments.tMasjid]);
-    await conflict('bulk:first', masjidScheduler, [refused, ...allowed]);
-    await conflict('bulk:middle', masjidScheduler, [
+    await conflict('bulk:first', orgScheduler, [refused, ...allowed]);
+    await conflict('bulk:middle', orgScheduler, [
       ...allowed.slice(0, 1),
       refused,
       ...allowed.slice(1),
     ]);
-    await conflict('bulk:last', masjidScheduler, [...allowed, refused]);
+    await conflict('bulk:last', orgScheduler, [...allowed, refused]);
     // Without the refused cell the same save succeeds (the rollback was the refusal's only cause).
-    const ok = await t.save(masjidScheduler, body(allowed));
+    const ok = await t.save(orgScheduler, body(allowed));
     expect(ok.summary).toMatchObject({ slotsCreated: 2, holdersReassigned: 1 });
   });
 
   it('program isolation: another program’s manager gets the program refusal, never the conflict', async () => {
     const date = nextDate();
-    await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [w.assignments.uMasjid])]));
+    await t.save(w.actors.owner, body([cell(date, 'salah:dhuhr', [w.assignments.uMasjid], ORG)]));
     for (const cells of [
       [cell(date, 'salah:dhuhr', [])],
       [cell(date, 'salah:dhuhr', [w.assignments.tSchool])],

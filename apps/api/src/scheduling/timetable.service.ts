@@ -3,6 +3,7 @@ import {
   type PutTimetableRequest,
   SCHEDULE_MAX_RANGE_DAYS,
   type SlotHolderMode,
+  type SlotManagement,
   type TimetableCell,
   type TimetableQuery,
   type TimetableResponse,
@@ -20,7 +21,7 @@ import { fromDbDate, localDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { assertReaches, reaches } from '../workforce/scope-coverage.js';
+import { assertReaches, protectedPersonSql, reaches } from '../workforce/scope-coverage.js';
 import { mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
 import {
   type ScheduleAccess,
@@ -73,6 +74,7 @@ interface SlotRow {
   end_at: Date;
   work_location_id: string | null;
   holder_mode: SlotHolderMode;
+  management: SlotManagement;
   status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED';
   revision: number;
   published_revision: number | null;
@@ -101,6 +103,8 @@ interface AssignmentRow {
   status: 'ACTIVE' | 'CANCELLED';
   visible: boolean;
   working: boolean;
+  /** Age-protected as of the organization's date (R-M3: such holders need an ORGANIZATION slot). */
+  protected: boolean;
 }
 
 interface PlannedDuty {
@@ -240,6 +244,7 @@ export class TimetableService {
              coalesce(r.dst_flags, s.dst_flags) AS dst_flags, s.end_day_offset,
              CASE WHEN ${working} THEN s.work_location_id ELSE r.work_location_id END AS work_location_id,
              coalesce(r.holder_mode, s.holder_mode)::text AS holder_mode,
+             coalesce(r.management, s.management)::text AS management,
              coalesce(r.status, s.status)::text AS status,
              coalesce(r.revision, s.revision) AS revision, s.published_revision, s.version
       FROM responsibility_slots s
@@ -317,6 +322,7 @@ export class TimetableService {
           dstFlags: s.dst_flags as TimetableSlot['dstFlags'],
           workLocationId: s.work_location_id,
           holderMode: s.holder_mode,
+          management: s.management,
           status: s.status,
           revision: s.revision,
           publishedRevision: s.published_revision,
@@ -436,7 +442,8 @@ export class TimetableService {
         : tx.$queryRaw<SlotRow[]>`
             SELECT s.id, s.series_key, s.congregation_key, s.local_date, s.local_start_time,
                    s.local_end_time, s.start_at, s.end_at, s.work_location_id,
-                   s.holder_mode::text AS holder_mode, s.status::text AS status, s.revision,
+                   s.holder_mode::text AS holder_mode, s.management::text AS management,
+                   s.status::text AS status, s.revision,
                    s.published_revision, s.version
             FROM responsibility_slots s
             JOIN unnest(${cells.map((c) => c.localDate)}::date[],
@@ -482,7 +489,8 @@ export class TimetableService {
             SELECT a.id, a.person_id, a.program_id, a.position_id, a.start_date, a.end_date,
                    a.status::text AS status,
                    ${scheduleVisibleSql(acc, 'a', today)} AS visible,
-                   ${scheduleWorkingSql(acc, 'a', today)} AS working
+                   ${scheduleWorkingSql(acc, 'a', today)} AS working,
+                   ${protectedPersonSql(Prisma.raw('a.person_id'), today)} AS protected
             FROM assignments a WHERE a.id = ANY(${assignmentIds}::uuid[])
             ORDER BY a.id`;
     // Then the reachable in-program assignments FOR SHARE (their Persons are locked above).
@@ -511,6 +519,26 @@ export class TimetableService {
     const actor = await tx.$queryRaw<{ person_id: string | null }[]>`
       SELECT person_id FROM users WHERE id = ${auth.user.id}::uuid`;
     const actorPerson = actor[0]?.person_id ?? null;
+    // R-M3 (owner decision, option 2): organization-managed slots are changed only with
+    // organization-scope working authority; the classification never depends on the holders.
+    const organizationManager = acc.manage.org && acc.workforceRead.org;
+    const refuseOrganizationManaged = (slotId: string | null, index: number) => {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'This slot is organization-managed: only an organization-wide schedule manager can change or classify it.',
+        {
+          action: 'access.denied',
+          subject: slotId
+            ? { type: 'responsibility_slot', id: slotId }
+            : { type: 'program', id: programId },
+          details: {
+            required: ['schedules.manage', 'workforce.read'],
+            where: 'timetable:organization_managed',
+            cell: index,
+          },
+        },
+      );
+    };
 
     // 3. Plan every cell.
     const newSlots: {
@@ -520,6 +548,7 @@ export class TimetableService {
       end: string;
       workLocationId: string | null;
       mode: SlotHolderMode;
+      management: SlotManagement;
     }[] = [];
     const revisedSlots: {
       id: string;
@@ -528,6 +557,7 @@ export class TimetableService {
       duty: ResolvedDuty;
       workLocationId: string | null;
       mode: SlotHolderMode;
+      management: SlotManagement;
     }[] = [];
     const cancelledSlots: string[] = [];
     const cancels: { id: string; reason: 'REASSIGNED' | 'CANCELLED' }[] = [];
@@ -537,6 +567,8 @@ export class TimetableService {
     const diffs: TimetableSaveResponse['cells'] = [];
     /** Cells that would change a slot with a holder outside the caller's scope (D6). */
     const refusedSlots: { slotId: string; cell: number }[] = [];
+    /** Each changed slot's management after the save (for its audit event). */
+    const managementOf = new Map<string, SlotManagement>();
     const summary = {
       slotsCreated: 0,
       slotsChanged: 0,
@@ -621,8 +653,12 @@ export class TimetableService {
             `The ${cell.seriesKey} slot on ${cell.localDate} has already started; it is not changed by the timetable.`,
           );
         }
+        if (slot.management === 'ORGANIZATION' && !organizationManager) {
+          refuseOrganizationManaged(slot.id, index);
+        }
         refuseOutsideScope(slot.id);
         cancelledSlots.push(slot.id);
+        managementOf.set(slot.id, slot.management);
         for (const h of current) {
           cancels.push({ id: h.id, reason: 'CANCELLED' });
           diff.removed.push({ assignmentId: h.assignment_id, occurrenceId: h.id });
@@ -639,6 +675,7 @@ export class TimetableService {
       const endTime = cell.localEndTime ?? (slot ? timeFromDb(slot.local_end_time) : undefined);
       if (!endTime) throw validation(`${at}.localEndTime`, 'is required for a new slot');
       const mode: SlotHolderMode = cell.holderMode ?? slot?.holder_mode ?? 'SINGLE';
+      const management: SlotManagement = cell.management ?? slot?.management ?? 'PROGRAM';
       const workLocationId =
         cell.workLocationId !== undefined ? cell.workLocationId : (slot?.work_location_id ?? null);
       const slotDuty = this.resolve(cell.localDate, startTime, endTime, timeZone, at);
@@ -682,7 +719,8 @@ export class TimetableService {
           timeFromDb(slot.local_start_time) !== startTime ||
           timeFromDb(slot.local_end_time) !== endTime ||
           slot.work_location_id !== workLocationId ||
-          slot.holder_mode !== mode);
+          slot.holder_mode !== mode ||
+          slot.management !== management);
       const currentBy = new Map(seen.map((h) => [h.assignment_id, h]));
       const desiredIds = new Set(desired.map((d) => d.a.id));
       const removed = seen.filter((h) => !desiredIds.has(h.assignment_id));
@@ -711,6 +749,24 @@ export class TimetableService {
           `The ${cell.seriesKey} slot on ${cell.localDate} has already started; it is not changed by the timetable.`,
         );
       }
+      if (
+        !organizationManager &&
+        (management === 'ORGANIZATION' || slot?.management === 'ORGANIZATION')
+      ) {
+        refuseOrganizationManaged(slot?.id ?? null, index);
+      }
+      // R-M3: an age-protected Person may hold only an organization-managed slot. Only holders
+      // the caller can see are named here (a hidden one is a D6 refusal below).
+      if (management === 'PROGRAM') {
+        desired.forEach((d, j) => {
+          if (d.a.protected) {
+            throw validation(
+              `${at}.holders.${j}.assignmentId`,
+              'an age-protected Person may hold only an organization-managed slot',
+            );
+          }
+        });
+      }
       if (slot) refuseOutsideScope(slot.id);
       if (workLocationId !== null) {
         locationChecks.push({ workLocationId, date: cell.localDate, path: `${at}.workLocationId` });
@@ -718,7 +774,15 @@ export class TimetableService {
       let slotId: string;
       if (!slot) {
         slotId = uuid7();
-        newSlots.push({ id: slotId, cell, duty: slotDuty, end: endTime, workLocationId, mode });
+        newSlots.push({
+          id: slotId,
+          cell,
+          duty: slotDuty,
+          end: endTime,
+          workLocationId,
+          mode,
+          management,
+        });
         diff.outcome = 'CREATED';
         diff.slotChanged = true;
         summary.slotsCreated++;
@@ -732,6 +796,7 @@ export class TimetableService {
             duty: slotDuty,
             workLocationId,
             mode,
+            management,
           });
           diff.slotChanged = true;
           summary.slotsChanged++;
@@ -739,6 +804,7 @@ export class TimetableService {
         diff.outcome = 'CHANGED';
       }
       diff.slotId = slotId;
+      managementOf.set(slotId, management);
       const label = (
         cell.congregationKey === 'main'
           ? cell.seriesKey
@@ -868,6 +934,7 @@ export class TimetableService {
             congregationKey: d.congregationKey,
             localDate: d.localDate,
             slotChanged: d.slotChanged,
+            management: managementOf.get(d.slotId),
             // Owner decision D12: every duty the save created, cancelled or revised is named
             // here with its assignment (ids only), so each duty revision written by this save
             // (same correlation id) is traceable to exactly one slot event.
@@ -990,6 +1057,7 @@ export class TimetableService {
       end: string;
       workLocationId: string | null;
       mode: SlotHolderMode;
+      management: SlotManagement;
     }[],
     note: string,
     actor: string,
@@ -1009,28 +1077,31 @@ export class TimetableService {
           ${slots.map((s) => s.duty.endAt)}::timestamptz[],
           ${slots.map((s) => s.duty.dstFlags.join(','))}::text[],
           ${slots.map((s) => s.workLocationId)}::uuid[],
-          ${slots.map((s) => s.mode)}::text[]
+          ${slots.map((s) => s.mode)}::text[],
+          ${slots.map((s) => s.management)}::text[]
         ) AS i(id, series_key, congregation_key, local_date, local_start_time, local_end_time,
-               start_at, end_at, dst_flags, work_location_id, holder_mode)
+               start_at, end_at, dst_flags, work_location_id, holder_mode, management)
       ), inserted AS (
         INSERT INTO responsibility_slots (id, program_id, series_key, congregation_key, local_date,
           local_start_time, local_end_time, start_at, end_at, dst_flags, work_location_id,
-          holder_mode, created_by_id, updated_by_id, updated_at)
+          holder_mode, management, created_by_id, updated_by_id, updated_at)
         SELECT i.id, ${programId}::uuid, i.series_key, i.congregation_key, i.local_date,
                i.local_start_time, i.local_end_time, i.start_at, i.end_at,
                coalesce(string_to_array(nullif(i.dst_flags, ''), ','), ARRAY[]::text[]),
-               i.work_location_id, i.holder_mode::slot_holder_mode, ${actor}::uuid, ${actor}::uuid,
+               i.work_location_id, i.holder_mode::slot_holder_mode,
+               i.management::slot_management, ${actor}::uuid, ${actor}::uuid,
                CURRENT_TIMESTAMP
         FROM input i
         RETURNING *
       )
       INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
         congregation_key, local_date, local_start_time, local_end_time, end_day_offset, start_at,
-        end_at, dst_flags, work_location_id, holder_mode, status, change_reason, reason_note,
-        actor_user_id, correlation_id)
+        end_at, dst_flags, work_location_id, holder_mode, management, status, change_reason,
+        reason_note, actor_user_id, correlation_id)
       SELECT s.id, s.revision, s.program_id, s.series_key, s.congregation_key, s.local_date,
              s.local_start_time, s.local_end_time, s.end_day_offset, s.start_at, s.end_at,
-             s.dst_flags, s.work_location_id, s.holder_mode, s.status, 'CREATED', ${note},
+             s.dst_flags, s.work_location_id, s.holder_mode, s.management, s.status, 'CREATED',
+             ${note},
              ${actor}::uuid, ${correlationId}
       FROM inserted s`;
   }
@@ -1044,6 +1115,7 @@ export class TimetableService {
       duty: ResolvedDuty;
       workLocationId: string | null;
       mode: SlotHolderMode;
+      management: SlotManagement;
     }[],
     cancelled: string[],
     note: string,
@@ -1056,6 +1128,7 @@ export class TimetableService {
           local_start_time = u.st, local_end_time = u.et, start_at = u.sa, end_at = u.ea,
           dst_flags = coalesce(string_to_array(nullif(u.flags, ''), ','), ARRAY[]::text[]),
           work_location_id = u.loc, holder_mode = u.mode::slot_holder_mode,
+          management = u.mgmt::slot_management,
           revision = s.revision + 1, version = s.version + 1,
           updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
         FROM unnest(${revised.map((r) => r.id)}::uuid[], ${revised.map((r) => r.start)}::time[],
@@ -1064,7 +1137,9 @@ export class TimetableService {
                     ${revised.map((r) => r.duty.endAt)}::timestamptz[],
                     ${revised.map((r) => r.duty.dstFlags.join(','))}::text[],
                     ${revised.map((r) => r.workLocationId)}::uuid[],
-                    ${revised.map((r) => r.mode)}::text[]) AS u(id, st, et, sa, ea, flags, loc, mode)
+                    ${revised.map((r) => r.mode)}::text[],
+                    ${revised.map((r) => r.management)}::text[])
+          AS u(id, st, et, sa, ea, flags, loc, mode, mgmt)
         WHERE s.id = u.id`;
     }
     if (cancelled.length > 0) {
@@ -1079,11 +1154,11 @@ export class TimetableService {
     await tx.$executeRaw`
       INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
         congregation_key, local_date, local_start_time, local_end_time, end_day_offset, start_at,
-        end_at, dst_flags, work_location_id, holder_mode, status, change_reason, reason_note,
-        actor_user_id, correlation_id)
+        end_at, dst_flags, work_location_id, holder_mode, management, status, change_reason,
+        reason_note, actor_user_id, correlation_id)
       SELECT s.id, s.revision, s.program_id, s.series_key, s.congregation_key, s.local_date,
              s.local_start_time, s.local_end_time, s.end_day_offset, s.start_at, s.end_at,
-             s.dst_flags, s.work_location_id, s.holder_mode, s.status,
+             s.dst_flags, s.work_location_id, s.holder_mode, s.management, s.status,
              u.reason::schedule_change_reason, ${note}, ${actor}::uuid, ${correlationId}
       FROM responsibility_slots s
       JOIN unnest(${ids}::uuid[], ${reasons}::text[]) AS u(id, reason) ON u.id = s.id`;

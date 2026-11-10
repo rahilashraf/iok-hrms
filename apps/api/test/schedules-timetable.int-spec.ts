@@ -527,7 +527,7 @@ describe('Salah timetable and responsibility slots (PostgreSQL)', () => {
     expect(foldSlot.dstFlags).toContain('DST_AMBIGUOUS_RESOLVED');
   });
 
-  it('keeps slot duties managed by the timetable; cancelling one removes the holder', async () => {
+  it('keeps slot duties managed by the timetable: no direct edit or cancellation', async () => {
     const a = await imamAssignment();
     const date = addDays(today, 15);
     const saved = await t.save(owner, {
@@ -549,15 +549,28 @@ describe('Salah timetable and responsibility slots (PostgreSQL)', () => {
       409,
       'CONFLICT',
     );
-    t.ok(
-      await t.call(owner, 'post', `/schedules/occurrences/${id}/cancel`, {
-        version: duty.version,
-        reasonCategory: 'ILLNESS',
-        reason: 'Synthetic illness',
-      }),
-      200,
-    );
-    // The next save re-adds the holder as a new duty (not a succession: nothing was reassigned).
+    // Owner decision (PR #28 review): a slot holder is not cancelled on its own, even by the
+    // Owner, with or without the exception flag (the duty has not started).
+    for (const exception of [undefined, true]) {
+      t.problem(
+        await t.call(owner, 'post', `/schedules/occurrences/${id}/cancel`, {
+          version: duty.version,
+          reasonCategory: 'ILLNESS',
+          reason: 'Synthetic illness',
+          ...(exception ? { exception } : {}),
+        }),
+        409,
+        'CONFLICT',
+      );
+    }
+    // The timetable removes the holder (unstaffed) and later re-adds them as a new duty (not a
+    // succession: nothing was reassigned).
+    const removed = await t.save(owner, {
+      programId: masjid,
+      ...range(),
+      cells: [cell(date, 'salah:dhuhr', [])],
+    });
+    expect(removed.cells[0]?.removed).toEqual([{ assignmentId: a.assignment, occurrenceId: id }]);
     const again = await t.save(owner, {
       programId: masjid,
       ...range(),

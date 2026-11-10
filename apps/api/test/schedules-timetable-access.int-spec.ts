@@ -147,8 +147,14 @@ describe('timetable authorization (PostgreSQL)', () => {
 
   it('never names or changes holders the caller cannot see (age protection)', async () => {
     const isha = (holders: string[]) =>
-      dhuhr(holders, { seriesKey: 'salah:isha', localStartTime: '19:30', localEndTime: '20:00' });
-    // The Owner places U (unknown age: protected) as the Isha holder.
+      dhuhr(holders, {
+        seriesKey: 'salah:isha',
+        localStartTime: '19:30',
+        localEndTime: '20:00',
+        management: 'ORGANIZATION',
+      });
+    // The Owner places U (unknown age: protected) as the Isha holder: an age-protected Person
+    // may hold only an organization-managed slot (R-M3).
     const saved = await t.save(w.actors.owner, body([isha([w.assignments.uMasjid])]));
     const slotId = saved.cells[0]?.slotId as string;
     // A program manager without read_minors: the holder is neither named nor counted.
@@ -157,10 +163,16 @@ describe('timetable authorization (PostgreSQL)', () => {
     // An organization-wide manager without read_minors: counted, never named.
     const org = (await t.read(orgScheduler, query())).slots.find((s) => s.slotId === slotId);
     expect(org).toMatchObject({ holders: [], hiddenHolders: 1, unstaffed: false });
-    // Neither may change that slot (owner decision D6: a generic 409; see
-    // schedules-timetable-scope-conflict); resubmitting their own view changes nothing.
+    // The program manager may not change an organization-managed slot, whoever holds it (R-M3;
+    // see schedules-timetable-slot-management); the organization manager without read_minors
+    // gets the generic D6 conflict. Resubmitting one's own view changes nothing.
     // Naming the protected holder is "not found".
-    t.problem(await t.put(masjidScheduler, body([isha([w.assignments.iMasjid])])), 409, 'CONFLICT');
+    t.problem(
+      await t.put(masjidScheduler, body([isha([w.assignments.iMasjid])])),
+      403,
+      'FORBIDDEN',
+    );
+    t.problem(await t.put(orgScheduler, body([isha([w.assignments.iMasjid])])), 409, 'CONFLICT');
     expect((await t.save(orgScheduler, body([isha([])]))).cells[0]?.outcome).toBe('UNCHANGED');
     t.problem(
       await t.put(

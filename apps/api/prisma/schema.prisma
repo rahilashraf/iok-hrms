@@ -1653,6 +1653,14 @@ enum SlotHolderMode {
   @@map("slot_holder_mode")
 }
 
+/// Who manages a responsibility slot (Batch 3.1B, owner decision R-M3 option 2).
+enum SlotManagement {
+  PROGRAM
+  ORGANIZATION
+
+  @@map("slot_management")
+}
+
 /// A program-level responsibility (e.g. Dhuhr on one date, one congregation). Its identity
 /// (program, series, congregation, date) never changes; it confers no access and has no
 /// attendance. I8: one live slot per key (exclusion constraint `responsibility_slots_key`).
@@ -1670,6 +1678,7 @@ model ResponsibilitySlot {
   dstFlags          String[]         @default([]) @map("dst_flags")
   workLocationId    String?          @map("work_location_id") @db.Uuid
   holderMode        SlotHolderMode   @default(SINGLE) @map("holder_mode")
+  management        SlotManagement   @default(PROGRAM)
   status            OccurrenceStatus @default(DRAFT)
   revision          Int              @default(1)
   publishedRevision Int?             @map("published_revision")
@@ -1704,6 +1713,7 @@ model ResponsibilitySlotRevision {
   dstFlags        String[]             @map("dst_flags")
   workLocationId  String?              @map("work_location_id") @db.Uuid
   holderMode      SlotHolderMode       @map("holder_mode")
+  management      SlotManagement       @default(PROGRAM)
   status          OccurrenceStatus
   changeReason    ScheduleChangeReason @map("change_reason")
   reasonNote      String?              @map("reason_note") @db.VarChar(500)

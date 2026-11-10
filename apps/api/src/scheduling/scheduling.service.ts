@@ -162,6 +162,11 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
         detail: 'A single-holder responsibility slot can have only one responsible holder.',
       });
     }
+    if (cause.code === '23514' && cause.message?.includes('slot_management')) {
+      throw new AppException('CONFLICT', {
+        detail: 'An age-protected Person may hold only an organization-managed slot.',
+      });
+    }
     if (cause.code === '23514' && cause.message?.includes('slot_integrity')) {
       throw new AppException('CONFLICT', {
         detail: 'The duty does not fit its responsibility slot (program, date or interval).',
@@ -1889,7 +1894,40 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'The duty is already cancelled.');
       }
+      if (o.slotId !== null && o.startAt > ctx.now) {
+        // Owner decision (PR #28 review): a slot holder is removed or replaced through the
+        // timetable only, which keeps the change atomic, its succession history and its
+        // organization-managed and D6 checks. A started slot duty can still be cancelled as
+        // the 3.1A organization-scope exception below.
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This duty belongs to a responsibility slot. Change its holders through the timetable.',
+        );
+      }
       this.assertEditable(ctx, o.startAt, o.id, input.exception);
+      if (o.slotId !== null) {
+        // The exception for a started slot duty: an organization-managed slot also needs
+        // organization-wide workforce.read, as for every change to it (R-M3). No lock is
+        // needed: the duty has started, so its slot has too, and the timetable never changes
+        // a started slot (D5), so the classification cannot change meanwhile.
+        const slot = await ctx.tx.$queryRaw<{ management: string }[]>`
+          SELECT management::text AS management FROM responsibility_slots
+          WHERE id = ${o.slotId}::uuid`;
+        if (slot[0]?.management === 'ORGANIZATION' && !ctx.acc.workforceRead.org) {
+          throw new AccessRefusal(
+            'FORBIDDEN',
+            'This slot is organization-managed: only an organization-wide schedule manager can change it.',
+            {
+              action: 'access.denied',
+              subject: { type: 'shift_occurrence', id: o.id },
+              details: {
+                required: ['schedules.manage', 'workforce.read'],
+                where: 'schedule:organization_managed_slot',
+              },
+            },
+          );
+        }
+      }
       const isTemplateDuty = o.templateId !== null;
       const updated = await this.reviseDuty(
         ctx,

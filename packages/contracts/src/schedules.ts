@@ -502,6 +502,16 @@ export const SLOT_HOLDER_MODES = ['SINGLE', 'JOINT'] as const;
 export const slotHolderModeSchema = z.enum(SLOT_HOLDER_MODES);
 export type SlotHolderMode = z.infer<typeof slotHolderModeSchema>;
 
+/**
+ * Who manages a responsibility slot (owner decision R-M3, option 2). `PROGRAM`: the program's
+ * schedule managers. `ORGANIZATION`: organization-scope schedule managers only (program managers
+ * read it). Set explicitly, never derived from the holders; an age-protected Person may hold
+ * only an `ORGANIZATION` slot.
+ */
+export const SLOT_MANAGEMENT = ['PROGRAM', 'ORGANIZATION'] as const;
+export const slotManagementSchema = z.enum(SLOT_MANAGEMENT);
+export type SlotManagement = z.infer<typeof slotManagementSchema>;
+
 /** e.g. `salah:dhuhr`, `salah:jumuah`, `adhan:dhuhr`: lowercase letters, digits, `:_-`. */
 export const seriesKeySchema = z
   .string()
@@ -535,6 +545,8 @@ export const timetableCellSchema = z.strictObject({
   workLocationId: z.uuid().nullable().optional(),
   /** Omitted: keep the slot's mode (a new slot is `SINGLE`). */
   holderMode: slotHolderModeSchema.optional(),
+  /** Omitted: keep the slot's management (a new slot is `PROGRAM`). Organization scope only. */
+  management: slotManagementSchema.optional(),
   /** The complete list of responsible holders; empty = unstaffed (no expected work). */
   holders: z.array(timetableHolderSchema).max(SLOT_HOLDER_LIMIT).default([]),
   /** Cancels the slot and its duties. */
@@ -601,6 +613,8 @@ export const timetableSlotSchema = z
     dstFlags: z.array(dstFlagSchema),
     workLocationId: z.uuid().nullable(),
     holderMode: slotHolderModeSchema,
+    /** Who may change the slot (R-M3): never derived from its holders. */
+    management: slotManagementSchema,
     status: occurrenceStatusSchema,
     revision: z.number().int().min(1),
     publishedRevision: z.number().int().min(1).nullable(),
