@@ -272,7 +272,7 @@ describe('timetable: organization-managed slots (R-M3)', () => {
         view(c, []),
         { ...view(c, visible), localEndTime: c.localEndTime === '06:00' ? '06:05' : '20:59' },
         { ...view(c, visible), holderMode: name === 'joint' ? 'SINGLE' : 'JOINT' },
-        { ...view(c, visible), cancelled: true },
+        { ...view(c, []), cancelled: true },
       ];
       for (const [n, change] of changes.entries()) {
         const res = await t.put(masjidScheduler, body([change]));
@@ -546,9 +546,17 @@ describe('timetable: organization-managed slots (R-M3)', () => {
     const date = nextDate();
     const adult = await adultAssignment();
     await t.save(masjidScheduler, body([cell(date, 'salah:dhuhr', [adult.assignment])]));
-    // A correction makes the holder of unknown age (synthetic, direct SQL).
-    await prisma.$executeRaw`UPDATE persons SET age_category = 'UNKNOWN'
-                             WHERE id = ${adult.person}::uuid`;
+    // An age correction through the Phase 2 reclassification route makes the holder protected.
+    const person = t.ok(await t.call(w.actors.owner, 'get', `/people/${adult.person}`), 200)
+      .body as { version: number };
+    t.ok(
+      await t.call(w.actors.owner, 'post', `/people/${adult.person}/age-classification`, {
+        version: person.version,
+        ageCategory: 'UNKNOWN',
+        reason: 'Synthetic correction',
+      }),
+      200,
+    );
     expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toHaveLength(1);
     // The program manager no longer sees the holder and gets the generic D6 conflict.
     expect(await slotOf(masjidScheduler, date, 'salah:dhuhr')).toMatchObject({

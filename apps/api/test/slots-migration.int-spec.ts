@@ -16,11 +16,14 @@ import {
 const run = promisify(execFile);
 /** The last migration of Batch 3.1A (merged in PR #27). */
 const LAST_3_1A = '20261116170000_schedule_cancellation_category';
+/** The Batch 3.1B slot migration, before the R-M3 slot-management migration. */
+const SLOTS = '20261117120000_responsibility_slots';
 
 /**
  * Batch 3.1B migration (`20261117120000_responsibility_slots`): fresh install with the slot
  * tables, I8/I9 constraints, triggers and the extended invariant view; a repeat deploy; and an
- * upgrade of a populated Batch 3.1A database in which no existing row changes. Disposable
+ * upgrade of a populated Batch 3.1A database in which no existing row changes; and the R-M3
+ * slot-management migration (adult holders upgrade, a protected holder stops it). Disposable
  * `…_test` databases only, non-superuser owner.
  */
 describe('responsibility slots migration (PostgreSQL)', () => {
@@ -182,4 +185,100 @@ describe('responsibility slots migration (PostgreSQL)', () => {
     });
     expect(status.stdout).toMatch(/Database schema is up to date/);
   }, 180_000);
+
+  it('R-M3 slot management: upgrades adult holders unchanged; stops if a protected Person holds a slot', async () => {
+    assertSafeTestDatabase(process.env);
+    const base = new URL(process.env.DATABASE_URL ?? '');
+    const admin = client(base.toString());
+    const scenario = async (ageCategory: 'KNOWN_ADULT' | 'UNKNOWN') => {
+      const name = `iok_slotmgmt_${randomBytes(4).toString('hex')}_test`;
+      const target = new URL(base);
+      target.pathname = `/${name}`;
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...TEST_ENV,
+        DATABASE_URL: target.toString(),
+      };
+      assertSafeTestDatabase(env);
+      await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
+      cleanups.push(async () => {
+        await dropDatabase(admin, name);
+      });
+      cleanups.push(await deployMigrationsThrough(SLOTS, env));
+      const prisma = client(target.toString());
+      const [person, program, position, engagement, assignment, slot, duty] = [
+        '0193c000-0000-7000-8000-0000000005a1',
+        '0193c000-0000-7000-8000-0000000005b1',
+        '0193c000-0000-7000-8000-0000000005c1',
+        '0193c000-0000-7000-8000-0000000005d1',
+        '0193c000-0000-7000-8000-0000000005e1',
+        '0193c000-0000-7000-8000-0000000005f1',
+        '0193c000-0000-7000-8000-0000000005f2',
+      ];
+      await prisma.$executeRaw`
+        INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+        VALUES (${person}::uuid, 'Synthetic', 'Holder', 'synthetic|holder', ${ageCategory}::age_category, now())`;
+      await prisma.$executeRaw`INSERT INTO person_protected_details (person_id, updated_at) VALUES (${person}::uuid, now())`;
+      await prisma.$executeRaw`INSERT INTO programs (id, name, updated_at) VALUES (${program}::uuid, 'Synthetic Masjid', now())`;
+      await prisma.$executeRaw`INSERT INTO positions (id, title, updated_at) VALUES (${position}::uuid, 'Synthetic Imam', now())`;
+      await prisma.$executeRaw`
+        INSERT INTO engagements (id, person_id, kind, start_date, updated_at)
+        VALUES (${engagement}::uuid, ${person}::uuid, 'VOLUNTEER', DATE '2026-01-01', now())`;
+      await prisma.$executeRaw`
+        INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, start_date, updated_at)
+        VALUES (${assignment}::uuid, ${engagement}::uuid, ${person}::uuid, ${position}::uuid, ${program}::uuid, DATE '2026-01-01', now())`;
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`
+          INSERT INTO responsibility_slots (id, program_id, series_key, local_date, local_start_time,
+            local_end_time, start_at, end_at, updated_at)
+          VALUES (${slot}::uuid, ${program}::uuid, 'salah:dhuhr', DATE '2027-06-01', TIME '13:15',
+            TIME '13:45', TIMESTAMPTZ '2027-06-01 17:15Z', TIMESTAMPTZ '2027-06-01 17:45Z', now())`;
+        await tx.$executeRaw`
+          INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+            congregation_key, local_date, local_start_time, local_end_time, end_day_offset, start_at,
+            end_at, dst_flags, work_location_id, holder_mode, status, change_reason)
+          SELECT id, revision, program_id, series_key, congregation_key, local_date, local_start_time,
+                 local_end_time, end_day_offset, start_at, end_at, dst_flags, work_location_id,
+                 holder_mode, status, 'CREATED' FROM responsibility_slots WHERE id = ${slot}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+            slot_id, origin, local_date, local_start_time, local_end_time, start_at, end_at, updated_at)
+          SELECT ${duty}::uuid, ${assignment}::uuid, ${person}::uuid, ${program}::uuid,
+                 ${position}::uuid, s.id, 'ONE_OFF', s.local_date, s.local_start_time,
+                 s.local_end_time, s.start_at, s.end_at, now()
+          FROM responsibility_slots s WHERE s.id = ${slot}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+            program_id, position_id, slot_id, origin, local_date, local_start_time, local_end_time,
+            end_day_offset, start_at, end_at, dst_flags, detached, status, self_prepared, change_reason)
+          SELECT id, revision, assignment_id, person_id, program_id, position_id, slot_id, origin,
+                 local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+                 dst_flags, detached, status, self_prepared, 'CREATED'
+          FROM shift_occurrences WHERE id = ${duty}::uuid`;
+      });
+      const deploy = run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
+        env,
+        cwd: process.cwd(),
+      });
+      return { prisma, deploy, slot };
+    };
+
+    const adult = await scenario('KNOWN_ADULT');
+    await adult.deploy;
+    expect(
+      await adult.prisma.$queryRaw`SELECT s.management::text AS s, r.management::text AS r
+        FROM responsibility_slots s JOIN responsibility_slot_revisions r ON r.slot_id = s.id
+        WHERE s.id = ${adult.slot}::uuid`,
+    ).toEqual([{ s: 'PROGRAM', r: 'PROGRAM' }]);
+    expect(
+      await adult.prisma.$queryRaw`SELECT count(*)::int AS n FROM schedule_invariant_violations`,
+    ).toEqual([{ n: 0 }]);
+
+    const minor = await scenario('UNKNOWN');
+    await expect(minor.deploy).rejects.toThrow(/slot_management preflight/);
+    expect(
+      await minor.prisma.$queryRaw`SELECT count(*)::int AS n FROM information_schema.columns
+        WHERE table_name = 'responsibility_slots' AND column_name = 'management'`,
+    ).toEqual([{ n: 0 }]);
+  }, 240_000);
 });

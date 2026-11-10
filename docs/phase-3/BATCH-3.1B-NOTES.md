@@ -102,6 +102,60 @@ SUB_INTERVAL_OUTSIDE_SLOT`; sub-intervals on `SINGLE` are `400`).
   every added, removed, reassigned (from/to) and retimed duty with its assignment id, and a
   `schedule.timetable.saved` summary; slot and duty revision rows carry the same correlation id.
 
+## Organization-managed slots (owner decision R-M3, option 2; second review of PR #28)
+
+**Why.** After D6, a program manager's `409` on a slot still meant "a protected Person holds
+it": under B13-4 a program manager can manage every non-protected holder of the program. The
+owner chose to make management an explicit property of the slot instead of a consequence of its
+holders.
+
+**How the classification is established, changed and secured** (migration
+`20261118120000_slot_management`, additive):
+
+- `responsibility_slots.management` (`PROGRAM` | `ORGANIZATION`, default `PROGRAM`), copied into
+  every slot revision snapshot and compared by the commit check (an unrecorded change is refused,
+  `SREV`). Existing slots become `PROGRAM`; a preflight stops the migration if any live slot duty
+  already belongs to an age-protected Person (nothing is reclassified automatically).
+- Set only through a timetable cell's `management` field, by organization-scope working
+  authority (`schedules.manage` at organization scope with organization-wide `workforce.read`):
+  creating an `ORGANIZATION` slot, classifying, declassifying, or changing anything in one. A
+  program manager (also one holding program-scoped `workforce.read_minors`) gets `403` with one
+  fixed detail, decided from the classification only, so the answer never varies with the
+  holders; resubmitting one's own view stays `UNCHANGED`. Audited
+  (`timetable:organization_managed`). No new permission; `read_minors` is never implied.
+- **Protected placement rule:** an age-protected Person (Phase 2 `person_age_protected` as of the
+  organization's date: minor, unknown age, or an under-18 date of birth) may hold only an
+  `ORGANIZATION` slot. The service refuses it with `400` at the holder's path (only callers who
+  can see the Person can name them); the database refuses it at commit in
+  `responsibility_slot_integrity` (also when a slot is declassified); the invariant view reports
+  violations as `I9P`.
+- Hence a program manager never meets a hidden holder in a slot they may change; the D6
+  generic `409` remains for organization managers without `read_minors` (who already see the
+  `hiddenHolders` count by R13) and as the fallback for the residual below.
+
+**Remaining authorization behaviour for protected holders (examined, not assumed):**
+
+| Caller                                            | `PROGRAM` slot                                   | `ORGANIZATION` slot                                                                       |
+| ------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| Program manager (no `read_minors`)                | Manages; no protected holder can be there        | Reads (protected holders not named or counted); any change `403`, identical for all slots |
+| Program manager with program-scoped `read_minors` | Manages; cannot place a protected Person (`400`) | Reads (sees protected holders); any change `403`                                          |
+| Organization manager without `read_minors`        | Manages                                          | Manages; a slot with a hidden holder: D6 `409` (count already shown by R13)               |
+| Organization manager with `read_minors` / Owner   | Manages; cannot place a protected Person (`400`) | Manages, including protected holders                                                      |
+
+**Residual (SM4):** Phase 2 age reclassification (`POST /people/:id/age-classification`) can
+make an existing holder of a `PROGRAM` slot protected. It is not blocked (Phase 2 unchanged);
+`I9P` reports it, the program manager then sees the slot without that holder and gets the D6
+`409` on a change, and an organization manager remediates by classifying the slot (tested).
+
+**Single-duty cancellation (owner decision on review L-1):** `POST /schedules/occurrences/:id/cancel`
+refuses a slot duty that has not started (`409`, with or without `exception`); holder changes go
+through the timetable (atomic, succession history, D6 and classification checks). A started slot
+duty keeps the 3.1A exception (organization scope, not one's own; for an `ORGANIZATION` slot also
+organization-wide `workforce.read`). `PATCH` still refuses every slot duty. Other paths were
+checked: duty reads, revision history and cancellation of a protected holder's duty are `404`
+below the minors scope; Phase 2 lifecycle changes are refused by the 3.1A schedule-impact guards;
+templates and bulk one-offs cannot create slot duties; the audit log is organization-scope only.
+
 ## Deviations and owner decisions (PR #28 review, 2026-11-10)
 
 | #   | Item                                                                                                                                                                                                                                                                                                                                           | Status                                                              |
