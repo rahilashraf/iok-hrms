@@ -89,6 +89,9 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/schedules/occurrences/:id/revisions': 'resource:schedules.read',
   'PATCH /api/v1/schedules/occurrences/:id': 'resource:schedules.manage',
   'POST /api/v1/schedules/occurrences/:id/cancel': 'resource:schedules.manage',
+  // Phase 3, Batch 3.1B: the Salah timetable over responsibility slots (R13, S40).
+  'GET /api/v1/schedules/series/timetable': 'resource:schedules.read',
+  'PUT /api/v1/schedules/series/timetable': 'resource:schedules.manage',
   // Phase 2, Batch 2.10: documents, qualifications, eligibility and their configuration.
   'GET /api/v1/documents/:id/versions': 'resource:documents.read',
   'GET /api/v1/documents/:id/versions/:versionId/content': 'resource:documents.read',
@@ -273,7 +276,8 @@ describe('route protection', () => {
   it('A18/A19: no payroll, attendance, leave, compensation, volunteer-hours or department route exists (scheduling only under /schedules from Batch 3.1A), and no route enforces a RESERVED permission', () => {
     const later =
       /(payroll|pay-|compensation|wage|salary|schedul|shift|attendance|clock|timesheet|leave|volunteer-hours|service-hours|department)/i;
-    const coreScheduling = /^[A-Z]+ \/api\/v1\/schedules\/(templates|occurrences)(\/|$)/;
+    const coreScheduling =
+      /^[A-Z]+ \/api\/v1\/schedules\/(templates|occurrences|series\/timetable)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
