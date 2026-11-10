@@ -1896,26 +1896,30 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'The duty is already cancelled.');
       }
-      if (o.slotId !== null && o.startAt > ctx.now) {
-        // Owner decision (PR #28 review): a slot holder is removed or replaced through the
-        // timetable only, which keeps the change atomic, its succession history and its
-        // organization-managed and D6 checks. A started slot duty can still be cancelled as
-        // the 3.1A organization-scope exception below.
-        throw new AccessRefusal(
-          'CONFLICT',
-          'This duty belongs to a responsibility slot. Change its holders through the timetable.',
-        );
-      }
-      this.assertEditable(ctx, o.startAt, o.id, input.exception);
+      // Owner decisions (PR #28 reviews): a slot holder is removed or replaced through the
+      // timetable only, which keeps the change atomic, its succession history and its
+      // organization-managed and D6 checks. Once the SLOT has started (RM3-C: also a JOINT
+      // holder's later sub-interval duty), a slot duty can be cancelled only as the 3.1A
+      // organization-scope exception (exception flag, organization scope, not one's own).
+      // No extra lock for the slot read: the duty row is locked FOR UPDATE above, and every
+      // timetable write to this slot locks all its live duties first.
+      let effectiveStart = o.startAt;
       if (o.slotId !== null) {
-        // The exception for a started slot duty: an organization-managed slot also needs
-        // organization-wide workforce.read, as for every change to it (R-M3). (Unreachable
-        // under B13-4, which ties the two scopes: defence in depth.) No extra lock: the duty
-        // row is locked FOR UPDATE above, and every timetable write to this slot locks all its
-        // live duties first, so its classification cannot change meanwhile.
-        const slot = await ctx.tx.$queryRaw<{ management: string }[]>`
-          SELECT management::text AS management FROM responsibility_slots
+        const slot = await ctx.tx.$queryRaw<{ management: string; start_at: Date }[]>`
+          SELECT management::text AS management, start_at FROM responsibility_slots
           WHERE id = ${o.slotId}::uuid`;
+        const slotStart = slot[0]?.start_at ?? o.startAt;
+        if (slotStart > ctx.now) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            'This duty belongs to a responsibility slot. Change its holders through the timetable.',
+          );
+        }
+        effectiveStart = slotStart < o.startAt ? slotStart : o.startAt;
+        this.assertEditable(ctx, effectiveStart, o.id, input.exception);
+        // An organization-managed slot also needs organization-wide workforce.read, as for
+        // every change to it (R-M3). (Unreachable under B13-4, which ties the two scopes:
+        // defence in depth.)
         if (slot[0]?.management === 'ORGANIZATION' && !ctx.acc.workforceRead.org) {
           throw new AccessRefusal(
             'FORBIDDEN',
@@ -1930,6 +1934,8 @@ export class SchedulingService {
             },
           );
         }
+      } else {
+        this.assertEditable(ctx, o.startAt, o.id, input.exception);
       }
       const isTemplateDuty = o.templateId !== null;
       const updated = await this.reviseDuty(
@@ -1976,7 +1982,7 @@ export class SchedulingService {
           revision: updated.revision,
           origin: o.origin,
           cancellationCategory: input.reasonCategory,
-          exception: o.startAt <= ctx.now,
+          exception: effectiveStart <= ctx.now,
         },
       );
       return this.toOccurrence(updated, 'working', ctx.now);

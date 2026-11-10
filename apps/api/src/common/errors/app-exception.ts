@@ -35,6 +35,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   OCCURRENCE_ALREADY_SCHEDULED: { status: 409, title: 'Date already scheduled' },
   SLOT_HOLDER_LIMIT: { status: 409, title: 'Too many holders for the slot' },
   SUB_INTERVAL_OUTSIDE_SLOT: { status: 422, title: 'Sub-interval outside the slot' },
+  SLOT_CLASSIFICATION_REQUIRED: { status: 409, title: 'Slot classification required' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },

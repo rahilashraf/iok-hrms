@@ -36,6 +36,10 @@ import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService, forbidden } from '../access/authorization.service.js';
 import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
+import {
+  mapSlotProtectionError,
+  resolveSlotsForProtection,
+} from '../scheduling/slot-safeguarding.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -715,11 +719,27 @@ export class PeopleService {
       auth,
       ['workforce.manage', 'workforce.read_minors'],
       id,
-      async (tx, access, person) => {
+      async (tx, access, person, today) => {
         if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
         if (person.age_category === input.ageCategory) {
           throw new AccessRefusal('CONFLICT', 'The person already has this age category.');
         }
+        // Batch 3.1B RM3-A: becoming age-protected must not leave the Person in future
+        // program-managed slots: refused, or resolved in this transaction on request.
+        const details = await this.lockDetails(tx, id, false);
+        const dob = details.date_of_birth ? fromDbDate(details.date_of_birth) : null;
+        const becomesProtected =
+          !person.age_protected && (await this.ageProtected(tx, input.ageCategory, dob, today));
+        const classifiedSlots = becomesProtected
+          ? await resolveSlotsForProtection(
+              tx,
+              this.audit,
+              auth,
+              id,
+              input.slotResolution,
+              input.reason,
+            )
+          : [];
         // The guard trigger refuses any other path that changes the category.
         await tx.$executeRaw`SELECT set_config('iok.allow_age_reclassification', 'on', true)`;
         await tx.person.update({
@@ -746,10 +766,11 @@ export class PeopleService {
           to: input.ageCategory,
           ageProtectedBefore: person.age_protected,
           ageProtectedAfter: updated.age_protected,
+          ...(classifiedSlots.length > 0 ? { classifiedSlots } : {}),
         });
         return this.toDetail(tx, updated, access);
       },
-    );
+    ).catch(mapSlotProtectionError);
   }
 
   async setStatus(
@@ -947,6 +968,18 @@ export class PeopleService {
             },
           );
         }
+        // Batch 3.1B RM3-A: as for reclassification.
+        const classifiedSlots =
+          !person.age_protected && after
+            ? await resolveSlotsForProtection(
+                tx,
+                this.audit,
+                auth,
+                id,
+                input.slotResolution,
+                input.reason,
+              )
+            : [];
         const verified = verification.status === 'VERIFIED';
         const keepVerifier =
           verified &&
@@ -986,11 +1019,12 @@ export class PeopleService {
         await this.auditPerson(tx, auth, 'workforce.person.protected_updated', id, input.reason, {
           fields: changed,
           ageProtectionChanged: person.age_protected !== after,
+          ...(classifiedSlots.length > 0 ? { classifiedSlots } : {}),
         });
         const refreshed = await this.reload(tx, id);
         return this.toProtected(tx, refreshed, today);
       },
-    );
+    ).catch(mapSlotProtectionError);
   }
 
   // -------------------------------------------------------------------------
