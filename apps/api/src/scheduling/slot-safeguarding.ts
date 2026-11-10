@@ -4,8 +4,8 @@ import type { AuthContext } from '../auth/auth-context.js';
 import type { AuditService } from '../audit/audit.service.js';
 import { getRequestContext } from '../common/context/request-context.js';
 import { AppException } from '../common/errors/app-exception.js';
-import { redactFreeText } from '../common/redaction.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import { databaseCause } from './scheduling.service.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -27,10 +27,29 @@ type Tx = Prisma.TransactionClient;
  * Lock order: the Person row (Phase 2 path) → these slots `FOR UPDATE`, ascending; the
  * timetable takes Persons before slots too, so no cycle.
  */
+export const SAFEGUARDING_CLASSIFICATION_NOTE =
+  'Classified organization-managed with a safeguarding age correction.';
+
 export const SLOT_CLASSIFICATION_REQUIRED_DETAIL =
   'This person holds future program-managed Salah slots, which an age-protected person may not hold. ' +
   'Resend with slotResolution CLASSIFY_ORGANIZATION to classify those slots as organization-managed in the same change, ' +
   'or ask an organization-wide schedule manager to classify them first. Nothing was changed.';
+
+/**
+ * Whether a Person with this category and date of birth is age-protected, decided by the
+ * database clock and the organization's date (the same as the commit-time check), not the API
+ * clock (review F6).
+ */
+export async function protectedByDatabase(
+  tx: Tx,
+  category: string,
+  dateOfBirth: string | null,
+): Promise<boolean> {
+  const rows = await tx.$queryRaw<{ protected: boolean }[]>`
+    SELECT person_age_protected(${category}::age_category, ${dateOfBirth}::date,
+                                organization_today()) AS protected`;
+  return rows[0]?.protected !== false;
+}
 
 /** Future, live, program-managed slots in which the Person holds a live duty (by DB time). */
 export async function affectedProgramSlots(tx: Tx, personId: string): Promise<string[]> {
@@ -44,7 +63,9 @@ export async function affectedProgramSlots(tx: Tx, personId: string): Promise<st
 }
 
 /**
- * Call when a correction will make `personId` age-protected (it was not). Returns the slots it
+ * Call when an age correction (category, or date of birth) leaves `personId` age-protected,
+ * whether or not they were before (review F1: an already-protected Person holding such slots
+ * from earlier data can still be corrected, with the resolution). Returns the slots it
  * classified (empty if none were affected); refuses if slots are affected and no resolution
  * was given.
  */
@@ -54,7 +75,6 @@ export async function resolveSlotsForProtection(
   auth: AuthContext,
   personId: string,
   resolution: SlotResolution | undefined,
-  reason: string,
 ): Promise<string[]> {
   const affected = await affectedProgramSlots(tx, personId);
   if (affected.length === 0) return [];
@@ -66,7 +86,9 @@ export async function resolveSlotsForProtection(
     SELECT id FROM responsibility_slots WHERE id = ANY(${affected}::uuid[]) ORDER BY id FOR UPDATE`;
   const slots = await affectedProgramSlots(tx, personId);
   if (slots.length === 0) return [];
-  const note = redactFreeText(reason).slice(0, 500);
+  // Review F4: the correction's free-text reason stays on the Person's records; the slot
+  // revisions and slot audit events carry a fixed note only.
+  const note = SAFEGUARDING_CLASSIFICATION_NOTE;
   const correlationId = getRequestContext()?.correlationId ?? null;
   await tx.$executeRaw`
     UPDATE responsibility_slots SET management = 'ORGANIZATION', revision = revision + 1,
@@ -100,7 +122,7 @@ export async function resolveSlotsForProtection(
         outcome: 'SUCCESS',
         actor: { type: 'USER', userId: auth.user.id },
         subject: { type: 'responsibility_slot', id: s.id },
-        reason,
+        reason: SAFEGUARDING_CLASSIFICATION_NOTE,
         details: {
           programId: s.program_id,
           seriesKey: s.series_key,
@@ -122,13 +144,33 @@ export async function resolveSlotsForProtection(
   return slots;
 }
 
-/** Maps the commit-time refusal of `person_slot_protection_check` (a concurrent change). */
-export function mapSlotProtectionError(error: unknown): never {
-  const text = error instanceof Error ? error.message : String(error);
-  if (text.includes('slot_management')) {
-    throw new AppException('SLOT_CLASSIFICATION_REQUIRED', {
-      detail: SLOT_CLASSIFICATION_REQUIRED_DETAIL,
-    });
+/**
+ * Commit-time refusals on the age-correction paths (review F2): the slot rule
+ * (`slot_management`) is the classification refusal; a deadlock, a serialization failure, the
+ * isolation-level guard or a transaction timeout is a safe, retryable conflict. Matched on the
+ * SQLSTATE and the message prefix.
+ */
+export async function mapSlotProtectionErrors<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    const cause = databaseCause(error);
+    if (cause.code === '23514' && cause.message?.includes('slot_management:')) {
+      throw new AppException('SLOT_CLASSIFICATION_REQUIRED', {
+        detail: SLOT_CLASSIFICATION_REQUIRED_DETAIL,
+      });
+    }
+    if (
+      cause.code === '40P01' ||
+      cause.code === '40001' ||
+      cause.code === 'P2028' ||
+      (error as { code?: unknown })?.code === 'P2028' ||
+      (cause.code === '23514' && cause.message?.includes('slot_integrity:'))
+    ) {
+      throw new AppException('CONFLICT', {
+        detail: 'The record changed at the same time. Reload and try again.',
+      });
+    }
+    throw error;
   }
-  throw error;
 }

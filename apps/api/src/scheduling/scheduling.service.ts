@@ -102,7 +102,7 @@ export function timeFromDb(value: Date): string {
 }
 
 /** The PostgreSQL error code and message behind a Prisma error (driver adapter), if any. */
-function databaseCause(error: unknown): { code?: string; message?: string } {
+export function databaseCause(error: unknown): { code?: string; message?: string } {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
     const c = current as Record<string, unknown>;

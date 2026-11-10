@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { SLOT_CLASSIFICATION_REQUIRED_DETAIL } from '../src/scheduling/slot-safeguarding.js';
+import {
+  SAFEGUARDING_CLASSIFICATION_NOTE,
+  SLOT_CLASSIFICATION_REQUIRED_DETAIL,
+} from '../src/scheduling/slot-safeguarding.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWithPermissions } from './support/access.js';
 import {
@@ -258,7 +261,7 @@ describe('age corrections and responsibility slots (RM3-A, RM3-C)', () => {
       revisions.every(
         (r) =>
           r.changeReason === 'EDITED' &&
-          r.reasonNote === 'Synthetic age correction' &&
+          r.reasonNote === SAFEGUARDING_CLASSIFICATION_NOTE &&
           r.actorUserId === w.actors.safeguarding.user.id,
       ),
     ).toBe(true);
@@ -406,11 +409,107 @@ describe('age corrections and responsibility slots (RM3-A, RM3-C)', () => {
           ?.slotId as string;
         expect(await management(slotId)).toBe('ORGANIZATION');
       }
+      if (corrected.status === 409) {
+        expect(
+          (await prisma.person.findUniqueOrThrow({ where: { id: a.person } })).ageCategory,
+        ).toBe('KNOWN_ADULT');
+      }
       expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toEqual([]);
     }
   });
 
-  it('RM3-C: a later JOINT holder duty in a started slot is cancelled only as the organization exception', async () => {
+  it('a date-of-birth correction and a concurrent placement never both commit', async () => {
+    for (let round = 0; round < 8; round++) {
+      const a = await adult();
+      const date = nextDate();
+      const version = await detailsVersion(a.person);
+      const [placed, corrected] = await Promise.all([
+        t.put(masjidScheduler, body([cell(date, 'salah:dhuhr', [a.assignment])])),
+        t.call(w.actors.owner, 'put', `/people/${a.person}/protected-details`, {
+          version,
+          dateOfBirth: addDays(today, -365 * 12),
+          reason: 'Synthetic date of birth correction',
+        }),
+      ]);
+      expect(['200/409', '400/200', '404/200']).toContain(`${placed.status}/${corrected.status}`);
+      expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toEqual([]);
+    }
+  });
+
+  it('review F1: a Person already protected and holding such a slot (earlier data) is never stuck', async () => {
+    // A minor holding a future program-managed slot: only reachable by data from before the
+    // rule, created here with the slot check disabled for one insert (table owner, test only).
+    const minor = await t.imamPerson(w.actors.owner, 'KNOWN_MINOR');
+    const e = await t.engagement(w.actors.safeguarding, minor, {
+      kind: 'VOLUNTEER',
+      startDate: addDays(today, -30),
+    });
+    const assignment = (
+      await t.assignment(w.actors.safeguarding, e.id, {
+        positionId: w.positions.helper,
+        programId: w.programs.masjid,
+        startDate: addDays(today, -30),
+      })
+    ).id;
+    const slotId = (await t.save(masjidScheduler, body([cell(nextDate(), 'salah:dhuhr', [])])))
+      .cells[0]?.slotId as string;
+    // Disable, insert, re-enable in separate transactions (pending deferred events forbid
+    // ALTER TABLE in the inserting one); files run serially, so nothing else writes meanwhile.
+    await prisma.$executeRawUnsafe(
+      'ALTER TABLE shift_occurrences DISABLE TRIGGER shift_occurrences_slot_check',
+    );
+    await prisma.$transaction(async (tx) => {
+      const id = randomUUID();
+      await tx.$executeRaw`
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          slot_id, origin, local_date, local_start_time, local_end_time, start_at, end_at,
+          updated_at)
+        SELECT ${id}::uuid, x.id, x.person_id, x.program_id, x.position_id, s.id, 'ONE_OFF',
+               s.local_date, s.local_start_time, s.local_end_time, s.start_at, s.end_at, now()
+        FROM responsibility_slots s, assignments x
+        WHERE s.id = ${slotId}::uuid AND x.id = ${assignment}::uuid`;
+      await tx.$executeRaw`
+        INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
+          person_id, program_id, position_id, work_location_id, template_id, slot_id,
+          succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+          end_day_offset, start_at, end_at, dst_flags, label, detached, status, self_prepared,
+          change_reason)
+        SELECT id, revision, assignment_id, person_id, program_id, position_id,
+               work_location_id, template_id, slot_id, succeeds_occurrence_id, origin,
+               local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+               dst_flags, label, detached, status, self_prepared, 'CREATED'
+        FROM shift_occurrences WHERE id = ${id}::uuid`;
+    });
+    await prisma.$executeRawUnsafe(
+      'ALTER TABLE shift_occurrences ENABLE TRIGGER shift_occurrences_slot_check',
+    );
+    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toHaveLength(1);
+    // A verification-only update is not a date-of-birth change: never blocked.
+    t.ok(
+      await t.call(w.actors.owner, 'put', `/people/${minor}/protected-details`, {
+        version: await detailsVersion(minor),
+        ageVerification: { status: 'VERIFIED', method: 'DOCUMENT_SIGHTED' },
+        reason: 'Synthetic verification',
+      }),
+      200,
+    );
+    // A category correction: refused without, and completed with, the resolution.
+    t.problem(
+      await reclassify(w.actors.safeguarding, minor, 'UNKNOWN'),
+      409,
+      'SLOT_CLASSIFICATION_REQUIRED',
+    );
+    t.ok(
+      await reclassify(w.actors.safeguarding, minor, 'UNKNOWN', {
+        slotResolution: 'CLASSIFY_ORGANIZATION',
+      }),
+      200,
+    );
+    expect(await management(slotId)).toBe('ORGANIZATION');
+    expect((await t.violations()).filter((v) => v.invariant === 'I9P')).toEqual([]);
+  });
+
+  it('RM3-C: a later JOINT holder duty in a started slot is cancelled only as the organization exception', async (ctx) => {
     const a = await adult();
     const b = await adult();
     // A JOINT slot that started 10 minutes ago and lasts 3 hours; B's part starts in 2 hours.
@@ -425,7 +524,10 @@ describe('age corrections and responsibility slots (RM3-A, RM3-C)', () => {
       }).format(d);
     const endOfSlot = new Date(startedAt.getTime() + 180 * 60_000);
     // Skip near local midnight, where the slot would cross the date (a salah slot never does).
-    if (toronto(endOfSlot) < toronto(startedAt)) return;
+    if (toronto(endOfSlot) < toronto(startedAt)) {
+      ctx.skip();
+      return;
+    }
     const slot = await startedSlot(
       [{ assignment: a.assignment }, { assignment: b.assignment, from: toronto(later) }],
       'JOINT',

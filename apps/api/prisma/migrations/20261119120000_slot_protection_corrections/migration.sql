@@ -59,10 +59,19 @@ BEGIN
   RETURN NULL;
 END;
 $$;
-CREATE CONSTRAINT TRIGGER "person_protected_details_slot_protection_check"
-  AFTER INSERT OR UPDATE OF "date_of_birth", "person_id" ON "person_protected_details"
+CREATE CONSTRAINT TRIGGER "person_protected_details_slot_protection_insert"
+  AFTER INSERT ON "person_protected_details"
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION "person_details_slot_protection_trigger"();
+-- Review F1: a verification-only update (which still names date_of_birth in its SET list)
+-- does not fire the check; only an actual change of the date of birth (or Person) does.
+CREATE CONSTRAINT TRIGGER "person_protected_details_slot_protection_check"
+  AFTER UPDATE OF "date_of_birth", "person_id" ON "person_protected_details"
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN (NEW."date_of_birth" IS DISTINCT FROM OLD."date_of_birth"
+        OR NEW."person_id" IS DISTINCT FROM OLD."person_id")
+  EXECUTE FUNCTION "person_details_slot_protection_trigger"();
 
 CREATE OR REPLACE FUNCTION "responsibility_slot_integrity"(slot UUID) RETURNS void
 LANGUAGE plpgsql AS $$
