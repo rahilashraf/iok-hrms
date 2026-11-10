@@ -242,11 +242,16 @@ describe('schedule publication (PostgreSQL)', () => {
         }),
         200,
       );
-      expect(await occurrences(reader, a.assignment, d(7), d(7))).toHaveLength(1);
+      expect(await occurrences(reader, a.assignment, d(7), d(7))).toEqual([
+        expect.objectContaining({ id: x.id, status: 'PUBLISHED', view: 'published' }),
+      ]);
       const p = await preview(w.actors.owner, program, d(7), d(7));
       expect(p.cancelled.map((i) => i.subjectId)).toContain(x.id);
       await published(w.actors.owner, { programId: program, from: d(7), to: d(7) });
-      expect(await occurrences(reader, a.assignment, d(7), d(7))).toEqual([]);
+      // Readers now see the published cancellation (not a live duty).
+      expect(await occurrences(reader, a.assignment, d(7), d(7))).toEqual([
+        expect.objectContaining({ id: x.id, status: 'CANCELLED', view: 'published' }),
+      ]);
       expect(
         await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } }),
       ).toMatchObject({ publishedLive: false, status: 'CANCELLED' });
@@ -601,9 +606,19 @@ describe('schedule publication (PostgreSQL)', () => {
       const x = await duty(a.assignment, d(19));
       await expect(
         prisma.$transaction(async (tx) => {
+          // A complete, consistent publish (revision snapshot included) but no publication.
           await tx.$executeRaw`UPDATE shift_occurrences SET status = 'PUBLISHED',
-            published_revision = revision, published_start_at = start_at,
-            published_end_at = end_at, published_live = true WHERE id = ${x.id}::uuid`;
+            revision = revision + 1, published_revision = revision + 1,
+            published_start_at = start_at, published_end_at = end_at, published_live = true,
+            version = version + 1 WHERE id = ${x.id}::uuid`;
+          await tx.$executeRaw`INSERT INTO shift_occurrence_revisions (occurrence_id, revision,
+              assignment_id, person_id, program_id, position_id, work_location_id, template_id,
+              origin, local_date, local_start_time, local_end_time, end_day_offset, start_at,
+              end_at, dst_flags, label, detached, status, self_prepared, change_reason)
+            SELECT id, revision, assignment_id, person_id, program_id, position_id,
+                   work_location_id, template_id, origin, local_date, local_start_time,
+                   local_end_time, end_day_offset, start_at, end_at, dst_flags, label, detached,
+                   status, self_prepared, 'PUBLISHED' FROM shift_occurrences WHERE id = ${x.id}::uuid`;
         }),
       ).rejects.toThrow(/schedule_publication/);
       const pub = await published(w.actors.owner, { programId: program, from: d(19), to: d(19) });

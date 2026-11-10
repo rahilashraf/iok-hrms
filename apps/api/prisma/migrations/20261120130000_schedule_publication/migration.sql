@@ -113,6 +113,12 @@ ALTER TABLE "shift_occurrences" ADD CONSTRAINT "shift_occurrences_slot_origin_ch
        OR (("slot_id" IS NOT NULL OR "origin" = 'SUCCESSION') AND "succeeds_occurrence_id" <> "id"))
   AND ("origin" <> 'SUCCESSION' OR "succeeds_occurrence_id" IS NOT NULL));
 
+-- R4.3: a resolution's cancellation revision carries reason ASSIGNMENT_IMPACT and a category.
+ALTER TABLE "shift_occurrence_revisions" DROP CONSTRAINT "shift_occurrence_revisions_cancellation_category_check";
+ALTER TABLE "shift_occurrence_revisions" ADD CONSTRAINT "shift_occurrence_revisions_cancellation_category_check"
+  CHECK ("cancellation_category" IS NULL
+         OR ("status" = 'CANCELLED' AND "change_reason" IN ('CANCELLED', 'ASSIGNMENT_IMPACT')));
+
 -- Replaced functions -------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION "shift_occurrence_commit_check"() RETURNS trigger
 LANGUAGE plpgsql AS $$
