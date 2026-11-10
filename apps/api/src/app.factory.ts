@@ -3,7 +3,13 @@ import type { DocumentStore } from './documents/storage/document-store.js';
 import { type INestApplication, type Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { type NestExpressApplication } from '@nestjs/platform-express';
-import { API_BASE_PATH, API_GLOBAL_PREFIX, HEALTH_ROUTES } from '@iok/contracts';
+import {
+  API_BASE_PATH,
+  API_GLOBAL_PREFIX,
+  HEALTH_ROUTES,
+  SCHEDULE_ROUTES,
+  TIMETABLE_BODY_LIMIT_BYTES,
+} from '@iok/contracts';
 import type { Request, Response } from 'express';
 import type { DestinationStream } from 'pino';
 import { AppModule } from './app.module.js';
@@ -86,6 +92,13 @@ export async function createApp(
     );
   }
   app.use(originCheckMiddleware(config.auth.allowedOrigins));
+  // Batch 3.1B: a Salah timetable save carries up to 1,000 cells (R13.5, ≈ 180 KB), more than
+  // the general limit. Only this route gets the larger limit; the parser below then skips the
+  // already-parsed body. The cell count itself is bounded by the request schema.
+  app.use(
+    `${API_BASE_PATH}${SCHEDULE_ROUTES.timetable}`,
+    jsonBodyParser(Math.max(config.http.bodyLimitBytes, TIMETABLE_BODY_LIMIT_BYTES)),
+  );
   app.use(jsonBodyParser(config.http.bodyLimitBytes));
 
   app.setGlobalPrefix(API_GLOBAL_PREFIX);

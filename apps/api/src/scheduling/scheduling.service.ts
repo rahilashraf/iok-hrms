@@ -119,7 +119,7 @@ function databaseCause(error: unknown): { code?: string; message?: string } {
  * Commit-time database refusals (deferred constraints and triggers) become client errors. Only
  * reachable when the service's own checks were bypassed by a race the locks do not order.
  */
-async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
+export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
   try {
     return await work;
   } catch (error) {
@@ -134,6 +134,16 @@ async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T> {
       // written; the client may retry.
       throw new AppException('CONFLICT', {
         detail: 'The schedule changed at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('slot_holder_limit')) {
+      throw new AppException('SLOT_HOLDER_LIMIT', {
+        detail: 'A single-holder responsibility slot can have only one responsible holder.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('slot_integrity')) {
+      throw new AppException('CONFLICT', {
+        detail: 'The duty does not fit its responsibility slot (program, date or interval).',
       });
     }
     if (cause.code === '23514' && cause.message?.includes('schedule_containment')) {
@@ -443,6 +453,8 @@ export class SchedulingService {
       positionId: o.positionId,
       workLocationId: o.workLocationId,
       templateId: o.templateId,
+      slotId: o.slotId,
+      succeedsOccurrenceId: o.succeedsOccurrenceId,
       origin: o.origin,
       localDate: o.localDate,
       localStartTime: o.localStartTime,
@@ -1731,6 +1743,14 @@ export class SchedulingService {
       if (o.status === 'CANCELLED') {
         throw new AccessRefusal('CONFLICT', 'A cancelled duty cannot be changed.');
       }
+      if (o.slotId !== null) {
+        // Batch 3.1B (R13): a slot duty takes its time and place from its responsibility slot;
+        // change it through the timetable (cancelling it here removes the holder).
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This duty belongs to a responsibility slot. Change it through the timetable.',
+        );
+      }
       this.assertEditable(ctx, o.startAt, o.id, input.exception);
       const next: NewDuty = {
         localDate: fromDbDate(o.localDate),
@@ -1918,6 +1938,8 @@ export class SchedulingService {
       positionId: o.positionId,
       workLocationId: o.workLocationId,
       templateId: o.templateId,
+      slotId: o.slotId,
+      succeedsOccurrenceId: o.succeedsOccurrenceId,
       origin: o.origin,
       localDate: fromDbDate(o.localDate),
       localStartTime: timeFromDb(o.localStartTime),

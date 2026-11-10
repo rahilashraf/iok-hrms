@@ -31,6 +31,8 @@ export const SCHEDULE_ROUTES = {
   occurrence: (id: string) => `/schedules/occurrences/${id}`,
   occurrenceRevisions: (id: string) => `/schedules/occurrences/${id}/revisions`,
   cancelOccurrence: (id: string) => `/schedules/occurrences/${id}/cancel`,
+  /** Batch 3.1B: the Salah timetable over responsibility slots (R13, S40). */
+  timetable: '/schedules/series/timetable',
 } as const;
 
 /** S3: materialization horizon (26 weeks). */
@@ -72,6 +74,8 @@ export const SCHEDULE_CHANGE_REASONS = [
   'CANCELLED',
   'DISCARDED',
   'CORRECTION',
+  /** Batch 3.1B: the slot's holder changed; the successor duty references this one. */
+  'REASSIGNED',
 ] as const;
 export const scheduleChangeReasonSchema = z.enum(SCHEDULE_CHANGE_REASONS);
 
@@ -397,6 +401,9 @@ export const shiftOccurrenceSchema = z
     positionId: z.uuid(),
     workLocationId: z.uuid().nullable(),
     templateId: z.uuid().nullable(),
+    /** Batch 3.1B: the responsibility slot held, and the duty this one succeeds (R13.3). */
+    slotId: z.uuid().nullable(),
+    succeedsOccurrenceId: z.uuid().nullable(),
     origin: occurrenceOriginSchema,
     /** Attribution date (S6): the local date of the start. */
     localDate: calendarDateSchema,
@@ -476,3 +483,194 @@ export type ScheduleImpact = z.infer<typeof scheduleImpactSchema>;
 export const scheduleOverlapSchema = z
   .object({ occurrenceId: z.uuid(), localDate: calendarDateSchema })
   .strict();
+
+// ---------------------------------------------------------------------------
+// Batch 3.1B: responsibility slots and the Salah timetable (R13, S40; API-CONTRACTS §10.3)
+// ---------------------------------------------------------------------------
+
+/** At most this many cells per timetable save (R13.5). */
+export const TIMETABLE_CELL_LIMIT = 1000;
+/** The request-body limit of a timetable save (1,000 cells with holders ≈ 180 KB). */
+export const TIMETABLE_BODY_LIMIT_BYTES = 512 * 1024;
+/** At most this many holders in one (JOINT) slot. */
+export const SLOT_HOLDER_LIMIT = 10;
+
+export const SLOT_HOLDER_MODES = ['SINGLE', 'JOINT'] as const;
+export const slotHolderModeSchema = z.enum(SLOT_HOLDER_MODES);
+export type SlotHolderMode = z.infer<typeof slotHolderModeSchema>;
+
+/** e.g. `salah:dhuhr`, `salah:jumuah`, `adhan:dhuhr`: lowercase letters, digits, `:_-`. */
+export const seriesKeySchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9:_-]{0,59}$/, 'must be a lowercase series key such as salah:dhuhr');
+/** Distinguishes explicitly distinct congregations (`main`, `1`, `2`, `youth`, …). */
+export const congregationKeySchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, 'must be a lowercase congregation key such as main');
+
+export const timetableHolderSchema = z
+  .strictObject({
+    assignmentId: z.uuid(),
+    /** JOINT slots only: a declared sub-interval within the slot (both or neither). */
+    localStartTime: wallTimeSchema.optional(),
+    localEndTime: wallTimeSchema.optional(),
+  })
+  .refine((h) => (h.localStartTime === undefined) === (h.localEndTime === undefined), {
+    path: ['localEndTime'],
+    message: 'give both sub-interval times or neither',
+  });
+
+export const timetableCellSchema = z.strictObject({
+  localDate: calendarDateSchema,
+  seriesKey: seriesKeySchema,
+  congregationKey: congregationKeySchema.default('main'),
+  /** Required unless `cancelled`. */
+  localStartTime: wallTimeSchema.optional(),
+  /** Required for a new slot; an existing slot keeps its end time when omitted. */
+  localEndTime: wallTimeSchema.optional(),
+  /** Omitted: keep the slot's location (a new slot has none). `null`: no location. */
+  workLocationId: z.uuid().nullable().optional(),
+  /** Omitted: keep the slot's mode (a new slot is `SINGLE`). */
+  holderMode: slotHolderModeSchema.optional(),
+  /** The complete list of responsible holders; empty = unstaffed (no expected work). */
+  holders: z.array(timetableHolderSchema).max(SLOT_HOLDER_LIMIT).default([]),
+  /** Cancels the slot and its duties. */
+  cancelled: z.boolean().optional(),
+});
+export type TimetableCell = z.infer<typeof timetableCellSchema>;
+
+export const putTimetableRequestSchema = z
+  .strictObject({
+    programId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    cells: z.array(timetableCellSchema).max(TIMETABLE_CELL_LIMIT),
+    reason,
+  })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type PutTimetableRequest = z.infer<typeof putTimetableRequestSchema>;
+
+export const timetableQuerySchema = z
+  .strictObject({
+    programId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    /** Comma-separated series keys. */
+    seriesKeys: z
+      .string()
+      .max(1000)
+      .optional()
+      .transform((v) => (v ? v.split(',').map((k) => k.trim()) : undefined))
+      .pipe(z.array(seriesKeySchema).max(50).optional()),
+  })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type TimetableQuery = z.infer<typeof timetableQuerySchema>;
+
+export const timetableHolderViewSchema = z
+  .object({
+    occurrenceId: z.uuid(),
+    assignmentId: z.uuid(),
+    personId: z.uuid(),
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    startAt: isoDateTime,
+    endAt: isoDateTime,
+    status: occurrenceStatusSchema,
+    revision: z.number().int().min(1),
+    publishedRevision: z.number().int().min(1).nullable(),
+    pending: z.boolean(),
+    selfPrepared: z.boolean(),
+    succeedsOccurrenceId: z.uuid().nullable(),
+  })
+  .strict();
+
+export const timetableSlotSchema = z
+  .object({
+    slotId: z.uuid(),
+    programId: z.uuid(),
+    localDate: calendarDateSchema,
+    seriesKey: z.string(),
+    congregationKey: z.string(),
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    startAt: isoDateTime,
+    endAt: isoDateTime,
+    dstFlags: z.array(dstFlagSchema),
+    workLocationId: z.uuid().nullable(),
+    holderMode: slotHolderModeSchema,
+    status: occurrenceStatusSchema,
+    revision: z.number().int().min(1),
+    publishedRevision: z.number().int().min(1).nullable(),
+    pending: z.boolean(),
+    version: z.number().int().min(1),
+    /** No visible responsible holder: no expected work. */
+    unstaffed: z.boolean(),
+    holders: z.array(timetableHolderViewSchema),
+    /** Organization scope only: live holders the caller cannot see (never named). */
+    hiddenHolders: z.number().int().min(0).nullable(),
+    view: z.enum(['working', 'published']),
+  })
+  .strict();
+export type TimetableSlot = z.infer<typeof timetableSlotSchema>;
+
+export const timetableResponseSchema = z
+  .object({
+    programId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    slots: z.array(timetableSlotSchema),
+  })
+  .strict();
+export type TimetableResponse = z.infer<typeof timetableResponseSchema>;
+
+export const TIMETABLE_CELL_OUTCOMES = [
+  'CREATED',
+  'CHANGED',
+  'UNCHANGED',
+  'CANCELLED',
+  'ABSENT',
+] as const;
+
+export const timetableCellDiffSchema = z
+  .object({
+    localDate: calendarDateSchema,
+    seriesKey: z.string(),
+    congregationKey: z.string(),
+    slotId: z.uuid().nullable(),
+    outcome: z.enum(TIMETABLE_CELL_OUTCOMES),
+    slotChanged: z.boolean(),
+    added: z.array(z.object({ assignmentId: z.uuid(), occurrenceId: z.uuid() }).strict()),
+    removed: z.array(z.object({ assignmentId: z.uuid(), occurrenceId: z.uuid() }).strict()),
+    reassigned: z.array(
+      z
+        .object({
+          fromAssignmentId: z.uuid(),
+          fromOccurrenceId: z.uuid(),
+          toAssignmentId: z.uuid(),
+          toOccurrenceId: z.uuid(),
+        })
+        .strict(),
+    ),
+    retimed: z.array(z.object({ assignmentId: z.uuid(), occurrenceId: z.uuid() }).strict()),
+  })
+  .strict();
+
+export const timetableSaveResponseSchema = z
+  .object({
+    programId: z.uuid(),
+    summary: z
+      .object({
+        slotsCreated: z.number().int().min(0),
+        slotsChanged: z.number().int().min(0),
+        slotsCancelled: z.number().int().min(0),
+        holdersAdded: z.number().int().min(0),
+        holdersReassigned: z.number().int().min(0),
+        holdersRemoved: z.number().int().min(0),
+        holdersRetimed: z.number().int().min(0),
+        unchanged: z.number().int().min(0),
+      })
+      .strict(),
+    cells: z.array(timetableCellDiffSchema),
+  })
+  .strict();
+export type TimetableSaveResponse = z.infer<typeof timetableSaveResponseSchema>;
