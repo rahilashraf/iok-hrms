@@ -127,4 +127,25 @@ describe('timetable performance (PostgreSQL)', () => {
     expect(saved.summary.slotsCreated).toBe(1000);
     expect(results['save 1,000 cells']).toBeLessThan(20_000);
   }, 120_000);
+  it('saves the worst case: 1,000 JOINT cells × 10 holders in one transaction (review M2)', async () => {
+    const holders = await Promise.all(Array.from({ length: 10 }, () => imam()));
+    const series = Array.from({ length: 11 }, (_, i) => `adhan:w${i}`);
+    const cells = Array.from({ length: 91 }, (_, n) => addDays(from, n))
+      .flatMap((localDate) =>
+        series.map((seriesKey, i) => ({
+          localDate,
+          seriesKey,
+          localStartTime: `${String(6 + i).padStart(2, '0')}:20`,
+          localEndTime: `${String(6 + i).padStart(2, '0')}:40`,
+          holderMode: 'JOINT',
+          holders: holders.map((assignmentId) => ({ assignmentId })),
+        })),
+      )
+      .slice(0, 1000);
+    const saved = await timed('save 1,000 JOINT cells × 10 holders', () =>
+      t.save(owner, { programId: program, from, to, cells }),
+    );
+    expect(saved.summary).toMatchObject({ slotsCreated: 1000, holdersAdded: 10_000 });
+    expect(results['save 1,000 JOINT cells × 10 holders']).toBeLessThan(60_000);
+  }, 180_000);
 });

@@ -490,8 +490,11 @@ export const scheduleOverlapSchema = z
 
 /** At most this many cells per timetable save (R13.5). */
 export const TIMETABLE_CELL_LIMIT = 1000;
-/** The request-body limit of a timetable save (1,000 cells with holders ≈ 180 KB). */
-export const TIMETABLE_BODY_LIMIT_BYTES = 512 * 1024;
+/**
+ * The request-body limit of a timetable save: the schema's own maximum (1,000 cells × 10
+ * holders with sub-intervals) is about 1.1 MB; a typical 558-cell save is about 100 KB.
+ */
+export const TIMETABLE_BODY_LIMIT_BYTES = 1536 * 1024;
 /** At most this many holders in one (JOINT) slot. */
 export const SLOT_HOLDER_LIMIT = 10;
 

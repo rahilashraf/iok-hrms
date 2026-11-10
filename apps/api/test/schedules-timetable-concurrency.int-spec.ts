@@ -178,11 +178,8 @@ describe('timetable concurrency (PostgreSQL)', () => {
           ],
           reason: 'Synthetic competing save',
         });
-      expect((await save(x?.assignment as string)).status).toBe(200);
-      const results = await Promise.all([
-        save(y?.assignment as string),
-        save(z?.assignment as string),
-      ]);
+      expect((await save(x?.assignment)).status).toBe(200);
+      const results = await Promise.all([save(y?.assignment), save(z?.assignment)]);
       expect(results.map((r) => r.status)).toEqual([200, 200]);
       const slot = await t.prisma.responsibilitySlot.findFirstOrThrow({
         where: {
@@ -240,8 +237,8 @@ describe('timetable concurrency (PostgreSQL)', () => {
         ).ok,
       ).toBe(true);
       const [r1, r2] = await race(
-        (c) => insertSlotDuty(c, x as Keys, slotId),
-        (c) => insertSlotDuty(c, y as Keys, slotId),
+        (c) => insertSlotDuty(c, x, slotId),
+        (c) => insertSlotDuty(c, y, slotId),
       );
       expect({ run, committed: [r1, r2].filter((r) => r.ok).length }).toEqual({
         run,
@@ -270,8 +267,8 @@ describe('timetable concurrency (PostgreSQL)', () => {
       ).ok,
     ).toBe(true);
     const [r1, r2] = await race(
-      (c) => insertSlotDuty(c, x as Keys, slotId),
-      (c) => insertSlotDuty(c, y as Keys, slotId),
+      (c) => insertSlotDuty(c, x, slotId),
+      (c) => insertSlotDuty(c, y, slotId),
     );
     expect([r1.ok, r2.ok]).toEqual([true, true]);
     expect(await violations()).toEqual([]);

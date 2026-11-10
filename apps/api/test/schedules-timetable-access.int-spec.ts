@@ -231,4 +231,58 @@ describe('timetable authorization (PostgreSQL)', () => {
       )?.holders ?? [];
     expect(next).toMatchObject({ assignmentId: w.assignments.vMasjid, selfPrepared: false });
   });
+  it('shows readers the published holder values, never a pending draft (review M1)', async () => {
+    const asr = (start: string, end: string) =>
+      dhuhr([w.assignments.iMasjid], {
+        seriesKey: 'salah:jumuah',
+        localStartTime: start,
+        localEndTime: end,
+      });
+    const saved = await t.save(w.actors.owner, body([asr('10:00', '10:40')]));
+    const slotId = saved.cells[0]?.slotId as string;
+    const dutyId = saved.cells[0]?.added[0]?.occurrenceId as string;
+    // Publish slot and duty directly (the publication engine is Batch 3.2): a PUBLISHED
+    // revision whose interval becomes the published one.
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE responsibility_slots SET status = 'PUBLISHED', revision = revision + 1,
+        published_revision = revision + 1, version = version + 1 WHERE id = ${slotId}::uuid`;
+      await tx.$executeRaw`INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id,
+          series_key, congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, status, change_reason)
+        SELECT id, revision, program_id, series_key, congregation_key, local_date, local_start_time,
+               local_end_time, end_day_offset, start_at, end_at, dst_flags, work_location_id,
+               holder_mode, status, 'EDITED' FROM responsibility_slots WHERE id = ${slotId}::uuid`;
+      await tx.$executeRaw`UPDATE shift_occurrences SET status = 'PUBLISHED', revision = revision + 1,
+        published_revision = revision + 1, published_start_at = start_at, published_end_at = end_at,
+        published_live = true, version = version + 1 WHERE id = ${dutyId}::uuid`;
+      await tx.$executeRaw`INSERT INTO shift_occurrence_revisions (occurrence_id, revision,
+          assignment_id, person_id, program_id, position_id, work_location_id, template_id, slot_id,
+          succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+          end_day_offset, start_at, end_at, dst_flags, label, detached, status, self_prepared,
+          change_reason)
+        SELECT id, revision, assignment_id, person_id, program_id, position_id, work_location_id,
+               template_id, slot_id, succeeds_occurrence_id, origin, local_date, local_start_time,
+               local_end_time, end_day_offset, start_at, end_at, dst_flags, label, detached, status,
+               self_prepared, 'EDITED' FROM shift_occurrences WHERE id = ${dutyId}::uuid`;
+    });
+    // A manager now retimes the slot as a pending draft.
+    await t.save(w.actors.owner, body([asr('10:30', '11:10')]));
+    const reader = (await t.read(orgReader, query())).slots.find((x) => x.slotId === slotId);
+    expect(reader).toMatchObject({
+      view: 'published',
+      localStartTime: '10:00',
+      localEndTime: '10:40',
+    });
+    expect(reader?.holders).toEqual([
+      expect.objectContaining({
+        occurrenceId: dutyId,
+        localStartTime: '10:00',
+        localEndTime: '10:40',
+        status: 'PUBLISHED',
+      }),
+    ]);
+    const manager = (await t.read(w.actors.owner, query())).slots.find((x) => x.slotId === slotId);
+    expect(manager).toMatchObject({ view: 'working', localStartTime: '10:30', pending: true });
+    expect(manager?.holders[0]).toMatchObject({ localStartTime: '10:30', pending: true });
+  });
 });

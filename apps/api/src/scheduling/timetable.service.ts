@@ -32,6 +32,9 @@ import { uuid7 } from './uuid7.js';
 import { daysBetween, DutyTimeError, type ResolvedDuty, resolveDuty } from './wall-time.js';
 
 type Tx = Prisma.TransactionClient;
+
+/** The longest a timetable save may run (its own work plus waiting for another save). */
+const TIMETABLE_TRANSACTION_MS = 60_000;
 type Reader = Tx | PrismaService;
 
 const DUTY_PROBLEMS: Record<string, string> = {
@@ -263,14 +266,24 @@ export class TimetableService {
               shown: boolean;
             }[]
           >`
-            SELECT o.id, o.slot_id, o.assignment_id, o.person_id, o.local_start_time,
-                   o.local_end_time, o.start_at, o.end_at, o.status::text AS status, o.revision,
-                   o.published_revision, o.self_prepared, o.succeeds_occurrence_id,
+            SELECT o.id, o.slot_id, o.assignment_id, o.person_id,
+                   -- Published view (review M1): the published revision's values, never the
+                   -- working copy (3.1A D6).
+                   coalesce(pr.local_start_time, o.local_start_time) AS local_start_time,
+                   coalesce(pr.local_end_time, o.local_end_time) AS local_end_time,
+                   coalesce(pr.start_at, o.start_at) AS start_at,
+                   coalesce(pr.end_at, o.end_at) AS end_at,
+                   coalesce(pr.status, o.status)::text AS status,
+                   coalesce(pr.revision, o.revision) AS revision, o.published_revision,
+                   CASE WHEN ${working} THEN o.self_prepared ELSE false END AS self_prepared,
+                   coalesce(pr.succeeds_occurrence_id, o.succeeds_occurrence_id) AS succeeds_occurrence_id,
                    (CASE WHEN ${working}
                          THEN ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')}
                          ELSE o.published_live
                               AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')} END) AS shown
             FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
+            LEFT JOIN shift_occurrence_revisions pr
+              ON NOT ${working} AND pr.occurrence_id = o.id AND pr.revision = o.published_revision
             WHERE o.slot_id = ANY(${ids}::uuid[])
               AND (CASE WHEN ${working} THEN o.status <> 'CANCELLED' ELSE o.published_live END)
             ORDER BY o.start_at, o.id`;
@@ -374,7 +387,9 @@ export class TimetableService {
           assertReaches(acc.manage, 'schedules.manage', 'transaction');
           return this.save(tx, auth, acc, input);
         },
-        { lock: 'shared' },
+        // A 1,000-cell save, or one waiting for another save of the program, outlasts Prisma's
+        // 5 s default (review M2); a timeout is answered 409 (retry), never 500.
+        { lock: 'shared', transaction: { maxWait: 10_000, timeout: TIMETABLE_TRANSACTION_MS } },
       ),
     );
   }
@@ -443,10 +458,14 @@ export class TimetableService {
       ]),
     ].sort();
     // 2. Locks in the approved order: Persons, assignments, slots, duties.
+    // Review L1: only Persons whose assignment is in this program and reachable by the caller
+    // are locked; any other id is refused below without having locked anyone.
     if (assignmentIds.length > 0) {
       await tx.$queryRaw`
         SELECT id FROM persons
-        WHERE id IN (SELECT person_id FROM assignments WHERE id = ANY(${assignmentIds}::uuid[]))
+        WHERE id IN (SELECT a.person_id FROM assignments a
+                     WHERE a.id = ANY(${assignmentIds}::uuid[]) AND a.program_id = ${programId}::uuid
+                       AND (${scheduleVisibleSql(acc, 'a', today)} OR ${scheduleWorkingSql(acc, 'a', today)}))
         ORDER BY id FOR UPDATE`;
     }
     const assignmentRows =
@@ -458,7 +477,15 @@ export class TimetableService {
                    ${scheduleVisibleSql(acc, 'a', today)} AS visible,
                    ${scheduleWorkingSql(acc, 'a', today)} AS working
             FROM assignments a WHERE a.id = ANY(${assignmentIds}::uuid[])
-            ORDER BY a.id FOR SHARE`;
+            ORDER BY a.id`;
+    // Then the reachable in-program assignments FOR SHARE (their Persons are locked above).
+    if (assignmentIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT a.id FROM assignments a
+        WHERE a.id = ANY(${assignmentIds}::uuid[]) AND a.program_id = ${programId}::uuid
+          AND (${scheduleVisibleSql(acc, 'a', today)} OR ${scheduleWorkingSql(acc, 'a', today)})
+        ORDER BY a.id FOR SHARE`;
+    }
     const assignments = new Map(assignmentRows.map((a) => [a.id, a]));
     const slots = await tx.$queryRaw<SlotRow[]>`
       SELECT id FROM responsibility_slots WHERE id = ANY(${firstSlots.map((s) => s.id)}::uuid[])

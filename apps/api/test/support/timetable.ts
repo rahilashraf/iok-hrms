@@ -18,7 +18,7 @@ export function timetableClient(app: INestApplication) {
       return s.call(actor, 'put', '/schedules/series/timetable', {
         reason: 'Synthetic timetable',
         ...body,
-      }) as Promise<request.Response>;
+      });
     },
     async save(actor: Actor, body: Record<string, unknown>): Promise<TimetableSaveResponse> {
       const res = s.ok(

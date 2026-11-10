@@ -92,7 +92,7 @@ export async function createApp(
     );
   }
   app.use(originCheckMiddleware(config.auth.allowedOrigins));
-  // Batch 3.1B: a Salah timetable save carries up to 1,000 cells (R13.5, ≈ 180 KB), more than
+  // Batch 3.1B: a Salah timetable save carries up to 1,000 cells (R13.5, up to ≈ 1.1 MB), more than
   // the general limit. Only this route gets the larger limit; the parser below then skips the
   // already-parsed body. The cell count itself is bounded by the request schema.
   app.use(

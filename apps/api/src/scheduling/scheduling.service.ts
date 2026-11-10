@@ -124,9 +124,30 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
     return await work;
   } catch (error) {
     const cause = databaseCause(error);
+    if (cause.code === '23P01' && cause.message?.includes('responsibility_slots_key')) {
+      throw new AppException('CONFLICT', {
+        detail: 'This responsibility slot was created at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === '23P01' && cause.message?.includes('slot_assignment_key')) {
+      throw new AppException('CONFLICT', {
+        detail: 'This assignment already holds the responsibility slot.',
+      });
+    }
     if (cause.code === '23P01') {
       throw new AppException('CONFLICT', {
         detail: 'The duty would overlap another duty of the same assignment.',
+      });
+    }
+    if (cause.code === '23514' && cause.message?.includes('schedule_revision')) {
+      throw new AppException('CONFLICT', {
+        detail: 'The schedule changed at the same time. Reload and try again.',
+      });
+    }
+    if (cause.code === 'P2028' || (error as { code?: unknown })?.code === 'P2028') {
+      // The interactive transaction outlived its limit (review M2): nothing was written.
+      throw new AppException('CONFLICT', {
+        detail: 'The schedule is busy. Try again in a moment.',
       });
     }
     if (cause.code === '40P01' || cause.code === '40001') {
