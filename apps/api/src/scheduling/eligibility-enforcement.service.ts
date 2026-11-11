@@ -184,7 +184,9 @@ export class EligibilityEnforcementService {
           updatedAt: updated.updatedAt.toISOString(),
         });
       },
-      { lock: 'shared' },
+      // Exclusive (rare): a classification never interleaves with a publication, which
+      // evaluates under the shared lock, so each publication sees one consistent rule set.
+      { lock: 'exclusive' },
     );
   }
 

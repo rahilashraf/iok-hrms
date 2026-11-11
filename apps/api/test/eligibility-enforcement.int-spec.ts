@@ -687,5 +687,98 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         (await prisma.assignment.findUniqueOrThrow({ where: { id: assignment } })).endDate,
       ).toBeNull();
     });
+
+    it("move-future-duties: a successor whose holder fails the target program's blocking requirement stays a draft (control: eligible is published)", async () => {
+      for (const eligible of [false, true]) {
+        const typeId = await qualificationType();
+        const { program, assignment, engagement, person } = await setup();
+        const targetProgram = await s.program(owner, `Synthetic Target ${s.letters()}`);
+        const target = (
+          await s.assignment(owner, engagement, {
+            positionId: position,
+            programId: targetProgram,
+            startDate: d(-30),
+          })
+        ).id;
+        await requirement(typeId, targetProgram, 'BLOCKING');
+        if (eligible) await qualification(person, typeId);
+        const date = nextDay();
+        void program;
+        await duty(assignment, date);
+        s.ok(await publish(program, date), 201);
+        const res = s.ok(
+          await s.call(
+            owner,
+            'post',
+            `/schedules/assignments/${assignment}/move-future-duties`,
+            {
+              version: (await prisma.assignment.findUniqueOrThrow({ where: { id: assignment } }))
+                .version,
+              toAssignmentId: target,
+              fromDate: date,
+              reason: 'Synthetic move',
+            },
+            randomUUID(),
+          ),
+          200,
+        );
+        const moved = (res.body as { moved: { to: string }[] }).moved;
+        const successor = await prisma.shiftOccurrence.findUniqueOrThrow({
+          where: { id: moved[0]?.to as string },
+        });
+        expect(successor.publishedRevision !== null).toBe(eligible);
+      }
+    });
+
+    it('race: a classification upgrade and a publication serialize; the outcome matches the rule set seen', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment } = await setup();
+      const r = await requirement(typeId, program, 'ADVISORY');
+      let version = r.version;
+      const classify = (enforcement: 'ADVISORY' | 'BLOCKING') =>
+        s.call(owner, 'post', `/organization/eligibility-requirements/${r.id}/classify`, {
+          version,
+          enforcement,
+          reason: 'Synthetic race',
+        });
+      for (let lap = 0; lap < 8; lap++) {
+        const date = nextDay();
+        const x = await duty(assignment, date, '09:00', '10:00', {
+          acknowledgeWarnings: ['ELIGIBILITY_ADVISORY_UNMET'],
+        });
+        const [pub, up] = await Promise.all([
+          publish(program, date, ['ELIGIBILITY_ADVISORY_UNMET']),
+          classify('BLOCKING'),
+        ]);
+        expect(up.status).toBe(200);
+        version += 1;
+        const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } });
+        if (pub.status === 201) {
+          // Published before the upgrade, under ADVISORY (recorded as such).
+          expect(row.publishedRevision).not.toBeNull();
+          expect(await snapshot(x.id)).toMatchObject({
+            requirements: [{ requirementId: r.id, enforcement: 'ADVISORY', state: 'MISSING' }],
+          });
+        } else {
+          // The upgrade came first: blocked, nothing published.
+          expect(pub.status).toBe(422);
+          expect(body(pub).publicationProblems?.map((p) => p.code)).toEqual([
+            'SAFEGUARDING_REQUIREMENT_UNMET',
+          ]);
+          expect(row.publishedRevision).toBeNull();
+          // Leave nothing pending for the next lap.
+          s.ok(
+            await s.call(owner, 'post', `/schedules/occurrences/${x.id}/cancel`, {
+              version: row.version,
+              reasonCategory: 'SCHEDULE_CHANGE',
+              reason: 'Synthetic race cleanup',
+            }),
+            200,
+          );
+        }
+        s.ok(await classify('ADVISORY'), 200);
+        version += 1;
+      }
+    });
   });
 });
