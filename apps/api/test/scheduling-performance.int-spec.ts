@@ -9,6 +9,7 @@ import {
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { evaluateDuties } from '../src/scheduling/eligibility.js';
 import { overlapPairs, publicationOverlapCheck } from '../src/scheduling/overlap-detection.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
@@ -548,4 +549,47 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(results['overlaps list, one Person, 93 days']?.rows).toBeGreaterThan(80);
     expect(one.p95).toBeLessThan(750);
   });
+
+  it('evaluates eligibility at S31 volumes (Batch 3.4A: engine, preflight report, activation counts)', async () => {
+    // One requirement per program (a synthetic type), so every duty has an applicable
+    // requirement; a qualification for every other Person (verified), the rest unmet.
+    await prisma.$executeRaw`INSERT INTO qualification_types (id, name)
+      VALUES ('0193c000-0000-7000-8000-00000000aa01'::uuid, 'Perf check')`;
+    await prisma.$executeRaw`
+      INSERT INTO eligibility_requirements (id, qualification_type_id, program_id, start_date,
+        enforcement, updated_at)
+      SELECT gen_random_uuid(), '0193c000-0000-7000-8000-00000000aa01'::uuid, p.id,
+             ${addDays(today, -400)}::date, 'BLOCKING', now() FROM programs p`;
+    await prisma.$executeRaw`ANALYZE eligibility_requirements`;
+    const ids = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM shift_occurrences WHERE program_id = ${program}::uuid
+          AND local_date BETWEEN ${addDays(today, 7)}::date AND ${addDays(today, 36)}::date
+          AND status <> 'CANCELLED' LIMIT 3000`
+    ).map((r) => r.id);
+    const engine = await timed(
+      'eligibility engine, 3,000 duties',
+      async () => (await evaluateDuties(prisma, ids)).length,
+    );
+    expect(results['eligibility engine, 3,000 duties']?.rows).toBe(ids.length);
+    expect(engine.p95).toBeLessThan(1_500);
+    const one = await timed(
+      'eligibility engine, one duty',
+      async () => (await evaluateDuties(prisma, ids.slice(0, 1))).length,
+    );
+    expect(one.p95).toBeLessThan(60);
+    const report = await timed('classification report (20 requirements)', async () => {
+      const res = s.ok(
+        await s.call(owner, 'get', '/organization/eligibility-requirements/classification-report'),
+        200,
+      );
+      return (res.body as { items: unknown[] }).items.length;
+    });
+    expect(report.p95).toBeLessThan(10_000);
+    const state = await timed('scheduling eligibility state with counts', async () => {
+      s.ok(await s.call(owner, 'get', '/organization/scheduling-eligibility'), 200);
+      return 1;
+    });
+    expect(state.p95).toBeLessThan(5_000);
+  }, 600_000);
 });
