@@ -1,0 +1,94 @@
+# Batch 3.3 — Independent Security Review (overlap detection and authorization)
+
+Reviewer: an independent read-only review agent (no edits, no state-changing commands),
+2026-11-11, on the branch at `dbd00b8`. Scope: the migration
+`20261121120000_overlap_authorizations`, `overlap-detection.ts`, `overlap.service.ts`, the
+routes, and the integration into `publication.service.ts` and `workforce-impact.service.ts`,
+against the owner's Batch 3.3 security requirements. Fixes were made in `ef92d91` with
+regression tests.
+
+**Result: no Critical or High findings.** One Medium and five Low findings, all fixed. Five Info
+notes; two are recorded as owner decisions.
+
+## Findings and remediation
+
+| ID  | Severity | Finding                                                                                                                                                                                                                                                                                                    | Remediation (ef92d91)                                                                                                                                                                                                                                                                                               | Regression evidence                                                                                                                                         |
+| --- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1  | Medium   | A publication locks the Persons of its pending duties first, then re-reads the plan. A duty created for another Person between the two reads was published without its Person being locked. A concurrent revocation could then miss it: the overlap was published unauthorized and absent from `affected`. | `lockPersons` returns the locked set. Persons that appear on re-reading are locked (ascending, still before any slot or duty lock) and the plan is re-read, up to three rounds. **Backstop:** a member whose Person is not locked refuses the publication with `409 CONFLICT`, writing nothing.                     | Race "review M1" in `schedules-overlaps-concurrency.int-spec.ts`: published unauthorized overlaps always equal the revocation's `affected` count            |
+| L1  | Low      | `GET /schedules/overlaps` sorted rows in SQL order but paginated on a string key that put `~` in place of a hidden id. Pages could skip or repeat overlaps that started at the same instant.                                                                                                               | Items are sorted by a unique key: overlap start, overlap end, then both sides. A hidden side is keyed by an HMAC of its id, using a server-derived key (HKDF, label `iok-hrms overlap cursor v1`), which reveals nothing.                                                                                           | "pages through overlaps without skipping or repeating, also with BUSY sides": `limit=1` pages equal the full list, for an organization and a program caller |
+| L2  | Low      | The authorization list and revoke ignored the programs recorded on the authorization. After a transfer, a reader of the new program saw an authorization recorded for the old one.                                                                                                                         | Below organization scope, both assignments must be visible **with the recorded programs** (`scheduleVisibleSql(…, 'x.program_a_id')`). List and revoke use the same predicate.                                                                                                                                      | O2 transfer test: a reader of School and the new program lists nothing and gets `404` on revoke; the organization still sees the authorization              |
+| L3  | Low      | A PROGRAM-scope approver of both programs could revoke an ORGANIZATION-scope authorization (which can cover organization-managed slot duties) that they could not have created.                                                                                                                            | An `approver_scope = ORGANIZATION` authorization is revoked only at organization scope (`403`, audited `overlap:organization_authorization`). Recorded as **P33-13** (confirmation requested).                                                                                                                      | One-program approver test: `403` for the organization authorization, `200` for its own PROGRAM-scope one                                                    |
+| L4  | Low      | A malformed authorization-list cursor reached a SQL cast and returned `500` (generic body; no detail leaked).                                                                                                                                                                                              | The cursor is validated as an ISO instant plus a UUID. Anything else is `400 VALIDATION_FAILED`.                                                                                                                                                                                                                    | "refuses a malformed authorization-list cursor as a client error"                                                                                           |
+| L5  | Low      | Query amplification: one occurrence query per authorization in the list (up to 500); every overlap page recomputes the range.                                                                                                                                                                              | The ONE_TIME occurrences of a page load in one query. The overlap list stays bounded by the 93-day range, the Persons the caller can see and the gist window (S31: 140 ms p95 for an organization week, 25 ms for one Person over 93 days). **Residual:** the list recomputes per page (keyset push-down deferred). | Perf suite (`../perf/phase-3-3.3.md`)                                                                                                                       |
+
+## Info notes
+
+- **Probe drafts can widen what BUSY reveals.** A manager can draft a long duty for the Person
+  and learn the other program's full interval, drafts included, in the working view. This is
+  inherent to S29, which permits a time range, and the fact that the duty exists is all O3
+  promises to protect. **Owner decision requested (P33-14):** accept, or limit `BUSY` to the
+  published view.
+- **Audit `reason`** was stored unredacted (an existing pattern). Overlap audit events now
+  store `redactFreeText(reason)`, as the database columns do.
+- **Revoke takes locks before the visibility check.** Any holder of `approve_overlap` can
+  briefly lock another Person's row. No data leaks, and the earlier read of `person_id` is not
+  a TOCTOU because the trigger makes `person_id` immutable. Accepted (Low).
+- **A publisher without management learns that their own duty overlaps something**
+  (`OVERLAP_UNAUTHORIZED`). This is needed to explain a blocked publication. Only the
+  publisher's own duty is named. This is consistent with P33-3, with a note under P33-7.
+- **Supervisors who can see both assignments** (ASSIGNED_PEOPLE `schedules.read`) can read
+  authorization reasons and approver ids. This follows the API-CONTRACTS table
+  ("`schedules.read` covering both"). Recorded for confirmation under P33-10.
+
+## Verified as correct by the reviewer
+
+- **Approval (create)**
+  - Approval needs `approve_overlap` at organization scope or on both current programs.
+  - The trigger requires recorded programs to equal the assignments' programs, and both
+    assignments to be ACTIVE.
+  - An invisible assignment gives the same `404` as an unknown one; `403`s come only after the
+    visibility check.
+  - Self-approval and self-revocation are refused in both the service and the trigger.
+- **Organization-managed slots:** they are covered only by organization-scope authorizations,
+  and a ONE_TIME naming one needs organization scope.
+- **ONE_TIME binding**
+  - Approved intervals are recorded under `FOR SHARE`, and coverage requires containment.
+  - The occurrence guard, append-only rows and the deferred "one of each" check cannot be
+    bypassed.
+- **Duplicates and history**
+  - Duplicates (partial unique index, gist exclusion) give `409`.
+  - The table is immutable except for one ACTIVE→REVOKED transition; deletes and truncates are
+    refused.
+  - Audit events are recorded on create and revoke.
+- **BUSY projection**
+  - `BUSY` carries only the marker, and only for callers who manage the visible side.
+  - `authorizationId` and `differentLocations` are null unless both sides are visible.
+  - Filters and the cursor reveal nothing hidden.
+- **Publication gate**
+  - It names only the caller's in-set duties and checks the post-publication state.
+  - Authorization changes never publish anything.
+  - Successors stay drafts; that path holds the exclusive access lock.
+- **Locks and injection**
+  - Approve and revoke lock the Person first; approval also locks the assignments and the
+    named duties.
+  - Grants are re-read under the access lock.
+  - All SQL is parameterized (`Prisma.raw` only takes constant aliases), and error messages
+    are static.
+
+**Not verified by the reviewer, verified here:**
+
+- **Person becoming age-protected during an approval.** Age reclassification locks the Person
+  row, which approval also locks, so the two serialize. The race "approval vs the approver
+  losing the grant, or the Person becoming protected" passes.
+- **Whether the preview's pending set is filtered by the caller.** It is, through the 3.2
+  authorized set (unchanged).
+
+**Remaining open:** how a timetable slot republication interacts with ONE_TIME intervals. Slot
+duty times change only through a timetable save, which writes a new working interval. Under O1,
+a ONE_TIME authorization then stops covering that duty until it is re-approved. This is the
+intended behaviour, and no separate test covers it.
+
+## Carried-forward residual risks
+
+F3 and F8 (accepted, pre-production items open), P32-10/F1 (narrowed by P33-6), SM5 (future
+design item). None is marked resolved by this batch.

@@ -479,20 +479,22 @@ Details: [`BATCH-3.3-NOTES.md`](BATCH-3.3-NOTES.md),
 **Design choices made while implementing — confirmation requested** (P33-1 … P33-12 in the
 notes; summary):
 
-| ID     | Choice                                                                                                                                         | Status                 |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| P33-1  | `TEMPORARY`/`STANDING` dates apply to both duties' attribution dates                                                                           | Confirmation requested |
-| P33-2  | Overlaps with organization-managed slot duties are authorized only at organization scope; `ONE_TIME` naming one needs an organization approver | Confirmation requested |
-| P33-3  | **Deviation:** `OVERLAP_UNAUTHORIZED` is a problem code inside `422 PUBLICATION_BLOCKED`, not a standalone `422 OVERLAP_UNAUTHORIZED`          | Confirmation requested |
-| P33-4  | New publication warning `OVERLAP_DIFFERENT_LOCATIONS` (authorized overlap at two known different locations)                                    | Confirmation requested |
-| P33-5  | Publication checks the post-publication published state; drafts are flagged, not blocking                                                      | Confirmation requested |
-| P33-6  | Workforce-impact successors with unauthorized or different-location overlaps stay drafts                                                       | Confirmation requested |
-| P33-7  | `BUSY` entries only for callers who manage the visible side                                                                                    | Confirmation requested |
-| P33-8  | Creation preconditions (active, current or upcoming assignments; no past `TEMPORARY`; `ONE_TIME` 2–50 future live duties, one of each)         | Confirmation requested |
-| P33-9  | **Deviation:** audit actions `schedule.overlap.authorized` / `schedule.overlap.revoked`                                                        | Confirmation requested |
-| P33-10 | **Deviation:** derived `state` (`ACTIVE`, `EXPIRED`, `REVOKED`) and filter `state` instead of `status`; extra filter `assignmentId`            | Confirmation requested |
-| P33-11 | `view=WORKING` (default) or `PUBLISHED` on `GET /schedules/overlaps`                                                                           | Confirmation requested |
-| P33-12 | Lock order: access lock → Person → assignments → duties → authorization                                                                        | Confirmation requested |
+| ID     | Choice                                                                                                                                         | Status                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| P33-1  | `TEMPORARY`/`STANDING` dates apply to both duties' attribution dates                                                                           | Confirmation requested       |
+| P33-2  | Overlaps with organization-managed slot duties are authorized only at organization scope; `ONE_TIME` naming one needs an organization approver | Confirmation requested       |
+| P33-3  | **Deviation:** `OVERLAP_UNAUTHORIZED` is a problem code inside `422 PUBLICATION_BLOCKED`, not a standalone `422 OVERLAP_UNAUTHORIZED`          | Confirmation requested       |
+| P33-4  | New publication warning `OVERLAP_DIFFERENT_LOCATIONS` (authorized overlap at two known different locations)                                    | Confirmation requested       |
+| P33-5  | Publication checks the post-publication published state; drafts are flagged, not blocking                                                      | Confirmation requested       |
+| P33-6  | Workforce-impact successors with unauthorized or different-location overlaps stay drafts                                                       | Confirmation requested       |
+| P33-7  | `BUSY` entries only for callers who manage the visible side                                                                                    | Confirmation requested       |
+| P33-8  | Creation preconditions (active, current or upcoming assignments; no past `TEMPORARY`; `ONE_TIME` 2–50 future live duties, one of each)         | Confirmation requested       |
+| P33-9  | **Deviation:** audit actions `schedule.overlap.authorized` / `schedule.overlap.revoked`                                                        | Confirmation requested       |
+| P33-10 | **Deviation:** derived `state` (`ACTIVE`, `EXPIRED`, `REVOKED`) and filter `state` instead of `status`; extra filter `assignmentId`            | Confirmation requested       |
+| P33-11 | `view=WORKING` (default) or `PUBLISHED` on `GET /schedules/overlaps`                                                                           | Confirmation requested       |
+| P33-12 | Lock order: access lock → Person → assignments → duties → authorization                                                                        | Confirmation requested       |
+| P33-13 | An organization-scope authorization is revoked only at organization scope (security review L3)                                                 | Confirmation requested       |
+| P33-14 | Probe drafts can widen what a `BUSY` side reveals (inherent to S29); options: accept, or `BUSY` only in the published view                     | **Owner decision requested** |
 
 **Carried forward unchanged:** F3 and F8 (accepted residual risks, pre-production items open);
 P32-10/F1 (narrowed further by P33-6, not widened); SM5 (future design item).

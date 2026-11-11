@@ -49,6 +49,10 @@ Each is listed in `OPEN-DECISIONS.md` §12 as **Confirmation requested**.
 | P33-11 | **Overlap list view**: `view=WORKING` (default; needs schedule management) or `view=PUBLISHED` (needs `schedules.read`); range at most 93 days                                                                                                                                                                                                         |
 | P33-12 | **Lock order**: shared access lock → Person `FOR UPDATE` → assignments `FOR SHARE` → named duties `FOR SHARE` → authorization row. Publication already locks the Persons of its pending duties, so approval, revocation and publication serialize per Person                                                                                           |
 
+Added after the security review (see the review document): **P33-13** an organization-scope
+authorization is revoked only at organization scope; **P33-14** (owner decision requested)
+probe drafts can widen what a `BUSY` side reveals.
+
 ## Database (forward-only, additive)
 
 `20261121120000_overlap_authorizations`:
