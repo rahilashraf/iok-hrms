@@ -339,6 +339,27 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       });
       expect(JSON.stringify(report)).not.toContain(person);
       expect(JSON.stringify(report)).not.toContain(published.id);
+      const counts = async () =>
+        classificationReportSchema
+          .parse(
+            s.ok(
+              await s.call(
+                owner,
+                'get',
+                '/organization/eligibility-requirements/classification-report',
+              ),
+              200,
+            ).body,
+          )
+          .items.find((i) => i.requirementId === r.id);
+      // A revoked or unverified qualification is still unmet (UNVERIFIED never meets it).
+      await qualification(person, typeId, { verify: 'REVOKED' });
+      await qualification(person, typeId, { verify: null });
+      expect(await counts()).toMatchObject({
+        unmetToday: 1,
+        unmetFutureDuties: 2,
+        blockedIfBlocking: 1,
+      });
       // A verified qualification fixes all of them.
       await qualification(person, typeId);
       const after = classificationReportSchema.parse(

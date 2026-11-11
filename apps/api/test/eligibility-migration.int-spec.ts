@@ -133,6 +133,12 @@ describe('eligibility enforcement migration (PostgreSQL)', () => {
       await expect(
         db.$executeRaw`UPDATE scheduling_settings SET eligibility_enforcement_active_at = now(), version = version + 1`,
       ).rejects.toThrow(/scheduling_settings_activation_check/);
+      // Every activation field is required together (here: no actor).
+      await expect(
+        db.$executeRaw`UPDATE scheduling_settings SET eligibility_enforcement_active_at = now(),
+          eligibility_activation_reason = 'Synthetic',
+          eligibility_activation_counts = '{}'::jsonb, version = version + 1`,
+      ).rejects.toThrow(/scheduling_settings_activation_check/);
       await expect(
         db.$executeRaw`INSERT INTO scheduling_settings (id) VALUES (true)`,
       ).rejects.toThrow(/duplicate key|scheduling_settings_pkey/);
