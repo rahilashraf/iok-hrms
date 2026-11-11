@@ -554,22 +554,38 @@ Details: [`BATCH-3.4A-NOTES.md`](BATCH-3.4A-NOTES.md).
 **Design choices made while implementing 3.4A — confirmation requested** (P34A-1 … P34A-14 in
 the notes; summary):
 
-| ID      | Choice                                                                                                                                                       | Status                 |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------- |
-| P34A-1  | Classification is the only way to change `enforcement` (no PATCH); same value `409`                                                                          | Confirmation requested |
-| P34A-2  | Responses disclose requirement, type name, classification and `UNMET`/`EXPIRING_SOON` only; exact state and qualification/verification ids only in snapshots | Confirmation requested |
-| P34A-3  | Snapshots on every live published duty of every publication kind, also before activation (`NOT_ACTIVE`)                                                      | Confirmation requested |
-| P34A-4  | Validity is checked on the duty's **end** local date; `EXPIRING_SOON` within 30 days of it                                                                   | Confirmation requested |
-| P34A-5  | Before activation: display only; every publication records `NOT_ACTIVE`                                                                                      | Confirmation requested |
-| P34A-6  | One-off creation (single and bulk) checks eligibility once active; templates are checked at publication only                                                 | Confirmation requested |
-| P34A-7  | Impact: an ineligible `REASSIGN` target is refused; other ineligible or warned successors stay drafts                                                        | Confirmation requested |
-| P34A-8  | Classification and activation take the exclusive lock; requirement create/end keep the shared lock (residual race recorded)                                  | Confirmation requested |
-| P34A-9  | Preflight report: counts only; drill-down deferred                                                                                                           | Confirmation requested |
-| P34A-10 | State endpoint for `organization.read` or `schedules.read`; counts and activator only for organization-wide `organization.read`                              | Confirmation requested |
-| P34A-11 | Activation counts = future published and future working duties failing a BLOCKING or unclassified requirement                                                | Confirmation requested |
-| P34A-12 | New codes: `NOT_ELIGIBLE`, `CLASSIFICATION_INCOMPLETE`, `ACTIVATION_COUNTS_CHANGED`; problems and warnings as listed                                         | Confirmation requested |
-| P34A-13 | **Deviation (frontend):** one required "Scheduling enforcement" select on the Phase 2 requirement form (Phase 2 compatibility with R11.5)                    | Confirmation requested |
-| P34A-14 | Requirements of an inactive qualification type are still evaluated (as the Phase 2 display)                                                                  | Confirmation requested |
+| ID      | Choice                                                                                                                                                                                                          | Status                 |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| P34A-1  | Classification is the only way to change `enforcement` (no PATCH); same value `409`                                                                                                                             | Confirmation requested |
+| P34A-2  | Responses disclose requirement, type name, classification and `UNMET`/`EXPIRING_SOON` only; exact state and qualification/verification ids only in snapshots                                                    | Confirmation requested |
+| P34A-3  | Snapshots on every live published duty of every publication kind, also before activation (`NOT_ACTIVE`)                                                                                                         | Confirmation requested |
+| P34A-4  | Validity is checked on the duty's **end** local date; `EXPIRING_SOON` within 30 days of it                                                                                                                      | Confirmation requested |
+| P34A-5  | Before activation: display only; every publication records `NOT_ACTIVE`                                                                                                                                         | Confirmation requested |
+| P34A-6  | One-off creation (single and bulk) checks eligibility once active; templates are checked at publication only                                                                                                    | Confirmation requested |
+| P34A-7  | Impact: an ineligible `REASSIGN` target is refused; other ineligible or warned successors stay drafts                                                                                                           | Confirmation requested |
+| P34A-8  | Classification and activation take the exclusive lock; requirement create/end keep the shared lock (residual race recorded)                                                                                     | Confirmation requested |
+| P34A-9  | Preflight report: counts only; drill-down deferred                                                                                                                                                              | Confirmation requested |
+| P34A-10 | State endpoint for non-SELF `organization.read` or `schedules.read`; activator only for organization-wide `organization.read`; pending counts only for `manage_safeguarding` (amended by security review L5/M4) | Confirmation requested |
+| P34A-11 | Activation counts = future published and future working duties failing a BLOCKING or unclassified requirement                                                                                                   | Confirmation requested |
+| P34A-12 | New codes: `NOT_ELIGIBLE`, `CLASSIFICATION_INCOMPLETE`, `ACTIVATION_COUNTS_CHANGED`; problems and warnings as listed                                                                                            | Confirmation requested |
+| P34A-13 | **Deviation (frontend):** one required "Scheduling enforcement" select on the Phase 2 requirement form (Phase 2 compatibility with R11.5)                                                                       | Confirmation requested |
+| P34A-14 | Requirements of an inactive qualification type are still evaluated (as the Phase 2 display)                                                                                                                     | Confirmation requested |
+| P34A-15 | **Ending a BLOCKING or unclassified requirement is Owner-only** (`manage_safeguarding`; security review H1)                                                                                                     | Confirmation requested |
+| P34A-16 | Acknowledging an eligibility warning requires a reason, recorded in snapshots and audit (security review M1, R3.2)                                                                                              | Confirmation requested |
+| P34A-17 | **Deviation from R11.3:** report counts only for organization-wide `documents.read`; otherwise `null` with `countsWithheld` (security review M3)                                                                | Confirmation requested |
+
+**Decision gap flagged to the owner (security review H1):** S43 reserves _downgrading_ a
+classification to the Owner, but does not mention _ending_ a requirement. 3.4A treats ending a
+BLOCKING or unclassified requirement as a downgrade (P34A-15) until the owner decides.
+
+**New residuals from the 3.4A security review:**
+
+- L1: `DISCARD` republishes restored, already-live values without the gate.
+- L3: applicability uses the duty's start date.
+- L4: `issued_on` is not compared with the duty date (inherited from Phase 2).
+- M4: report and pending counts are uncached.
+
+Details: [`BATCH-3.4A-SECURITY-REVIEW.md`](BATCH-3.4A-SECURITY-REVIEW.md).
 
 **Carried forward unchanged:** F3, F8, P33-14 (accepted with conditions), SM5, and the narrow
 P32-10/F1 exception (narrowed further by P34A-7).

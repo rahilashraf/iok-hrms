@@ -336,9 +336,13 @@ workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are 
 See [`BATCH-3.4A-NOTES.md`](BATCH-3.4A-NOTES.md). §10.1 is implemented, with these details:
 
 - `POST /organization/eligibility-requirements/:id/classify` takes `{version, enforcement, reason}`. It is the only route that changes `enforcement`, and the same value returns `409`.
-- The classification report has counts only, with no drill-down yet (P34A-9).
-- `GET /organization/scheduling-eligibility` accepts `organization.read` or `schedules.read`. It returns `{state, unclassified, activatedAt, activatedById, pendingCounts}`; the activator and the counts are returned only with organization-wide `organization.read`.
+- The classification report has counts only, with no drill-down yet (P34A-9). The counts are `null`, with `countsWithheld: true`, unless the caller has organization-wide `documents.read` (P34A-17).
+- `GET /organization/scheduling-eligibility` accepts a non-SELF grant of `organization.read` or `schedules.read`. It returns `{state, unclassified, activatedAt, activatedById, pendingCounts}`:
+  - the activator is returned only with organization-wide `organization.read`;
+  - the counts are returned only to `organization.manage_safeguarding` holders, and only before activation (P34A-10).
+- `POST /organization/eligibility-requirements/:id/end` of a `BLOCKING` or unclassified requirement also needs `organization.manage_safeguarding` (P34A-15).
 - Activation echoes `expectedBlockedDuties: {blockedPublishedDuties, blockedWorkingDuties}`.
 - `422 PUBLICATION_BLOCKED` gains the problems `SAFEGUARDING_REQUIREMENT_UNMET` and `REQUIREMENT_UNCLASSIFIED`, each with a `requirementId`. Warnings gain `ELIGIBILITY_ADVISORY_UNMET` and `QUALIFICATION_EXPIRING`.
 - Publications record `eligibilityEnforcement`, and the preview lists `eligibility` findings.
+- `POST /schedules/occurrences`, `/bulk` and publish accept `eligibilityAcknowledgementReason`, which is required when an eligibility warning is acknowledged (P34A-16).
 - `POST /schedules/occurrences` and `/bulk` accept `acknowledgeWarnings`. `422 NOT_ELIGIBLE` carries `eligibilityFindings`, which hold the requirement, the type name, the classification and an outcome, and never qualification ids.
