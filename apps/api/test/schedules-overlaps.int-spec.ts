@@ -606,6 +606,55 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       expect(audit.details).toMatchObject({ affectedPublishedOverlaps: 1 });
     });
 
+    it('a STANDING authorization is bound to the programs at approval: a transfer needs a new one (O2)', async () => {
+      const p = await person();
+      const date = nextDay();
+      await duty(p.school, date, '09:00', '12:00');
+      await duty(p.hifdh, date, '11:00', '13:00');
+      await authorized(w.actors.owner, {
+        personId: p.person,
+        assignmentAId: p.school,
+        assignmentBId: p.hifdh,
+        kind: 'STANDING',
+      });
+      const status = async () =>
+        mine(
+          await overlaps(w.actors.owner, `from=${date}&to=${date}&personId=${p.person}`),
+          p.person,
+        ).map((o) => o.status);
+      expect(await status()).toEqual(['AUTHORIZED']);
+      const other = await s.program(w.actors.owner, `Synthetic Hifdh Annex ${s.letters()}`);
+      const patch = async (extra: Record<string, unknown>, key?: string) =>
+        s.call(
+          w.actors.owner,
+          'patch',
+          `/assignments/${p.hifdh}`,
+          {
+            programId: other,
+            reason: 'Synthetic transfer',
+            version: (await prisma.assignment.findUniqueOrThrow({ where: { id: p.hifdh } }))
+              .version,
+            ...extra,
+          },
+          key,
+        );
+      const refusal = s.problem(await patch({}), 409, 'SCHEDULE_IMPACT');
+      s.ok(
+        await patch(
+          {
+            scheduleResolution: {
+              impactToken: refusal.scheduleImpact?.impactToken,
+              transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+            },
+          },
+          randomUUID(),
+        ),
+        200,
+      );
+      // Same pair of assignments, but the Hifdh duty is now in another program.
+      expect(await status()).toEqual(['UNAUTHORIZED']);
+    });
+
     it('different work locations need an acknowledged warning (SA30)', async () => {
       const p = await person();
       const date = nextDay();

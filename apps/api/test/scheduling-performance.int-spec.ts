@@ -402,6 +402,18 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return body.added.length + body.changed.length + body.cancelled.length;
     });
     const pending = results['publication preview (program month)']?.rows ?? 0;
+    // Batch 3.3: the overlap gate alone over the month's pending duties.
+    const monthIds = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM shift_occurrences WHERE program_id = ${program}::uuid
+          AND local_date BETWEEN ${from}::date AND ${to}::date
+          AND published_revision IS DISTINCT FROM revision`
+    ).map((r) => r.id);
+    const gate = await timed('overlap gate, program month (3,000 duties)', async () => {
+      const r = await publicationOverlapCheck(prisma, monthIds, monthIds);
+      return r.unauthorized.length;
+    });
+    expect(gate.p95).toBeLessThan(1_500);
     expect(pending).toBeGreaterThanOrEqual(2_900);
     expect(preview.p95).toBeLessThan(2_500);
     // One publication: it consumes the pending set, so it is measured once.
@@ -481,7 +493,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     const ids = (
       await prisma.$queryRaw<{ id: string }[]>`
         SELECT id FROM shift_occurrences WHERE person_id = ${person}::uuid
-          AND local_date = ${addDays(today, 20)}::date ORDER BY assignment_id = ${assignment}::uuid DESC`
+          AND local_date = ${addDays(today, 20)}::date AND local_start_time = TIME '09:00'
+        ORDER BY assignment_id = ${assignment}::uuid DESC`
     ).map((r) => r.id);
     expect(ids).toHaveLength(2);
     const { p50, p95 } = await timed('overlap check, one duty (POST_PUBLICATION)', async () => {

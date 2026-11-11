@@ -63,13 +63,14 @@ export interface OverlapFilter {
 }
 
 /** The duty intervals of a state (one row per live duty). */
-function stateSql(state: OverlapState, persons: Prisma.Sql): Prisma.Sql {
+function stateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Prisma.Sql {
   if (state.kind === 'WORKING') {
     return Prisma.sql`
       SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
              o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
       FROM shift_occurrences o
-      WHERE o.status <> 'CANCELLED' AND ${persons}`;
+      WHERE o.status <> 'CANCELLED' AND ${persons}
+        AND tstzrange(o.start_at, o.end_at, '[)') && ${win}`;
   }
   if (state.kind === 'PUBLISHED') {
     return Prisma.sql`
@@ -79,7 +80,8 @@ function stateSql(state: OverlapState, persons: Prisma.Sql): Prisma.Sql {
       FROM shift_occurrences o
       JOIN shift_occurrence_revisions r
         ON r.occurrence_id = o.id AND r.revision = o.published_revision
-      WHERE o.published_live AND ${persons}`;
+      WHERE o.published_live AND ${persons}
+        AND tstzrange(o.published_start_at, o.published_end_at, '[)') && ${win}`;
   }
   const ids = [...state.ids];
   return Prisma.sql`
@@ -87,13 +89,15 @@ function stateSql(state: OverlapState, persons: Prisma.Sql): Prisma.Sql {
            o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
     FROM shift_occurrences o
     WHERE o.id = ANY(${ids}::uuid[]) AND o.status <> 'CANCELLED' AND ${persons}
+      AND tstzrange(o.start_at, o.end_at, '[)') && ${win}
     UNION ALL
     SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
            o.published_start_at, o.published_end_at, r.work_location_id, r.label
     FROM shift_occurrences o
     JOIN shift_occurrence_revisions r
       ON r.occurrence_id = o.id AND r.revision = o.published_revision
-    WHERE o.published_live AND NOT (o.id = ANY(${ids}::uuid[])) AND ${persons}`;
+    WHERE o.published_live AND NOT (o.id = ANY(${ids}::uuid[])) AND ${persons}
+      AND tstzrange(o.published_start_at, o.published_end_at, '[)') && ${win}`;
 }
 
 /**
@@ -112,13 +116,21 @@ export async function overlapPairs(
       ? Prisma.sql`o.person_id = ANY(${personIds}::uuid[])`
       : Prisma.sql`o.person_id IN (SELECT person_id FROM shift_occurrences
                                    WHERE id = ANY(${onlyIds ?? []}::uuid[]))`;
-  const from = filter.from ?? null;
-  const to = filter.to ?? null;
+  // Only the predicates in use are emitted (no `param IS NULL OR …`): Prisma reuses prepared
+  // statements, and a generic plan over optional predicates scans far more than needed.
+  const and = (parts: Prisma.Sql[]) =>
+    parts.length === 0 ? Prisma.sql`TRUE` : Prisma.join(parts, ' AND ');
+  // The window as a range (a missing bound is unbounded), matching the gist indexes on
+  // (person, interval) and (person, published interval).
+  const win = Prisma.sql`tstzrange(${filter.from ?? null}::timestamptz, ${filter.to ?? null}::timestamptz, '()')`;
+  const pairWindow: Prisma.Sql[] = [];
+  if (filter.from) pairWindow.push(Prisma.sql`least(x.e, y.e) > ${filter.from}::timestamptz`);
+  if (filter.to) pairWindow.push(Prisma.sql`greatest(x.s, y.s) < ${filter.to}::timestamptz`);
+  if (onlyIds !== null) {
+    pairWindow.push(Prisma.sql`(x.id = ANY(${onlyIds}::uuid[]) OR y.id = ANY(${onlyIds}::uuid[]))`);
+  }
   return reader.$queryRaw<OverlapRow[]>`
-    WITH d AS (
-      SELECT * FROM (${stateSql(state, persons)}) d0
-      WHERE (${from}::timestamptz IS NULL OR d0.e > ${from}::timestamptz)
-        AND (${to}::timestamptz IS NULL OR d0.s < ${to}::timestamptz)),
+    WITH d AS MATERIALIZED (${stateSql(state, persons, win)}),
     pairs AS (
       SELECT x.person_id, x.id AS x_id, y.id AS y_id, x.assignment_id AS x_assignment,
              y.assignment_id AS y_assignment, x.program_id AS x_program,
@@ -130,9 +142,7 @@ export async function overlapPairs(
       FROM d x JOIN d y
         ON y.person_id = x.person_id AND x.assignment_id < y.assignment_id
        AND tstzrange(x.s, x.e, '[)') && tstzrange(y.s, y.e, '[)')
-      WHERE (${onlyIds}::uuid[] IS NULL OR x.id = ANY(${onlyIds}::uuid[]) OR y.id = ANY(${onlyIds}::uuid[]))
-        AND (${from}::timestamptz IS NULL OR least(x.e, y.e) > ${from}::timestamptz)
-        AND (${to}::timestamptz IS NULL OR greatest(x.s, y.s) < ${to}::timestamptz)
+      WHERE ${and(pairWindow)}
     )
     SELECT p.*,
       (SELECT a.id FROM overlap_authorizations a
