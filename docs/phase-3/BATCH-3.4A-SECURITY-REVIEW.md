@@ -61,6 +61,6 @@
 
 ## Re-run after remediation
 
-- **Eligibility suite:** 16/16, including the new H1, M1, M3, M4 and L5 cases.
+- **Eligibility suite:** 16/16 at the time (17/17 after the bulk one-off test was added), including the new H1, M1, M3, M4 and L5 cases.
 - **Mutants:** E18–E23 all killed (see [`BATCH-3.4A-LOCAL-VERIFICATION.md`](BATCH-3.4A-LOCAL-VERIFICATION.md)).
 - **Full verification:** the 15 checks on the final product-code commit.

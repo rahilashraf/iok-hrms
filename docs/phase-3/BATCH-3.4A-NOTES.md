@@ -111,7 +111,8 @@
 - `publication.service.ts`: adds the eligibility gate to preview and publish; replays of stored bodies default the enforcement state to `NOT_ACTIVE`.
 - `workforce-impact.service.ts`: `REASSIGN` eligibility; ineligible successors are held as drafts.
 - `scheduling.service.ts`: one-off eligibility.
-- `document-config.service.ts`: `enforcement` on create and in responses.
+- `document-config.service.ts`: `enforcement` on create and in responses; ending a blocking requirement needs the Owner (P34A-15).
+- `qualifications.service.ts`: `bestQualification` moved unchanged to `documents/qualification-standing.ts`, so scheduling can reuse it without a runtime import cycle.
 - Contracts:
   - the enforcement enums moved to the cycle-free module `enforcement.ts`, because `work` → `schedules` → `documents` → `work` formed an import cycle;
   - the publication codes are extended.
