@@ -1137,10 +1137,17 @@ export const overlapAuthorizationSchema = z
     kind: overlapAuthorizationKindSchema,
     validFrom: calendarDateSchema.nullable(),
     validTo: calendarDateSchema.nullable(),
-    compatibilityStatement: z.string(),
-    reason: z.string(),
+    /**
+     * Owner acceptance review (2026-11-11): the approval metadata below (statement, reason,
+     * approver and revoker identities, revocation reason) is `FULL` only for callers holding
+     * `schedules.approve_overlap` covering both recorded programs (organization-wide approvers
+     * included); otherwise `WITHHELD` and those fields are `null`.
+     */
+    approvalDetails: z.enum(['FULL', 'WITHHELD']).default('FULL'),
+    compatibilityStatement: z.string().nullable(),
+    reason: z.string().nullable(),
     approverScope: z.enum(['ORGANIZATION', 'PROGRAM']),
-    approvedById: z.uuid(),
+    approvedById: z.uuid().nullable(),
     approvedAt: isoDateTime,
     state: overlapAuthorizationStateSchema,
     revokedById: z.uuid().nullable(),

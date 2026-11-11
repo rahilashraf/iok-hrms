@@ -804,6 +804,56 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       // Covering both programs (two PROGRAM grants) approves, at PROGRAM scope.
       const a = await authorized(bothApprover, body);
       expect(a.approverScope).toBe('PROGRAM');
+      expect(a).toMatchObject({ approvalDetails: 'FULL', approvedById: bothApprover.user.id });
+      // Owner acceptance review: ordinary readers see status and scheduling information, not
+      // the approval metadata (statement, reason, approver/revoker identities).
+      const readerRole = await customRole(
+        app,
+        'Two-program reader',
+        ['schedules.read'],
+        ['PROGRAM'],
+      );
+      const reader = await scopedActor(
+        app,
+        'Synthetic Two-Program Reader',
+        readerRole,
+        'PROGRAM',
+        school,
+      );
+      await grantRole(app, reader.user.id, { id: readerRole }, 'PROGRAM', { scopeId: hifdh });
+      const listed = async (actor: Actor) =>
+        overlapAuthorizationListResponseSchema
+          .parse(
+            s.ok(
+              await s.call(actor, 'get', `/schedules/overlap-authorizations?personId=${p.person}`),
+              200,
+            ).body,
+          )
+          .items.find((i) => i.id === a.id);
+      for (const actor of [reader, halfApprover]) {
+        const seen = await listed(actor);
+        expect(seen).toMatchObject({
+          id: a.id,
+          state: 'ACTIVE',
+          kind: 'STANDING',
+          approverScope: 'PROGRAM',
+          approvalDetails: 'WITHHELD',
+          compatibilityStatement: null,
+          reason: null,
+          approvedById: null,
+          revokedById: null,
+          revokeReason: null,
+        });
+        expect(JSON.stringify(seen)).not.toContain(bothApprover.user.id);
+        expect(JSON.stringify(seen)).not.toContain('Synthetic overlap approval');
+      }
+      for (const actor of [bothApprover, w.actors.owner]) {
+        expect(await listed(actor)).toMatchObject({
+          approvalDetails: 'FULL',
+          reason: 'Synthetic overlap approval',
+          approvedById: bothApprover.user.id,
+        });
+      }
       // The one-program approver cannot revoke it (it does not exist for them).
       s.problem(await revoke(schoolApprover, a.id, a.version), 404, 'NOT_FOUND');
       s.problem(await revoke(halfApprover, a.id, a.version), 403, 'FORBIDDEN');
@@ -926,6 +976,113 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
         mine(await overlaps(w.actors.owner, `from=${date}&to=${date}&personId=${imam}`), imam).map(
           (o) => o.status,
         ),
+      ).toEqual(['AUTHORIZED']);
+    });
+  });
+
+  describe('ONE_TIME authorization and Salah timetable changes (owner acceptance review, O1)', () => {
+    it('a slot duty shortened within its approved interval stays authorized; moved or extended beyond it, publication is blocked until a new authorization', async () => {
+      const imam = await t.imamPerson(w.actors.owner);
+      const e = await s.engagement(w.actors.owner, imam, { kind: 'EMPLOYMENT', startDate: d(-30) });
+      const masjidAssignment = (
+        await s.assignment(w.actors.owner, e.id, {
+          positionId: w.positions.imam,
+          programId: w.programs.masjid,
+          startDate: d(-30),
+        })
+      ).id;
+      const schoolAssignment = (
+        await s.assignment(w.actors.owner, e.id, {
+          positionId: teacher,
+          programId: school,
+          startDate: d(-30),
+        })
+      ).id;
+      const date = nextDay();
+      const saveSlot = (from: string, to: string) =>
+        t.save(w.actors.owner, {
+          programId: w.programs.masjid,
+          from: date,
+          to: date,
+          cells: [
+            {
+              localDate: date,
+              seriesKey: 'salah:dhuhr',
+              localStartTime: from,
+              localEndTime: to,
+              holders: [{ assignmentId: masjidAssignment }],
+            },
+          ],
+        });
+      await saveSlot('13:15', '13:45');
+      const slotDuty = async () =>
+        prisma.shiftOccurrence.findFirstOrThrow({
+          where: {
+            assignmentId: masjidAssignment,
+            localDate: new Date(`${date}T00:00:00Z`),
+            status: { not: 'CANCELLED' },
+          },
+        });
+      const first = await slotDuty();
+      // A School lesson 13:00–14:30 overlaps every slot time used below.
+      const lesson = await duty(schoolAssignment, date, '13:00', '14:30');
+      const oneTime = () =>
+        slotDuty().then(async (sd) =>
+          authorized(w.actors.owner, {
+            personId: imam,
+            assignmentAId: masjidAssignment,
+            assignmentBId: schoolAssignment,
+            kind: 'ONE_TIME',
+            occurrenceIds: [sd.id, lesson.id],
+          }),
+        );
+      const status = async () =>
+        mine(await overlaps(w.actors.owner, `from=${date}&to=${date}&personId=${imam}`), imam).map(
+          (o) => o.status,
+        );
+      const publishMasjid = () => publish(w.actors.owner, w.programs.masjid, date, date);
+
+      // Approved at 13:15–13:45; the lesson is published first, then the slot.
+      await oneTime();
+      expect(await status()).toEqual(['AUTHORIZED']);
+      s.ok(await publish(w.actors.owner, school, date, date), 201);
+      s.ok(await publishMasjid(), 201);
+
+      // Shortened within the approved interval: still authorized; publication succeeds.
+      await saveSlot('13:20', '13:40');
+      expect((await slotDuty()).id).toBe(first.id);
+      expect(await status()).toEqual(['AUTHORIZED']);
+      s.ok(await publishMasjid(), 201);
+
+      // Moved beyond it (13:40–14:10 ends after 13:45): unauthorized; publication blocked.
+      await saveSlot('13:40', '14:10');
+      const moved = await slotDuty();
+      expect(await status()).toEqual(['UNAUTHORIZED']);
+      const blocked = await publishMasjid();
+      s.problem(blocked, 422, 'PUBLICATION_BLOCKED');
+      expect(problems(blocked).filter((q) => q.code === 'OVERLAP_UNAUTHORIZED')).toEqual([
+        { code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: moved.id },
+      ]);
+      // The published (shortened) duty is unchanged by the refusal.
+      const published = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: moved.id } });
+      expect(published.publishedEndAt?.toISOString()).not.toBe(published.endAt.toISOString());
+
+      // A new one-time authorization at the moved interval permits publication.
+      await oneTime();
+      expect(await status()).toEqual(['AUTHORIZED']);
+      s.ok(await publishMasjid(), 201);
+
+      // Extended beyond the new approval (13:40–14:25): blocked again until re-approved.
+      await saveSlot('13:40', '14:25');
+      expect(await status()).toEqual(['UNAUTHORIZED']);
+      s.problem(await publishMasjid(), 422, 'PUBLICATION_BLOCKED');
+      await oneTime();
+      s.ok(await publishMasjid(), 201);
+      expect(
+        mine(
+          await overlaps(w.actors.owner, `from=${date}&to=${date}&personId=${imam}&view=PUBLISHED`),
+          imam,
+        ).map((o) => o.status),
       ).toEqual(['AUTHORIZED']);
     });
   });

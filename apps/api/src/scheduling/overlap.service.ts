@@ -154,6 +154,11 @@ export class OverlapService {
     );
   }
 
+  /** `schedules.approve_overlap` covering both programs (organization-wide included). */
+  static approvesBoth(approve: Coverage, a: string, b: string): boolean {
+    return approve.org || (approve.programs.includes(a) && approve.programs.includes(b));
+  }
+
   /** Which of `ids` the caller may see in `view` (O3), and which they manage. */
   private static async sideAccess(
     reader: Reader,
@@ -334,6 +339,7 @@ export class OverlapService {
     a: AuthorizationRow,
     today: string,
     occ: OccurrenceRow[],
+    full = true,
   ): OverlapAuthorization {
     return overlapAuthorizationSchema.parse({
       id: a.id,
@@ -345,15 +351,16 @@ export class OverlapService {
       kind: a.kind,
       validFrom: a.valid_from ? fromDbDate(a.valid_from) : null,
       validTo: a.valid_to ? fromDbDate(a.valid_to) : null,
-      compatibilityStatement: a.compatibility_statement,
-      reason: a.reason,
+      approvalDetails: full ? 'FULL' : 'WITHHELD',
+      compatibilityStatement: full ? a.compatibility_statement : null,
+      reason: full ? a.reason : null,
       approverScope: a.approver_scope,
-      approvedById: a.approved_by_id,
+      approvedById: full ? a.approved_by_id : null,
       approvedAt: a.approved_at.toISOString(),
       state: OverlapService.state(a, today),
-      revokedById: a.revoked_by_id,
+      revokedById: full ? a.revoked_by_id : null,
       revokedAt: a.revoked_at ? a.revoked_at.toISOString() : null,
-      revokeReason: a.revoke_reason,
+      revokeReason: full ? a.revoke_reason : null,
       occurrences: occ.map((o) => ({
         occurrenceId: o.occurrence_id,
         approvedStartAt: o.approved_start_at.toISOString(),
@@ -424,7 +431,16 @@ export class OverlapService {
       this.prisma,
       page.map((r) => r.id),
     );
-    const items = page.map((r) => this.toAuthorizationWith(r, today, occ.get(r.id) ?? []));
+    // Owner acceptance review: approval metadata only for approvers of both recorded programs.
+    const approve = await OverlapService.approveCoverage(this.prisma, auth, grants);
+    const items = page.map((r) =>
+      this.toAuthorizationWith(
+        r,
+        today,
+        occ.get(r.id) ?? [],
+        OverlapService.approvesBoth(approve, r.program_a_id, r.program_b_id),
+      ),
+    );
     const last = page.at(-1);
     return {
       items,
@@ -461,7 +477,7 @@ export class OverlapService {
         },
       );
     }
-    if (!(approve.org || programs.every((p) => approve.programs.includes(p)))) {
+    if (!OverlapService.approvesBoth(approve, programs[0], programs[1])) {
       throw new AccessRefusal(
         'FORBIDDEN',
         'Approving this overlap needs authority over both programs.',
