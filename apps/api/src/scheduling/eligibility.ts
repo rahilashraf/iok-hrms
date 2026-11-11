@@ -63,6 +63,8 @@ export interface EligibilitySnapshot {
   readonly evaluatedOn: string;
   readonly requirements: readonly RequirementEvaluation[];
   readonly acknowledged: readonly string[];
+  /** Security review M1 (R3.2): the reason given with eligibility acknowledgements. */
+  readonly acknowledgementReason: string | null;
 }
 
 export const ELIGIBILITY_WARNING_CODES = [
@@ -75,6 +77,9 @@ export type EligibilityWarningCode = (typeof ELIGIBILITY_WARNING_CODES)[number];
 export async function enforcementActive(reader: Reader): Promise<boolean> {
   const rows = await reader.$queryRaw<{ active: boolean }[]>`
     SELECT eligibility_enforcement_active_at IS NOT NULL AS active FROM scheduling_settings`;
+  // Security review L2: fail closed. The singleton is created by the migration and can never
+  // be deleted; its absence means a damaged database, not "not active".
+  if (rows.length !== 1) throw new Error('scheduling_settings must contain exactly one row');
   return rows[0]?.active === true;
 }
 
@@ -242,13 +247,16 @@ export function snapshotOf(
   d: DutyEvaluation,
   active: boolean,
   acknowledged: readonly string[],
+  reason: string | null = null,
 ): EligibilitySnapshot {
+  const codes = acknowledged.filter((c) =>
+    (ELIGIBILITY_WARNING_CODES as readonly string[]).includes(c),
+  );
   return {
     enforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
     evaluatedOn: d.evaluatedOn,
     requirements: d.requirements,
-    acknowledged: acknowledged.filter((c) =>
-      (ELIGIBILITY_WARNING_CODES as readonly string[]).includes(c),
-    ),
+    acknowledged: codes,
+    acknowledgementReason: codes.length > 0 ? reason : null,
   };
 }

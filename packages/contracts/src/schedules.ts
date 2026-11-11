@@ -338,6 +338,12 @@ export const createOccurrenceRequestSchema = z.strictObject({
     .array(z.enum(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']))
     .max(2)
     .optional(),
+  /**
+   * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+   * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+   * snapshot and the audit trail.
+   */
+  eligibilityAcknowledgementReason: reason.optional(),
   reason,
 });
 export type CreateOccurrenceRequest = z.infer<typeof createOccurrenceRequestSchema>;
@@ -365,6 +371,12 @@ export const bulkOccurrencesRequestSchema = z.strictObject({
     .array(z.enum(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']))
     .max(2)
     .optional(),
+  /**
+   * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+   * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+   * snapshot and the audit trail.
+   */
+  eligibilityAcknowledgementReason: reason.optional(),
   reason,
 });
 export type BulkOccurrencesRequest = z.infer<typeof bulkOccurrencesRequestSchema>;
@@ -795,14 +807,18 @@ export const classificationReportRowSchema = z
     startDate: calendarDateSchema,
     endDate: calendarDateSchema.nullable(),
     enforcement: requirementEnforcementSchema,
+    /**
+     * Counts (security review M3): `null` unless the caller reads qualification status
+     * organization-wide (`documents.read`), because a small count can single out a Person.
+     */
     /** Current and upcoming assignments the requirement applies to. */
-    applicableAssignments: z.number().int().min(0),
+    applicableAssignments: z.number().int().min(0).nullable(),
     /** Of those, the holders who do not meet it today. */
-    unmetToday: z.number().int().min(0),
+    unmetToday: z.number().int().min(0).nullable(),
     /** Live future duties (working copy) whose holder does not meet it on the duty's dates. */
-    unmetFutureDuties: z.number().int().min(0),
+    unmetFutureDuties: z.number().int().min(0).nullable(),
     /** Future published duties that would block their next publication if it were BLOCKING. */
-    blockedIfBlocking: z.number().int().min(0),
+    blockedIfBlocking: z.number().int().min(0).nullable(),
   })
   .strict();
 export type ClassificationReportRow = z.infer<typeof classificationReportRowSchema>;
@@ -811,6 +827,8 @@ export const classificationReportSchema = z
   .object({
     asOf: calendarDateSchema,
     unclassified: z.number().int().min(0),
+    /** True when the per-requirement counts are withheld from this caller (M3). */
+    countsWithheld: z.boolean(),
     items: z.array(classificationReportRowSchema),
   })
   .strict();
@@ -969,6 +987,12 @@ export const publishRequestSchema = z
     /** Narrows the publication; each expands to its whole unit. */
     occurrenceIds: z.array(z.uuid()).min(1).max(PUBLICATION_OCCURRENCE_LIMIT).optional(),
     acknowledgeWarnings: z.array(publicationWarningCodeSchema).max(10).optional(),
+    /**
+     * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+     * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+     * snapshot and the audit trail.
+     */
+    eligibilityAcknowledgementReason: reason.optional(),
     /** R6.3: publish everything except the items involving the caller ("all except mine"). */
     excludeSelfInvolved: z.boolean().optional(),
   })

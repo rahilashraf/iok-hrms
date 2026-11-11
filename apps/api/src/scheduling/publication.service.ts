@@ -570,6 +570,23 @@ export class PublicationService {
     warnings.push(...eligibility.warnings);
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
+    // Security review M1 (R3.2): acknowledging an eligibility warning needs a reason.
+    if (
+      missing.length === 0 &&
+      eligibility.warnings.length > 0 &&
+      !input.eligibilityAcknowledgementReason
+    ) {
+      throw new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
+        errors: [
+          {
+            location: 'body',
+            path: 'eligibilityAcknowledgementReason',
+            code: 'custom',
+            message: 'is required when eligibility warnings are acknowledged',
+          },
+        ],
+      });
+    }
     if (missing.length > 0) {
       throw new AccessRefusal(
         'WARNINGS_UNACKNOWLEDGED',
@@ -586,6 +603,10 @@ export class PublicationService {
       narrowed: input.occurrenceIds !== undefined,
       excludedSelfInvolved: input.excludeSelfInvolved === true,
       warningsAcknowledged: warnings.map((w) => w.code),
+      eligibilityAcknowledgementReason:
+        eligibility.warnings.length > 0 && input.eligibilityAcknowledgementReason
+          ? redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500)
+          : null,
       occurrenceIds: duties,
       slotIds: slots,
       actorUserId: auth.user.id,
@@ -609,6 +630,9 @@ export class PublicationService {
           excludedSelfInvolved: input.excludeSelfInvolved === true,
           warningsAcknowledged: warnings.map((w) => w.code),
         },
+        ...(eligibility.warnings.length > 0 && input.eligibilityAcknowledgementReason
+          ? { reason: input.eligibilityAcknowledgementReason }
+          : {}),
       },
       tx,
     );

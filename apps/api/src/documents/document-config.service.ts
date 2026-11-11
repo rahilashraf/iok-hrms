@@ -36,6 +36,7 @@ import { effectivePhase, fromDbDate, localDate, toDbDate } from '../common/local
 import { Prisma } from '../generated/prisma/client.js';
 import { OrganizationService } from '../organization/organization.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { coverageFor, nonSelf } from '../workforce/scope-coverage.js';
 
 type Tx = Prisma.TransactionClient;
 type Subject = 'document_category' | 'qualification_type' | 'eligibility_requirement';
@@ -525,10 +526,32 @@ export class DocumentConfigService {
     id: string,
     input: EndEligibilityRequirementRequest,
   ): Promise<EligibilityRequirement> {
-    return this.write(auth, async (tx) => {
+    return this.write(auth, async (tx, grants) => {
       await this.lockRow(tx, 'eligibility_requirement', id);
       const row = await tx.eligibilityRequirement.findUniqueOrThrow({ where: { id } });
       if (row.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+      // Batch 3.4A security review H1 (S43): ending a BLOCKING (or unclassified) requirement
+      // weakens safeguarding as much as a downgrade does, so it needs the same Owner-only
+      // authority, re-read under the lock.
+      if (row.enforcement === 'BLOCKING' || row.enforcement === 'UNCLASSIFIED') {
+        const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+          'organization.manage_safeguarding',
+        ] as const);
+        if (!cov['organization.manage_safeguarding'].org) {
+          throw new AccessRefusal(
+            'FORBIDDEN',
+            'Only the Owner can end a blocking or unclassified safeguarding requirement.',
+            {
+              action: 'access.denied',
+              subject: { type: 'eligibility_requirement', id },
+              details: {
+                required: ['organization.manage_safeguarding'],
+                where: 'eligibility:end_blocking',
+              },
+            },
+          );
+        }
+      }
       const start = fromDbDate(row.startDate);
       const end = row.endDate ? fromDbDate(row.endDate) : null;
       if (input.endDate < start) throw invalid('endDate', 'must not be before the start date');

@@ -107,7 +107,8 @@ export class EligibilityEnforcementService {
   ): Promise<EligibilityRequirement> {
     return this.mutations.run(
       auth,
-      [],
+      // Security review M2: the route permission is re-read under the lock.
+      ['organization.manage'],
       async (tx, grants) => {
         const rows = await tx.$queryRaw<{ enforcement: string; version: number }[]>`
           SELECT enforcement::text AS enforcement, version FROM eligibility_requirements
@@ -194,9 +195,14 @@ export class EligibilityEnforcementService {
   // Report and state
   // -------------------------------------------------------------------------
 
-  async report(): Promise<ClassificationReport> {
+  async report(auth: AuthContext): Promise<ClassificationReport> {
     const now = this.clock.now();
     const today = await this.today(this.prisma);
+    const grants = await this.authz.grantsFor(auth);
+    const cov = await coverageFor(this.prisma, auth.user.id, nonSelf(grants), [
+      'documents.read',
+    ] as const);
+    const withCounts = cov['documents.read'].org;
     const reqs = await this.prisma.$queryRaw<
       {
         id: string;
@@ -244,9 +250,11 @@ export class EligibilityEnforcementService {
       JOIN qualification_types t ON t.id = r.qualification_type_id
       WHERE r.end_date IS NULL OR r.end_date >= ${today}::date
       ORDER BY t.name, r.start_date, r.id`;
+    const count = (n: number) => (withCounts ? n : null);
     return {
       asOf: today,
       unclassified: reqs.filter((r) => r.enforcement === 'UNCLASSIFIED').length,
+      countsWithheld: !withCounts,
       items: reqs.map((r) => ({
         requirementId: r.id,
         qualificationType: { id: r.type_id, name: r.type_name },
@@ -256,10 +264,10 @@ export class EligibilityEnforcementService {
         startDate: fromDbDate(r.start_date),
         endDate: r.end_date ? fromDbDate(r.end_date) : null,
         enforcement: r.enforcement,
-        applicableAssignments: r.applicable,
-        unmetToday: r.unmet_today,
-        unmetFutureDuties: r.unmet_working,
-        blockedIfBlocking: r.blocked_published,
+        applicableAssignments: count(r.applicable),
+        unmetToday: count(r.unmet_today),
+        unmetFutureDuties: count(r.unmet_working),
+        blockedIfBlocking: count(r.blocked_published),
       })),
     };
   }
@@ -293,18 +301,29 @@ export class EligibilityEnforcementService {
       FROM scheduling_settings`;
     const s = rows[0];
     const active = s?.active_at !== null && s?.active_at !== undefined;
-    // The counts are organization-wide: only for organization-wide organization readers.
     const grants = await this.authz.grantsFor(auth);
     const cov = await coverageFor(this.prisma, auth.user.id, nonSelf(grants), [
       'organization.read',
+      'schedules.read',
+      'organization.manage_safeguarding',
     ] as const);
+    // Security review L5: SELF grants alone do not reach this (employees are not schedulers).
+    const reaches = (c: { org: boolean; programs: readonly string[] }) =>
+      c.org || c.programs.length > 0;
+    if (!reaches(cov['organization.read']) && !reaches(cov['schedules.read'])) {
+      throw new AppException('FORBIDDEN', {
+        detail: 'You do not have permission to perform this action.',
+      });
+    }
     return {
       state: active ? 'ACTIVE' : 'NOT_ACTIVE',
       unclassified: await EligibilityEnforcementService.unclassified(this.prisma, today),
       activatedAt: s?.active_at ? s.active_at.toISOString() : null,
       activatedById: active && cov['organization.read'].org ? (s?.by ?? null) : null,
+      // Security review M4: the organization-wide counts (two full scans) only for the
+      // authority who would activate; the preflight report serves everyone else.
       pendingCounts:
-        !active && cov['organization.read'].org
+        !active && cov['organization.manage_safeguarding'].org
           ? await EligibilityEnforcementService.blockedCounts(this.prisma, this.clock.now())
           : null,
     };
@@ -360,13 +379,15 @@ export class EligibilityEnforcementService {
             schedule: { activationCounts: counts },
           });
         }
-        await tx.$executeRaw`
+        const updated = await tx.$executeRaw`
           UPDATE scheduling_settings
           SET eligibility_enforcement_active_at = ${now}::timestamptz,
               eligibility_activated_by_id = ${auth.user.id}::uuid,
               eligibility_activation_reason = ${input.reason},
               eligibility_activation_counts = ${JSON.stringify(counts)}::jsonb,
               version = version + 1`;
+        // Security review L2: exactly the singleton, or nothing is recorded.
+        if (updated !== 1) throw new Error('scheduling_settings must contain exactly one row');
         await this.audit.record(
           {
             action: 'organization.scheduling_eligibility.activated',

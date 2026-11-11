@@ -25,8 +25,8 @@ export class EligibilityEnforcementController {
 
   @Get('eligibility-requirements/classification-report')
   @RequirePermissions('organization.read')
-  report(): Promise<ClassificationReport> {
-    return this.service.report();
+  report(@CurrentAuth() auth: AuthContext): Promise<ClassificationReport> {
+    return this.service.report(auth);
   }
 
   @Post('eligibility-requirements/:id/classify')

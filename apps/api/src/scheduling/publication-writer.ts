@@ -16,6 +16,8 @@ export interface PublicationWrite {
   readonly narrowed?: boolean;
   readonly excludedSelfInvolved?: boolean;
   readonly warningsAcknowledged?: readonly string[];
+  /** Batch 3.4A (security review M1): the reason for eligibility acknowledgements (redacted). */
+  readonly eligibilityAcknowledgementReason?: string | null;
   /** Duties and slots to publish; the caller has locked them `FOR UPDATE`. */
   readonly occurrenceIds: readonly string[];
   readonly slotIds: readonly string[];
@@ -156,7 +158,14 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
   const snapshots = new Map(
     (await evaluateDuties(tx, live)).map((d) => [
       d.occurrenceId,
-      JSON.stringify(snapshotOf(d, active, w.warningsAcknowledged ?? [])),
+      JSON.stringify(
+        snapshotOf(
+          d,
+          active,
+          w.warningsAcknowledged ?? [],
+          w.eligibilityAcknowledgementReason ?? null,
+        ),
+      ),
     ]),
   );
   const id = uuid7();

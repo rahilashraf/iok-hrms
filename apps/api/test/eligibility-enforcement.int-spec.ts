@@ -11,7 +11,8 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor } from './support/access.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
+import { createTestUser, signIn } from './support/identity.js';
 import { scheduleClient } from './support/schedules.js';
 import {
   buildScopedWorld,
@@ -141,12 +142,26 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       ).body,
     );
 
-  const publish = (programId: string, date: string, acknowledgeWarnings?: string[]) =>
+  const ACK_REASON = 'Synthetic: the coordinator reviewed the qualification gap';
+  const publish = (
+    programId: string,
+    date: string,
+    acknowledgeWarnings?: string[],
+    eligibilityAcknowledgementReason: string | null = ACK_REASON,
+  ) =>
     s.call(
       owner,
       'post',
       '/schedules/publications',
-      { programId, from: date, to: date, ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}) },
+      {
+        programId,
+        from: date,
+        to: date,
+        ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}),
+        ...(acknowledgeWarnings && eligibilityAcknowledgementReason
+          ? { eligibilityAcknowledgementReason }
+          : {}),
+      },
       randomUUID(),
     );
 
@@ -188,6 +203,13 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       );
     });
     return id;
+  }
+
+  /** An account holding `roleId` at organization scope. */
+  async function scopedActorOrg(roleId: string): Promise<Actor> {
+    const user = await createTestUser(app, { displayName: 'Synthetic Org Reader' });
+    await grantRole(app, user.id, { id: roleId }, 'ORGANIZATION', {});
+    return { user, session: await signIn(app, user) };
   }
 
   beforeAll(async () => {
@@ -275,6 +297,80 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         { from: 'ADVISORY', to: 'BLOCKING' },
         { from: 'BLOCKING', to: 'ADVISORY' },
       ]);
+    });
+
+    it('security review H1: ending a BLOCKING requirement needs the Owner (no end-and-recreate downgrade)', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const blocking = await requirement(typeId, program, 'BLOCKING');
+      const end = (actor: Actor, version: number) =>
+        s.call(actor, 'post', `/organization/eligibility-requirements/${blocking.id}/end`, {
+          version,
+          endDate: d(-1),
+          reason: 'Synthetic end',
+        });
+      s.problem(await end(admin, blocking.version), 403, 'FORBIDDEN');
+      const denied = await prisma.auditEvent.findFirstOrThrow({
+        where: { action: 'access.denied', actorUserId: admin.user.id },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(denied.details).toMatchObject({ where: 'eligibility:end_blocking' });
+      s.ok(await end(owner, blocking.version), 200);
+      // An ADVISORY requirement is ended with ordinary organization management.
+      const other = await qualificationType();
+      const advisory = await requirement(other, program, 'ADVISORY');
+      s.ok(
+        await s.call(admin, 'post', `/organization/eligibility-requirements/${advisory.id}/end`, {
+          version: advisory.version,
+          endDate: d(-1),
+          reason: 'Synthetic end',
+        }),
+        200,
+      );
+    });
+
+    it('security review M3/M4/L5: counts only for qualification readers; pending counts only for the Owner; no SELF access', async () => {
+      const orgReaderRole = await customRole(
+        app,
+        'Org reader',
+        ['organization.read'],
+        ['ORGANIZATION'],
+      );
+      const orgReader = await scopedActorOrg(orgReaderRole);
+      const withheld = classificationReportSchema.parse(
+        s.ok(
+          await s.call(
+            orgReader,
+            'get',
+            '/organization/eligibility-requirements/classification-report',
+          ),
+          200,
+        ).body,
+      );
+      expect(withheld.countsWithheld).toBe(true);
+      expect(
+        withheld.items.every((i) => i.unmetToday === null && i.applicableAssignments === null),
+      ).toBe(true);
+      const full = classificationReportSchema.parse(
+        s.ok(
+          await s.call(
+            owner,
+            'get',
+            '/organization/eligibility-requirements/classification-report',
+          ),
+          200,
+        ).body,
+      );
+      expect(full.countsWithheld).toBe(false);
+      expect((await state(admin)).pendingCounts).toBeNull();
+      expect((await state(owner)).pendingCounts).not.toBeNull();
+      // An employee holding only SELF schedules.read is refused.
+      const employee = await actorWith(app, ['EMPLOYEE'], 'Synthetic Employee');
+      s.problem(
+        await s.call(employee, 'get', '/organization/scheduling-eligibility'),
+        403,
+        'FORBIDDEN',
+      );
     });
 
     it('displays unmet requirements but never blocks; records NOT_ACTIVE and a snapshot (R11.4, S28)', async () => {
@@ -597,7 +693,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       const date = nextDay();
       await qualification(person, expiringType, { expiresOn: addDays(date, 10) });
       // One-off creation needs the acknowledgement too.
-      const create = (ack?: string[]) =>
+      const create = (ack?: string[], why: string | null = ACK_REASON) =>
         s.call(owner, 'post', '/schedules/occurrences', {
           assignmentId: assignment,
           localDate: date,
@@ -605,6 +701,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
           localEndTime: '10:00',
           reason: 'Synthetic one-off',
           ...(ack ? { acknowledgeWarnings: ack } : {}),
+          ...(ack && why ? { eligibilityAcknowledgementReason: why } : {}),
         });
       const refused = await create();
       s.problem(refused, 409, 'WARNINGS_UNACKNOWLEDGED');
@@ -613,10 +710,32 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
           .publicationWarnings?.map((w) => w.code)
           .sort(),
       ).toEqual(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']);
+      // Security review M1 (R3.2): an acknowledgement needs a reason, and is audited.
+      s.problem(
+        await create(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING'], null),
+        400,
+        'VALIDATION_FAILED',
+      );
       const x = s.ok(await create(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']), 201)
         .body as { id: string };
+      const ackAudit = await prisma.auditEvent.findFirstOrThrow({
+        where: { action: 'schedule.eligibility.acknowledged', subjectId: x.id },
+      });
+      expect(ackAudit.details).toMatchObject({
+        codes: ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING'],
+      });
       const res = await publish(program, date);
       s.problem(res, 409, 'WARNINGS_UNACKNOWLEDGED');
+      s.problem(
+        await publish(
+          program,
+          date,
+          ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING'],
+          null,
+        ),
+        400,
+        'VALIDATION_FAILED',
+      );
       s.ok(
         await publish(program, date, ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']),
         201,
@@ -624,6 +743,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       expect(await snapshot(x.id)).toMatchObject({
         enforcement: 'ACTIVE',
         acknowledged: ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING'],
+        acknowledgementReason: ACK_REASON,
       });
     });
 
@@ -766,6 +886,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         const date = nextDay();
         const x = await duty(assignment, date, '09:00', '10:00', {
           acknowledgeWarnings: ['ELIGIBILITY_ADVISORY_UNMET'],
+          eligibilityAcknowledgementReason: ACK_REASON,
         });
         const [pub, up] = await Promise.all([
           publish(program, date, ['ELIGIBILITY_ADVISORY_UNMET']),

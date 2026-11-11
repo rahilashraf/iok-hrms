@@ -1502,7 +1502,12 @@ export class SchedulingService {
             input.backfill === true,
           );
           if (!o) throw new Error('duty not created');
-          await SchedulingService.assertOneOffEligible(ctx.tx, [o.id], input.acknowledgeWarnings);
+          await this.assertOneOffEligible(
+            ctx,
+            [o.id],
+            input.acknowledgeWarnings,
+            input.eligibilityAcknowledgementReason,
+          );
           if (template) {
             await ctx.tx.scheduleException.create({
               data: {
@@ -1561,10 +1566,11 @@ export class SchedulingService {
             input.workLocationId,
             input.backfill === true,
           );
-          await SchedulingService.assertOneOffEligible(
-            ctx.tx,
+          await this.assertOneOffEligible(
+            ctx,
             created.map((o) => o.id),
             input.acknowledgeWarnings,
+            input.eligibilityAcknowledgementReason,
           );
           return {
             status: 201,
@@ -1584,11 +1590,13 @@ export class SchedulingService {
    * duties' own dates; a refusal rolls everything back. Before activation nothing changes
    * (R11.4); publication evaluates every duty again (S35).
    */
-  private static async assertOneOffEligible(
-    tx: Prisma.TransactionClient,
+  private async assertOneOffEligible(
+    ctx: WriteContext,
     ids: string[],
     acknowledge: readonly string[] | undefined,
+    acknowledgementReason: string | undefined,
   ): Promise<void> {
+    const tx = ctx.tx;
     if (ids.length === 0 || !(await enforcementActive(tx))) return;
     const evaluated = await evaluateDuties(tx, ids);
     const outcome = eligibilityOutcome(evaluated, true);
@@ -1613,6 +1621,25 @@ export class SchedulingService {
           'Acknowledge the listed eligibility warnings (acknowledgeWarnings) and try again. Nothing was created.',
         schedule: { publicationWarnings: missing, eligibilityFindings: findings },
       });
+    }
+    if (outcome.warnings.length === 0) return;
+    // Security review M1 (R3.2): an acknowledgement needs a reason, recorded in the audit trail.
+    if (!acknowledgementReason) {
+      throw validation(
+        'eligibilityAcknowledgementReason',
+        'is required when eligibility warnings are acknowledged',
+      );
+    }
+    for (const id of ids) {
+      await this.auditSchedule(
+        ctx,
+        'schedule.eligibility.acknowledged',
+        subjectOccurrence(id),
+        acknowledgementReason,
+        {
+          codes: outcome.warnings.filter((w) => w.subjectIds.includes(id)).map((w) => w.code),
+        },
+      );
     }
   }
 
