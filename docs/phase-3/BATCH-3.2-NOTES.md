@@ -150,6 +150,41 @@ Details and evidence: [`BATCH-3.2-SECURITY-REVIEW.md`](BATCH-3.2-SECURITY-REVIEW
 - Found in testing: the stored idempotent publication record omits its items (they are read
   back from the append-only item table), so large publications stay within the 64 KB limit.
 
+## Owner acceptance review of PR #29 (2026-11-11)
+
+- **Approved:** P32-1 to P32-9 and P32-11 to P32-15, as documented, subject to preserving the
+  existing authorization and safeguarding guarantees.
+- **P32-1 (silent withholding) clarified:** a publication must not appear complete when units
+  were withheld. The publication response now carries:
+  - `coverage: AUTHORIZED_ITEMS_ONLY`, a constant;
+  - `remainingPending`, the pending changes left in the range **that the caller can see**.
+
+  Hidden items, such as a minor's duty for a publisher without `read_minors`, are never
+  counted.
+
+- **P32-10, conditionally approved:** a resolution may publish only the changes **strictly
+  necessary** to complete it, without the general `schedules.publish`, and must never act as a
+  general publication bypass. Implemented after a focused independent review:
+  - A resolution publishes only the **cancellations of published duties** in its affected set
+    (I6 requires them). Each is written as the resolution's own revision carrying the
+    published values, so no unpublished work is published (F2).
+  - **Successors** (REASSIGN, MOVE, move-future-duties) are published with it only when the
+    actor also holds `schedules.publish` covering them (program; organization scope for
+    organization-managed slots). Otherwise they stay pending drafts for a publisher (F1).
+  - The resolution record lists every change with its dates, the cancelled and created duty
+    ids (with whether each successor was published), the templates and the Idempotency-Key
+    (F5).
+  - Without a resolution, Phase 2 requests behave exactly as before, including the
+    `Idempotency-Key` header, which is now parsed only with a resolution (F4).
+  - A resolution without a key is refused before any lock (F3).
+  - Commit-time schedule refusals of a resolution return `409` (H1).
+  - Template actions are decided from all the changes of a correction together (H3), and
+    combined change kinds are recorded.
+- **SM5:** direct `PATCH` of slot duties stays prohibited in Batch 3.2. An **authorized
+  correction workflow for slot duties** is recorded as a future design item (not scheduled;
+  to be designed and approved separately).
+- **F3 and F8:** the accepted pre-production requirements are preserved and remain open.
+
 ## Residual risks tracked from Batch 3.1B (not resolved by this batch)
 
 - **F3** — accepted for 3.1B with mitigations. 3.2 adds no new inference path: the preview,
