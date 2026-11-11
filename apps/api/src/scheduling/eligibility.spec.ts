@@ -119,6 +119,11 @@ describe('findingsOf and snapshotOf (disclosure, S28)', () => {
       evaluatedOn: '2026-12-05',
       requirements: d.requirements,
       acknowledged: ['QUALIFICATION_EXPIRING'],
+      acknowledgementReason: null,
+    });
+    expect(snapshotOf(d, true, ['ELIGIBILITY_ADVISORY_UNMET'], 'Synthetic reason')).toMatchObject({
+      acknowledged: ['ELIGIBILITY_ADVISORY_UNMET'],
+      acknowledgementReason: 'Synthetic reason',
     });
     expect(snapshotOf(d, false, []).enforcement).toBe('NOT_ACTIVE');
   });
