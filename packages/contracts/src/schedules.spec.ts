@@ -5,10 +5,18 @@ import {
   cancelOccurrenceRequestSchema,
   createOccurrenceRequestSchema,
   createTemplateRequestSchema,
+  discardChangeRequestSchema,
   occurrenceListQuerySchema,
+  PUBLICATION_PROBLEM_CODES,
+  PUBLICATION_WARNING_CODES,
+  publicationPreviewQuerySchema,
+  publicationSchema,
+  publishRequestSchema,
   putTimetableRequestSchema,
   SCHEDULE_BULK_LIMIT,
   SCHEDULE_CANCELLATION_CATEGORIES,
+  scheduleImpactQuerySchema,
+  scheduleResolutionSchema,
   SLOT_HOLDER_LIMIT,
   TIMETABLE_CELL_LIMIT,
   timetableQuerySchema,
@@ -210,5 +218,133 @@ describe('scheduling contracts (Batch 3.1A)', () => {
         seriesKeys: 'Fajr',
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('publication and workforce impact contracts (Batch 3.2)', () => {
+  const programId = '0196f1a0-0000-7000-8000-000000000002';
+
+  it('publish: program and an ordered range; narrowing, acknowledgements and exclusion are optional', () => {
+    expect(
+      publishRequestSchema.safeParse({ programId, from: '2026-12-01', to: '2026-12-07' }).success,
+    ).toBe(true);
+    expect(
+      publishRequestSchema.safeParse({ programId, from: '2026-12-07', to: '2026-12-01' }).success,
+    ).toBe(false);
+    expect(
+      publishRequestSchema.safeParse({
+        programId,
+        from: '2026-12-01',
+        to: '2026-12-01',
+        occurrenceIds: [assignmentId],
+        acknowledgeWarnings: ['SELF_PREPARED', 'STARTED_DUTY_CHANGE'],
+        excludeSelfInvolved: true,
+      }).success,
+    ).toBe(true);
+    // Unknown warnings, empty narrowing and extra fields are refused.
+    for (const extra of [
+      { acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] },
+      { occurrenceIds: [] },
+      { publishedRevision: 3 },
+    ]) {
+      expect(
+        publishRequestSchema.safeParse({
+          programId,
+          from: '2026-12-01',
+          to: '2026-12-01',
+          ...extra,
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      publicationPreviewQuerySchema.safeParse({ programId, from: '2026-12-01', to: '2026-12-01' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('a publication states its coverage and visible remainder (P32-1 acceptance)', () => {
+    const base = {
+      id: assignmentId,
+      kind: 'MANUAL',
+      programId,
+      from: '2026-12-01',
+      to: '2026-12-01',
+      narrowed: false,
+      excludedSelfInvolved: false,
+      warningsAcknowledged: [],
+      itemCount: 0,
+      items: [],
+      publishedById: assignmentId,
+      publishedAt: '2026-12-01T12:00:00.000Z',
+      remainingPending: 0,
+    };
+    expect(
+      publicationSchema.safeParse({ ...base, coverage: 'AUTHORIZED_ITEMS_ONLY' }).success,
+    ).toBe(true);
+    expect(publicationSchema.safeParse({ ...base, coverage: 'COMPLETE' }).success).toBe(false);
+    expect(publicationSchema.safeParse(base).success).toBe(false);
+  });
+
+  it('blocking codes and warning codes are the approved 3.2 sets (owner decision W)', () => {
+    expect(PUBLICATION_PROBLEM_CODES).toEqual([
+      'SELF_INVOLVED',
+      'PUBLISHED_OVERLAP',
+      'NOT_PENDING',
+    ]);
+    expect(PUBLICATION_WARNING_CODES).toEqual(['SELF_PREPARED', 'STARTED_DUTY_CHANGE']);
+  });
+
+  it('discard-change: a version; an exception needs a reason (S24)', () => {
+    expect(discardChangeRequestSchema.safeParse({ version: 2 }).success).toBe(true);
+    expect(discardChangeRequestSchema.safeParse({ version: 2, exception: true }).success).toBe(
+      false,
+    );
+    expect(
+      discardChangeRequestSchema.safeParse({ version: 2, exception: true, reason: 'Late fix' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('scheduleResolution: a token and 3.2 actions only; coverage options are not accepted yet', () => {
+    expect(
+      scheduleResolutionSchema.safeParse({ impactToken: 't', uncovered: { action: 'CANCEL' } })
+        .success,
+    ).toBe(true);
+    expect(
+      scheduleResolutionSchema.safeParse({
+        impactToken: 't',
+        uncovered: { action: 'REASSIGN', toAssignmentId: assignmentId },
+        transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+        slotDuties: { action: 'CANCEL' },
+      }).success,
+    ).toBe(true);
+    for (const bad of [
+      { uncovered: { action: 'CANCEL' } },
+      { impactToken: 't', uncovered: { action: 'REASSIGN' } },
+      { impactToken: 't', fullyCovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' } },
+      { impactToken: 't', providedCoverage: { action: 'RELEASE' } },
+      { impactToken: 't', uncovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' } },
+    ]) {
+      expect(scheduleResolutionSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('impact preview query: END and START_LATER need a date, TRANSFER a program', () => {
+    expect(scheduleImpactQuerySchema.safeParse({ change: 'CANCEL' }).success).toBe(true);
+    expect(scheduleImpactQuerySchema.safeParse({ change: 'END' }).success).toBe(false);
+    expect(scheduleImpactQuerySchema.safeParse({ change: 'END', date: '2026-12-01' }).success).toBe(
+      true,
+    );
+    expect(scheduleImpactQuerySchema.safeParse({ change: 'TRANSFER' }).success).toBe(false);
+    expect(
+      scheduleImpactQuerySchema.safeParse({ change: 'TRANSFER', toProgramId: programId }).success,
+    ).toBe(true);
+  });
+
+  it('schedules.publish requires schedules.read', () => {
+    expect(PERMISSION_DEPENDENCIES['schedules.publish']).toEqual(['schedules.read']);
+    expect(unmetPermissionDependencies(['schedules.publish'])).toEqual([
+      { permission: 'schedules.publish', requires: ['schedules.read'] },
+    ]);
   });
 });

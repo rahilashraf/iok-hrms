@@ -393,6 +393,10 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       'shift_occurrences',
       'shift_occurrence_revisions',
       'schedule_exceptions',
+      // Phase 3, Batch 3.2 (authorized): publication history and impact resolutions.
+      'schedule_publications',
+      'schedule_publication_items',
+      'schedule_impact_resolutions',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
@@ -410,7 +414,7 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
     ).toEqual([]);
     // The later-phase permissions exist only as RESERVED catalogue entries (built-in roles may
     // list them for later phases; no route enforces them: route-protection.int-spec), except the
-    // two Batch 3.1A activates.
+    // two Batch 3.1A activates and the one Batch 3.2 adds.
     const later = await prisma.$queryRaw<{ key: string; status: string }[]>`
       SELECT key, status::text AS status FROM permissions
       WHERE key ~ '^(schedules|attendance|payroll|compensation|leave|volunteers)[.]'`;
@@ -420,7 +424,7 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
         .filter((p) => p.status !== 'RESERVED')
         .map((p) => p.key)
         .sort(),
-    ).toEqual(['schedules.manage', 'schedules.read']);
+    ).toEqual(['schedules.manage', 'schedules.publish', 'schedules.read']);
   });
   describe('B13-2 and B13-3 (approved 2026-11-08): verification decision order and separation of duties', () => {
     let person: string;

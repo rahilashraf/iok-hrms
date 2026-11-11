@@ -156,8 +156,10 @@ describe('responsibility slots migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(id::text || status::text || revision || version || start_at::text, ',' ORDER BY id)) FROM shift_occurrences) AS duties,
         (SELECT md5(string_agg(occurrence_id::text || revision || change_reason::text, ',' ORDER BY occurrence_id, revision)) FROM shift_occurrence_revisions) AS revisions,
         (SELECT md5(string_agg(id::text || version, ',' ORDER BY id)) FROM assignments) AS assignments,
-        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions) AS permissions,
-        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions) AS role_permissions`;
+        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions
+           WHERE key <> 'schedules.publish') AS permissions,
+        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions
+           WHERE permission_key <> 'schedules.publish') AS role_permissions`;
     const before = await fingerprint();
     await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     expect(await fingerprint()).toEqual(before);

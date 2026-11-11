@@ -174,9 +174,10 @@ describe('person core migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(legal_name::text || display_name, ',')) FROM organizations) AS organization,
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-           WHERE NOT (r.key IN ('OWNER', 'EMPLOYEE') AND rp.permission_key LIKE 'workforce.read_%')) AS role_permissions,
+           WHERE NOT (r.key IN ('OWNER', 'EMPLOYEE') AND rp.permission_key LIKE 'workforce.read_%')
+             AND rp.permission_key <> 'schedules.publish') AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
-           FROM permissions WHERE key NOT LIKE 'workforce.%') AS other_permissions,
+           FROM permissions WHERE key NOT LIKE 'workforce.%' AND key <> 'schedules.publish') AS other_permissions,
         (SELECT md5(string_agg(coalesce(key, '') || name::text || is_active::text || version::text, ',' ORDER BY id)) FROM roles) AS roles`;
     const before = await fingerprint();
     const catalogueBefore = await workforceCatalogue(prisma);

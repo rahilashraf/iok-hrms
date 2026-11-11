@@ -1,12 +1,12 @@
-import { Controller, Get, HttpCode, Patch, Post, Res } from '@nestjs/common';
+import { Controller, Get, Headers, HttpCode, Patch, Post, Res } from '@nestjs/common';
 import {
   type Assignment,
   type AssignmentEndResponse,
   type AssignmentListQuery,
   assignmentListQuerySchema,
   type AssignmentListResponse,
-  type CancelRecordRequest,
-  cancelRecordRequestSchema,
+  type CancelWorkRecordRequest,
+  cancelWorkRecordRequestSchema,
   type CreateAssignmentRequest,
   createAssignmentRequestSchema,
   type CreateEngagementRequest,
@@ -102,23 +102,27 @@ export class WorkController {
   @Post('engagements/:id/end')
   @HttpCode(200)
   @RequirePermissions('workforce.manage')
-  endEngagement(
+  async endEngagement(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<EngagementEndResponse> {
-    return this.work.endEngagement(auth, p.id, body);
+    return respond(res, await this.work.endEngagement(auth, p.id, body, key));
   }
 
   @Post('engagements/:id/cancel')
   @HttpCode(200)
   @RequirePermissions('workforce.manage')
-  cancelEngagement(
+  async cancelEngagement(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
-    @ValidatedBody(cancelRecordRequestSchema) body: CancelRecordRequest,
+    @ValidatedBody(cancelWorkRecordRequestSchema) body: CancelWorkRecordRequest,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Engagement> {
-    return this.work.cancelEngagement(auth, p.id, body);
+    return respond(res, await this.work.cancelEngagement(auth, p.id, body, key));
   }
 
   @Get('assignments')
@@ -153,34 +157,40 @@ export class WorkController {
 
   @Patch('assignments/:id')
   @RequirePermissionsForResource('assignments.manage')
-  updateAssignment(
+  async updateAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(updateAssignmentRequestSchema) body: UpdateAssignmentRequest,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Assignment> {
-    return this.work.updateAssignment(auth, p.id, body);
+    return respond(res, await this.work.updateAssignment(auth, p.id, body, key));
   }
 
   @Post('assignments/:id/end')
   @HttpCode(200)
   @RequirePermissionsForResource('assignments.manage')
-  endAssignment(
+  async endAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<AssignmentEndResponse> {
-    return this.work.endAssignment(auth, p.id, body);
+    return respond(res, await this.work.endAssignment(auth, p.id, body, key));
   }
 
   @Post('assignments/:id/cancel')
   @HttpCode(200)
   @RequirePermissionsForResource('assignments.manage')
-  cancelAssignment(
+  async cancelAssignment(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
-    @ValidatedBody(cancelRecordRequestSchema) body: CancelRecordRequest,
+    @ValidatedBody(cancelWorkRecordRequestSchema) body: CancelWorkRecordRequest,
+    @Headers('idempotency-key') key: string | undefined,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<Assignment> {
-    return this.work.cancelAssignment(auth, p.id, body);
+    return respond(res, await this.work.cancelAssignment(auth, p.id, body, key));
   }
 }
 

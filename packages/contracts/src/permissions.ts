@@ -285,6 +285,15 @@ export const PERMISSIONS = [
     status: 'ACTIVE',
     module: 'Scheduling (Phase 3)',
   },
+  {
+    key: 'schedules.publish',
+    description: 'Publish pending schedule changes for a program (never items involving oneself)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'STANDARD',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Scheduling (Phase 3)',
+  },
 
   // Attendance: Phase 4.
   {
@@ -468,6 +477,8 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   'workforce.manage': ['workforce.read'],
   // Phase 3 (PERMISSIONS-AND-SCOPES §1): managers must see the people they schedule.
   'schedules.manage': ['schedules.read', 'workforce.read'],
+  // Batch 3.2 (PERMISSIONS-AND-SCOPES §1): a publisher reads what they publish.
+  'schedules.publish': ['schedules.read'],
 };
 
 /** The permissions in `keys` whose required companions are missing from `keys`. */
@@ -538,6 +549,7 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'documents.manage',
       'schedules.read',
       'schedules.manage',
+      'schedules.publish',
       'attendance.read',
       'attendance.manage',
       'attendance.approve',

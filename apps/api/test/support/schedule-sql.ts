@@ -134,8 +134,34 @@ export async function publishDuty(c: pg.Client, id: string): Promise<void> {
      WHERE id = $1`,
     [id],
   );
-  await snapshot(c, id, 'EDITED');
+  await snapshot(c, id, 'PUBLISHED');
+  await c.query(PUBLICATION_SQL, ['OCCURRENCE', id]);
 }
+
+/**
+ * The publication row and item backing a directly-set published revision (Batch 3.2: the
+ * database refuses a published revision no publication item names). `$1` is the subject type
+ * (`OCCURRENCE` | `SLOT`), `$2` its id; the publisher is the first user.
+ */
+export const PUBLICATION_SQL = `
+  WITH subject AS (
+    SELECT id, program_id, local_date, published_revision AS rev, status FROM shift_occurrences
+    WHERE $1 = 'OCCURRENCE' AND id = $2::uuid
+    UNION ALL
+    SELECT id, program_id, local_date, published_revision, status FROM responsibility_slots
+    WHERE $1 = 'SLOT' AND id = $2::uuid
+  ), publication AS (
+    INSERT INTO schedule_publications (id, kind, program_id, range_start, range_end, item_count,
+      published_by_id)
+    SELECT gen_random_uuid(), 'MANUAL', program_id, local_date, local_date, 1,
+           (SELECT id FROM users ORDER BY created_at, id LIMIT 1)
+    FROM subject RETURNING id
+  )
+  INSERT INTO schedule_publication_items (publication_id, subject_type, subject_id,
+    subject_revision, program_id, change)
+  SELECT p.id, $1::schedule_publication_subject, s.id, s.rev, s.program_id,
+         (CASE WHEN s.status = 'CANCELLED' THEN 'CANCELLED' ELSE 'ADDED' END)::schedule_publication_change
+  FROM subject s, publication p`;
 
 /** PostgreSQL error code of a failure (or `null`). */
 export function pgCode(error: unknown): string | null {

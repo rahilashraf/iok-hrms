@@ -4,6 +4,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module.js';
 import { IdentityModule } from '../identity/identity.module.js';
 import { OrganizationModule } from '../organization/organization.module.js';
+import { SchedulingModule } from '../scheduling/scheduling.module.js';
 import { AccountLinkController, SelfController } from './account-link.controller.js';
 import { AccountLinkService } from './account-link.service.js';
 import { PeopleController } from './people.controller.js';
@@ -19,7 +20,14 @@ import { WorkService } from './work.service.js';
  * linking and own-record reads (Batch 2.5), supervision and program oversight (Batch 2.7).
  */
 @Module({
-  imports: [AccessModule, AuthModule, IdempotencyModule, IdentityModule, OrganizationModule],
+  imports: [
+    AccessModule,
+    AuthModule,
+    IdempotencyModule,
+    IdentityModule,
+    OrganizationModule,
+    SchedulingModule,
+  ],
   controllers: [
     PeopleController,
     WorkController,

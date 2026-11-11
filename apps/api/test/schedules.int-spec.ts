@@ -910,7 +910,10 @@ describe('core scheduling (PostgreSQL)', () => {
         occurrences: 1,
         templates: 0,
         earliestDate: duty.localDate,
+        impactToken: refused.scheduleImpact?.impactToken,
       });
+      // Batch 3.2 (R4): the Owner may resolve it, so the refusal carries the impact token.
+      expect(refused.scheduleImpact?.impactToken).toEqual(expect.any(String));
       // Ending after the duty is fine; cancelling the duty unblocks the earlier end.
       s.ok(
         await s.call(owner, 'post', `/schedules/occurrences/${duty.id}/cancel`, {

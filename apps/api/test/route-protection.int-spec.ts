@@ -92,6 +92,14 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // Phase 3, Batch 3.1B: the Salah timetable over responsibility slots (R13, S40).
   'GET /api/v1/schedules/series/timetable': 'resource:schedules.read',
   'PUT /api/v1/schedules/series/timetable': 'resource:schedules.manage',
+  // Phase 3, Batch 3.2: publication (S7, S8, S10, R6), discard-change and workforce impact (R4).
+  'GET /api/v1/schedules/publications': 'resource:schedules.read',
+  'POST /api/v1/schedules/publications': 'resource:schedules.publish',
+  'GET /api/v1/schedules/publications/preview': 'resource:schedules.publish',
+  'GET /api/v1/schedules/publications/awaiting-other-publisher': 'resource:schedules.publish',
+  'POST /api/v1/schedules/occurrences/:id/discard-change': 'resource:schedules.manage',
+  'GET /api/v1/assignments/:id/schedule-impact': 'resource:assignments.manage',
+  'POST /api/v1/schedules/assignments/:id/move-future-duties': 'resource:schedules.manage',
   // Phase 2, Batch 2.10: documents, qualifications, eligibility and their configuration.
   'GET /api/v1/documents/:id/versions': 'resource:documents.read',
   'GET /api/v1/documents/:id/versions/:versionId/content': 'resource:documents.read',
@@ -278,10 +286,21 @@ describe('route protection', () => {
       /(payroll|pay-|compensation|wage|salary|schedul|shift|attendance|clock|timesheet|leave|volunteer-hours|service-hours|department)/i;
     const coreScheduling =
       /^[A-Z]+ \/api\/v1\/schedules\/(templates|occurrences|series\/timetable)(\/|$)/;
+    // Batch 3.2 (authorized): publication, the impact preview and move-future-duties.
+    const publication =
+      /^[A-Z]+ \/api\/v1\/(schedules\/publications|schedules\/assignments\/:id\/move-future-duties|assignments\/:id\/schedule-impact)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
-        .filter((r) => later.test(r) && !coreScheduling.test(r)),
+        .filter((r) => later.test(r) && !coreScheduling.test(r) && !publication.test(r)),
+    ).toEqual([]);
+    // The Batch 3.2 routes mention nothing of a later phase either.
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) => publication.test(r) && /(attendance|payroll|overlap|swap|leave|coverage)/i.test(r),
+        ),
     ).toEqual([]);
     // Core scheduling routes mention nothing of a later phase (publication is Batch 3.2).
     expect(

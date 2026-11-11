@@ -261,6 +261,20 @@ export class StructureService {
       );
       this.assertTransition(row, target, input.version, 'program');
       if (target === 'INACTIVE') {
+        // Phase 3, Batch 3.2 (C3, S27): refused while future duties remain in the program
+        // (live in the working copy, or still published). Normally implied by the open
+        // assignments below (I6), but checked explicitly so the reason is stated.
+        const duties = await tx.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM shift_occurrences
+          WHERE program_id = ${id}::uuid AND start_at > now()
+            AND (status <> 'CANCELLED' OR published_live)`;
+        const futureDuties = Number(duties[0]?.n ?? 0n);
+        if (futureDuties > 0) {
+          throw new AccessRefusal(
+            'CONFLICT',
+            `The program has ${futureDuties} future scheduled duty(ies). End the assignments or resolve their schedules first.`,
+          );
+        }
         const usage = await this.programUsage(tx, id);
         if (
           usage.openWorkLocationLinks > 0 ||

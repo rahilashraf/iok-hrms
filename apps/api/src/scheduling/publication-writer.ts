@@ -1,0 +1,167 @@
+import { getRequestContext } from '../common/context/request-context.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { uuid7 } from './uuid7.js';
+
+type Tx = Prisma.TransactionClient;
+
+export type PublicationKind = 'MANUAL' | 'IMPACT_RESOLUTION' | 'DISCARD';
+export type PublicationChange = 'ADDED' | 'CHANGED' | 'CANCELLED';
+
+export interface PublicationWrite {
+  readonly kind: PublicationKind;
+  readonly programId: string | null;
+  readonly from: string | null;
+  readonly to: string | null;
+  readonly narrowed?: boolean;
+  readonly excludedSelfInvolved?: boolean;
+  readonly warningsAcknowledged?: readonly string[];
+  /** Duties and slots to publish; the caller has locked them `FOR UPDATE`. */
+  readonly occurrenceIds: readonly string[];
+  readonly slotIds: readonly string[];
+  readonly actorUserId: string;
+}
+
+export interface PublishedItem {
+  readonly subjectType: 'OCCURRENCE' | 'SLOT';
+  readonly subjectId: string;
+  readonly revision: number;
+  readonly change: PublicationChange;
+  readonly programId: string;
+}
+
+export interface WrittenPublication {
+  readonly id: string;
+  readonly publishedAt: Date;
+  readonly items: PublishedItem[];
+}
+
+/**
+ * Batch 3.2: writes one publication, set-based (S7, S8, S10).
+ *
+ * For every subject: a never-published `DRAFT` becomes `PUBLISHED` with a new revision (reason
+ * `PUBLISHED`, snapshot copied from the row, so it equals the working copy); then the published
+ * pointer (and, for duties, the published interval and liveness) is set to the working
+ * revision. A `CANCELLED` working copy publishes the cancellation (`published_live` false).
+ * The publication row and one item per subject are written in the same transaction; the
+ * database refuses at commit any published revision without the item that set it
+ * (`schedule_publication`), and I2 (published overlap) is a deferred exclusion constraint.
+ *
+ * The caller decides WHAT may be published (authorization, units, blocking problems) and holds
+ * the locks; this function only records it. An empty set writes an empty publication.
+ */
+export async function writePublication(tx: Tx, w: PublicationWrite): Promise<WrittenPublication> {
+  const correlationId = getRequestContext()?.correlationId ?? null;
+  const actor = w.actorUserId;
+  const slotIds = [...w.slotIds];
+  const occurrenceIds = [...w.occurrenceIds];
+  const items: PublishedItem[] = [];
+
+  if (slotIds.length > 0) {
+    const rows = await tx.$queryRaw<
+      { id: string; program_id: string; revision: number; change: PublicationChange }[]
+    >`
+      WITH old AS (
+        SELECT id, status AS old_status, published_revision AS old_published
+        FROM responsibility_slots WHERE id = ANY(${slotIds}::uuid[])
+      ), u AS (
+        UPDATE responsibility_slots s SET
+          status = (CASE WHEN old.old_status = 'DRAFT' THEN 'PUBLISHED' ELSE s.status::text END)::occurrence_status,
+          revision = s.revision + (old.old_status = 'DRAFT')::int,
+          published_revision = s.revision + (old.old_status = 'DRAFT')::int,
+          version = s.version + 1, updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+        FROM old WHERE s.id = old.id
+        RETURNING s.*, old.old_status, old.old_published
+      ), snap AS (
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason, actor_user_id, correlation_id)
+        SELECT u.id, u.revision, u.program_id, u.series_key, u.congregation_key, u.local_date,
+               u.local_start_time, u.local_end_time, u.end_day_offset, u.start_at, u.end_at,
+               u.dst_flags, u.work_location_id, u.holder_mode, u.management, u.status,
+               'PUBLISHED', ${actor}::uuid, ${correlationId}
+        FROM u WHERE u.old_status = 'DRAFT'
+      )
+      SELECT id, program_id, published_revision AS revision,
+             (CASE WHEN old_published IS NULL THEN 'ADDED'
+                   WHEN status = 'CANCELLED' THEN 'CANCELLED' ELSE 'CHANGED' END) AS change
+      FROM u ORDER BY id`;
+    for (const r of rows) {
+      items.push({
+        subjectType: 'SLOT',
+        subjectId: r.id,
+        revision: r.revision,
+        change: r.change,
+        programId: r.program_id,
+      });
+    }
+  }
+
+  if (occurrenceIds.length > 0) {
+    const rows = await tx.$queryRaw<
+      { id: string; program_id: string; revision: number; change: PublicationChange }[]
+    >`
+      WITH old AS (
+        SELECT id, status AS old_status, published_revision AS old_published
+        FROM shift_occurrences WHERE id = ANY(${occurrenceIds}::uuid[])
+      ), u AS (
+        UPDATE shift_occurrences o SET
+          status = (CASE WHEN old.old_status = 'DRAFT' THEN 'PUBLISHED' ELSE o.status::text END)::occurrence_status,
+          revision = o.revision + (old.old_status = 'DRAFT')::int,
+          published_revision = o.revision + (old.old_status = 'DRAFT')::int,
+          published_start_at = o.start_at, published_end_at = o.end_at,
+          published_live = (o.status <> 'CANCELLED'),
+          version = o.version + 1, updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+        FROM old WHERE o.id = old.id
+        RETURNING o.*, old.old_status, old.old_published
+      ), snap AS (
+        INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
+          person_id, program_id, position_id, work_location_id, template_id, slot_id,
+          succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+          end_day_offset, start_at, end_at, dst_flags, label, detached, status, self_prepared,
+          change_reason, actor_user_id, correlation_id)
+        SELECT u.id, u.revision, u.assignment_id, u.person_id, u.program_id, u.position_id,
+               u.work_location_id, u.template_id, u.slot_id, u.succeeds_occurrence_id, u.origin,
+               u.local_date, u.local_start_time, u.local_end_time, u.end_day_offset, u.start_at,
+               u.end_at, u.dst_flags, u.label, u.detached, u.status, u.self_prepared,
+               'PUBLISHED', ${actor}::uuid, ${correlationId}
+        FROM u WHERE u.old_status = 'DRAFT'
+      )
+      SELECT id, program_id, published_revision AS revision,
+             (CASE WHEN old_published IS NULL THEN 'ADDED'
+                   WHEN status = 'CANCELLED' THEN 'CANCELLED' ELSE 'CHANGED' END) AS change
+      FROM u ORDER BY id`;
+    for (const r of rows) {
+      items.push({
+        subjectType: 'OCCURRENCE',
+        subjectId: r.id,
+        revision: r.revision,
+        change: r.change,
+        programId: r.program_id,
+      });
+    }
+  }
+
+  const id = uuid7();
+  const published = await tx.$queryRaw<{ published_at: Date }[]>`
+    INSERT INTO schedule_publications (id, kind, program_id, range_start, range_end, narrowed,
+      excluded_self_involved, warnings_acknowledged, item_count, published_by_id, correlation_id)
+    VALUES (${id}::uuid, ${w.kind}::schedule_publication_kind, ${w.programId}::uuid,
+            ${w.from}::date, ${w.to}::date, ${w.narrowed ?? false},
+            ${w.excludedSelfInvolved ?? false}, ${[...(w.warningsAcknowledged ?? [])]}::text[],
+            ${items.length}, ${actor}::uuid, ${correlationId})
+    RETURNING published_at`;
+  if (items.length > 0) {
+    await tx.$executeRaw`
+      INSERT INTO schedule_publication_items (publication_id, subject_type, subject_id,
+        subject_revision, program_id, change)
+      SELECT ${id}::uuid, t::schedule_publication_subject, s, r, p,
+             c::schedule_publication_change
+      FROM unnest(${items.map((i) => i.subjectType)}::text[],
+                  ${items.map((i) => i.subjectId)}::uuid[],
+                  ${items.map((i) => i.revision)}::int[],
+                  ${items.map((i) => i.programId)}::uuid[],
+                  ${items.map((i) => i.change)}::text[]) AS x(t, s, r, p, c)`;
+  }
+  return { id, publishedAt: published[0]?.published_at ?? new Date(), items };
+}
