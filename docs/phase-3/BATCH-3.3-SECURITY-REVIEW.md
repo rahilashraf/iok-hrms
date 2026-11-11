@@ -92,3 +92,41 @@ intended behaviour, and no separate test covers it.
 
 F3 and F8 (accepted, pre-production items open), P32-10/F1 (narrowed by P33-6), SM5 (future
 design item). None is marked resolved by this batch.
+
+## Acceptance-round re-review (owner acceptance review of PR #30, 2026-11-11)
+
+**Scope.** An independent, read-only review of `47302ad`, covering:
+
+- P33-15: approval metadata is withheld from readers who cannot approve both recorded programs;
+- the ONE_TIME versus Salah timetable test.
+
+**Verdict.** No Critical, High or Medium findings, and no regressions: approval of both programs,
+refusal of self-approval, the BUSY projection and the L3 rule are all unchanged. Three Low
+findings were fixed in `5543cc6`:
+
+| ID  | Finding                                                                                                                                                                                                                                                                    | Remediation (`5543cc6`)                                                                                                                                                                                                         |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L-a | **Fail-open default.** The schema gave `approvalDetails` a default of `FULL`. A future code path that built a record without the field would label it `FULL`.                                                                                                              | The field is now **required** in the schema. Only the parser for the idempotent replay of an approver's own create fills `FULL`, for bodies stored before P33-15.                                                               |
+| L-b | **Test could pass for the wrong reason.** If the slot duty had been replaced rather than moved, the timetable test could still pass. One assertion would also pass when no published value existed. The extended step checked only the problem type, not the problem code. | The test now asserts that the same duty id is kept after each save. It checks the exact published start and end instants (13:20–13:40) and that the moved duty is `OVERLAP_UNAUTHORIZED` after both the move and the extension. |
+| L-c | **Untested paths.** Nothing tested that revocation metadata is withheld from readers, or that a replayed create returns `FULL`.                                                                                                                                            | Tests now cover both. After a revoke, a reader and a one-program approver see `revokedById` and `revokeReason` as `null` with `WITHHELD`. A replayed create equals the first response and is `FULL`.                            |
+
+**Info notes**
+
+- **Idempotent replay.** A replay happens only after the approver and visibility checks, and the
+  key is scoped to the actor, so a caller whose grants have changed gets `403` or `404`, never the
+  stored body.
+- **Subject Person sees own metadata.** A Person who also approves both programs sees `FULL` on
+  their own authorization. They still cannot approve or revoke it. This matches P33-15.
+- **Audit log.** It keeps the redacted reason and never the statement. It is readable only with
+  `audit.read` at organization scope, which only OWNER holds by default.
+
+**Mutation testing.** Each of the following mutants is killed:
+
+- M22: approval metadata returned to every reader;
+- M23, M24, M26, M27: the statement, approver id, revoker id or revoke reason not withheld;
+- M10: one program suffices for approval;
+- M25: ONE_TIME containment dropped on the slot side, which only the timetable test exercises.
+
+**P33-14 (accepted with conditions).** The residual inference risk and the pre-production
+monitoring and anti-probing items are recorded in `OPEN-DECISIONS.md` §12. Nothing is marked as
+resolved.
