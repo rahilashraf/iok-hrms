@@ -163,3 +163,44 @@ export async function overlapPairs(
 export function differentLocations(r: OverlapRow): boolean {
   return r.x_location !== null && r.y_location !== null && r.x_location !== r.y_location;
 }
+
+/** What a publication of `publishing` would leave, for the duties in `subjects`. */
+export interface PublicationOverlapCheck {
+  /** Subject duties in at least one unauthorized overlap after the publication. */
+  readonly unauthorized: string[];
+  /** Subject duties in an authorized overlap at two different known work locations. */
+  readonly differentLocations: string[];
+}
+
+/**
+ * Batch 3.3 publication gate (S9, S10): classify the overlaps that would be PUBLISHED after
+ * publishing `publishing` (the post-publication state), reporting only `subjects` (the
+ * caller's own in-set duties; the other side is never disclosed). Callers hold the Person
+ * locks of the subjects, which also serialize authorization approval and revocation.
+ */
+export async function publicationOverlapCheck(
+  reader: Reader,
+  publishing: readonly string[],
+  subjects: readonly string[],
+): Promise<PublicationOverlapCheck> {
+  if (subjects.length === 0) return { unauthorized: [], differentLocations: [] };
+  const rows = await overlapPairs(
+    reader,
+    { kind: 'POST_PUBLICATION', ids: publishing },
+    { onlyIds: subjects },
+  );
+  const wanted = new Set(subjects);
+  const unauthorized = new Set<string>();
+  const remote = new Set<string>();
+  for (const r of rows) {
+    const target =
+      r.authorization_id === null ? unauthorized : differentLocations(r) ? remote : null;
+    if (target === null) continue;
+    if (wanted.has(r.x_id)) target.add(r.x_id);
+    if (wanted.has(r.y_id)) target.add(r.y_id);
+  }
+  return {
+    unauthorized: [...unauthorized].sort(),
+    differentLocations: [...remote].filter((id) => !unauthorized.has(id)).sort(),
+  };
+}

@@ -294,10 +294,23 @@ describe('route protection', () => {
     // Batch 3.2 (authorized): publication, the impact preview and move-future-duties.
     const publication =
       /^[A-Z]+ \/api\/v1\/(schedules\/publications|schedules\/assignments\/:id\/move-future-duties|assignments\/:id\/schedule-impact)(\/|$)/;
+    // Batch 3.3 (authorized): overlap detection and authorization.
+    const overlap = /^[A-Z]+ \/api\/v1\/schedules\/(overlaps|overlap-authorizations)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
-        .filter((r) => later.test(r) && !coreScheduling.test(r) && !publication.test(r)),
+        .filter(
+          (r) =>
+            later.test(r) && !coreScheduling.test(r) && !publication.test(r) && !overlap.test(r),
+        ),
+    ).toEqual([]);
+    // The Batch 3.3 routes mention nothing of a later batch (supply coverage, swaps, attendance).
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) => overlap.test(r) && /(attendance|payroll|swap|leave|coverage|supply)/i.test(r),
+        ),
     ).toEqual([]);
     // The Batch 3.2 routes mention nothing of a later phase either.
     expect(

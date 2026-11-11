@@ -27,6 +27,7 @@ import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assignmentVisibleSql, coverageFor, nonSelf } from '../workforce/scope-coverage.js';
+import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
@@ -690,7 +691,7 @@ export class WorkforceImpactService {
     // must (the cancellations of published duties, which I6 requires). A successor is a new
     // duty, published here only when the actor also holds schedules.publish covering it;
     // otherwise it stays a pending draft for a publisher.
-    const publishSuccessors = await this.publishableSuccessors(ctx, created);
+    const publishSuccessors = await this.publishableSuccessors(ctx, created, publishOriginals);
     const toPublish = [...publishOriginals, ...publishSuccessors];
     let publicationId: string | null = null;
     if (toPublish.length > 0) {
@@ -845,10 +846,16 @@ export class WorkforceImpactService {
    * of published originals, and only when the actor holds schedules.publish covering the
    * successor's program (organization scope for organization-managed slots). Age protection,
    * scope and self-involvement were already checked for the target (canResolve, R6).
+   *
+   * Batch 3.3 (R4.7, S9): a successor that would be published into an overlap with another
+   * assignment of its Person stays a draft when the overlap is unauthorized, or authorized at
+   * two different work locations (that warning needs a publisher's acknowledgement). The
+   * successors' Persons are locked first, serializing authorization approval and revocation.
    */
   private async publishableSuccessors(
     ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[] },
     created: { id: string; publish: boolean }[],
+    originals: readonly string[],
   ): Promise<string[]> {
     const candidates = created.filter((c) => c.publish).map((c) => c.id);
     if (candidates.length === 0) return [];
@@ -863,7 +870,15 @@ export class WorkforceImpactService {
         AND (${publish.org} OR o.program_id = ANY(${[...publish.programs]}::uuid[]))
         AND (o.slot_id IS NULL OR s.management = 'PROGRAM' OR ${publish.org})`;
     const ok = new Set(rows.map((r) => r.id));
-    return candidates.filter((id) => ok.has(id));
+    const allowed = candidates.filter((id) => ok.has(id));
+    if (allowed.length === 0) return [];
+    await ctx.tx.$queryRaw`
+      SELECT id FROM persons WHERE id IN (
+        SELECT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[]))
+      ORDER BY id FOR UPDATE`;
+    const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed);
+    const held = new Set([...overlap.unauthorized, ...overlap.differentLocations]);
+    return allowed.filter((id) => !held.has(id));
   }
 
   /** T: end at the cut-off, or cancel; on a transfer, copy as a DRAFT into the new program. */
@@ -1243,9 +1258,12 @@ export class WorkforceImpactService {
                 note,
                 correlationId,
               );
+              const originals = duties
+                .filter((d) => d.published_revision !== null)
+                .map((d) => d.id);
               const toPublish = [
-                ...duties.filter((d) => d.published_revision !== null).map((d) => d.id),
-                ...(await this.publishableSuccessors({ tx, auth, grants }, created)),
+                ...originals,
+                ...(await this.publishableSuccessors({ tx, auth, grants }, created, originals)),
               ];
               let publicationId: string | null = null;
               if (toPublish.length > 0) {
