@@ -3,6 +3,7 @@ import { AccessModule } from '../access/access.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module.js';
 import { SchedulesController } from './schedules.controller.js';
+import { OverlapService } from './overlap.service.js';
 import { PublicationService } from './publication.service.js';
 import { SchedulingService } from './scheduling.service.js';
 import { TimetableService } from './timetable.service.js';
@@ -14,7 +15,13 @@ import { WorkforceImpactService } from './workforce-impact.service.js';
 @Module({
   imports: [AccessModule, AuthModule, IdempotencyModule],
   controllers: [SchedulesController, ScheduleImpactController],
-  providers: [SchedulingService, TimetableService, PublicationService, WorkforceImpactService],
+  providers: [
+    SchedulingService,
+    TimetableService,
+    PublicationService,
+    WorkforceImpactService,
+    OverlapService,
+  ],
   exports: [SchedulingService, PublicationService, WorkforceImpactService],
 })
 export class SchedulingModule {}
