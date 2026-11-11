@@ -652,6 +652,128 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       ).toBe(2);
     });
 
+    it('security review H1 (bypass attempts): no downgrade by ending, recreating, classifying or racing', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment } = await setup();
+      // A working duty that exists before the requirement (publication is checked later).
+      const date = nextDay();
+      await duty(assignment, date);
+      const blocking = await requirement(typeId, program, 'BLOCKING');
+      const reqPath = `/organization/eligibility-requirements/${blocking.id}`;
+      // 1. Ending: any date (past, today, future) is refused for the Admin.
+      for (const endDate of [d(-1), d(0), d(30)]) {
+        s.problem(
+          await s.call(admin, 'post', `${reqPath}/end`, {
+            version: blocking.version,
+            endDate,
+            reason: 'Probe end',
+          }),
+          403,
+          'FORBIDDEN',
+        );
+      }
+      // 2. Classification downgrade is refused for the Admin.
+      s.problem(
+        await s.call(admin, 'post', `${reqPath}/classify`, {
+          version: blocking.version,
+          enforcement: 'ADVISORY',
+          reason: 'Probe downgrade',
+        }),
+        403,
+        'FORBIDDEN',
+      );
+      // 3. Recreation: an ADVISORY copy over the same period is refused (clash), today and later.
+      for (const startDate of [d(0), d(60)]) {
+        s.problem(
+          await s.call(admin, 'post', '/organization/eligibility-requirements', {
+            qualificationTypeId: typeId,
+            programId: program,
+            startDate,
+            enforcement: 'ADVISORY',
+          }),
+          409,
+          'CONFLICT',
+        );
+      }
+      // 4. An additional ADVISORY requirement with a different scope is additive: the BLOCKING
+      //    requirement still blocks publication for an unqualified holder.
+      s.ok(
+        await s.call(admin, 'post', '/organization/eligibility-requirements', {
+          qualificationTypeId: typeId,
+          programId: program,
+          positionId: position,
+          startDate: d(-60),
+          enforcement: 'ADVISORY',
+        }),
+        201,
+      );
+      // A new one-off duty for the unqualified holder is refused outright.
+      s.problem(
+        await s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          localDate: nextDay(),
+          localStartTime: '09:00',
+          localEndTime: '10:00',
+          reason: 'Probe one-off',
+        }),
+        422,
+        'NOT_ELIGIBLE',
+      );
+      const blocked = await publish(program, date, ['ELIGIBILITY_ADVISORY_UNMET']);
+      s.problem(blocked, 422, 'PUBLICATION_BLOCKED');
+      expect(JSON.stringify(blocked.body)).toContain('SAFEGUARDING_REQUIREMENT_UNMET');
+      // 5. Nothing changed the BLOCKING requirement.
+      const after = await prisma.eligibilityRequirement.findUniqueOrThrow({
+        where: { id: blocking.id },
+      });
+      expect(after.enforcement).toBe('BLOCKING');
+      expect(after.endDate).toBeNull();
+      expect(after.version).toBe(blocking.version);
+      // 6. Race: the Owner upgrades ADVISORY -> BLOCKING while the Admin ends it. The Admin's end
+      //    may succeed only if it ran while the requirement was ADVISORY (12 laps).
+      let endWon = 0;
+      let classifyWon = 0;
+      for (let lap = 0; lap < 12; lap += 1) {
+        const t = await qualificationType();
+        const r = await requirement(t, program, 'ADVISORY');
+        const p = `/organization/eligibility-requirements/${r.id}`;
+        const [e, c] = await Promise.all([
+          s.call(admin, 'post', `${p}/end`, { version: r.version, endDate: d(-1), reason: 'Race' }),
+          s.call(owner, 'post', `${p}/classify`, {
+            version: r.version,
+            enforcement: 'BLOCKING',
+            reason: 'Race',
+          }),
+        ]);
+        const row = await prisma.eligibilityRequirement.findUniqueOrThrow({ where: { id: r.id } });
+        if (e.status === 200) {
+          // The end ran first, on the ADVISORY version; the stale classification then failed.
+          expect((e.body as { enforcement: string }).enforcement).toBe('ADVISORY');
+          expect(c.status).toBe(409);
+          expect(row.enforcement).toBe('ADVISORY');
+          expect(row.endDate).not.toBeNull();
+          endWon += 1;
+        } else {
+          // The classification ran first; the Admin's end is refused (stale version or Owner-only).
+          expect(c.status).toBe(200);
+          expect([403, 409]).toContain(e.status);
+          expect(row.enforcement).toBe('BLOCKING');
+          expect(row.endDate).toBeNull();
+          classifyWon += 1;
+        }
+        // Whatever the order, an ended BLOCKING requirement was never ended by the Admin.
+        const ended = await prisma.auditEvent.findMany({
+          where: { action: 'organization.eligibility_requirement.ended', subjectId: r.id },
+        });
+        expect(ended.length).toBe(e.status === 200 ? 1 : 0);
+      }
+      process.stdout.write(`H1 race: endWon=${endWon} classifyWon=${classifyWon}\n`);
+      // 7. Ending at the database level is not a route the Admin has: no PATCH/DELETE routes exist.
+      for (const method of ['patch', 'delete'] as const) {
+        expect([404, 405]).toContain((await s.call(admin, method, reqPath, {})).status);
+      }
+    });
+
     it('a met requirement never blocks; the snapshot records the evidence and never changes', async () => {
       const typeId = await qualificationType();
       const { program, assignment, person } = await setup();

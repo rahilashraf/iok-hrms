@@ -381,7 +381,7 @@ function AuditResults({
                 </td>
                 <td className="px-4 py-3">
                   <span className="font-medium text-ink">{actionLabel(event.action)}</span>
-                  <code className="block text-xs text-ink-subtle">{event.action}</code>
+                  <code className="block text-xs break-all text-ink-subtle">{event.action}</code>
                 </td>
                 <td className="px-4 py-3 text-ink">{actorText(event)}</td>
                 <td className="px-4 py-3 text-ink-muted">{subjectText(event) ?? '—'}</td>
@@ -488,7 +488,7 @@ function EventDetails({
           <StatusBadge tone={outcome?.tone}>{outcome?.label ?? event.outcome}</StatusBadge>
         </DetailRow>
         <DetailRow label="Event code">
-          <code className="text-xs">{event.action}</code>
+          <code className="text-xs break-all">{event.action}</code>
         </DetailRow>
         <DetailRow label="By">
           <span className="flex flex-wrap items-center gap-x-3">
