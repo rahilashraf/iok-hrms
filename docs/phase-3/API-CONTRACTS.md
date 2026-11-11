@@ -330,3 +330,15 @@ workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are 
   (`FULL` | `WITHHELD`). When `WITHHELD`, `compatibilityStatement`, `reason`, `approvedById`,
   `revokedById` and `revokeReason` are `null`. They are `FULL` only for callers with
   `schedules.approve_overlap` covering both recorded programs (organization scope counts).
+
+## Batch 3.4A as implemented (owner decisions of 2026-11-11)
+
+See [`BATCH-3.4A-NOTES.md`](BATCH-3.4A-NOTES.md). §10.1 is implemented, with these details:
+
+- `POST /organization/eligibility-requirements/:id/classify` takes `{version, enforcement, reason}`. It is the only route that changes `enforcement`, and the same value returns `409`.
+- The classification report has counts only, with no drill-down yet (P34A-9).
+- `GET /organization/scheduling-eligibility` accepts `organization.read` or `schedules.read`. It returns `{state, unclassified, activatedAt, activatedById, pendingCounts}`; the activator and the counts are returned only with organization-wide `organization.read`.
+- Activation echoes `expectedBlockedDuties: {blockedPublishedDuties, blockedWorkingDuties}`.
+- `422 PUBLICATION_BLOCKED` gains the problems `SAFEGUARDING_REQUIREMENT_UNMET` and `REQUIREMENT_UNCLASSIFIED`, each with a `requirementId`. Warnings gain `ELIGIBILITY_ADVISORY_UNMET` and `QUALIFICATION_EXPIRING`.
+- Publications record `eligibilityEnforcement`, and the preview lists `eligibility` findings.
+- `POST /schedules/occurrences` and `/bulk` accept `acknowledgeWarnings`. `422 NOT_ELIGIBLE` carries `eligibilityFindings`, which hold the requirement, the type name, the classification and an outcome, and never qualification ids.
