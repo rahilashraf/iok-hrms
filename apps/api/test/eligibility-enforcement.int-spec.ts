@@ -8,9 +8,10 @@ import {
   publicationSchema,
   schedulingEligibilitySchema,
 } from '@iok/contracts';
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { startApp, testConfig } from './helpers.js';
+import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
 import { scheduleClient } from './support/schedules.js';
@@ -768,10 +769,15 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         expect(ended.length).toBe(e.status === 200 ? 1 : 0);
       }
       process.stdout.write(`H1 race: endWon=${endWon} classifyWon=${classifyWon}\n`);
-      // 7. Ending at the database level is not a route the Admin has: no PATCH/DELETE routes exist.
-      for (const method of ['patch', 'delete'] as const) {
+      // 7. There is no route that edits or deletes a requirement (P34A-1).
+      for (const method of ['patch', 'put'] as const) {
         expect([404, 405]).toContain((await s.call(admin, method, reqPath, {})).status);
       }
+      const del = await request(httpServer(app))
+        .delete(`/api/v1${reqPath}`)
+        .set('cookie', admin.session.cookie)
+        .set('x-csrf-token', admin.session.csrfToken);
+      expect([404, 405]).toContain(del.status);
     });
 
     it('a met requirement never blocks; the snapshot records the evidence and never changes', async () => {
