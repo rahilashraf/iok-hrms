@@ -4,7 +4,7 @@ import type {
   PublicationWarning,
   RequirementEnforcement,
 } from '@iok/contracts';
-import { bestQualification } from '../documents/qualifications.service.js';
+import { bestQualification } from '../documents/qualification-standing.js';
 import { fromDbDate } from '../common/local-date.js';
 import type { Prisma } from '../generated/prisma/client.js';
 
