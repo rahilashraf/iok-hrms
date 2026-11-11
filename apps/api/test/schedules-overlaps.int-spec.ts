@@ -960,17 +960,28 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       expect(await overlaps(hifdhReader, `from=${date}&to=${date}&personId=${p.person}`)).toEqual(
         [],
       );
-      s.ok(await publish(w.actors.owner, hifdh, date, date), 201);
-      expect(
-        await overlaps(hifdhReader, `from=${date}&to=${date}&personId=${p.person}&view=PUBLISHED`),
-      ).toEqual([]);
-      // An authorization's existence is not disclosed to a one-program caller either.
+      // Published on both sides (authorized): the read-only Hifdh caller sees its own duty but
+      // does not manage it, so still no cross-program entry (P33-7).
       await authorized(w.actors.owner, {
         personId: p.person,
         assignmentAId: p.school,
         assignmentBId: p.hifdh,
         kind: 'STANDING',
       });
+      s.ok(await publish(w.actors.owner, hifdh, date, date), 201);
+      s.ok(await publish(w.actors.owner, school, date, date), 201);
+      expect(
+        mine(
+          await overlaps(
+            w.actors.owner,
+            `from=${date}&to=${date}&personId=${p.person}&view=PUBLISHED`,
+          ),
+          p.person,
+        ),
+      ).toHaveLength(1);
+      expect(
+        await overlaps(hifdhReader, `from=${date}&to=${date}&personId=${p.person}&view=PUBLISHED`),
+      ).toEqual([]);
       const after = mine(
         await overlaps(schoolScheduler, `from=${date}&to=${date}&personId=${p.person}`),
         p.person,

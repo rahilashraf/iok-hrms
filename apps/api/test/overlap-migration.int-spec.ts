@@ -254,6 +254,13 @@ describe('overlap authorization migration (PostgreSQL)', () => {
         db.$executeRaw`UPDATE overlap_authorizations SET valid_from = DATE '2027-01-01', version = version + 1 WHERE id = ${id}::uuid`,
         db.$executeRaw`UPDATE overlap_authorizations SET status = 'REVOKED', revoked_by_id = ${ID.approver}::uuid,
           revoked_at = now(), revoke_reason = 'x' WHERE id = ${id}::uuid`,
+        // A revocation cannot rewrite the record it revokes.
+        db.$executeRaw`UPDATE overlap_authorizations SET status = 'REVOKED', revoked_by_id = ${ID.approver}::uuid,
+          revoked_at = now(), revoke_reason = 'x', reason = 'rewritten', version = version + 1
+          WHERE id = ${id}::uuid`,
+        db.$executeRaw`UPDATE overlap_authorizations SET status = 'REVOKED', revoked_by_id = ${ID.approver}::uuid,
+          revoked_at = now(), revoke_reason = 'x', valid_from = DATE '2020-01-01', version = version + 1
+          WHERE id = ${id}::uuid`,
       ]) {
         await expect(change).rejects.toThrow(/immutable/);
       }
