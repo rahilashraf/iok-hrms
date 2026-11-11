@@ -115,3 +115,71 @@ All of the following are included in checks 4 and 10 unless stated otherwise.
   - Two mutants were respecified because the originals were too weak or produced an invalid migration.
   - After that, all were killed.
 - **Not mutated:** the M1 backstop (`409` when a member's Person is not locked). It is reachable only in a narrow race window and is covered by the M1 race lap.
+
+## Owner acceptance round (PR #30, 2026-11-11)
+
+Changes since `6840d1f`:
+
+- **P33-15 (`47302ad`):** approval metadata is withheld from readers who do not approve both
+  recorded programs.
+- **Requirement 2 (`47302ad`):** a test for ONE_TIME authorization against Salah timetable
+  changes.
+- **Re-review fixes (`5543cc6`):** the fail-open `approvalDetails` default is removed, and the
+  timetable and revocation-metadata tests are stronger.
+
+**Final product-code commit: `5543cc678b1dce86f69e84d48d8b32981e445bcc`.**
+
+### The 15 checks, acceptance round
+
+The run was on HEAD `3ad5206b5db32d0f52664269442df0693f53a00d`, with a clean working tree. Its
+code is identical to `5543cc6`: `3ad5206` adds documentation only.
+
+| #   | Check                   | Exit | Duration | Result                                                  |
+| --- | ----------------------- | ---- | -------- | ------------------------------------------------------- |
+| 1   | Formatting              | 0    | 11 s     | Clean                                                   |
+| 2   | Linting                 | 0    | 36 s     | No errors, no warnings                                  |
+| 3   | Typechecking            | 0    | 12 s     | All packages                                            |
+| 4   | Unit tests              | 0    | 10 s     | contracts **148/148**, web **102/102**, API **501/501** |
+| 5   | Prisma validate         | 0    | 1 s      | Valid                                                   |
+| 6   | Fresh database          | 0    | 0 s      | Dropped and recreated                                   |
+| 7   | Migrations              | 0    | 2 s      | **36** migrations                                       |
+| 8   | Drift                   | 0    | 1 s      | No difference                                           |
+| 9   | Migration status        | 0    | 1 s      | Up to date                                              |
+| 10  | API integration         | 0    | 1,146 s  | **1,026/1,026** tests, **91/91** files, none skipped    |
+| 11  | Production builds       | 0    | 11 s     | All three                                               |
+| 12  | Browser + accessibility | 0    | 328 s    | **130/130**                                             |
+| 13  | Dependency audit        | 0    | 1 s      | No known vulnerabilities                                |
+| 14  | Secret scan             | 0    | 1 s      | 217 commits; no leaks                                   |
+| 15  | Backup and restore      | 0    | 7 s      | All 11 PASS                                             |
+
+**Run on HEAD `3ad5206` (same code as `5543cc6`), recorded for completeness.** 14 of 15 checks
+passed. Integration passed 1,025 of 1,026. The one failure was the performance assertion on the
+program-month preview: its p95 was 3,112 ms against a 2,500 ms limit, with a p50 of 516 ms.
+
+- In that same run, the overlap gate measured p50 75 ms and p95 91 ms.
+- With 20 samples, the p95 is the slowest run, so this was a single outlier under parallel load.
+  A plan regression would make every run from the sixth onward slow, not just one.
+- No product code in the publication path changed in this round.
+- Re-running the performance suite on its own, on the same code, passed 11 of 11:
+  - preview p50 546 ms and p95 609 ms;
+  - overlap gate p95 104 ms;
+  - publication 1.36 s;
+  - one-duty check p50 3 ms.
+- The complete 15-check run above then passed with a preview p95 of 689 ms.
+- The threshold was not changed.
+
+**Acceptance-round tests and mutants.**
+
+- The overlap suite has 21 tests.
+- New tests:
+  - a ONE_TIME authorization against Salah timetable changes: shorten, move, re-approve, then
+    extend;
+  - approval metadata `WITHHELD` for ordinary readers and `FULL` for approvers, including after a
+    revoke and on an idempotent replay.
+- Mutants killed:
+  - M10: approval by one program;
+  - M22: metadata returned to every reader;
+  - M23, M24, M26, M27: individual fields not withheld;
+  - M25: slot-side ONE_TIME containment;
+  - M06 re-run.
+- In total, **35 of 35** mutants are killed across the batch.
