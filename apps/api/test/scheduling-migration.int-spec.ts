@@ -69,6 +69,12 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { conname: string; condeferrable: boolean; condeferred: boolean }[]
     >`SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE contype = 'x' ORDER BY 1`;
     expect(exclusions).toEqual([
+      // Batch 3.3 (O4): non-overlapping ACTIVE TEMPORARY authorization ranges per pair.
+      {
+        conname: 'overlap_authorizations_temporary_key',
+        condeferrable: false,
+        condeferred: false,
+      },
       { conname: 'responsibility_slots_key', condeferrable: false, condeferred: false },
       {
         conname: 'shift_occurrences_assignment_no_overlap',
