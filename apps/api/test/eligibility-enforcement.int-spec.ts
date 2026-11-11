@@ -599,6 +599,59 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       }
     });
 
+    it('bulk one-off creation applies the same eligibility checks to every item (Scenario F)', async () => {
+      const blockingType = await qualificationType();
+      const advisoryType = await qualificationType();
+      const { program, assignment, person } = await setup();
+      await requirement(blockingType, program, 'BLOCKING');
+      const date = nextDay();
+      const bulk = (extra: Record<string, unknown> = {}) =>
+        s.call(owner, 'post', '/schedules/occurrences/bulk', {
+          assignmentId: assignment,
+          items: [
+            { localDate: date, localStartTime: '09:00', localEndTime: '10:00' },
+            { localDate: addDays(date, 1), localStartTime: '09:00', localEndTime: '10:00' },
+          ],
+          reason: 'Synthetic bulk one-off',
+          ...extra,
+        });
+      // Blocking unmet: refused for the whole request; nothing is written.
+      const refused = await bulk();
+      s.problem(refused, 422, 'NOT_ELIGIBLE');
+      // One finding per item.
+      expect(body(refused).eligibilityFindings).toEqual([
+        expect.objectContaining({ enforcement: 'BLOCKING', outcome: 'UNMET' }),
+        expect.objectContaining({ enforcement: 'BLOCKING', outcome: 'UNMET' }),
+      ]);
+      expect(await prisma.shiftOccurrence.count({ where: { assignmentId: assignment } })).toBe(0);
+      // Once met, an advisory requirement warns: acknowledgement with a reason is required.
+      await qualification(person, blockingType, {});
+      await requirement(advisoryType, program, 'ADVISORY');
+      s.problem(await bulk(), 409, 'WARNINGS_UNACKNOWLEDGED');
+      s.problem(
+        await bulk({ acknowledgeWarnings: ['ELIGIBILITY_ADVISORY_UNMET'] }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expect(await prisma.shiftOccurrence.count({ where: { assignmentId: assignment } })).toBe(0);
+      const created = s.ok(
+        await bulk({
+          acknowledgeWarnings: ['ELIGIBILITY_ADVISORY_UNMET'],
+          eligibilityAcknowledgementReason: ACK_REASON,
+        }),
+        201,
+      ).body as { created: number; occurrenceIds: string[] };
+      expect(created.created).toBe(2);
+      expect(
+        await prisma.auditEvent.count({
+          where: {
+            action: 'schedule.eligibility.acknowledged',
+            subjectId: { in: created.occurrenceIds },
+          },
+        }),
+      ).toBe(2);
+    });
+
     it('a met requirement never blocks; the snapshot records the evidence and never changes', async () => {
       const typeId = await qualificationType();
       const { program, assignment, person } = await setup();
