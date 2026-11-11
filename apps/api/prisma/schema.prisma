@@ -162,6 +162,7 @@ model User {
   scheduleImpactResolutions ScheduleImpactResolution[]
   overlapApprovals          OverlapAuthorization[]     @relation("OverlapApprover")
   overlapRevocations        OverlapAuthorization[]     @relation("OverlapRevoker")
+  eligibilityActivations    SchedulingSettings[]       @relation("EligibilityActivator")
 
   @@map("users")
 }
@@ -1200,19 +1201,21 @@ model QualificationType {
 
 /// Effective-dated; ended, never deactivated or deleted. Null dimensions match any value.
 model EligibilityRequirement {
-  id                  String          @id @default(uuid(7)) @db.Uuid
-  qualificationTypeId String          @map("qualification_type_id") @db.Uuid
-  programId           String?         @map("program_id") @db.Uuid
-  positionId          String?         @map("position_id") @db.Uuid
-  engagementKind      EngagementKind? @map("engagement_kind")
-  startDate           DateTime        @map("start_date") @db.Date
-  endDate             DateTime?       @map("end_date") @db.Date
-  note                String?         @db.VarChar(1000)
-  createdById         String?         @map("created_by_id") @db.Uuid
-  updatedById         String?         @map("updated_by_id") @db.Uuid
-  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt           DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
-  version             Int             @default(1)
+  id                  String                 @id @default(uuid(7)) @db.Uuid
+  qualificationTypeId String                 @map("qualification_type_id") @db.Uuid
+  programId           String?                @map("program_id") @db.Uuid
+  positionId          String?                @map("position_id") @db.Uuid
+  engagementKind      EngagementKind?        @map("engagement_kind")
+  startDate           DateTime               @map("start_date") @db.Date
+  endDate             DateTime?              @map("end_date") @db.Date
+  note                String?                @db.VarChar(1000)
+  createdById         String?                @map("created_by_id") @db.Uuid
+  updatedById         String?                @map("updated_by_id") @db.Uuid
+  createdAt           DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version             Int                    @default(1)
+  /// Batch 3.4A (R11): UNCLASSIFIED only for rows that existed before the migration.
+  enforcement         RequirementEnforcement
 
   qualificationType QualificationType @relation(fields: [qualificationTypeId], references: [id], onDelete: Restrict, map: "eligibility_requirements_qualification_type_id_fkey")
   program           Program?          @relation(fields: [programId], references: [id], onDelete: Restrict, map: "eligibility_requirements_program_id_fkey")
@@ -1221,6 +1224,7 @@ model EligibilityRequirement {
   @@index([qualificationTypeId], map: "eligibility_requirements_type_idx")
   @@index([programId], map: "eligibility_requirements_program_idx")
   @@index([positionId], map: "eligibility_requirements_position_idx")
+  @@index([enforcement], map: "eligibility_requirements_enforcement_idx")
   @@map("eligibility_requirements")
 }
 
@@ -1772,18 +1776,19 @@ enum SchedulePublicationChange {
 /// Batch 3.2: one publication (append-only). MANUAL: a program and a local date range of at
 /// most 93 days; IMPACT_RESOLUTION: the automatic publication of a workforce-impact resolution.
 model SchedulePublication {
-  id                   String                  @id @default(uuid(7)) @db.Uuid
-  kind                 SchedulePublicationKind
-  programId            String?                 @map("program_id") @db.Uuid
-  rangeStart           DateTime?               @map("range_start") @db.Date
-  rangeEnd             DateTime?               @map("range_end") @db.Date
-  narrowed             Boolean                 @default(false)
-  excludedSelfInvolved Boolean                 @default(false) @map("excluded_self_involved")
-  warningsAcknowledged String[]                @default([]) @map("warnings_acknowledged")
-  itemCount            Int                     @map("item_count")
-  publishedById        String                  @map("published_by_id") @db.Uuid
-  publishedAt          DateTime                @default(now()) @map("published_at") @db.Timestamptz(3)
-  correlationId        String?                 @map("correlation_id") @db.VarChar(128)
+  id                     String                      @id @default(uuid(7)) @db.Uuid
+  kind                   SchedulePublicationKind
+  programId              String?                     @map("program_id") @db.Uuid
+  rangeStart             DateTime?                   @map("range_start") @db.Date
+  rangeEnd               DateTime?                   @map("range_end") @db.Date
+  narrowed               Boolean                     @default(false)
+  excludedSelfInvolved   Boolean                     @default(false) @map("excluded_self_involved")
+  warningsAcknowledged   String[]                    @default([]) @map("warnings_acknowledged")
+  eligibilityEnforcement EligibilityEnforcementState @default(NOT_ACTIVE) @map("eligibility_enforcement")
+  itemCount              Int                         @map("item_count")
+  publishedById          String                      @map("published_by_id") @db.Uuid
+  publishedAt            DateTime                    @default(now()) @map("published_at") @db.Timestamptz(3)
+  correlationId          String?                     @map("correlation_id") @db.VarChar(128)
 
   program     Program?                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_program_id_fkey")
   publishedBy User                       @relation(fields: [publishedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_published_by_id_fkey")
@@ -1796,12 +1801,13 @@ model SchedulePublication {
 
 /// Batch 3.2: one revision of a duty or slot that a publication published (append-only).
 model SchedulePublicationItem {
-  publicationId   String                     @map("publication_id") @db.Uuid
-  subjectType     SchedulePublicationSubject @map("subject_type")
-  subjectId       String                     @map("subject_id") @db.Uuid
-  subjectRevision Int                        @map("subject_revision")
-  programId       String                     @map("program_id") @db.Uuid
-  change          SchedulePublicationChange
+  publicationId       String                     @map("publication_id") @db.Uuid
+  subjectType         SchedulePublicationSubject @map("subject_type")
+  subjectId           String                     @map("subject_id") @db.Uuid
+  subjectRevision     Int                        @map("subject_revision")
+  eligibilitySnapshot Json?                      @map("eligibility_snapshot")
+  programId           String                     @map("program_id") @db.Uuid
+  change              SchedulePublicationChange
 
   publication SchedulePublication @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publication_items_publication_id_fkey")
   program     Program             @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publication_items_program_id_fkey")
@@ -1901,4 +1907,35 @@ model OverlapAuthorizationOccurrence {
   @@id([authorizationId, occurrenceId], map: "overlap_authorization_occurrences_pkey")
   @@index([occurrenceId], map: "overlap_authorization_occurrences_occurrence_idx")
   @@map("overlap_authorization_occurrences")
+}
+
+// Phase 3, Batch 3.4A: eligibility enforcement (R3, R11; S34, S35, S43) ----------------------
+
+enum RequirementEnforcement {
+  UNCLASSIFIED
+  BLOCKING
+  ADVISORY
+
+  @@map("requirement_enforcement")
+}
+
+enum EligibilityEnforcementState {
+  NOT_ACTIVE
+  ACTIVE
+
+  @@map("eligibility_enforcement_state")
+}
+
+/// One row (id = true). The activation of eligibility enforcement is one-way (trigger).
+model SchedulingSettings {
+  id                             Boolean   @id @default(true)
+  eligibilityEnforcementActiveAt DateTime? @map("eligibility_enforcement_active_at") @db.Timestamptz(3)
+  eligibilityActivatedById       String?   @map("eligibility_activated_by_id") @db.Uuid
+  eligibilityActivationReason    String?   @map("eligibility_activation_reason") @db.VarChar(500)
+  eligibilityActivationCounts    Json?     @map("eligibility_activation_counts")
+  version                        Int       @default(1)
+
+  eligibilityActivatedBy User? @relation("EligibilityActivator", fields: [eligibilityActivatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "scheduling_settings_eligibility_activated_by_id_fkey")
+
+  @@map("scheduling_settings")
 }
