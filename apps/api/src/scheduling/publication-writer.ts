@@ -1,5 +1,6 @@
 import { getRequestContext } from '../common/context/request-context.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import { enforcementActive, evaluateDuties, snapshotOf } from './eligibility.js';
 import { uuid7 } from './uuid7.js';
 
 type Tx = Prisma.TransactionClient;
@@ -32,6 +33,7 @@ export interface PublishedItem {
 export interface WrittenPublication {
   readonly id: string;
   readonly publishedAt: Date;
+  readonly eligibilityEnforcement: 'ACTIVE' | 'NOT_ACTIVE';
   readonly items: PublishedItem[];
 }
 
@@ -48,6 +50,11 @@ export interface WrittenPublication {
  *
  * The caller decides WHAT may be published (authorization, units, blocking problems) and holds
  * the locks; this function only records it. An empty set writes an empty publication.
+ *
+ * Batch 3.4A (S28, S35, R11.4): every publication records the eligibility enforcement state,
+ * and every live published duty its holder's eligibility snapshot (requirements evaluated,
+ * classification, state, qualification and verification ids, warnings acknowledged), whatever
+ * the publication kind. Snapshots are append-only with the items.
  */
 export async function writePublication(tx: Tx, w: PublicationWrite): Promise<WrittenPublication> {
   const correlationId = getRequestContext()?.correlationId ?? null;
@@ -142,26 +149,45 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
     }
   }
 
+  const active = await enforcementActive(tx);
+  const live = items
+    .filter((i) => i.subjectType === 'OCCURRENCE' && i.change !== 'CANCELLED')
+    .map((i) => i.subjectId);
+  const snapshots = new Map(
+    (await evaluateDuties(tx, live)).map((d) => [
+      d.occurrenceId,
+      JSON.stringify(snapshotOf(d, active, w.warningsAcknowledged ?? [])),
+    ]),
+  );
   const id = uuid7();
   const published = await tx.$queryRaw<{ published_at: Date }[]>`
     INSERT INTO schedule_publications (id, kind, program_id, range_start, range_end, narrowed,
-      excluded_self_involved, warnings_acknowledged, item_count, published_by_id, correlation_id)
+      excluded_self_involved, warnings_acknowledged, item_count, published_by_id, correlation_id,
+      eligibility_enforcement)
     VALUES (${id}::uuid, ${w.kind}::schedule_publication_kind, ${w.programId}::uuid,
             ${w.from}::date, ${w.to}::date, ${w.narrowed ?? false},
             ${w.excludedSelfInvolved ?? false}, ${[...(w.warningsAcknowledged ?? [])]}::text[],
-            ${items.length}, ${actor}::uuid, ${correlationId})
+            ${items.length}, ${actor}::uuid, ${correlationId},
+            ${active ? 'ACTIVE' : 'NOT_ACTIVE'}::eligibility_enforcement_state)
     RETURNING published_at`;
   if (items.length > 0) {
     await tx.$executeRaw`
       INSERT INTO schedule_publication_items (publication_id, subject_type, subject_id,
-        subject_revision, program_id, change)
+        subject_revision, program_id, change, eligibility_snapshot)
       SELECT ${id}::uuid, t::schedule_publication_subject, s, r, p,
-             c::schedule_publication_change
+             c::schedule_publication_change, e::jsonb
       FROM unnest(${items.map((i) => i.subjectType)}::text[],
                   ${items.map((i) => i.subjectId)}::uuid[],
                   ${items.map((i) => i.revision)}::int[],
                   ${items.map((i) => i.programId)}::uuid[],
-                  ${items.map((i) => i.change)}::text[]) AS x(t, s, r, p, c)`;
+                  ${items.map((i) => i.change)}::text[],
+                  ${items.map((i) => (i.subjectType === 'OCCURRENCE' ? (snapshots.get(i.subjectId) ?? null) : null))}::text[])
+        AS x(t, s, r, p, c, e)`;
   }
-  return { id, publishedAt: published[0]?.published_at ?? new Date(), items };
+  return {
+    id,
+    publishedAt: published[0]?.published_at ?? new Date(),
+    eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
+    items,
+  };
 }

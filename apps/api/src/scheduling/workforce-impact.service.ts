@@ -27,6 +27,12 @@ import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assignmentVisibleSql, coverageFor, nonSelf } from '../workforce/scope-coverage.js';
+import {
+  eligibilityOutcome,
+  enforcementActive,
+  evaluateDuties,
+  findingsOf,
+} from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
@@ -683,6 +689,7 @@ export class WorkforceImpactService {
         FROM u`;
     }
     const created = await this.insertSuccessors(ctx.tx, successors, actor, note, correlationId);
+    await WorkforceImpactService.assertReassignEligible(ctx.tx, successors, created);
     await this.applyTemplates(ctx, s.templates, actor, note);
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
@@ -878,7 +885,49 @@ export class WorkforceImpactService {
       ORDER BY id FOR UPDATE`;
     const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed);
     const held = new Set([...overlap.unauthorized, ...overlap.differentLocations]);
+    // Batch 3.4A (R3, S35): a successor whose holder fails a blocking requirement, or has an
+    // eligibility warning nobody can acknowledge here, stays a draft for a publisher.
+    const eligibility = eligibilityOutcome(
+      await evaluateDuties(ctx.tx, allowed),
+      await enforcementActive(ctx.tx),
+    );
+    for (const p of eligibility.problems) held.add(p.subjectId);
+    for (const w of eligibility.warnings) for (const id of w.subjectIds) held.add(id);
     return allowed.filter((id) => !held.has(id));
+  }
+
+  /**
+   * Batch 3.4A (R4.7 step 5, R3): a REASSIGN target whose holder fails a blocking (or
+   * unclassified) requirement on the duty's dates is refused (`422 NOT_ELIGIBLE`) once
+   * enforcement is active; nothing is written. Other successors (attribution, moves) are kept
+   * and, if ineligible, stay drafts (above).
+   */
+  private static async assertReassignEligible(
+    tx: Tx,
+    successors: { duty: { assignment_id: string }; toAssignmentId: string }[],
+    created: { id: string }[],
+  ): Promise<void> {
+    const reassigned = successors
+      .map((x, i) => (x.toAssignmentId !== x.duty.assignment_id ? created[i]?.id : undefined))
+      .filter((id): id is string => id !== undefined);
+    if (reassigned.length === 0 || !(await enforcementActive(tx))) return;
+    const evaluated = await evaluateDuties(tx, reassigned);
+    const outcome = eligibilityOutcome(evaluated, true);
+    if (outcome.problems.length === 0) return;
+    const failing = new Set(outcome.problems.map((p) => p.subjectId));
+    throw new AccessRefusal(
+      'NOT_ELIGIBLE',
+      'The reassignment target does not meet a mandatory eligibility requirement on the duty dates. Nothing was changed.',
+      undefined,
+      {
+        schedule: {
+          eligibilityFindings: evaluated
+            .filter((d) => failing.has(d.occurrenceId))
+            .flatMap((d) => findingsOf(d, false))
+            .filter((f) => f.outcome === 'UNMET' && f.enforcement !== 'ADVISORY'),
+        },
+      },
+    );
   }
 
   /** T: end at the cut-off, or cancel; on a transfer, copy as a DRAFT into the new program. */

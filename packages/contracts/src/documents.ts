@@ -240,6 +240,17 @@ export type UpdateQualificationTypeRequest = z.infer<typeof updateQualificationT
 
 export const REQUIREMENT_PHASES = ['UPCOMING', 'CURRENT', 'ENDED'] as const;
 
+/**
+ * Batch 3.4A (R11.2, S34): how scheduling treats a requirement the holder does not meet.
+ * `UNCLASSIFIED` exists only for requirements created before the 3.4A migration (treated as
+ * blocking, with an explained reason, once enforcement is active); the API never accepts it.
+ */
+export const REQUIREMENT_ENFORCEMENTS = ['UNCLASSIFIED', 'BLOCKING', 'ADVISORY'] as const;
+export const requirementEnforcementSchema = z.enum(REQUIREMENT_ENFORCEMENTS);
+export type RequirementEnforcement = z.infer<typeof requirementEnforcementSchema>;
+export const CLASSIFIED_ENFORCEMENTS = ['BLOCKING', 'ADVISORY'] as const;
+export const classifiedEnforcementSchema = z.enum(CLASSIFIED_ENFORCEMENTS);
+
 export const eligibilityRequirementSchema = z
   .object({
     id: z.uuid(),
@@ -252,6 +263,8 @@ export const eligibilityRequirementSchema = z
     startDate: calendarDateSchema,
     endDate: calendarDateSchema.nullable(),
     phase: z.enum(REQUIREMENT_PHASES),
+    /** Batch 3.4A: changed only through `POST …/:id/classify` (audited, S43). */
+    enforcement: requirementEnforcementSchema,
     note: z.string().nullable(),
     version: z.number().int(),
     createdAt: isoDateTime,
@@ -291,6 +304,8 @@ export const createEligibilityRequirementRequestSchema = z
     engagementKind: engagementKindSchema.optional(),
     startDate: calendarDateSchema,
     endDate: calendarDateSchema.optional(),
+    /** Batch 3.4A (R11.5): an explicit choice; there is no default and `UNCLASSIFIED` is refused. */
+    enforcement: classifiedEnforcementSchema,
     note: note.optional(),
   })
   .strict()

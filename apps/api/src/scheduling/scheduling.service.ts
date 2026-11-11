@@ -59,6 +59,12 @@ import {
   scheduleVisibleSql,
   scheduleWorkingSql,
 } from './scheduling-access.js';
+import {
+  eligibilityOutcome,
+  enforcementActive,
+  evaluateDuties,
+  findingsOf,
+} from './eligibility.js';
 import { uuid7 } from './uuid7.js';
 import {
   addDays,
@@ -1496,6 +1502,7 @@ export class SchedulingService {
             input.backfill === true,
           );
           if (!o) throw new Error('duty not created');
+          await SchedulingService.assertOneOffEligible(ctx.tx, [o.id], input.acknowledgeWarnings);
           if (template) {
             await ctx.tx.scheduleException.create({
               data: {
@@ -1554,6 +1561,11 @@ export class SchedulingService {
             input.workLocationId,
             input.backfill === true,
           );
+          await SchedulingService.assertOneOffEligible(
+            ctx.tx,
+            created.map((o) => o.id),
+            input.acknowledgeWarnings,
+          );
           return {
             status: 201,
             body: { created: created.length, occurrenceIds: created.map((o) => o.id) },
@@ -1561,6 +1573,47 @@ export class SchedulingService {
         },
       ),
     );
+  }
+
+  /**
+   * Batch 3.4A (ARCHITECTURE §6.4, Scenario F; R3): once eligibility enforcement is active, a
+   * one-off duty (including unscheduled coverage on a substitute's assignment) is refused
+   * (`422 NOT_ELIGIBLE`) when its holder fails a blocking or unclassified requirement on its
+   * dates, and needs `acknowledgeWarnings` for advisory and expiring findings (`409
+   * WARNINGS_UNACKNOWLEDGED`). Evaluated inside the transaction, after the insert, at the
+   * duties' own dates; a refusal rolls everything back. Before activation nothing changes
+   * (R11.4); publication evaluates every duty again (S35).
+   */
+  private static async assertOneOffEligible(
+    tx: Prisma.TransactionClient,
+    ids: string[],
+    acknowledge: readonly string[] | undefined,
+  ): Promise<void> {
+    if (ids.length === 0 || !(await enforcementActive(tx))) return;
+    const evaluated = await evaluateDuties(tx, ids);
+    const outcome = eligibilityOutcome(evaluated, true);
+    const findings = evaluated.flatMap((d) => findingsOf(d));
+    if (outcome.problems.length > 0) {
+      const failing = new Set(outcome.problems.map((p) => `${p.subjectId}|${p.requirementId}`));
+      throw new AppException('NOT_ELIGIBLE', {
+        detail:
+          'The holder does not meet a mandatory eligibility requirement on the duty dates. Nothing was created.',
+        schedule: {
+          eligibilityFindings: findings.filter((f) =>
+            failing.has(`${f.occurrenceId}|${f.requirementId}`),
+          ),
+        },
+      });
+    }
+    const acknowledged = new Set(acknowledge ?? []);
+    const missing = outcome.warnings.filter((w) => !acknowledged.has(w.code));
+    if (missing.length > 0) {
+      throw new AppException('WARNINGS_UNACKNOWLEDGED', {
+        detail:
+          'Acknowledge the listed eligibility warnings (acknowledgeWarnings) and try again. Nothing was created.',
+        schedule: { publicationWarnings: missing, eligibilityFindings: findings },
+      });
+    }
   }
 
   /** One-off duties (S23): validated, overlap-checked, inserted and audited one by one. */

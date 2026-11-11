@@ -499,6 +499,8 @@ export class DocumentConfigService {
             startDate: toDbDate(input.startDate),
             endDate: input.endDate ? toDbDate(input.endDate) : null,
             note: input.note ?? null,
+            // Batch 3.4A (R11.5): an explicit BLOCKING or ADVISORY choice; no default.
+            enforcement: input.enforcement,
             createdById: auth.user.id,
             updatedById: auth.user.id,
           },
@@ -511,6 +513,7 @@ export class DocumentConfigService {
           engagementKind: row.engagementKind,
           startDate: input.startDate,
           endDate: input.endDate ?? null,
+          enforcement: input.enforcement,
         });
         return toRequirement(row, await this.today(tx));
       },
@@ -809,6 +812,7 @@ function toRequirement(row: RequirementRow, today: string): EligibilityRequireme
     startDate,
     endDate,
     phase: effectivePhase(startDate, endDate, today),
+    enforcement: row.enforcement,
     note: row.note,
     version: row.version,
     createdAt: row.createdAt.toISOString(),

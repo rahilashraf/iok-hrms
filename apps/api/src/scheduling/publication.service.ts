@@ -45,6 +45,12 @@ import {
   publicationWarnings,
   type Unit,
 } from './publication-plan.js';
+import {
+  eligibilityOutcome,
+  enforcementActive,
+  evaluateDuties,
+  findingsOf,
+} from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
@@ -327,6 +333,17 @@ export class PublicationService {
           subjectIds: overlap.differentLocations,
         });
       }
+      // Batch 3.4A (S35, R11.4): the holders' eligibility, displayed before activation.
+      const active = await enforcementActive(this.prisma);
+      const evaluated = await evaluateDuties(
+        this.prisma,
+        all
+          .filter((m) => m.subject_type === 'OCCURRENCE' && m.status !== 'CANCELLED')
+          .map((m) => m.id),
+      );
+      const eligibility = eligibilityOutcome(evaluated, active);
+      blocking.push(...eligibility.problems);
+      warnings.push(...eligibility.warnings);
       return {
         programId: q.programId,
         from: q.from,
@@ -343,6 +360,8 @@ export class PublicationService {
               ? true
               : await this.otherPublisherAvailable(this.prisma, auth, q.programId, callerPersonId),
         },
+        eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
+        eligibility: evaluated.flatMap((d) => findingsOf(d)),
       };
     });
   }
@@ -390,7 +409,12 @@ export class PublicationService {
               scope: 'POST /schedules/publications',
               body: input,
             },
-            (stored) => publicationSchema.parse(stored),
+            // Bodies stored before Batch 3.4A carry no enforcement state (it was NOT_ACTIVE).
+            (stored) =>
+              publicationSchema.parse({
+                eligibilityEnforcement: 'NOT_ACTIVE',
+                ...(stored as Record<string, unknown>),
+              }),
             async () => {
               const full = await this.publishLocked(tx, auth, pa, input);
               return { status: 201, body: { ...full, items: [] } };
@@ -506,6 +530,19 @@ export class PublicationService {
     for (const id of overlap.unauthorized) {
       problems.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: id });
     }
+    // Batch 3.4A (R3, S35): once enforcement is active, every live duty's holder must meet the
+    // BLOCKING (and unclassified) requirements on the duty's dates; no override. Evaluated here
+    // under the Person locks, at the working values being published.
+    const eligibility = eligibilityOutcome(
+      await evaluateDuties(
+        tx,
+        members
+          .filter((m) => m.subject_type === 'OCCURRENCE' && m.status !== 'CANCELLED')
+          .map((m) => m.id),
+      ),
+      await enforcementActive(tx),
+    );
+    problems.push(...eligibility.problems);
     if (problems.length > 0) {
       throw new AccessRefusal(
         'PUBLICATION_BLOCKED',
@@ -530,6 +567,7 @@ export class PublicationService {
         subjectIds: overlap.differentLocations,
       });
     }
+    warnings.push(...eligibility.warnings);
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
     if (missing.length > 0) {
@@ -583,6 +621,7 @@ export class PublicationService {
       narrowed: input.occurrenceIds !== undefined,
       excludedSelfInvolved: input.excludeSelfInvolved === true,
       warningsAcknowledged: warnings.map((w) => w.code),
+      eligibilityEnforcement: written.eligibilityEnforcement,
       itemCount: written.items.length,
       items: written.items.map((i) => ({
         subjectType: i.subjectType,

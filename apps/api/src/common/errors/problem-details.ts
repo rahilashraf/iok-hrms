@@ -130,6 +130,12 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
           })),
         }
       : {}),
+    ...(error.schedule?.eligibilityFindings
+      ? { eligibilityFindings: error.schedule.eligibilityFindings.map((f) => ({ ...f })) }
+      : {}),
+    ...(error.schedule?.activationCounts
+      ? { activationCounts: { ...error.schedule.activationCounts } }
+      : {}),
   };
   return problem;
 }

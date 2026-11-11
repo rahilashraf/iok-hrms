@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  activationCountsSchema,
+  eligibilityFindingSchema,
   publicationProblemSchema,
   publicationWarningSchema,
   scheduleImpactSchema,
@@ -52,6 +54,12 @@ export const ERROR_CODES = [
   'SCHEDULE_IMPACT_CHANGED',
   /** Batch 3.2 (S37; owner decision ST): duties that already started would be stranded. */
   'ASSIGNMENT_HAS_STARTED_DUTIES',
+  /** Batch 3.4A (R3, R11): a duty's holder does not meet a blocking (or unclassified) requirement. */
+  'NOT_ELIGIBLE',
+  /** Batch 3.4A (R11): activation is refused while any requirement is unclassified. */
+  'CLASSIFICATION_INCOMPLETE',
+  /** Batch 3.4A (R11): the echoed blocked-duty counts differ from the current ones. */
+  'ACTIVATION_COUNTS_CHANGED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -108,6 +116,10 @@ export const problemDetailsSchema = z
     /** `PUBLICATION_BLOCKED` / `WARNINGS_UNACKNOWLEDGED` extensions (Batch 3.2). */
     publicationProblems: z.array(publicationProblemSchema).optional(),
     publicationWarnings: z.array(publicationWarningSchema).optional(),
+    /** `NOT_ELIGIBLE` and one-off `WARNINGS_UNACKNOWLEDGED` extension (Batch 3.4A). */
+    eligibilityFindings: z.array(eligibilityFindingSchema).optional(),
+    /** `ACTIVATION_COUNTS_CHANGED` / `CLASSIFICATION_INCOMPLETE` extension (Batch 3.4A). */
+    activationCounts: activationCountsSchema.optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;
