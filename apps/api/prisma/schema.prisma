@@ -160,6 +160,8 @@ model User {
 
   schedulePublications      SchedulePublication[]
   scheduleImpactResolutions ScheduleImpactResolution[]
+  overlapApprovals          OverlapAuthorization[]     @relation("OverlapApprover")
+  overlapRevocations        OverlapAuthorization[]     @relation("OverlapRevoker")
 
   @@map("users")
 }
@@ -589,6 +591,8 @@ model Program {
 
   schedulePublications     SchedulePublication[]
   schedulePublicationItems SchedulePublicationItem[]
+  overlapAuthorizationsA   OverlapAuthorization[]    @relation("OverlapProgramA")
+  overlapAuthorizationsB   OverlapAuthorization[]    @relation("OverlapProgramB")
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -776,19 +780,20 @@ model Person {
   updatedAt          DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version            Int          @default(1)
 
-  mergedInto        Person?                    @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
-  mergedFrom        Person[]                   @relation("PersonMerge")
-  protectedDetails  PersonProtectedDetails?
-  contactPoints     PersonContactPoint[]
-  emergencyContacts PersonEmergencyContact[]
-  engagements       Engagement[]
-  account           User?
-  supervising       SupervisionRelationship[]  @relation("SupervisionSupervisor")
-  supervisedGeneral SupervisionRelationship[]  @relation("SupervisionSupervisee")
-  oversight         ProgramOversight[]
-  documents         WorkforceDocument[]
-  documentVersions  WorkforceDocumentVersion[]
-  qualifications    PersonQualification[]
+  mergedInto            Person?                    @relation("PersonMerge", fields: [mergedIntoPersonId], references: [id], onDelete: Restrict, map: "persons_merged_into_person_id_fkey")
+  mergedFrom            Person[]                   @relation("PersonMerge")
+  protectedDetails      PersonProtectedDetails?
+  contactPoints         PersonContactPoint[]
+  emergencyContacts     PersonEmergencyContact[]
+  engagements           Engagement[]
+  account               User?
+  supervising           SupervisionRelationship[]  @relation("SupervisionSupervisor")
+  supervisedGeneral     SupervisionRelationship[]  @relation("SupervisionSupervisee")
+  oversight             ProgramOversight[]
+  documents             WorkforceDocument[]
+  documentVersions      WorkforceDocumentVersion[]
+  qualifications        PersonQualification[]
+  overlapAuthorizations OverlapAuthorization[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -1013,14 +1018,16 @@ model Assignment {
   updatedAt              DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version                Int                @default(1)
 
-  engagement        Engagement                @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
-  position          Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
-  program           Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
-  workLocation      WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
-  supervision       SupervisionRelationship[]
-  documents         WorkforceDocument[]
-  scheduleTemplates ScheduleTemplate[]
-  shiftOccurrences  ShiftOccurrence[]
+  engagement             Engagement                @relation(fields: [engagementId, personId], references: [id, personId], onDelete: Restrict, map: "assignments_engagement_person_fkey")
+  position               Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, map: "assignments_position_id_fkey")
+  program                Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, map: "assignments_program_id_fkey")
+  workLocation           WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, map: "assignments_work_location_id_fkey")
+  supervision            SupervisionRelationship[]
+  documents              WorkforceDocument[]
+  scheduleTemplates      ScheduleTemplate[]
+  shiftOccurrences       ShiftOccurrence[]
+  overlapAuthorizationsA OverlapAuthorization[]    @relation("OverlapAssignmentA")
+  overlapAuthorizationsB OverlapAuthorization[]    @relation("OverlapAssignmentB")
 
   /// Phase 3: duties reference an assignment together with its Person.
   @@unique([id, personId], map: "assignments_id_person_key")
@@ -1576,15 +1583,16 @@ model ShiftOccurrence {
   updatedAt            DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
   version              Int              @default(1)
 
-  assignment   Assignment                @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_assignment_person_fkey")
-  program      Program                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_program_id_fkey")
-  position     Position                  @relation(fields: [positionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_position_id_fkey")
-  workLocation WorkLocation?             @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_work_location_id_fkey")
-  template     ScheduleTemplate?         @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_template_id_fkey")
-  slot         ResponsibilitySlot?       @relation(fields: [slotId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_slot_id_fkey")
-  succeeds     ShiftOccurrence?          @relation("OccurrenceSuccession", fields: [succeedsOccurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_succeeds_occurrence_id_fkey")
-  successors   ShiftOccurrence[]         @relation("OccurrenceSuccession")
-  revisions    ShiftOccurrenceRevision[]
+  assignment            Assignment                       @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_assignment_person_fkey")
+  program               Program                          @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_program_id_fkey")
+  position              Position                         @relation(fields: [positionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_position_id_fkey")
+  workLocation          WorkLocation?                    @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_work_location_id_fkey")
+  template              ScheduleTemplate?                @relation(fields: [templateId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_template_id_fkey")
+  slot                  ResponsibilitySlot?              @relation(fields: [slotId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_slot_id_fkey")
+  succeeds              ShiftOccurrence?                 @relation("OccurrenceSuccession", fields: [succeedsOccurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "shift_occurrences_succeeds_occurrence_id_fkey")
+  successors            ShiftOccurrence[]                @relation("OccurrenceSuccession")
+  revisions             ShiftOccurrenceRevision[]
+  overlapAuthorizations OverlapAuthorizationOccurrence[]
 
   @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
   @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
@@ -1821,4 +1829,76 @@ model ScheduleImpactResolution {
   actor       User                 @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_impact_resolutions_actor_user_id_fkey")
 
   @@map("schedule_impact_resolutions")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, Batch 3.3: overlap authorizations (S9, S10; owner decisions O1–O4)
+// ---------------------------------------------------------------------------
+
+enum OverlapAuthorizationKind {
+  STANDING
+  TEMPORARY
+  ONE_TIME
+
+  @@map("overlap_authorization_kind")
+}
+
+enum OverlapAuthorizationStatus {
+  ACTIVE
+  REVOKED
+
+  @@map("overlap_authorization_status")
+}
+
+/// Approval that two different assignments of one Person may have overlapping duties.
+/// Immutable except ACTIVE -> REVOKED (trigger); never deleted.
+model OverlapAuthorization {
+  id                     String                     @id @default(uuid(7)) @db.Uuid
+  personId               String                     @map("person_id") @db.Uuid
+  assignmentAId          String                     @map("assignment_a_id") @db.Uuid
+  assignmentBId          String                     @map("assignment_b_id") @db.Uuid
+  programAId             String                     @map("program_a_id") @db.Uuid
+  programBId             String                     @map("program_b_id") @db.Uuid
+  kind                   OverlapAuthorizationKind
+  validFrom              DateTime?                  @map("valid_from") @db.Date
+  validTo                DateTime?                  @map("valid_to") @db.Date
+  compatibilityStatement String                     @map("compatibility_statement") @db.VarChar(500)
+  reason                 String                     @db.VarChar(500)
+  approverScope          String                     @map("approver_scope") @db.VarChar(12)
+  approvedById           String                     @map("approved_by_id") @db.Uuid
+  approvedAt             DateTime                   @default(now()) @map("approved_at") @db.Timestamptz(3)
+  status                 OverlapAuthorizationStatus @default(ACTIVE)
+  revokedById            String?                    @map("revoked_by_id") @db.Uuid
+  revokedAt              DateTime?                  @map("revoked_at") @db.Timestamptz(3)
+  revokeReason           String?                    @map("revoke_reason") @db.VarChar(500)
+  correlationId          String?                    @map("correlation_id") @db.VarChar(128)
+  version                Int                        @default(1)
+
+  person      Person                           @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_person_id_fkey")
+  assignmentA Assignment                       @relation("OverlapAssignmentA", fields: [assignmentAId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_assignment_a_fkey")
+  assignmentB Assignment                       @relation("OverlapAssignmentB", fields: [assignmentBId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_assignment_b_fkey")
+  programA    Program                          @relation("OverlapProgramA", fields: [programAId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_program_a_id_fkey")
+  programB    Program                          @relation("OverlapProgramB", fields: [programBId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_program_b_id_fkey")
+  approvedBy  User                             @relation("OverlapApprover", fields: [approvedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_approved_by_id_fkey")
+  revokedBy   User?                            @relation("OverlapRevoker", fields: [revokedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_revoked_by_id_fkey")
+  occurrences OverlapAuthorizationOccurrence[]
+
+  @@index([personId, status], map: "overlap_authorizations_person_idx")
+  @@index([assignmentAId, assignmentBId], map: "overlap_authorizations_pair_idx")
+  @@map("overlap_authorizations")
+}
+
+/// The duties of a ONE_TIME authorization with the interval each had at approval (O1).
+model OverlapAuthorizationOccurrence {
+  authorizationId String   @map("authorization_id") @db.Uuid
+  occurrenceId    String   @map("occurrence_id") @db.Uuid
+  approvedStartAt DateTime @map("approved_start_at") @db.Timestamptz(3)
+  approvedEndAt   DateTime @map("approved_end_at") @db.Timestamptz(3)
+
+  authorization OverlapAuthorization @relation(fields: [authorizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorization_occurrences_authorization_id_fkey")
+  occurrence    ShiftOccurrence      @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorization_occurrences_occurrence_id_fkey")
+
+  @@id([authorizationId, occurrenceId], map: "overlap_authorization_occurrences_pkey")
+  @@index([occurrenceId], map: "overlap_authorization_occurrences_occurrence_idx")
+  @@map("overlap_authorization_occurrences")
 }
