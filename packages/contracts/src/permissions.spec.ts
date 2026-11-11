@@ -59,6 +59,7 @@ describe('permission catalogue', () => {
       'grants.read',
       'organization.manage', // Phase 2 Batch 2.1: /organization/*
       'organization.manage_identity', // Phase 2 Batch 2.1: protected legal identity (Owner only)
+      'organization.manage_safeguarding', // Phase 3 Batch 3.4A: downgrade BLOCKING; activation (Owner only, S43)
       'organization.read', // Phase 2 Batch 2.1
       'roles.assign',
       'roles.manage',
@@ -187,6 +188,7 @@ describe('built-in roles', () => {
       'audit.read',
       'settings.manage',
       'organization.manage_identity',
+      'organization.manage_safeguarding',
       'compensation.read',
       'compensation.propose',
       'compensation.approve',

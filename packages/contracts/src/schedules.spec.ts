@@ -277,6 +277,7 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       narrowed: false,
       excludedSelfInvolved: false,
       warningsAcknowledged: [],
+      eligibilityEnforcement: 'NOT_ACTIVE',
       itemCount: 0,
       items: [],
       publishedById: assignmentId,
@@ -290,17 +291,21 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
     expect(publicationSchema.safeParse(base).success).toBe(false);
   });
 
-  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3 (W, P33-3, P33-4)', () => {
+  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3 and 3.4A (W, P33-3, P33-4, R3, R11)', () => {
     expect(PUBLICATION_PROBLEM_CODES).toEqual([
       'SELF_INVOLVED',
       'PUBLISHED_OVERLAP',
       'NOT_PENDING',
       'OVERLAP_UNAUTHORIZED',
+      'SAFEGUARDING_REQUIREMENT_UNMET',
+      'REQUIREMENT_UNCLASSIFIED',
     ]);
     expect(PUBLICATION_WARNING_CODES).toEqual([
       'SELF_PREPARED',
       'STARTED_DUTY_CHANGE',
       'OVERLAP_DIFFERENT_LOCATIONS',
+      'ELIGIBILITY_ADVISORY_UNMET',
+      'QUALIFICATION_EXPIRING',
     ]);
   });
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { classifiedEnforcementSchema, requirementEnforcementSchema } from './documents.js';
+import { classifiedEnforcementSchema, requirementEnforcementSchema } from './enforcement.js';
 import { calendarDateSchema } from './organization.js';
 
 /**

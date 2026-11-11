@@ -105,6 +105,13 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/schedules/overlap-authorizations': 'resource:schedules.read',
   'POST /api/v1/schedules/overlap-authorizations': 'resource:schedules.approve_overlap',
   'POST /api/v1/schedules/overlap-authorizations/:id/revoke': 'resource:schedules.approve_overlap',
+  // Phase 3, Batch 3.4A: eligibility classification and enforcement activation (R11).
+  'GET /api/v1/organization/eligibility-requirements/classification-report':
+    'perm:organization.read',
+  'POST /api/v1/organization/eligibility-requirements/:id/classify': 'perm:organization.manage',
+  'GET /api/v1/organization/scheduling-eligibility': 'any:organization.read|schedules.read',
+  'POST /api/v1/organization/scheduling-eligibility/activate':
+    'perm:organization.manage_safeguarding',
   // Phase 2, Batch 2.10: documents, qualifications, eligibility and their configuration.
   'GET /api/v1/documents/:id/versions': 'resource:documents.read',
   'GET /api/v1/documents/:id/versions/:versionId/content': 'resource:documents.read',
@@ -295,7 +302,8 @@ describe('route protection', () => {
     const publication =
       /^[A-Z]+ \/api\/v1\/(schedules\/publications|schedules\/assignments\/:id\/move-future-duties|assignments\/:id\/schedule-impact)(\/|$)/;
     // Batch 3.3 (authorized): overlap detection and authorization.
-    const overlap = /^[A-Z]+ \/api\/v1\/schedules\/(overlaps|overlap-authorizations)(\/|$)/;
+    const overlap =
+      /^[A-Z]+ \/api\/v1\/(schedules\/(overlaps|overlap-authorizations)|organization\/scheduling-eligibility)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)

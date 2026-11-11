@@ -157,9 +157,9 @@ describe('responsibility slots migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(occurrence_id::text || revision || change_reason::text, ',' ORDER BY occurrence_id, revision)) FROM shift_occurrence_revisions) AS revisions,
         (SELECT md5(string_agg(id::text || version, ',' ORDER BY id)) FROM assignments) AS assignments,
         (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions
-           WHERE key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS permissions,
+           WHERE key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS permissions,
         (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions
-           WHERE permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS role_permissions`;
+           WHERE permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS role_permissions`;
     const before = await fingerprint();
     await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     expect(await fingerprint()).toEqual(before);

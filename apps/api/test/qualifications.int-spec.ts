@@ -238,6 +238,7 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
       const req = eligibilityRequirementSchema.parse(
         w.ok(
           await w.call(owner, 'post', '/organization/eligibility-requirements', {
+            enforcement: 'ADVISORY',
             qualificationTypeId: type,
             programId: program,
             startDate: '2027-01-01',
@@ -249,6 +250,7 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
       // The same requirement overlapping in time: 409.
       w.problem(
         await w.call(owner, 'post', '/organization/eligibility-requirements', {
+          enforcement: 'ADVISORY',
           qualificationTypeId: type,
           programId: program,
           startDate: '2027-02-01',
@@ -260,6 +262,7 @@ describe('Batch 2.10 qualifications and eligibility (PostgreSQL)', () => {
       const b = eligibilityRequirementSchema.parse(
         w.ok(
           await w.call(owner, 'post', '/organization/eligibility-requirements', {
+            enforcement: 'ADVISORY',
             qualificationTypeId: type,
             programId: programB,
             startDate: '2027-01-01',

@@ -85,6 +85,7 @@ test('Batch 2.11 screenshots', async ({ browser }) => {
   );
   await call(w.owner, 'POST', '/organization/eligibility-requirements', {
     qualificationTypeId: type.id,
+    enforcement: 'ADVISORY',
     programId: w.programs.weekend,
     startDate: addDays(today, -10),
     note: 'Weekend helpers need current first aid.',

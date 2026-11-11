@@ -57,7 +57,10 @@ describe('organization structure migration (PostgreSQL)', () => {
              (SELECT count(*) FROM program_work_locations) AS links`;
     const rolePermissions = await prisma.$queryRaw<{ key: string; permission_key: string }[]>`
       SELECT r.key, rp.permission_key FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-      WHERE rp.permission_key LIKE 'organization.%' ORDER BY r.key, rp.permission_key`;
+      WHERE rp.permission_key LIKE 'organization.%'
+        -- Batch 3.4A adds organization.manage_safeguarding (OWNER); asserted by its own test.
+        AND rp.permission_key <> 'organization.manage_safeguarding'
+      ORDER BY r.key, rp.permission_key`;
     return {
       counts: Object.fromEntries(Object.entries(counts ?? {}).map(([k, v]) => [k, Number(v)])),
       organization: await prisma.organization.findFirst({
@@ -199,9 +202,9 @@ describe('organization structure migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(r.key || ':' || rp.permission_key, ',' ORDER BY r.key, rp.permission_key))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'organization.%'
-             AND rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS phase1_role_permissions,
+             AND rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS phase1_role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text, ',' ORDER BY key))
-           FROM permissions WHERE key NOT LIKE 'organization.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS phase1_permissions,
+           FROM permissions WHERE key NOT LIKE 'organization.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS phase1_permissions,
         (SELECT md5(string_agg(key || name::text || is_active::text || version::text, ',' ORDER BY key)) FROM roles) AS roles`;
     const before = await fingerprint();
 
