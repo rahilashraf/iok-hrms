@@ -562,7 +562,12 @@ export class OverlapService {
               scope: 'POST /schedules/overlap-authorizations',
               body: input,
             },
-            (stored) => overlapAuthorizationSchema.parse(stored),
+            // Bodies stored before P33-15 had no marker; only the approver's own create is replayed.
+            (stored) =>
+              overlapAuthorizationSchema.parse({
+                approvalDetails: 'FULL',
+                ...(stored as Record<string, unknown>),
+              }),
             async () => {
               for (const r of [a, b]) {
                 if (r.status !== 'ACTIVE' || (r.end_date && fromDbDate(r.end_date) < today)) {

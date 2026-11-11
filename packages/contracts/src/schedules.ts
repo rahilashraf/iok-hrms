@@ -1143,7 +1143,7 @@ export const overlapAuthorizationSchema = z
      * `schedules.approve_overlap` covering both recorded programs (organization-wide approvers
      * included); otherwise `WITHHELD` and those fields are `null`.
      */
-    approvalDetails: z.enum(['FULL', 'WITHHELD']).default('FULL'),
+    approvalDetails: z.enum(['FULL', 'WITHHELD']),
     compatibilityStatement: z.string().nullable(),
     reason: z.string().nullable(),
     approverScope: z.enum(['ORGANIZATION', 'PROGRAM']),

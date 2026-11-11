@@ -854,6 +854,25 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
           approvedById: bothApprover.user.id,
         });
       }
+      // A replayed create returns the approver's own FULL record (review L-c).
+      const replayKey = randomUUID();
+      const replayBody = { ...body, personId: (await person()).person };
+      const replayPerson = await prisma.assignment.findMany({
+        where: { personId: replayBody.personId },
+        orderBy: { programId: 'asc' },
+      });
+      const pair = {
+        ...replayBody,
+        assignmentAId: replayPerson.find((x) => x.programId === school)?.id,
+        assignmentBId: replayPerson.find((x) => x.programId === hifdh)?.id,
+      };
+      const firstCreate = s.ok(await authorize(bothApprover, pair, replayKey), 201);
+      const replayed = s.ok(await authorize(bothApprover, pair, replayKey), 201);
+      expect(replayed.headers['idempotency-replayed']).toBe('true');
+      expect(overlapAuthorizationSchema.parse(replayed.body)).toEqual(
+        overlapAuthorizationSchema.parse(firstCreate.body),
+      );
+      expect(overlapAuthorizationSchema.parse(replayed.body).approvalDetails).toBe('FULL');
       // The one-program approver cannot revoke it (it does not exist for them).
       s.problem(await revoke(schoolApprover, a.id, a.version), 404, 'NOT_FOUND');
       s.problem(await revoke(halfApprover, a.id, a.version), 403, 'FORBIDDEN');
@@ -868,7 +887,26 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       s.problem(await revoke(bothApprover, orgAuth.id, orgAuth.version), 403, 'FORBIDDEN');
       s.ok(await revoke(w.actors.owner, orgAuth.id, orgAuth.version), 200);
       // The PROGRAM-scope one may be revoked by a PROGRAM-scope approver of both programs.
-      s.ok(await revoke(bothApprover, a.id, a.version), 200);
+      const revoked = revokeOverlapAuthorizationResponseSchema.parse(
+        s.ok(await revoke(bothApprover, a.id, a.version), 200).body,
+      );
+      expect(revoked.authorization).toMatchObject({
+        approvalDetails: 'FULL',
+        revokedById: bothApprover.user.id,
+        revokeReason: 'Synthetic revocation',
+      });
+      // Revocation metadata is withheld from ordinary readers as well (review L-c).
+      for (const actor of [reader, halfApprover]) {
+        const seen = await listed(actor);
+        expect(seen).toMatchObject({
+          state: 'REVOKED',
+          approvalDetails: 'WITHHELD',
+          revokedById: null,
+          revokeReason: null,
+        });
+        expect(seen?.revokedAt).not.toBeNull();
+        expect(JSON.stringify(seen)).not.toContain('Synthetic revocation');
+      }
       expect(
         overlapAuthorizationListResponseSchema.parse(
           s.ok(
@@ -1057,6 +1095,8 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       // Moved beyond it (13:40–14:10 ends after 13:45): unauthorized; publication blocked.
       await saveSlot('13:40', '14:10');
       const moved = await slotDuty();
+      // The same duty (only its interval changed), so the refusal comes from containment (O1).
+      expect(moved.id).toBe(first.id);
       expect(await status()).toEqual(['UNAUTHORIZED']);
       const blocked = await publishMasjid();
       s.problem(blocked, 422, 'PUBLICATION_BLOCKED');
@@ -1065,7 +1105,18 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       ]);
       // The published (shortened) duty is unchanged by the refusal.
       const published = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: moved.id } });
-      expect(published.publishedEndAt?.toISOString()).not.toBe(published.endAt.toISOString());
+      const shortened = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { id: moved.id },
+        select: { publishedStartAt: true, publishedEndAt: true },
+      });
+      const instant = (time: string) =>
+        prisma.$queryRaw<{ t: Date }[]>`
+          SELECT ((${date}::date + ${time}::time) AT TIME ZONE 'America/Toronto') AS t`.then((r) =>
+          r[0]?.t.toISOString(),
+        );
+      expect(published.publishedStartAt?.toISOString()).toBe(await instant('13:20'));
+      expect(shortened.publishedEndAt?.toISOString()).toBe(await instant('13:40'));
+      expect(published.endAt.toISOString()).toBe(await instant('14:10'));
 
       // A new one-time authorization at the moved interval permits publication.
       await oneTime();
@@ -1074,8 +1125,13 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
 
       // Extended beyond the new approval (13:40–14:25): blocked again until re-approved.
       await saveSlot('13:40', '14:25');
+      expect((await slotDuty()).id).toBe(first.id);
       expect(await status()).toEqual(['UNAUTHORIZED']);
-      s.problem(await publishMasjid(), 422, 'PUBLICATION_BLOCKED');
+      const extended = await publishMasjid();
+      s.problem(extended, 422, 'PUBLICATION_BLOCKED');
+      expect(problems(extended).filter((q) => q.code === 'OVERLAP_UNAUTHORIZED')).toEqual([
+        { code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: first.id },
+      ]);
       await oneTime();
       s.ok(await publishMasjid(), 201);
       expect(
