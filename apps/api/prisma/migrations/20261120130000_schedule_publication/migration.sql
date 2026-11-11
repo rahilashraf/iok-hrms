@@ -85,7 +85,9 @@ CREATE TABLE "schedule_impact_resolutions" (
 
     CONSTRAINT "schedule_impact_resolutions_pkey" PRIMARY KEY ("id"),
     CONSTRAINT "schedule_impact_resolutions_change_check" CHECK (
-      "change" IN ('END', 'CANCEL', 'TRANSFER', 'START_LATER', 'MOVE') AND cardinality("assignment_ids") >= 1)
+      -- One change kind, or several joined with '+' (a correction may transfer and change dates).
+      "change" ~ '^(END|CANCEL|TRANSFER|START_LATER|MOVE)([+](END|CANCEL|TRANSFER|START_LATER|MOVE))*$'
+      AND cardinality("assignment_ids") >= 1)
 );
 ALTER TABLE "schedule_impact_resolutions" ADD CONSTRAINT "schedule_impact_resolutions_publication_id_fkey"
   FOREIGN KEY ("publication_id") REFERENCES "schedule_publications"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;

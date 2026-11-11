@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, Patch, Post, Res } from '@nestjs/common';
+import { Controller, Get, Headers, HttpCode, Patch, Post, Res } from '@nestjs/common';
 import {
   type Assignment,
   type AssignmentEndResponse,
@@ -106,7 +106,7 @@ export class WorkController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
-    @IdempotencyKeyHeader() key: string | null,
+    @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<EngagementEndResponse> {
     return respond(res, await this.work.endEngagement(auth, p.id, body, key));
@@ -119,7 +119,7 @@ export class WorkController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(cancelWorkRecordRequestSchema) body: CancelWorkRecordRequest,
-    @IdempotencyKeyHeader() key: string | null,
+    @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<Engagement> {
     return respond(res, await this.work.cancelEngagement(auth, p.id, body, key));
@@ -161,7 +161,7 @@ export class WorkController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(updateAssignmentRequestSchema) body: UpdateAssignmentRequest,
-    @IdempotencyKeyHeader() key: string | null,
+    @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<Assignment> {
     return respond(res, await this.work.updateAssignment(auth, p.id, body, key));
@@ -174,7 +174,7 @@ export class WorkController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(endRecordRequestSchema) body: EndRecordRequest,
-    @IdempotencyKeyHeader() key: string | null,
+    @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AssignmentEndResponse> {
     return respond(res, await this.work.endAssignment(auth, p.id, body, key));
@@ -187,7 +187,7 @@ export class WorkController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedBody(cancelWorkRecordRequestSchema) body: CancelWorkRecordRequest,
-    @IdempotencyKeyHeader() key: string | null,
+    @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) res: Response,
   ): Promise<Assignment> {
     return respond(res, await this.work.cancelAssignment(auth, p.id, body, key));

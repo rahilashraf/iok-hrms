@@ -9,7 +9,8 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
+import { createTestUser, signIn } from './support/identity.js';
 import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
@@ -69,6 +70,13 @@ describe('workforce impact (PostgreSQL)', () => {
       ),
       201,
     );
+
+  /** A signed-in account holding `roleId` at organization scope. */
+  async function scopedActorOrg(roleId: string): Promise<Actor> {
+    const user = await createTestUser(app, { displayName: 'Synthetic Org Scheduler' });
+    await grantRole(app, user.id, { id: roleId }, 'ORGANIZATION');
+    return { user, session: await signIn(app, user) };
+  }
 
   const row = (id: string) => prisma.shiftOccurrence.findUniqueOrThrow({ where: { id } });
 
@@ -492,6 +500,261 @@ describe('workforce impact (PostgreSQL)', () => {
       expect(after).toMatchObject({ status: 'CANCELLED', publishedLive: false });
       expect(after.publishedStartAt?.toISOString()).toBe(published.publishedStartAt?.toISOString());
       expect(after.startAt.toISOString()).toBe(published.publishedStartAt?.toISOString());
+    });
+  });
+
+  describe('P32-10 acceptance review (F1–F5, H1–H3)', () => {
+    let manager: Actor;
+    beforeAll(async () => {
+      // Schedules and assignments in the program, but NOT schedules.publish.
+      const role = await customRole(
+        app,
+        'Scheduler without publish',
+        ['workforce.read', 'assignments.manage', 'schedules.read', 'schedules.manage'],
+        ['PROGRAM'],
+      );
+      manager = await scopedActor(app, 'Synthetic Non-Publisher', role, 'PROGRAM', program);
+    });
+
+    it('F1: without schedules.publish, a REASSIGN publishes only the cancellation; the successor stays a draft', async () => {
+      const a = await fresh();
+      const b = await fresh();
+      const x = await duty(a.assignment, d(40));
+      await publishRange(program, d(40), d(40));
+      const refusal = s.problem(
+        await end(manager, a.assignment, {
+          version: await assignmentVersion(app, a.assignment),
+          endDate: d(39),
+        }),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      const key = randomUUID();
+      s.ok(
+        await end(
+          manager,
+          a.assignment,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(39),
+            scheduleResolution: {
+              impactToken: refusal.scheduleImpact?.impactToken,
+              uncovered: { action: 'REASSIGN', toAssignmentId: b.assignment },
+            },
+          },
+          key,
+        ),
+        200,
+      );
+      expect(await row(x.id)).toMatchObject({ status: 'CANCELLED', publishedLive: false });
+      const successor = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { succeedsOccurrenceId: x.id },
+      });
+      expect(successor).toMatchObject({ assignmentId: b.assignment, status: 'DRAFT' });
+      expect(successor.publishedRevision).toBeNull();
+      // F5: the resolution records exactly what it did, with the Idempotency-Key.
+      const record = await prisma.scheduleImpactResolution.findFirstOrThrow({
+        where: { assignmentIds: { has: a.assignment } },
+      });
+      expect(record.resolution).toMatchObject({
+        cancelled: [x.id],
+        successors: [{ from: x.id, to: successor.id, published: false }],
+        idempotencyKey: key,
+        changes: [{ assignmentId: a.assignment, change: 'END', date: d(39) }],
+      });
+      const pub = await prisma.schedulePublication.findUniqueOrThrow({
+        where: { id: record.publicationId as string },
+        include: { items: true },
+      });
+      expect(pub.items.map((i) => i.subjectId)).toEqual([x.id]);
+    });
+
+    it('F1: without schedules.publish, a transfer MOVE leaves the recreated duty as a draft', async () => {
+      const a = await fresh();
+      const x = await duty(a.assignment, d(41));
+      await publishRange(program, d(41), d(41));
+      const otherRole = await customRole(
+        app,
+        'Scheduler without publish (both programs)',
+        ['workforce.read', 'assignments.manage', 'schedules.read', 'schedules.manage'],
+        ['ORGANIZATION'],
+      );
+      const orgManager = await scopedActorOrg(otherRole);
+      const patch = (extra: Record<string, unknown>, key?: string) =>
+        s.call(
+          orgManager,
+          'patch',
+          `/assignments/${a.assignment}`,
+          { programId: otherProgram, reason: 'Synthetic transfer', ...extra },
+          key,
+        );
+      const refusal = s.problem(
+        await patch({ version: await assignmentVersion(app, a.assignment) }),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      s.ok(
+        await patch(
+          {
+            version: await assignmentVersion(app, a.assignment),
+            scheduleResolution: {
+              impactToken: refusal.scheduleImpact?.impactToken,
+              transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+            },
+          },
+          randomUUID(),
+        ),
+        200,
+      );
+      expect(await row(x.id)).toMatchObject({ status: 'CANCELLED', publishedLive: false });
+      expect(
+        await prisma.shiftOccurrence.findFirstOrThrow({ where: { succeedsOccurrenceId: x.id } }),
+      ).toMatchObject({ programId: otherProgram, status: 'DRAFT', publishedRevision: null });
+    });
+
+    it('F2: a pending cancellation is published with the published values, not the unpublished edit', async () => {
+      const a = await fresh();
+      const x = await duty(a.assignment, d(42), '09:00', '10:00');
+      await publishRange(program, d(42), d(42));
+      const before = await row(x.id);
+      s.ok(
+        await s.call(owner, 'patch', `/schedules/occurrences/${x.id}`, {
+          version: before.version,
+          localStartTime: '15:00',
+          localEndTime: '16:00',
+          label: 'Unpublished label',
+          reason: 'Synthetic unpublished retime',
+        }),
+        200,
+      );
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${x.id}/cancel`, {
+          version: (await row(x.id)).version,
+          reason: 'Synthetic pending cancellation',
+          reasonCategory: 'SCHEDULE_CHANGE',
+        }),
+        200,
+      );
+      const token = await endToken(owner, a.assignment, d(39));
+      s.ok(
+        await end(
+          owner,
+          a.assignment,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(39),
+            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+          },
+          randomUUID(),
+        ),
+        200,
+      );
+      const after = await row(x.id);
+      expect(after).toMatchObject({ status: 'CANCELLED', publishedLive: false, label: null });
+      expect(after.publishedStartAt?.toISOString()).toBe(before.publishedStartAt?.toISOString());
+      const published = await prisma.shiftOccurrenceRevision.findFirstOrThrow({
+        where: { occurrenceId: x.id, revision: after.publishedRevision as number },
+      });
+      expect(published).toMatchObject({
+        changeReason: 'ASSIGNMENT_IMPACT',
+        cancellationCategory: 'ASSIGNMENT_ENDED',
+        label: null,
+      });
+    });
+
+    it('F4: Phase 2 changes without a resolution ignore the Idempotency-Key header, as before', async () => {
+      const a = await fresh();
+      s.ok(
+        await s.call(
+          owner,
+          'patch',
+          `/assignments/${a.assignment}`,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(200),
+            reason: 'Synthetic correction',
+          },
+          'not-a-uuid',
+        ),
+        200,
+      );
+    });
+
+    it('H1: a REASSIGN successor that collides with the target’s duty is a 409, not a 500', async () => {
+      const a = await fresh();
+      const b = await fresh();
+      await duty(a.assignment, d(43), '09:00', '10:00');
+      await duty(b.assignment, d(43), '09:30', '10:30');
+      const token = await endToken(owner, a.assignment, d(39));
+      s.problem(
+        await end(
+          owner,
+          a.assignment,
+          {
+            version: await assignmentVersion(app, a.assignment),
+            endDate: d(39),
+            scheduleResolution: {
+              impactToken: token,
+              uncovered: { action: 'REASSIGN', toAssignmentId: b.assignment },
+            },
+          },
+          randomUUID(),
+        ),
+        409,
+        'CONFLICT',
+      );
+    });
+
+    it('H3: a correction that transfers and shortens at once resolves templates consistently', async () => {
+      const a = await fresh();
+      const template = await s.template(owner, {
+        assignmentId: a.assignment,
+        weekdays: [3],
+        startDate: d(50),
+        endDate: d(120),
+        localStartTime: '10:00',
+        localEndTime: '11:00',
+      });
+      const patch = (extra: Record<string, unknown>, key?: string) =>
+        s.call(
+          owner,
+          'patch',
+          `/assignments/${a.assignment}`,
+          {
+            programId: otherProgram,
+            endDate: d(90),
+            reason: 'Synthetic transfer and end',
+            ...extra,
+          },
+          key,
+        );
+      const refusal = s.problem(
+        await patch({ version: await assignmentVersion(app, a.assignment) }),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      s.ok(
+        await patch(
+          {
+            version: await assignmentVersion(app, a.assignment),
+            scheduleResolution: {
+              impactToken: refusal.scheduleImpact?.impactToken,
+              transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+            },
+          },
+          randomUUID(),
+        ),
+        200,
+      );
+      expect(
+        await prisma.scheduleTemplate.findUniqueOrThrow({ where: { id: template.template.id } }),
+      ).toMatchObject({ status: 'CANCELLED' });
+      const copy = await prisma.scheduleTemplate.findFirstOrThrow({
+        where: { assignmentId: a.assignment, programId: otherProgram },
+      });
+      expect(copy.status).toBe('DRAFT');
+      expect(copy.endDate?.toISOString().slice(0, 10)).toBe(d(90));
+      expect(await s.violations()).toEqual([]);
     });
   });
 

@@ -83,6 +83,9 @@ interface TemplateRow {
   /** END / START_LATER cut, or the transfer's program. */
   cut: string | null;
   to_program_id: string | null;
+  /** For *_AND_COPY: the DRAFT copy's first and last day (review H3: all changes combined). */
+  copy_from: string | null;
+  copy_until: string | null;
 }
 
 /** The impact of a set of changes, computed under the caller's locks (or unlocked, preview). */
@@ -112,6 +115,8 @@ export interface ImpactContext {
   readonly auth: AuthContext;
   readonly grants: readonly EffectiveGrant[];
   readonly today: string;
+  /** The request's Idempotency-Key (recorded on the resolution, review F5). */
+  readonly key?: string | null;
 }
 
 /** A duty has started when its working or its published start has passed (review L2). */
@@ -185,6 +190,16 @@ export class WorkforceImpactService {
     const now = this.clock.now();
     const duties = new Map<string, DutyRow>();
     const templates = new Map<string, TemplateRow>();
+    const facts = new Map<
+      string,
+      {
+        t: Omit<TemplateRow, 'action' | 'cut' | 'to_program_id' | 'copy_from' | 'copy_until'>;
+        cancel: boolean;
+        endDate?: string;
+        startLater?: string;
+        transferTo?: string | null;
+      }
+    >();
     let cancelBlocked = false;
     let unresolvableTemplates = 0;
     for (const c of changes) {
@@ -219,46 +234,68 @@ export class WorkforceImpactService {
                  OR (o.status <> 'CANCELLED' AND o.start_at <= ${now}::timestamptz))`;
         if (Number(blocked[0]?.n ?? 0n) > 0) cancelBlocked = true;
       }
-      const tRows = await reader.$queryRaw<Omit<TemplateRow, 'action' | 'cut' | 'to_program_id'>[]>`
+      const tRows = await reader.$queryRaw<
+        Omit<TemplateRow, 'action' | 'cut' | 'to_program_id' | 'copy_from' | 'copy_until'>[]
+      >`
         SELECT t.id, t.assignment_id, t.status::text AS status, t.start_date, t.end_date,
                t.version
         FROM schedule_templates t
         WHERE t.assignment_id = ${c.assignmentId}::uuid AND t.status IN ('DRAFT', 'ACTIVE')
         ORDER BY t.id`;
       for (const t of tRows) {
-        const start = fromDbDate(t.start_date);
-        const end = t.end_date ? fromDbDate(t.end_date) : null;
-        let action: TemplateAction | null = null;
-        let cutDate: string | null = null;
-        if (c.change === 'END' && c.date && (end === null || end > c.date)) {
-          action = start > c.date ? 'CANCEL' : 'END';
-          cutDate = c.date;
-        } else if (c.change === 'START_LATER' && c.date && start < c.date) {
-          if (t.status === 'ACTIVE') {
-            unresolvableTemplates += 1;
-            continue;
-          }
-          action = end !== null && end < c.date ? 'CANCEL' : 'CANCEL_AND_COPY';
-          cutDate = c.date;
+        const f = facts.get(t.id) ?? { t, cancel: false };
+        if (c.change === 'END' && c.date) {
+          f.endDate = f.endDate && f.endDate < c.date ? f.endDate : c.date;
+        } else if (c.change === 'START_LATER' && c.date) {
+          f.startLater = f.startLater && f.startLater > c.date ? f.startLater : c.date;
         } else if (c.change === 'CANCEL') {
-          action = 'CANCEL';
+          f.cancel = true;
         } else if (c.change === 'TRANSFER') {
-          const today = localDate(now, await this.timeZone(reader));
-          action = t.status === 'ACTIVE' && start <= today ? 'END_AND_COPY' : 'CANCEL_AND_COPY';
-          cutDate = today;
+          f.transferTo = c.toProgramId ?? null;
         }
-        if (action === null) continue;
-        const existing = templates.get(t.id);
-        // A date change outranks a transfer (no copy of a template the dates strand).
-        if (existing && existing.action !== 'END_AND_COPY' && existing.action !== 'CANCEL_AND_COPY')
-          continue;
-        templates.set(t.id, {
-          ...t,
-          action,
-          cut: cutDate,
-          to_program_id: c.change === 'TRANSFER' ? (c.toProgramId ?? null) : null,
-        });
+        facts.set(t.id, f);
       }
+    }
+    // Review H3: the template's action is decided from ALL the changes of the request together
+    // (a correction may transfer and change dates at once), never from the last one alone.
+    const today = facts.size > 0 ? localDate(now, await this.timeZone(reader)) : '';
+    for (const f of facts.values()) {
+      const t = f.t;
+      const start = fromDbDate(t.start_date);
+      const end = t.end_date ? fromDbDate(t.end_date) : null;
+      const until =
+        [end, f.endDate ?? null].filter((x): x is string => x !== null).sort()[0] ?? null;
+      let action: TemplateAction | null = null;
+      let cut: string | null = null;
+      let copyFrom: string | null = null;
+      if (f.cancel) {
+        action = 'CANCEL';
+      } else if (f.transferTo !== undefined) {
+        action = t.status === 'ACTIVE' && start <= today ? 'END_AND_COPY' : 'CANCEL_AND_COPY';
+        cut = today;
+        copyFrom = [start, addDays(today, 1), f.startLater ?? start].sort().reverse()[0] ?? start;
+      } else if (f.startLater && start < f.startLater) {
+        if (t.status === 'ACTIVE') {
+          unresolvableTemplates += 1;
+          continue;
+        }
+        action = until !== null && until < f.startLater ? 'CANCEL' : 'CANCEL_AND_COPY';
+        cut = f.startLater;
+        copyFrom = f.startLater;
+      } else if (f.endDate && (end === null || end > f.endDate)) {
+        action = start > f.endDate ? 'CANCEL' : 'END';
+        cut = f.endDate;
+      }
+      if (action === null) continue;
+      const copies = action === 'END_AND_COPY' || action === 'CANCEL_AND_COPY';
+      templates.set(t.id, {
+        ...t,
+        action,
+        cut,
+        to_program_id: f.transferTo ?? null,
+        copy_from: copies ? copyFrom : null,
+        copy_until: copies ? until : null,
+      });
     }
     const all = [...duties.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     // Review L2: a duty has started when its working OR published start has passed; a pending
@@ -458,7 +495,8 @@ export class WorkforceImpactService {
         'SCHEDULE_IMPACT_CHANGED',
         'The affected schedule changed since the preview. Review the new impact and resend.',
         undefined,
-        { schedule: { scheduleImpact: impact() } },
+        // Review H2: the fresh impact only for callers entitled to schedule details.
+        detailed ? { schedule: { scheduleImpact: impact() } } : {},
       );
     }
     await this.assertNotInvolved(ctx, s, resolution);
@@ -585,9 +623,15 @@ export class WorkforceImpactService {
         .$queryRaw`SELECT id FROM shift_occurrences WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
     }
     const cancelled: DutyRow[] = [];
+    // Review F2: a pending (unpublished) cancellation of a published duty is rewritten as the
+    // resolution's own cancellation with the PUBLISHED values before it is published, so no
+    // other manager's unpublished values (times, label, location, note) are published.
+    const pendingCancellations = s.duties.filter(
+      (d) => d.status === 'CANCELLED' && d.published_live,
+    );
     const successors: { duty: DutyRow; toAssignmentId: string; keepSlot: boolean }[] = [];
     for (const d of s.duties) {
-      if (d.status === 'CANCELLED') continue; // a pending cancellation: published below
+      if (d.status === 'CANCELLED') continue; // a pending cancellation: rewritten below
       const action: ImpactAction | 'MOVE' =
         d.dates || r.uncovered
           ? (r.uncovered as ImpactAction)
@@ -601,9 +645,10 @@ export class WorkforceImpactService {
         successors.push({ duty: d, toAssignmentId: action.toAssignmentId, keepSlot: true });
       }
     }
-    if (cancelled.length > 0) {
-      const category = CATEGORY[transfer && !cancelled.some((d) => d.dates) ? 'TRANSFER' : 'END'];
-      const cancelIds = cancelled.map((d) => d.id);
+    const rewritten = [...cancelled, ...pendingCancellations];
+    if (rewritten.length > 0) {
+      const category = CATEGORY[transfer && !rewritten.some((d) => d.dates) ? 'TRANSFER' : 'END'];
+      const cancelIds = rewritten.map((d) => d.id);
       await ctx.tx.$executeRaw`
         WITH u AS (
           UPDATE shift_occurrences o SET status = 'CANCELLED',
@@ -641,7 +686,11 @@ export class WorkforceImpactService {
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
     const publishOriginals = s.duties.filter((d) => d.published_revision !== null).map((d) => d.id);
-    const publishSuccessors = created.filter((c) => c.publish).map((c) => c.id);
+    // Owner acceptance of P32-10 (review F1): the resolution itself publishes only what it
+    // must (the cancellations of published duties, which I6 requires). A successor is a new
+    // duty, published here only when the actor also holds schedules.publish covering it;
+    // otherwise it stays a pending draft for a publisher.
+    const publishSuccessors = await this.publishableSuccessors(ctx, created);
     const toPublish = [...publishOriginals, ...publishSuccessors];
     let publicationId: string | null = null;
     if (toPublish.length > 0) {
@@ -660,7 +709,9 @@ export class WorkforceImpactService {
       cancelled: cancelled.length,
       reassigned: successors.filter((x) => x.toAssignmentId !== x.duty.assignment_id).length,
       moved: successors.filter((x) => x.toAssignmentId === x.duty.assignment_id).length,
-      pendingCancellationsPublished: s.duties.filter((d) => d.status === 'CANCELLED').length,
+      pendingCancellationsPublished: pendingCancellations.length,
+      successorsPublished: publishSuccessors.length,
+      successorsLeftPending: created.length - publishSuccessors.length,
       templatesEnded: s.templates.filter((t) => t.action === 'END' || t.action === 'END_AND_COPY')
         .length,
       templatesCancelled: s.templates.filter(
@@ -679,7 +730,25 @@ export class WorkforceImpactService {
       VALUES (${resolutionId}::uuid, ${[...new Set(s.changes.map((c) => c.change))].join('+')},
               ${[...new Set(s.changes.map((c) => c.assignmentId))]}::uuid[],
               ${first?.date ?? (transfer ? ctx.today : null)}::date, ${s.token},
-              ${JSON.stringify({ ...r, impactToken: undefined })}::jsonb,
+              ${JSON.stringify({
+                ...r,
+                impactToken: undefined,
+                // Review F5: enough to reconstruct exactly what was resolved.
+                changes: s.changes.map((c) => ({
+                  assignmentId: c.assignmentId,
+                  change: c.change,
+                  date: c.date ?? null,
+                  toProgramId: c.toProgramId ?? null,
+                })),
+                cancelled: rewritten.map((d) => d.id),
+                successors: created.map((c) => ({
+                  from: c.from,
+                  to: c.id,
+                  published: publishSuccessors.includes(c.id),
+                })),
+                templates: s.templates.map((t) => ({ id: t.id, action: t.action })),
+                idempotencyKey: ctx.key ?? null,
+              })}::jsonb,
               ${JSON.stringify(counts)}::jsonb, ${publicationId}::uuid, ${actor}::uuid,
               ${correlationId})`;
     await this.audit.record(
@@ -716,7 +785,7 @@ export class WorkforceImpactService {
     actor: string,
     note: string,
     correlationId: string | null,
-  ): Promise<{ id: string; publish: boolean }[]> {
+  ): Promise<{ id: string; from: string; publish: boolean }[]> {
     if (successors.length === 0) return [];
     const out = successors.map((x) => ({
       id: uuid7(),
@@ -768,7 +837,33 @@ export class WorkforceImpactService {
              n.end_at, n.dst_flags, n.label, n.detached, n.status, n.self_prepared,
              'ASSIGNMENT_IMPACT', ${note}, ${actor}::uuid, ${correlationId}
       FROM inserted n`;
-    return out.map((o) => ({ id: o.id, publish: o.publish }));
+    return out.map((o) => ({ id: o.id, from: o.from, publish: o.publish }));
+  }
+
+  /**
+   * Successors that may be published with the resolution (owner acceptance of P32-10): those
+   * of published originals, and only when the actor holds schedules.publish covering the
+   * successor's program (organization scope for organization-managed slots). Age protection,
+   * scope and self-involvement were already checked for the target (canResolve, R6).
+   */
+  private async publishableSuccessors(
+    ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[] },
+    created: { id: string; publish: boolean }[],
+  ): Promise<string[]> {
+    const candidates = created.filter((c) => c.publish).map((c) => c.id);
+    if (candidates.length === 0) return [];
+    const cov = await coverageFor(ctx.tx, ctx.auth.user.id, nonSelf(ctx.grants), [
+      'schedules.publish',
+    ] as const);
+    const publish = cov['schedules.publish'];
+    if (!publish.org && publish.programs.length === 0) return [];
+    const rows = await ctx.tx.$queryRaw<{ id: string }[]>`
+      SELECT o.id FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      WHERE o.id = ANY(${candidates}::uuid[])
+        AND (${publish.org} OR o.program_id = ANY(${[...publish.programs]}::uuid[]))
+        AND (o.slot_id IS NULL OR s.management = 'PROGRAM' OR ${publish.org})`;
+    const ok = new Set(rows.map((r) => r.id));
+    return candidates.filter((id) => ok.has(id));
   }
 
   /** T: end at the cut-off, or cancel; on a transfer, copy as a DRAFT into the new program. */
@@ -801,9 +896,12 @@ export class WorkforceImpactService {
           WHERE id = ${t.id}::uuid`;
       }
       await this.templateRevision(ctx.tx, t.id, ending ? 'EDITED' : 'CANCELLED', note, actor);
-      if ((t.action === 'END_AND_COPY' || t.action === 'CANCEL_AND_COPY') && t.cut) {
-        // A DRAFT copy from the day after the cut (transfer) or from the new start.
-        const startFrom = t.to_program_id ? addDays(t.cut, 1) : t.cut;
+      if (
+        (t.action === 'END_AND_COPY' || t.action === 'CANCEL_AND_COPY') &&
+        t.copy_from !== null &&
+        (t.copy_until === null || t.copy_until >= t.copy_from)
+      ) {
+        // A DRAFT copy for the remaining period, in the assignment's (new) program.
         const copyId = uuid7();
         const rows = await ctx.tx.$queryRaw<{ id: string }[]>`
           INSERT INTO schedule_templates (id, assignment_id, person_id, program_id, label,
@@ -812,12 +910,11 @@ export class WorkforceImpactService {
             created_by_id, updated_by_id, updated_at)
           SELECT ${copyId}::uuid, t.assignment_id, t.person_id, a.program_id, t.label,
                  CASE WHEN a.program_id = t.program_id THEN t.work_location_id END, t.weekdays,
-                 t.interval_weeks, t.anchor_date, greatest(t.start_date, ${startFrom}::date),
-                 t.end_date, t.local_start_time, t.local_end_time, t.end_day_offset, 'DRAFT',
-                 false, ${actor}::uuid, ${actor}::uuid, CURRENT_TIMESTAMP
+                 t.interval_weeks, t.anchor_date, ${t.copy_from}::date, ${t.copy_until}::date,
+                 t.local_start_time, t.local_end_time, t.end_day_offset, 'DRAFT', false,
+                 ${actor}::uuid, ${actor}::uuid, CURRENT_TIMESTAMP
           FROM schedule_templates t JOIN assignments a ON a.id = t.assignment_id
           WHERE t.id = ${t.id}::uuid
-            AND (t.end_date IS NULL OR t.end_date >= greatest(t.start_date, ${startFrom}::date))
           RETURNING id`;
         if (rows.length > 0) await this.templateRevision(ctx.tx, copyId, 'CREATED', note, actor);
       }
@@ -1148,7 +1245,7 @@ export class WorkforceImpactService {
               );
               const toPublish = [
                 ...duties.filter((d) => d.published_revision !== null).map((d) => d.id),
-                ...created.filter((c) => c.publish).map((c) => c.id),
+                ...(await this.publishableSuccessors({ tx, auth, grants }, created)),
               ];
               let publicationId: string | null = null;
               if (toPublish.length > 0) {
