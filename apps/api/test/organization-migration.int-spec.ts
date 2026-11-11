@@ -199,9 +199,9 @@ describe('organization structure migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(r.key || ':' || rp.permission_key, ',' ORDER BY r.key, rp.permission_key))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'organization.%'
-             AND rp.permission_key <> 'schedules.publish') AS phase1_role_permissions,
+             AND rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS phase1_role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text, ',' ORDER BY key))
-           FROM permissions WHERE key NOT LIKE 'organization.%' AND key <> 'schedules.publish') AS phase1_permissions,
+           FROM permissions WHERE key NOT LIKE 'organization.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS phase1_permissions,
         (SELECT md5(string_agg(key || name::text || is_active::text || version::text, ',' ORDER BY key)) FROM roles) AS roles`;
     const before = await fingerprint();
 

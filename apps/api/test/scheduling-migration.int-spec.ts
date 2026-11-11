@@ -125,6 +125,8 @@ describe('core scheduling migration (PostgreSQL)', () => {
     const permissions = await db.$queryRaw<{ key: string; status: string }[]>`
       SELECT key, status::text AS status FROM permissions WHERE key LIKE 'schedules.%' ORDER BY 1`;
     expect(permissions).toEqual([
+      // Batch 3.3 (20261121120000): overlap authorization, OWNER and ADMIN (S9).
+      { key: 'schedules.approve_overlap', status: 'ACTIVE' },
       { key: 'schedules.manage', status: 'ACTIVE' },
       // Batch 3.2 (20261120130000): publication, OWNER and ADMIN (S27).
       { key: 'schedules.publish', status: 'ACTIVE' },
@@ -212,11 +214,11 @@ describe('core scheduling migration (PostgreSQL)', () => {
         -- Batch 3.2 grants schedules.publish to OWNER and ADMIN (S27); asserted separately.
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-           WHERE rp.permission_key <> 'schedules.publish') AS role_permissions,
+           WHERE rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text || description, ',' ORDER BY key))
            FROM permissions WHERE key NOT LIKE 'schedules.%') AS permissions,
         (SELECT md5(string_agg(key || delegable::text || allowed_scopes::text || sensitivity::text, ',' ORDER BY key))
-           FROM permissions WHERE key LIKE 'schedules.%' AND key <> 'schedules.publish') AS schedule_permission_shape,
+           FROM permissions WHERE key LIKE 'schedules.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS schedule_permission_shape,
         (SELECT md5(string_agg(coalesce(key, '-') || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles,
         (SELECT count(*)::text FROM user_role_grants) AS grants`;
     const before = await fingerprint();
@@ -233,6 +235,7 @@ describe('core scheduling migration (PostgreSQL)', () => {
     expect(
       await prisma.$queryRaw`SELECT key, status::text AS status FROM permissions WHERE key LIKE 'schedules.%' ORDER BY 1`,
     ).toEqual([
+      { key: 'schedules.approve_overlap', status: 'ACTIVE' },
       { key: 'schedules.manage', status: 'ACTIVE' },
       { key: 'schedules.publish', status: 'ACTIVE' },
       { key: 'schedules.read', status: 'ACTIVE' },

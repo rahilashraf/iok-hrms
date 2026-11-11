@@ -73,7 +73,7 @@ describe('scoped authorization migration (PostgreSQL)', () => {
       (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
          FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'documents.%'
-             AND rp.permission_key <> 'schedules.publish') AS role_permissions,
+             AND rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS role_permissions,
       (SELECT md5(string_agg(id::text || status::text || version::text, ',' ORDER BY id)) FROM users) AS users`;
 
   it('refuses to apply while an unrevoked unit-scope grant exists, then applies once it is revoked', async () => {

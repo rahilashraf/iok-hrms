@@ -156,7 +156,7 @@ describe('supervision and oversight migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
            WHERE rp.permission_key NOT LIKE 'documents.%'
-             AND rp.permission_key <> 'schedules.publish') AS role_permissions,
+             AND rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap')) AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text, ',' ORDER BY key))
            FROM permissions WHERE key NOT LIKE 'documents.%' AND key NOT LIKE 'schedules.%') AS permissions,
         (SELECT md5(string_agg(key::text || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles,

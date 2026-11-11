@@ -63,6 +63,7 @@ describe('permission catalogue', () => {
       'roles.assign',
       'roles.manage',
       'roles.read',
+      'schedules.approve_overlap', // Phase 3 Batch 3.3: overlap authorization (ADMIN, S9)
       'schedules.manage', // Phase 3 Batch 3.1A: /schedules writes (ORGANIZATION, PROGRAM)
       'schedules.publish', // Phase 3 Batch 3.2: publication (ORGANIZATION, PROGRAM; ADMIN, S27)
       'schedules.read', // Phase 3 Batch 3.1A: /schedules reads (SELF: /me/schedule, Batch 3.5)

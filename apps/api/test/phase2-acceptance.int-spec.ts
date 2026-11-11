@@ -424,7 +424,12 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
         .filter((p) => p.status !== 'RESERVED')
         .map((p) => p.key)
         .sort(),
-    ).toEqual(['schedules.manage', 'schedules.publish', 'schedules.read']);
+    ).toEqual([
+      'schedules.approve_overlap',
+      'schedules.manage',
+      'schedules.publish',
+      'schedules.read',
+    ]);
   });
   describe('B13-2 and B13-3 (approved 2026-11-08): verification decision order and separation of duties', () => {
     let person: string;
