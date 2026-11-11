@@ -3,18 +3,69 @@
 **This is not GitHub CI.** The suite ran in the Claude Code development environment; commits
 carry `[skip ci]` and no GitHub Action was triggered.
 
-| Item            | Value                                                                                                             |
-| --------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.2: publication, revisions and workforce impact (backend only)                                    |
-| Commit verified | `ceff22d24dff0afc0463c2957cb7054a239a1dfe` (the final code commit; later commits are documentation only)          |
-| Working tree    | Clean at the start of the run                                                                                     |
-| Baseline        | `main` at `072e6dd8912d61b8736022bb76432a2c9536d216` (Batch 3.1B, PR #28)                                         |
-| Date            | 2026-11-10/11 (UTC)                                                                                               |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** (disposable local container), non-superuser owner role |
-| Data            | Synthetic only; disposable `*_test` databases                                                                     |
-| Production      | **Not touched.** No Railway, deployment or production data change                                                 |
+| Item            | Value                                                                                                                                                                                                                 |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.2: publication, revisions and workforce impact (backend only), after the owner acceptance review of PR #29                                                                                           |
+| Commit verified | `142ee6123b4d91a98301961cd120d93a1ce23e5e`. Its code equals `93920ff`, the final code commit (the acceptance fixes for P32-1 and P32-10); `142ee61` adds documentation only, and later commits are documentation only |
+| Working tree    | Clean at the start of the run                                                                                                                                                                                         |
+| Baseline        | `main` at `072e6dd8912d61b8736022bb76432a2c9536d216` (Batch 3.1B, PR #28)                                                                                                                                             |
+| Date            | 2026-11-11 (UTC)                                                                                                                                                                                                      |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** (disposable local container), non-superuser owner role                                                                                                     |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                         |
+| Production      | **Not touched.** No Railway, deployment or production data change                                                                                                                                                     |
 
-## The 15 checks (`ceff22d`)
+## The 15 checks (`142ee61`, acceptance round)
+
+| #   | Check                         | Exit | Duration | Result                                                  |
+| --- | ----------------------------- | ---- | -------- | ------------------------------------------------------- |
+| 1   | Formatting                    | 0    | 11 s     | Clean                                                   |
+| 2   | Linting                       | 0    | 39 s     | No errors, no warnings                                  |
+| 3   | Typechecking                  | 0    | 13 s     | All packages                                            |
+| 4   | Unit tests                    | 0    | 11 s     | contracts **144/144**, web **102/102**, API **494/494** |
+| 5   | Prisma validate               | 0    | 1 s      | Valid                                                   |
+| 6   | Fresh database                | 0    | 0 s      | Dropped and recreated                                   |
+| 7   | Migrations                    | 0    | 2 s      | **35** migrations as the non-superuser owner            |
+| 8   | Drift                         | 0    | 1 s      | No difference                                           |
+| 9   | Migration status              | 0    | 2 s      | Up to date                                              |
+| 10  | API integration               | 0    | 1,182 s  | **985/985** tests, **88/88** files, none skipped        |
+| 11  | Production builds             | 0    | 14 s     | All three                                               |
+| 12  | Browser + accessibility       | 0    | 368 s    | **130/130**                                             |
+| 13  | Dependency audit              | 0    | 0 s      | No known vulnerabilities                                |
+| 14  | Secret scan (gitleaks 8.30.1) | 0    | 2 s      | 195 commits; no leaks                                   |
+| 15  | Backup and restore            | 0    | 7 s      | All 11 PASS                                             |
+
+**Run on `93920ff` (same code), for the record.** 14 of 15 checks passed. Integration was
+982/985, with three failures:
+
+- the 3.1A test T1/I1 timed out (the pre-existing timing margin noted below);
+- T1/I2 failed as a consequence;
+- the publication preview p95 was 3.47 s against the test's 2.5 s bound.
+
+That run started shortly after the container had been restarted, so caches were cold. The
+same two files, rerun alone on a fresh database, passed: T1/I1 in 10.3 s and the preview p95
+in 502 ms. The full rerun above is clean, with a preview p95 of 603 ms. No code was changed
+between the runs.
+
+## Acceptance-round changes and evidence
+
+- **P32-1:** the publish response carries `coverage: AUTHORIZED_ITEMS_ONLY` and
+  `remainingPending`, which counts visible items only. Tested with a minor's withheld duty, a
+  narrowed publication and an excluded self-involved duty. Mutation C16 (counting hidden
+  items) is caught.
+- **P32-10:** a focused independent review found F1 (Medium), F2–F4 (Low) and F5, H1–H3
+  (Info); all are fixed. New tests in `schedules-impact.int-spec.ts`:
+  - F1: REASSIGN and MOVE by a manager without `schedules.publish` publish only the
+    cancellation;
+  - F2: a pending cancellation is published with the published values;
+  - F4: Phase 2 ignores the header without a resolution;
+  - H1: a colliding successor is `409`;
+  - H3: transfer plus end in one correction;
+  - F5: the resolution record content.
+
+  Mutations F1, F2, F4 and H1 are caught. H3's test also found and fixed a `500` on combined
+  corrections (the resolution record's `change` CHECK).
+
+## Earlier run: the 15 checks on `ceff22d` (before the acceptance review)
 
 | #   | Check                         | Exit | Duration | Result                                                                                                                                             |
 | --- | ----------------------------- | ---- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
