@@ -54,6 +54,12 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       rows = await fn();
       samples.push(performance.now() - start);
     }
+    // Diagnostics: the samples in run order (PERF_SAMPLES=1).
+    if (process.env.PERF_SAMPLES) {
+      process.stdout.write(
+        `perf samples ${label}: ${samples.map((x) => Math.round(x)).join(',')}\n`,
+      );
+    }
     samples.sort((x, y) => x - y);
     const p50 = samples[Math.floor(RUNS * 0.5)] ?? 0;
     const p95 = samples[Math.min(RUNS - 1, Math.floor(RUNS * 0.95))] ?? 0;
