@@ -360,6 +360,9 @@ describe('schedule publication (PostgreSQL)', () => {
       });
       expect(pub.narrowed).toBe(true);
       expect(pub.items.map((i) => i.subjectId)).toEqual([x.id]);
+      // P32-1 (owner acceptance): never presented as the complete range; y is left and counted.
+      expect(pub.coverage).toBe('AUTHORIZED_ITEMS_ONLY');
+      expect(pub.remainingPending).toBeGreaterThanOrEqual(1);
       expect(ids(await preview(w.actors.owner, program, d(11), d(12)))).toContain(y.id);
     });
   });
@@ -490,6 +493,8 @@ describe('schedule publication (PostgreSQL)', () => {
           excludeSelfInvolved: true,
         });
         expect(pub.excludedSelfInvolved).toBe(true);
+        // The caller's own excluded duty is visible to them and still pending.
+        expect(pub.remainingPending).toBeGreaterThanOrEqual(1);
         expect(pub.items.map((i) => i.subjectId)).toContain(other.id);
         expect(pub.items.map((i) => i.subjectId)).not.toContain(own.id);
         const ownAfter = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: own.id } });
@@ -586,6 +591,13 @@ describe('schedule publication (PostgreSQL)', () => {
         to: d(17),
       });
       expect(pub.items.map((i) => i.subjectId)).toEqual([adultDuty.id]);
+      // P32-1: the minor's duty is still pending but hidden from this publisher, so it is
+      // neither published nor counted (no disclosure); the response claims no completeness.
+      expect(pub).toMatchObject({ coverage: 'AUTHORIZED_ITEMS_ONLY', remainingPending: 0 });
+      expect(
+        (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: minorDuty.id } }))
+          .publishedRevision,
+      ).toBeNull();
       // Naming the hidden duty is NOT_PENDING (indistinguishable from a missing id).
       const body = s.problem(
         await publish(weekendPublisher, {

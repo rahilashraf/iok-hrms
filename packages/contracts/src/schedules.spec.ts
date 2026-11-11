@@ -10,6 +10,7 @@ import {
   PUBLICATION_PROBLEM_CODES,
   PUBLICATION_WARNING_CODES,
   publicationPreviewQuerySchema,
+  publicationSchema,
   publishRequestSchema,
   putTimetableRequestSchema,
   SCHEDULE_BULK_LIMIT,
@@ -259,6 +260,29 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       publicationPreviewQuerySchema.safeParse({ programId, from: '2026-12-01', to: '2026-12-01' })
         .success,
     ).toBe(true);
+  });
+
+  it('a publication states its coverage and visible remainder (P32-1 acceptance)', () => {
+    const base = {
+      id: assignmentId,
+      kind: 'MANUAL',
+      programId,
+      from: '2026-12-01',
+      to: '2026-12-01',
+      narrowed: false,
+      excludedSelfInvolved: false,
+      warningsAcknowledged: [],
+      itemCount: 0,
+      items: [],
+      publishedById: assignmentId,
+      publishedAt: '2026-12-01T12:00:00.000Z',
+      remainingPending: 0,
+    };
+    expect(
+      publicationSchema.safeParse({ ...base, coverage: 'AUTHORIZED_ITEMS_ONLY' }).success,
+    ).toBe(true);
+    expect(publicationSchema.safeParse({ ...base, coverage: 'COMPLETE' }).success).toBe(false);
+    expect(publicationSchema.safeParse(base).success).toBe(false);
   });
 
   it('blocking codes and warning codes are the approved 3.2 sets (owner decision W)', () => {

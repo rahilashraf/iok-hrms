@@ -850,6 +850,17 @@ export const publicationSchema = z
     items: z.array(publishedItemSchema),
     publishedById: z.uuid(),
     publishedAt: isoDateTime,
+    /**
+     * Owner acceptance of P32-1 (2026-11-11): a publication covers only the items the
+     * publisher was authorized to publish; it never claims to be the complete range.
+     */
+    coverage: z.literal('AUTHORIZED_ITEMS_ONLY'),
+    /**
+     * Changes still pending in the range after this publication that the caller can see
+     * (excluded own items, narrowing, items they may see but not publish). Items hidden from
+     * the caller are never counted, so this discloses nothing restricted.
+     */
+    remainingPending: z.number().int().min(0),
   })
   .strict();
 export type Publication = z.infer<typeof publicationSchema>;

@@ -548,7 +548,48 @@ export class PublicationService {
       })),
       publishedById: auth.user.id,
       publishedAt: written.publishedAt.toISOString(),
+      coverage: 'AUTHORIZED_ITEMS_ONLY',
+      remainingPending: await PublicationService.remainingVisible(
+        tx,
+        pa.acc,
+        input.programId,
+        input.from,
+        input.to,
+        today,
+      ),
     };
+  }
+
+  /**
+   * Owner acceptance of P32-1: the pending changes left in the range that the caller can SEE
+   * (duties through the read visibility predicate with age protection; organization-managed
+   * slots only at organization scope, as in the history). Hidden items are never counted.
+   */
+  private static async remainingVisible(
+    tx: Tx,
+    acc: ScheduleAccess,
+    programId: string,
+    from: string,
+    to: string,
+    today: string,
+  ): Promise<number> {
+    const rows = await tx.$queryRaw<{ n: number }[]>`
+      SELECT (
+        (SELECT count(*) FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
+         WHERE o.program_id = ${programId}::uuid
+           AND o.local_date BETWEEN ${from}::date AND ${to}::date
+           AND o.published_revision IS DISTINCT FROM o.revision
+           AND NOT (o.published_revision IS NULL AND o.status = 'CANCELLED')
+           AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')})
+        +
+        (SELECT count(*) FROM responsibility_slots s
+         WHERE s.program_id = ${programId}::uuid
+           AND s.local_date BETWEEN ${from}::date AND ${to}::date
+           AND s.published_revision IS DISTINCT FROM s.revision
+           AND NOT (s.published_revision IS NULL AND s.status = 'CANCELLED')
+           AND (s.management = 'PROGRAM' OR ${acc.read.org}))
+      )::int AS n`;
+    return rows[0]?.n ?? 0;
   }
 
   /** A publication's items, in the order they were written (slots, then duties, by id). */
