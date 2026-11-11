@@ -5,6 +5,18 @@ import {
   type BulkOccurrencesRequest,
   bulkOccurrencesRequestSchema,
   type AwaitingResponse,
+  type CreateOverlapAuthorizationRequest,
+  createOverlapAuthorizationRequestSchema,
+  type OverlapAuthorization,
+  type OverlapAuthorizationListQuery,
+  overlapAuthorizationListQuerySchema,
+  type OverlapAuthorizationListResponse,
+  type OverlapListQuery,
+  overlapListQuerySchema,
+  type OverlapListResponse,
+  type RevokeOverlapAuthorizationRequest,
+  revokeOverlapAuthorizationRequestSchema,
+  type RevokeOverlapAuthorizationResponse,
   type BulkOccurrencesResponse,
   type DiscardChangeRequest,
   discardChangeRequestSchema,
@@ -66,6 +78,7 @@ import {
   ValidatedParams,
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
+import { OverlapService } from './overlap.service.js';
 import { PublicationService } from './publication.service.js';
 import { SchedulingService } from './scheduling.service.js';
 import { TimetableService } from './timetable.service.js';
@@ -90,6 +103,7 @@ export class SchedulesController {
     private readonly scheduling: SchedulingService,
     private readonly timetable: TimetableService,
     private readonly publications: PublicationService,
+    private readonly overlapService: OverlapService,
   ) {}
 
   // Salah timetable over responsibility slots (Batch 3.1B; R13, S40) ----------
@@ -278,6 +292,48 @@ export class SchedulesController {
     @ValidatedBody(discardChangeRequestSchema) body: DiscardChangeRequest,
   ): Promise<ShiftOccurrence> {
     return this.publications.discardChange(auth, p.id, body);
+  }
+
+  // Overlaps and overlap authorizations (Batch 3.3; S9, S10, S29) -----------
+
+  @Get('overlaps')
+  @RequirePermissionsForResource('schedules.read')
+  overlaps(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(overlapListQuerySchema) q: OverlapListQuery,
+  ): Promise<OverlapListResponse> {
+    return this.overlapService.list(auth, q);
+  }
+
+  @Get('overlap-authorizations')
+  @RequirePermissionsForResource('schedules.read')
+  overlapAuthorizations(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(overlapAuthorizationListQuerySchema) q: OverlapAuthorizationListQuery,
+  ): Promise<OverlapAuthorizationListResponse> {
+    return this.overlapService.listAuthorizations(auth, q);
+  }
+
+  @Post('overlap-authorizations')
+  @RequirePermissionsForResource('schedules.approve_overlap')
+  async authorizeOverlap(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(createOverlapAuthorizationRequestSchema) body: CreateOverlapAuthorizationRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<OverlapAuthorization> {
+    return respond(res, await this.overlapService.create(auth, body, key));
+  }
+
+  @Post('overlap-authorizations/:id/revoke')
+  @HttpCode(200)
+  @RequirePermissionsForResource('schedules.approve_overlap')
+  revokeOverlapAuthorization(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(revokeOverlapAuthorizationRequestSchema) body: RevokeOverlapAuthorizationRequest,
+  ): Promise<RevokeOverlapAuthorizationResponse> {
+    return this.overlapService.revoke(auth, p.id, body);
   }
 
   // Publication (Batch 3.2; S7, S8, S10, R6) ----------------------------------

@@ -1,0 +1,224 @@
+import { Prisma } from '../generated/prisma/client.js';
+
+type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
+
+/**
+ * Batch 3.3: overlap detection between DIFFERENT assignments of one Person (I7; ARCHITECTURE
+ * §7.1; S9). Same-assignment overlaps are impossible (I1, I2: database exclusion constraints).
+ *
+ * - **Intervals are half-open** `[start, end)`: adjacent duties (one ends when the next starts)
+ *   do not overlap. Instants are `timestamptz`, so overnight duties and DST transitions compare
+ *   correctly without any local-time arithmetic.
+ * - **States.** `WORKING` compares live working copies (drafts and pending changes);
+ *   `PUBLISHED` compares published live intervals; `POST_PUBLICATION` compares what would be
+ *   published after a publication of the named duties (those at their working values, every
+ *   other duty at its published values).
+ * - **Classification.** An overlap is `AUTHORIZED` when an ACTIVE authorization for the pair
+ *   applies (owner decisions O1, O2):
+ *   - its recorded programs equal the duties' frozen programs;
+ *   - STANDING: both duties' attribution dates on or after `valid_from` (if any);
+ *   - TEMPORARY: both attribution dates within `[valid_from, valid_to]`;
+ *   - ONE_TIME: both duties named, each current interval within its approved interval;
+ *   - a duty of an organization-managed slot needs an organization-scope approval.
+ *   Otherwise `UNAUTHORIZED`.
+ */
+export type OverlapState =
+  | { kind: 'WORKING' }
+  | { kind: 'PUBLISHED' }
+  | { kind: 'POST_PUBLICATION'; ids: readonly string[] };
+
+export interface OverlapRow {
+  person_id: string;
+  x_id: string;
+  y_id: string;
+  x_assignment: string;
+  y_assignment: string;
+  x_program: string;
+  y_program: string;
+  x_date: Date;
+  y_date: Date;
+  x_start: Date;
+  x_end: Date;
+  y_start: Date;
+  y_end: Date;
+  x_location: string | null;
+  y_location: string | null;
+  x_slot: string | null;
+  y_slot: string | null;
+  x_label: string | null;
+  y_label: string | null;
+  overlap_start: Date;
+  overlap_end: Date;
+  authorization_id: string | null;
+}
+
+export interface OverlapFilter {
+  /** Persons to examine (required unless `onlyIds` is given). */
+  readonly personIds?: readonly string[];
+  /** Only pairs where at least one side is one of these duties. */
+  readonly onlyIds?: readonly string[];
+  /** Overlaps intersecting `[from, to)`. */
+  readonly from?: Date;
+  readonly to?: Date;
+}
+
+/** The duty intervals of a state (one row per live duty). */
+function stateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Prisma.Sql {
+  if (state.kind === 'WORKING') {
+    return Prisma.sql`
+      SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+             o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
+      FROM shift_occurrences o
+      WHERE o.status <> 'CANCELLED' AND ${persons}
+        AND tstzrange(o.start_at, o.end_at, '[)') && ${win}`;
+  }
+  if (state.kind === 'PUBLISHED') {
+    return Prisma.sql`
+      SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+             o.published_start_at AS s, o.published_end_at AS e, r.work_location_id AS loc,
+             r.label AS label
+      FROM shift_occurrences o
+      JOIN shift_occurrence_revisions r
+        ON r.occurrence_id = o.id AND r.revision = o.published_revision
+      WHERE o.published_live AND ${persons}
+        AND tstzrange(o.published_start_at, o.published_end_at, '[)') && ${win}`;
+  }
+  const ids = [...state.ids];
+  return Prisma.sql`
+    SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+           o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
+    FROM shift_occurrences o
+    WHERE o.id = ANY(${ids}::uuid[]) AND o.status <> 'CANCELLED' AND ${persons}
+      AND tstzrange(o.start_at, o.end_at, '[)') && ${win}
+    UNION ALL
+    SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+           o.published_start_at, o.published_end_at, r.work_location_id, r.label
+    FROM shift_occurrences o
+    JOIN shift_occurrence_revisions r
+      ON r.occurrence_id = o.id AND r.revision = o.published_revision
+    WHERE o.published_live AND NOT (o.id = ANY(${ids}::uuid[])) AND ${persons}
+      AND tstzrange(o.published_start_at, o.published_end_at, '[)') && ${win}`;
+}
+
+/**
+ * Overlapping pairs (x, y) with x.assignment < y.assignment (each pair once), classified.
+ * Callers hold the Person row locks when the result decides a write (publication, approval).
+ */
+export async function overlapPairs(
+  reader: Reader,
+  state: OverlapState,
+  filter: OverlapFilter,
+): Promise<OverlapRow[]> {
+  const onlyIds = filter.onlyIds ? [...filter.onlyIds] : null;
+  const personIds = filter.personIds ? [...filter.personIds] : null;
+  const persons =
+    personIds !== null
+      ? Prisma.sql`o.person_id = ANY(${personIds}::uuid[])`
+      : Prisma.sql`o.person_id IN (SELECT person_id FROM shift_occurrences
+                                   WHERE id = ANY(${onlyIds ?? []}::uuid[]))`;
+  // Only the predicates in use are emitted (no `param IS NULL OR …`): Prisma reuses prepared
+  // statements, and a generic plan over optional predicates scans far more than needed.
+  const and = (parts: Prisma.Sql[]) =>
+    parts.length === 0 ? Prisma.sql`TRUE` : Prisma.join(parts, ' AND ');
+  // The window as a range (a missing bound is unbounded), matching the gist indexes on
+  // (person, interval) and (person, published interval).
+  const win = Prisma.sql`tstzrange(${filter.from ?? null}::timestamptz, ${filter.to ?? null}::timestamptz, '()')`;
+  const pairWindow: Prisma.Sql[] = [];
+  if (filter.from) pairWindow.push(Prisma.sql`least(x.e, y.e) > ${filter.from}::timestamptz`);
+  if (filter.to) pairWindow.push(Prisma.sql`greatest(x.s, y.s) < ${filter.to}::timestamptz`);
+  if (onlyIds !== null) {
+    pairWindow.push(Prisma.sql`(x.id = ANY(${onlyIds}::uuid[]) OR y.id = ANY(${onlyIds}::uuid[]))`);
+  }
+  return reader.$queryRaw<OverlapRow[]>`
+    WITH d AS MATERIALIZED (${stateSql(state, persons, win)}),
+    pairs AS (
+      SELECT x.person_id, x.id AS x_id, y.id AS y_id, x.assignment_id AS x_assignment,
+             y.assignment_id AS y_assignment, x.program_id AS x_program,
+             y.program_id AS y_program, x.local_date AS x_date, y.local_date AS y_date,
+             x.s AS x_start, x.e AS x_end, y.s AS y_start, y.e AS y_end, x.loc AS x_location,
+             y.loc AS y_location, x.slot_id AS x_slot, y.slot_id AS y_slot,
+             x.label AS x_label, y.label AS y_label,
+             greatest(x.s, y.s) AS overlap_start, least(x.e, y.e) AS overlap_end
+      FROM d x JOIN d y
+        ON y.person_id = x.person_id AND x.assignment_id < y.assignment_id
+       AND tstzrange(x.s, x.e, '[)') && tstzrange(y.s, y.e, '[)')
+      WHERE ${and(pairWindow)}
+    )
+    SELECT p.*,
+      (SELECT a.id FROM overlap_authorizations a
+       WHERE a.status = 'ACTIVE' AND a.person_id = p.person_id
+         AND a.assignment_a_id = p.x_assignment AND a.assignment_b_id = p.y_assignment
+         AND a.program_a_id = p.x_program AND a.program_b_id = p.y_program
+         AND (a.approver_scope = 'ORGANIZATION' OR NOT EXISTS (
+               SELECT 1 FROM responsibility_slots s
+               WHERE s.id IN (p.x_slot, p.y_slot) AND s.management = 'ORGANIZATION'))
+         AND CASE a.kind
+               WHEN 'STANDING' THEN a.valid_from IS NULL
+                 OR (p.x_date >= a.valid_from AND p.y_date >= a.valid_from)
+               WHEN 'TEMPORARY' THEN p.x_date BETWEEN a.valid_from AND a.valid_to
+                 AND p.y_date BETWEEN a.valid_from AND a.valid_to
+               ELSE EXISTS (SELECT 1 FROM overlap_authorization_occurrences ox
+                            WHERE ox.authorization_id = a.id AND ox.occurrence_id = p.x_id
+                              AND p.x_start >= ox.approved_start_at AND p.x_end <= ox.approved_end_at)
+                AND EXISTS (SELECT 1 FROM overlap_authorization_occurrences oy
+                            WHERE oy.authorization_id = a.id AND oy.occurrence_id = p.y_id
+                              AND p.y_start >= oy.approved_start_at AND p.y_end <= oy.approved_end_at)
+             END
+       ORDER BY a.kind, a.id LIMIT 1) AS authorization_id
+    FROM pairs p
+    ORDER BY p.overlap_start, p.x_id, p.y_id`;
+}
+
+/** Two known, different work locations at the same time (ARCHITECTURE §7.3). */
+export function differentLocations(r: OverlapRow): boolean {
+  return r.x_location !== null && r.y_location !== null && r.x_location !== r.y_location;
+}
+
+/** What a publication of `publishing` would leave, for the duties in `subjects`. */
+export interface PublicationOverlapCheck {
+  /** Subject duties in at least one unauthorized overlap after the publication. */
+  readonly unauthorized: string[];
+  /** Subject duties in an authorized overlap at two different known work locations. */
+  readonly differentLocations: string[];
+}
+
+/**
+ * Batch 3.3 publication gate (S9, S10): classify the overlaps that would be PUBLISHED after
+ * publishing `publishing` (the post-publication state), reporting only `subjects` (the
+ * caller's own in-set duties; the other side is never disclosed). Callers hold the Person
+ * locks of the subjects, which also serialize authorization approval and revocation.
+ */
+export async function publicationOverlapCheck(
+  reader: Reader,
+  publishing: readonly string[],
+  subjects: readonly string[],
+): Promise<PublicationOverlapCheck> {
+  if (subjects.length === 0) return { unauthorized: [], differentLocations: [] };
+  // Lossless window: every pair includes a subject, so both sides intersect the span of the
+  // subjects' working intervals (the subjects are published at their working values).
+  const span = await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
+    SELECT min(start_at) AS f, max(end_at) AS t FROM shift_occurrences
+    WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'`;
+  const from = span[0]?.f ?? null;
+  const to = span[0]?.t ?? null;
+  if (from === null || to === null) return { unauthorized: [], differentLocations: [] };
+  const rows = await overlapPairs(
+    reader,
+    { kind: 'POST_PUBLICATION', ids: publishing },
+    { onlyIds: subjects, from, to },
+  );
+  const wanted = new Set(subjects);
+  const unauthorized = new Set<string>();
+  const remote = new Set<string>();
+  for (const r of rows) {
+    const target =
+      r.authorization_id === null ? unauthorized : differentLocations(r) ? remote : null;
+    if (target === null) continue;
+    if (wanted.has(r.x_id)) target.add(r.x_id);
+    if (wanted.has(r.y_id)) target.add(r.y_id);
+  }
+  return {
+    unauthorized: [...unauthorized].sort(),
+    differentLocations: [...remote].filter((id) => !unauthorized.has(id)).sort(),
+  };
+}

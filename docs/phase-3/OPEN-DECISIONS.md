@@ -461,3 +461,79 @@ notes; summary):
 | P32-10                         | **Conditionally approved.** A resolution may automatically publish only the changes strictly necessary to complete it, and never acts as a general publication bypass. A focused independent review was required first                | Implemented as narrowed: cancellations of published duties only (with published values); successors only with `schedules.publish` covering them. Review findings fixed (`BATCH-3.2-SECURITY-REVIEW.md`, second review) |
 | SM5                            | Direct `PATCH` of slot duties stays prohibited in 3.2. An authorized correction workflow is a **future design item**                                                                                                                  | Approved; future design item (unscheduled)                                                                                                                                                                             |
 | F3, F8                         | The accepted pre-production requirements are preserved                                                                                                                                                                                | Open pre-production items                                                                                                                                                                                              |
+
+## 12. Batch 3.3: overlap detection and authorization (2026-11-11)
+
+Details: [`BATCH-3.3-NOTES.md`](BATCH-3.3-NOTES.md),
+[`BATCH-3.3-SECURITY-REVIEW.md`](BATCH-3.3-SECURITY-REVIEW.md).
+
+**Owner decisions taken before implementation (answers to the 3.3 questions):**
+
+| ID  | Decision                                                                                                                      | Status                |
+| --- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| O1  | `ONE_TIME` binds to the approved interval of each named duty; a move or extension beyond it is unauthorized                   | Approved; implemented |
+| O2  | `STANDING` and `TEMPORARY` bind to the programs recorded at approval                                                          | Approved; implemented |
+| O3  | A `BUSY` side shows only the overlapping portion and the authorized/unauthorized status                                       | Approved; implemented |
+| O4  | Duplicates refused (`409`): one ACTIVE `STANDING` per pair; non-overlapping ACTIVE `TEMPORARY` ranges; `ONE_TIME` may coexist | Approved; implemented |
+
+**Design choices made while implementing — owner acceptance review of PR #30 (2026-11-11):**
+P33-1 … P33-13 **approved** (subject to the privacy refinement P33-15); P33-14 **accepted with
+conditions**.
+
+| ID     | Choice                                                                                                                                         | Status                                                                 |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| P33-1  | `TEMPORARY`/`STANDING` dates apply to both duties' attribution dates                                                                           | Approved; implemented                                                  |
+| P33-2  | Overlaps with organization-managed slot duties are authorized only at organization scope; `ONE_TIME` naming one needs an organization approver | Approved; implemented                                                  |
+| P33-3  | **Deviation:** `OVERLAP_UNAUTHORIZED` is a problem code inside `422 PUBLICATION_BLOCKED`, not a standalone `422 OVERLAP_UNAUTHORIZED`          | Approved (deviation accepted); implemented                             |
+| P33-4  | New publication warning `OVERLAP_DIFFERENT_LOCATIONS` (authorized overlap at two known different locations)                                    | Approved; implemented                                                  |
+| P33-5  | Publication checks the post-publication published state; drafts are flagged, not blocking                                                      | Approved; implemented                                                  |
+| P33-6  | Workforce-impact successors with unauthorized or different-location overlaps stay drafts                                                       | Approved; implemented                                                  |
+| P33-7  | `BUSY` entries only for callers who manage the visible side                                                                                    | Approved; implemented                                                  |
+| P33-8  | Creation preconditions (active, current or upcoming assignments; no past `TEMPORARY`; `ONE_TIME` 2–50 future live duties, one of each)         | Approved; implemented                                                  |
+| P33-9  | **Deviation:** audit actions `schedule.overlap.authorized` / `schedule.overlap.revoked`                                                        | Approved (deviation accepted); implemented                             |
+| P33-10 | **Deviation:** derived `state` (`ACTIVE`, `EXPIRED`, `REVOKED`) and filter `state` instead of `status`; extra filter `assignmentId`            | Approved (deviation accepted), refined by P33-15; implemented          |
+| P33-11 | `view=WORKING` (default) or `PUBLISHED` on `GET /schedules/overlaps`                                                                           | Approved; implemented                                                  |
+| P33-12 | Lock order: access lock → Person → assignments → duties → authorization                                                                        | Approved; implemented                                                  |
+| P33-13 | An organization-scope authorization is revoked only at organization scope (security review L3)                                                 | Approved; implemented                                                  |
+| P33-14 | Probe drafts can widen what a `BUSY` side reveals (inherent to S29)                                                                            | **Accepted with conditions** (below)                                   |
+| P33-15 | **Owner privacy refinement:** approval metadata (statement, reasons, approver/revoker ids) only for approvers of both recorded programs        | Required by the owner; implemented (`47302ad`); **deviation** recorded |
+
+**P33-14 — accepted with conditions (owner, 2026-11-11).** The limited busy-time inference risk
+is accepted for Batch 3.3. Cross-program `BUSY` information is retained in **both** the working
+and published views because it is needed to detect conflicts before publication. Conditions:
+
+- All existing visibility, scope and safeguarding restrictions remain (P33-7: only callers who
+  manage the visible side; O3: overlapping portion and status only; no ids, labels, locations,
+  programs or authorization ids of the hidden side; age protection; organization-managed slots).
+- **Residual risk (documented):** a manager of one program can create a long draft duty for a
+  Person they schedule and read back the time span of that Person's duties in another program
+  (including unpublished drafts), one probe at a time.
+- **Pre-production review items (not implemented in 3.3; to be decided before production):**
+  1. **Audit monitoring:** report repeated `GET /schedules/overlaps` calls returning `BUSY`
+     sides for the same Person, and drafts created and discarded or cancelled within a short
+     window around them (create→read→cancel pattern), per actor; the existing audit log records
+     the draft writes (`schedule.occurrence.*`) but not overlap reads.
+  2. **Read audit for BUSY disclosures:** an audit event when a response contains a `BUSY` side
+     (actor, Person, count), to make probing observable.
+  3. **Anti-probing controls:** a per-actor rate limit on overlap reads per Person; optionally
+     coarsening `BUSY` times in the working view (e.g. to the hour) if monitoring shows abuse.
+  4. Include this item in the F3 pre-production re-review.
+
+**P33-15 — approval metadata visibility (owner acceptance requirement 1).** Ordinary authorized
+readers (`schedules.read` over both assignments with the recorded programs — including
+supervisors through `ASSIGNED_PEOPLE` and read-only program staff) see an authorization's
+status, kind, dates, programs, approver scope, approval and revocation times, and the
+`ONE_TIME` duties and approved intervals (the scheduling information). The free-text
+`compatibilityStatement`, `reason` and `revokeReason`, and the `approvedById` and
+`revokedById` identities, are returned only to callers holding `schedules.approve_overlap`
+covering **both recorded programs** (organization scope counts, so OWNER and ADMIN see them);
+otherwise they are `null` and `approvalDetails` is `WITHHELD`. **Deviation:** API-CONTRACTS'
+authorization record had these fields always present; they are now nullable with the new
+`approvalDetails` marker (additive; no route, query or scope change). Create and revoke
+responses are always `FULL` (only qualifying approvers reach them). Audit events keep the
+redacted reason (audit reading is governed by `audit.read`, organization level).
+
+**Carried forward unchanged (owner acceptance review: preserve):** F3 and F8 (accepted residual
+risks; all pre-production requirements remain open, now including the P33-14 items); the
+narrow Batch 3.2 workforce-impact publication exception P32-10/F1 (narrowed further by P33-6,
+never widened); SM5 (slot duty `PATCH` stays prohibited; future design item).

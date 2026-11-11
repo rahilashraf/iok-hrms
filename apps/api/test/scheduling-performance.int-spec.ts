@@ -9,6 +9,7 @@ import {
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { overlapPairs, publicationOverlapCheck } from '../src/scheduling/overlap-detection.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { scheduleClient } from './support/schedules.js';
@@ -401,6 +402,18 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return body.added.length + body.changed.length + body.cancelled.length;
     });
     const pending = results['publication preview (program month)']?.rows ?? 0;
+    // Batch 3.3: the overlap gate alone over the month's pending duties.
+    const monthIds = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM shift_occurrences WHERE program_id = ${program}::uuid
+          AND local_date BETWEEN ${from}::date AND ${to}::date
+          AND published_revision IS DISTINCT FROM revision`
+    ).map((r) => r.id);
+    const gate = await timed('overlap gate, program month (3,000 duties)', async () => {
+      const r = await publicationOverlapCheck(prisma, monthIds, monthIds);
+      return r.unauthorized.length;
+    });
+    expect(gate.p95).toBeLessThan(1_500);
     expect(pending).toBeGreaterThanOrEqual(2_900);
     expect(preview.p95).toBeLessThan(2_500);
     // One publication: it consumes the pending set, so it is measured once.
@@ -472,4 +485,67 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(refusal.scheduleImpact?.occurrences).toBeGreaterThan(150);
     expect(elapsed).toBeLessThan(5_000);
   }, 300_000);
+
+  it('detects and classifies one Person’s overlaps for a mutation (Batch 3.3; §16: ≤ 20 ms)', async () => {
+    // The S31 seed gives every Person two assignments with daily 09:00–12:00 duties: a
+    // cross-assignment overlap every day (≈ 400 × 1,000 working overlaps in all).
+    // One duty and the overlapping duty of the Person's other assignment, both being published.
+    const ids = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM shift_occurrences WHERE person_id = ${person}::uuid
+          AND local_date = ${addDays(today, 20)}::date AND local_start_time = TIME '09:00'
+        ORDER BY assignment_id = ${assignment}::uuid DESC`
+    ).map((r) => r.id);
+    expect(ids).toHaveLength(2);
+    const { p50, p95 } = await timed('overlap check, one duty (POST_PUBLICATION)', async () => {
+      const r = await publicationOverlapCheck(prisma, ids, ids.slice(0, 1));
+      return r.unauthorized.length;
+    });
+    expect(results['overlap check, one duty (POST_PUBLICATION)']?.rows).toBe(1);
+    expect(p50).toBeLessThan(20);
+    expect(p95).toBeLessThan(60);
+    const week = await timed(
+      'overlap detection, one Person, 4 weeks (WORKING)',
+      async () =>
+        (
+          await overlapPairs(
+            prisma,
+            { kind: 'WORKING' },
+            {
+              personIds: [person],
+              from: new Date(`${today}T00:00:00Z`),
+              to: new Date(`${addDays(today, 28)}T00:00:00Z`),
+            },
+          )
+        ).length,
+    );
+    expect(week.p95).toBeLessThan(60);
+  });
+
+  it('lists a week of organization-wide overlaps (Batch 3.3; GET /schedules/overlaps)', async () => {
+    const from = addDays(today, 40);
+    const to = addDays(today, 46);
+    const { p95 } = await timed('overlaps list, organization week (500 page)', async () => {
+      const res = s.ok(
+        await s.call(owner, 'get', `/schedules/overlaps?from=${from}&to=${to}&limit=500`),
+        200,
+      );
+      return (res.body as { items: unknown[] }).items.length;
+    });
+    expect(results['overlaps list, organization week (500 page)']?.rows).toBe(500);
+    expect(p95).toBeLessThan(1_800);
+    const one = await timed('overlaps list, one Person, 93 days', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/overlaps?from=${today}&to=${addDays(today, 92)}&personId=${person}&limit=500`,
+        ),
+        200,
+      );
+      return (res.body as { items: unknown[] }).items.length;
+    });
+    expect(results['overlaps list, one Person, 93 days']?.rows).toBeGreaterThan(80);
+    expect(one.p95).toBeLessThan(750);
+  });
 });

@@ -45,6 +45,7 @@ import {
   publicationWarnings,
   type Unit,
 } from './publication-plan.js';
+import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, SchedulingService } from './scheduling.service.js';
@@ -81,9 +82,11 @@ interface PublishAccess {
  *
  * **Blocking problems** (`422 PUBLICATION_BLOCKED`, nothing published): `SELF_INVOLVED` (the
  * caller's own duty; resend with `excludeSelfInvolved`), `PUBLISHED_OVERLAP` (I2 would be
- * violated) and `NOT_PENDING` (a named duty is not a pending change the caller may publish).
- * **Warnings** (`409 WARNINGS_UNACKNOWLEDGED` until acknowledged): `SELF_PREPARED` and
- * `STARTED_DUTY_CHANGE` (owner decision W).
+ * violated), `OVERLAP_UNAUTHORIZED` (Batch 3.3: an overlap with another assignment of the Person
+ * without a valid authorization after publishing) and `NOT_PENDING` (a named duty is not a
+ * pending change the caller may publish).
+ * **Warnings** (`409 WARNINGS_UNACKNOWLEDGED` until acknowledged): `SELF_PREPARED`,
+ * `STARTED_DUTY_CHANGE` (owner decision W) and `OVERLAP_DIFFERENT_LOCATIONS` (Batch 3.3).
  *
  * **Atomic and idempotent.** One transaction under the shared access lock; `Idempotency-Key`
  * required; a replay returns the stored publication. Lock order (ARCHITECTURE §10, extended):
@@ -308,11 +311,21 @@ export class PublicationService {
           }
         }
       }
-      for (const id of await PublicationService.overlaps(
-        this.prisma,
-        all.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id),
-      )) {
+      const allDuties = all.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
+      for (const id of await PublicationService.overlaps(this.prisma, allDuties)) {
         blocking.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
+      }
+      // Batch 3.3 (S9): overlaps with the Person's other assignments after publishing everything.
+      const overlap = await publicationOverlapCheck(this.prisma, allDuties, allDuties);
+      for (const id of overlap.unauthorized) {
+        blocking.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: id });
+      }
+      const warnings = publicationWarnings(all, now);
+      if (overlap.differentLocations.length > 0) {
+        warnings.push({
+          code: 'OVERLAP_DIFFERENT_LOCATIONS',
+          subjectIds: overlap.differentLocations,
+        });
       }
       return {
         programId: q.programId,
@@ -322,7 +335,7 @@ export class PublicationService {
         changed,
         cancelled,
         blocking,
-        warnings: publicationWarnings(all, now),
+        warnings,
         selfInvolved: {
           count: selfCount,
           otherPublisherAvailable:
@@ -414,9 +427,20 @@ export class PublicationService {
     await tx.$queryRaw`SELECT id FROM programs WHERE id = ${input.programId}::uuid FOR SHARE`;
     await tx.$queryRaw`
       SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`timetable:${input.programId}`}, 0))`;
-    await this.lockPersons(tx, input.programId, input.from, input.to);
+    const locked = await this.lockPersons(tx, input.programId, input.from, input.to);
     const callerPersonId = await PublicationService.callerPerson(tx, auth);
     let rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
+    // Security review M1 (3.3): a duty created for another Person after the first lock is
+    // included only once its Person is locked too (Persons before slots and duties, the
+    // schedule-write lock order), so approval and revocation for it serialize with us.
+    for (let round = 0; round < 3; round++) {
+      const extra = [
+        ...new Set(rows.map((r) => r.person_id).filter((p): p is string => p !== null)),
+      ].filter((p) => !locked.has(p));
+      if (extra.length === 0) break;
+      await PublicationService.lockPersonIds(tx, extra, locked);
+      rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
+    }
     const slotIds = rows
       .filter((r) => r.subject_type === 'SLOT')
       .map((r) => r.id)
@@ -462,11 +486,25 @@ export class PublicationService {
       }
     }
     const members = units.flatMap((u) => u.members);
+    // M1 backstop: every published duty's Person is locked; otherwise retry (nothing written).
+    if (members.some((m) => m.person_id !== null && !locked.has(m.person_id))) {
+      throw new AccessRefusal(
+        'CONFLICT',
+        'The schedule changed while publishing. Nothing was published; publish again.',
+      );
+    }
     const duties = members.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
     const slots = members.filter((m) => m.subject_type === 'SLOT').map((m) => m.id);
     await PublicationService.lockAsPlanned(tx, members);
     for (const id of await PublicationService.overlaps(tx, duties)) {
       problems.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
+    }
+    // Batch 3.3 (S9, S10): an overlap with another assignment of the same Person is published
+    // only under a valid authorization, re-evaluated here under the Person locks (which also
+    // serialize approval and revocation). The other side is never disclosed.
+    const overlap = await publicationOverlapCheck(tx, duties, duties);
+    for (const id of overlap.unauthorized) {
+      problems.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: id });
     }
     if (problems.length > 0) {
       throw new AccessRefusal(
@@ -486,6 +524,12 @@ export class PublicationService {
       );
     }
     const warnings = publicationWarnings(members, now);
+    if (overlap.differentLocations.length > 0) {
+      warnings.push({
+        code: 'OVERLAP_DIFFERENT_LOCATIONS',
+        subjectIds: overlap.differentLocations,
+      });
+    }
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
     if (missing.length > 0) {
@@ -659,14 +703,27 @@ export class PublicationService {
    * for another Person after this read is caught by the recomputation: its Person's writer held
    * that Person's lock and committed before we read, or is not yet visible and stays pending.
    */
-  private async lockPersons(tx: Tx, programId: string, from: string, to: string): Promise<void> {
-    await tx.$queryRaw`
+  private async lockPersons(
+    tx: Tx,
+    programId: string,
+    from: string,
+    to: string,
+  ): Promise<Set<string>> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM persons WHERE id IN (
         SELECT DISTINCT o.person_id FROM shift_occurrences o
         WHERE o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
           AND o.published_revision IS DISTINCT FROM o.revision)
       ORDER BY id FOR UPDATE`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Locks more Persons (ascending), adding them to `locked`. */
+  private static async lockPersonIds(tx: Tx, ids: string[], locked: Set<string>): Promise<void> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM persons WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
+    for (const r of rows) locked.add(r.id);
   }
 
   // -------------------------------------------------------------------------

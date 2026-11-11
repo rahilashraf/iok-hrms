@@ -41,6 +41,10 @@ export const SCHEDULE_ROUTES = {
   /** Batch 3.2 (S16): position-change helper. */
   moveFutureDuties: (assignmentId: string) =>
     `/schedules/assignments/${assignmentId}/move-future-duties`,
+  /** Batch 3.3: overlaps between a Person's assignments and their authorizations (S9, S10). */
+  overlaps: '/schedules/overlaps',
+  overlapAuthorizations: '/schedules/overlap-authorizations',
+  revokeOverlapAuthorization: (id: string) => `/schedules/overlap-authorizations/${id}/revoke`,
 } as const;
 
 /** S3: materialization horizon (26 weeks). */
@@ -732,6 +736,11 @@ export const PUBLICATION_PROBLEM_CODES = [
   'PUBLISHED_OVERLAP',
   /** A named occurrence is not a pending change this publisher may publish in the range. */
   'NOT_PENDING',
+  /**
+   * Batch 3.3 (S9, I7): after publication the duty would overlap another assignment's duty of
+   * the same Person without an applicable authorization.
+   */
+  'OVERLAP_UNAUTHORIZED',
 ] as const;
 export const publicationProblemCodeSchema = z.enum(PUBLICATION_PROBLEM_CODES);
 
@@ -741,6 +750,8 @@ export const PUBLICATION_WARNING_CODES = [
   'SELF_PREPARED',
   /** A change to a duty that has already started (an exception or correction). */
   'STARTED_DUTY_CHANGE',
+  /** Batch 3.3 (ARCHITECTURE §7.3, SA30): an authorized overlap at two different work locations. */
+  'OVERLAP_DIFFERENT_LOCATIONS',
 ] as const;
 export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
 
@@ -1033,3 +1044,209 @@ export const moveFutureDutiesResponseSchema = z
   })
   .strict();
 export type MoveFutureDutiesResponse = z.infer<typeof moveFutureDutiesResponseSchema>;
+
+// ---------------------------------------------------------------------------
+// Batch 3.3: overlaps and overlap authorizations (S9, S10, S29; API-CONTRACTS §5;
+// owner decisions O1–O4 of 2026-11-11)
+// ---------------------------------------------------------------------------
+
+export const OVERLAP_STATUSES = ['AUTHORIZED', 'UNAUTHORIZED'] as const;
+export const overlapStatusSchema = z.enum(OVERLAP_STATUSES);
+export const OVERLAP_VIEWS = ['WORKING', 'PUBLISHED'] as const;
+export const overlapViewSchema = z.enum(OVERLAP_VIEWS);
+
+/** At most this many overlaps per page. */
+export const OVERLAP_PAGE_LIMIT = 500;
+
+export const overlapListQuerySchema = z
+  .strictObject({
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    programId: z.uuid().optional(),
+    personId: z.uuid().optional(),
+    status: overlapStatusSchema.optional(),
+    /** `WORKING` (drafts and pending changes; needs schedule management) or `PUBLISHED`. */
+    view: overlapViewSchema.default('WORKING'),
+    limit: z.coerce.number().int().min(1).max(OVERLAP_PAGE_LIMIT).default(100),
+    cursor: z.string().min(1).max(200).optional(),
+  })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type OverlapListQuery = z.infer<typeof overlapListQuerySchema>;
+
+/**
+ * One side of an overlap. `FULL` when the caller may see that duty; otherwise `BUSY`: the
+ * Person is busy in another program during the overlap, and nothing else (S29, owner
+ * decision O3: no program, position, label, location, times or authorization details).
+ */
+export const overlapSideSchema = z.discriminatedUnion('visibility', [
+  z
+    .object({
+      visibility: z.literal('FULL'),
+      occurrenceId: z.uuid(),
+      assignmentId: z.uuid(),
+      programId: z.uuid(),
+      localDate: calendarDateSchema,
+      startAt: isoDateTime,
+      endAt: isoDateTime,
+      label: z.string().nullable(),
+      workLocationId: z.uuid().nullable(),
+    })
+    .strict(),
+  z.object({ visibility: z.literal('BUSY') }).strict(),
+]);
+export type OverlapSide = z.infer<typeof overlapSideSchema>;
+
+export const overlapSchema = z
+  .object({
+    personId: z.uuid(),
+    view: overlapViewSchema,
+    status: overlapStatusSchema,
+    /** The overlapping portion only (half-open). */
+    overlapStartAt: isoDateTime,
+    overlapEndAt: isoDateTime,
+    a: overlapSideSchema,
+    b: overlapSideSchema,
+    /** Both sides visible only; otherwise null. */
+    differentLocations: z.boolean().nullable(),
+    authorizationId: z.uuid().nullable(),
+  })
+  .strict();
+export type Overlap = z.infer<typeof overlapSchema>;
+
+export const overlapListResponseSchema = z
+  .object({ items: z.array(overlapSchema), nextCursor: z.string().nullable() })
+  .strict();
+export type OverlapListResponse = z.infer<typeof overlapListResponseSchema>;
+
+export const OVERLAP_AUTHORIZATION_KINDS = ['STANDING', 'TEMPORARY', 'ONE_TIME'] as const;
+export const overlapAuthorizationKindSchema = z.enum(OVERLAP_AUTHORIZATION_KINDS);
+/** `EXPIRED` is derived: a TEMPORARY authorization whose last day has passed. */
+export const OVERLAP_AUTHORIZATION_STATES = ['ACTIVE', 'EXPIRED', 'REVOKED'] as const;
+export const overlapAuthorizationStateSchema = z.enum(OVERLAP_AUTHORIZATION_STATES);
+/** At most this many duties in one ONE_TIME authorization. */
+export const OVERLAP_ONE_TIME_LIMIT = 50;
+
+export const overlapAuthorizationSchema = z
+  .object({
+    id: z.uuid(),
+    personId: z.uuid(),
+    assignmentAId: z.uuid(),
+    assignmentBId: z.uuid(),
+    programAId: z.uuid(),
+    programBId: z.uuid(),
+    kind: overlapAuthorizationKindSchema,
+    validFrom: calendarDateSchema.nullable(),
+    validTo: calendarDateSchema.nullable(),
+    /**
+     * Owner acceptance review (2026-11-11): the approval metadata below (statement, reason,
+     * approver and revoker identities, revocation reason) is `FULL` only for callers holding
+     * `schedules.approve_overlap` covering both recorded programs (organization-wide approvers
+     * included); otherwise `WITHHELD` and those fields are `null`.
+     */
+    approvalDetails: z.enum(['FULL', 'WITHHELD']),
+    compatibilityStatement: z.string().nullable(),
+    reason: z.string().nullable(),
+    approverScope: z.enum(['ORGANIZATION', 'PROGRAM']),
+    approvedById: z.uuid().nullable(),
+    approvedAt: isoDateTime,
+    state: overlapAuthorizationStateSchema,
+    revokedById: z.uuid().nullable(),
+    revokedAt: isoDateTime.nullable(),
+    revokeReason: z.string().nullable(),
+    occurrences: z.array(
+      z
+        .object({
+          occurrenceId: z.uuid(),
+          approvedStartAt: isoDateTime,
+          approvedEndAt: isoDateTime,
+        })
+        .strict(),
+    ),
+    version,
+  })
+  .strict();
+export type OverlapAuthorization = z.infer<typeof overlapAuthorizationSchema>;
+
+export const overlapAuthorizationListQuerySchema = z.strictObject({
+  personId: z.uuid().optional(),
+  assignmentId: z.uuid().optional(),
+  state: overlapAuthorizationStateSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(OVERLAP_PAGE_LIMIT).default(100),
+  cursor: z.string().min(1).max(200).optional(),
+});
+export type OverlapAuthorizationListQuery = z.infer<typeof overlapAuthorizationListQuerySchema>;
+
+export const overlapAuthorizationListResponseSchema = z
+  .object({ items: z.array(overlapAuthorizationSchema), nextCursor: z.string().nullable() })
+  .strict();
+export type OverlapAuthorizationListResponse = z.infer<
+  typeof overlapAuthorizationListResponseSchema
+>;
+
+const statement = z.string().trim().min(1).max(500);
+
+/** `POST /schedules/overlap-authorizations`. The two assignments may be given in any order. */
+export const createOverlapAuthorizationRequestSchema = z
+  .strictObject({
+    personId: z.uuid(),
+    assignmentAId: z.uuid(),
+    assignmentBId: z.uuid(),
+    kind: overlapAuthorizationKindSchema,
+    validFrom: calendarDateSchema.optional(),
+    validTo: calendarDateSchema.optional(),
+    occurrenceIds: z.array(z.uuid()).min(2).max(OVERLAP_ONE_TIME_LIMIT).optional(),
+    /** Why the duties are physically compatible (ARCHITECTURE §7.2, §7.3). */
+    compatibilityStatement: statement,
+    reason,
+  })
+  .refine((v) => v.assignmentAId !== v.assignmentBId, {
+    path: ['assignmentBId'],
+    message: 'must be a different assignment',
+  })
+  .refine((v) => v.kind !== 'STANDING' || v.validTo === undefined, {
+    path: ['validTo'],
+    message: 'a standing authorization has no end date',
+  })
+  .refine((v) => v.kind !== 'TEMPORARY' || (v.validFrom !== undefined && v.validTo !== undefined), {
+    path: ['validTo'],
+    message: 'a temporary authorization needs validFrom and validTo',
+  })
+  .refine(
+    (v) =>
+      v.kind !== 'TEMPORARY' ||
+      v.validFrom === undefined ||
+      v.validTo === undefined ||
+      v.validTo >= v.validFrom,
+    { path: ['validTo'], message: 'must not be before validFrom' },
+  )
+  .refine(
+    (v) =>
+      v.kind !== 'ONE_TIME' ||
+      (v.occurrenceIds !== undefined && v.validFrom === undefined && v.validTo === undefined),
+    { path: ['occurrenceIds'], message: 'a one-time authorization names its duties and no dates' },
+  )
+  .refine((v) => v.kind === 'ONE_TIME' || v.occurrenceIds === undefined, {
+    path: ['occurrenceIds'],
+    message: 'only a one-time authorization names duties',
+  });
+export type CreateOverlapAuthorizationRequest = z.infer<
+  typeof createOverlapAuthorizationRequestSchema
+>;
+
+export const revokeOverlapAuthorizationRequestSchema = z.strictObject({ version, reason });
+export type RevokeOverlapAuthorizationRequest = z.infer<
+  typeof revokeOverlapAuthorizationRequestSchema
+>;
+
+/** The revocation result: future published overlaps it leaves unauthorized (visible ones). */
+export const revokeOverlapAuthorizationResponseSchema = z
+  .object({
+    authorization: overlapAuthorizationSchema,
+    affected: z
+      .object({ count: z.number().int().min(0), overlaps: z.array(overlapSchema) })
+      .strict(),
+  })
+  .strict();
+export type RevokeOverlapAuthorizationResponse = z.infer<
+  typeof revokeOverlapAuthorizationResponseSchema
+>;

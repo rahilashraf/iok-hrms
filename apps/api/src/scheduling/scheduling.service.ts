@@ -106,6 +106,13 @@ export function databaseCause(error: unknown): { code?: string; message?: string
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
     const c = current as Record<string, unknown>;
+    // Prisma's raw-query wrapper (P2010) carries the SQLSTATE in meta.code or its message.
+    if (c.code === 'P2010' && typeof c.message === 'string') {
+      const meta = c.meta as Record<string, unknown> | undefined;
+      const state =
+        typeof meta?.code === 'string' ? meta.code : /Code: `([0-9A-Z]{5})`/.exec(c.message)?.[1];
+      if (state) return { code: state, message: c.message };
+    }
     if (typeof c.code === 'string' && /^[0-9A-Z]{5}$/.test(c.code)) {
       return { code: c.code, message: typeof c.message === 'string' ? c.message : undefined };
     }

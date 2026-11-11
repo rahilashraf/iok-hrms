@@ -92,6 +92,8 @@ SELECT 'responsibility_slot_revisions=' || count(*) FROM responsibility_slot_rev
 SELECT 'schedule_publications=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || kind || coalesce(program_id::text, '-') || item_count || published_by_id, '|' ORDER BY id)), '-') FROM schedule_publications;
 SELECT 'schedule_publication_items=' || count(*) || ' ' || coalesce(md5(string_agg(publication_id::text || subject_type || subject_id || subject_revision || change, '|' ORDER BY publication_id, subject_type, subject_id)), '-') FROM schedule_publication_items;
 SELECT 'schedule_impact_resolutions=' || count(*) FROM schedule_impact_resolutions;
+SELECT 'overlap_authorizations=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') || ' ' || coalesce(md5(string_agg(id::text || person_id || assignment_a_id || assignment_b_id || kind || status || version, '|' ORDER BY id)), '-') FROM overlap_authorizations;
+SELECT 'overlap_authorization_occurrences=' || count(*) FROM overlap_authorization_occurrences;
 SELECT 'slot_duties=' || count(*) FILTER (WHERE slot_id IS NOT NULL) || ' successors=' || count(*) FILTER (WHERE succeeds_occurrence_id IS NOT NULL) FROM shift_occurrences;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
@@ -239,7 +241,8 @@ echo "      the documents reconciliation (docs/BACKUP-RECOVERY.md) against that 
 # invariant audit view empty on the restored data.
 for table in schedule_templates shift_occurrences schedule_template_revisions \
   shift_occurrence_revisions schedule_exceptions responsibility_slots responsibility_slot_revisions \
-  schedule_publications schedule_publication_items schedule_impact_resolutions; do
+  schedule_publications schedule_publication_items schedule_impact_resolutions \
+  overlap_authorizations overlap_authorization_occurrences; do
   OUT="$(psql "$TARGET_URL" -qXc "TRUNCATE $table CASCADE" 2>&1 || true)"
   if ! grep -qE "never deleted|append-only" <<<"$OUT"; then
     echo "FAIL: $table TRUNCATE was not refused by its guard after restore: $OUT" >&2; exit 1
@@ -256,7 +259,9 @@ for trigger in shift_occurrences_guard schedule_templates_guard shift_occurrence
   schedule_templates_commit_check assignments_schedule_guard responsibility_slots_guard \
   responsibility_slots_commit_check shift_occurrences_slot_check \
   schedule_publications_append_only schedule_publication_items_append_only \
-  schedule_impact_resolutions_append_only; do
+  schedule_impact_resolutions_append_only overlap_authorizations_guard \
+  overlap_authorizations_no_delete overlap_authorizations_commit_check \
+  overlap_authorization_occurrences_guard overlap_authorization_occurrences_append_only; do
   if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
     echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
   fi
@@ -265,7 +270,11 @@ VIOLATIONS="$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM schedule_invariant
 if [[ "$VIOLATIONS" != "0" ]]; then
   echo "FAIL: schedule_invariant_violations reports $VIOLATIONS row(s) after restore" >&2; exit 1
 fi
-echo "PASS: schedules, slots and publications undeletable, history append-only, I1/I2/I8/I9 present, invariant view empty (T9)"
+# Batch 3.3: one ACTIVE STANDING per pair (O4) and non-overlapping ACTIVE TEMPORARY ranges.
+if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE conname = 'overlap_authorizations_temporary_key'") + $(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_indexes WHERE indexname = 'overlap_authorizations_standing_key'")" != "1 + 1" ]]; then
+  echo "FAIL: an overlap authorization duplicate guard (O4) is missing after restore" >&2; exit 1
+fi
+echo "PASS: schedules, slots, publications and overlap authorizations undeletable, history append-only, I1/I2/I8/I9 present, invariant view empty (T9)"
 
 # The restored schema matches the Prisma schema (no drift).
 (cd "$ROOT/apps/api" && DATABASE_URL="$TARGET_URL" pnpm exec prisma migrate diff \

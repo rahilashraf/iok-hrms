@@ -4,15 +4,20 @@ import {
   bulkOccurrencesRequestSchema,
   cancelOccurrenceRequestSchema,
   createOccurrenceRequestSchema,
+  createOverlapAuthorizationRequestSchema,
   createTemplateRequestSchema,
   discardChangeRequestSchema,
   occurrenceListQuerySchema,
+  OVERLAP_ONE_TIME_LIMIT,
+  overlapListQuerySchema,
+  overlapSchema,
   PUBLICATION_PROBLEM_CODES,
   PUBLICATION_WARNING_CODES,
   publicationPreviewQuerySchema,
   publicationSchema,
   publishRequestSchema,
   putTimetableRequestSchema,
+  revokeOverlapAuthorizationRequestSchema,
   SCHEDULE_BULK_LIMIT,
   SCHEDULE_CANCELLATION_CATEGORIES,
   scheduleImpactQuerySchema,
@@ -285,13 +290,18 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
     expect(publicationSchema.safeParse(base).success).toBe(false);
   });
 
-  it('blocking codes and warning codes are the approved 3.2 sets (owner decision W)', () => {
+  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3 (W, P33-3, P33-4)', () => {
     expect(PUBLICATION_PROBLEM_CODES).toEqual([
       'SELF_INVOLVED',
       'PUBLISHED_OVERLAP',
       'NOT_PENDING',
+      'OVERLAP_UNAUTHORIZED',
     ]);
-    expect(PUBLICATION_WARNING_CODES).toEqual(['SELF_PREPARED', 'STARTED_DUTY_CHANGE']);
+    expect(PUBLICATION_WARNING_CODES).toEqual([
+      'SELF_PREPARED',
+      'STARTED_DUTY_CHANGE',
+      'OVERLAP_DIFFERENT_LOCATIONS',
+    ]);
   });
 
   it('discard-change: a version; an exception needs a reason (S24)', () => {
@@ -346,5 +356,91 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
     expect(unmetPermissionDependencies(['schedules.publish'])).toEqual([
       { permission: 'schedules.publish', requires: ['schedules.read'] },
     ]);
+  });
+});
+
+describe('overlap contracts (Batch 3.3)', () => {
+  const ids = {
+    personId: '0196f1a0-0000-7000-8000-000000000001',
+    assignmentAId: '0196f1a0-0000-7000-8000-000000000002',
+    assignmentBId: '0196f1a0-0000-7000-8000-000000000003',
+  };
+  const base = { ...ids, compatibilityStatement: 'Same room', reason: 'Synthetic' };
+  const dutyId = (n: number) => `0196f1a0-0000-7000-8000-${String(n).padStart(12, '0')}`;
+  const ok = (v: unknown) => createOverlapAuthorizationRequestSchema.safeParse(v).success;
+
+  it('kinds carry exactly their own fields (S10, O1)', () => {
+    expect(ok({ ...base, kind: 'STANDING' })).toBe(true);
+    expect(ok({ ...base, kind: 'STANDING', validFrom: '2027-01-01' })).toBe(true);
+    expect(ok({ ...base, kind: 'STANDING', validTo: '2027-01-01' })).toBe(false);
+    expect(ok({ ...base, kind: 'TEMPORARY', validFrom: '2027-01-01' })).toBe(false);
+    expect(ok({ ...base, kind: 'TEMPORARY', validFrom: '2027-01-02', validTo: '2027-01-01' })).toBe(
+      false,
+    );
+    expect(ok({ ...base, kind: 'TEMPORARY', validFrom: '2027-01-01', validTo: '2027-01-01' })).toBe(
+      true,
+    );
+    expect(ok({ ...base, kind: 'ONE_TIME', occurrenceIds: [dutyId(1), dutyId(2)] })).toBe(true);
+    expect(ok({ ...base, kind: 'ONE_TIME', occurrenceIds: [dutyId(1)] })).toBe(false);
+    expect(
+      ok({
+        ...base,
+        kind: 'ONE_TIME',
+        occurrenceIds: Array.from({ length: OVERLAP_ONE_TIME_LIMIT + 1 }, (_, i) => dutyId(i + 1)),
+      }),
+    ).toBe(false);
+    expect(
+      ok({
+        ...base,
+        kind: 'ONE_TIME',
+        occurrenceIds: [dutyId(1), dutyId(2)],
+        validFrom: '2027-01-01',
+      }),
+    ).toBe(false);
+    expect(ok({ ...base, kind: 'STANDING', occurrenceIds: [dutyId(1), dutyId(2)] })).toBe(false);
+  });
+
+  it('refuses the same assignment twice, blank text and unknown fields', () => {
+    expect(ok({ ...base, kind: 'STANDING', assignmentBId: ids.assignmentAId })).toBe(false);
+    expect(ok({ ...base, kind: 'STANDING', reason: '   ' })).toBe(false);
+    expect(ok({ ...base, kind: 'STANDING', compatibilityStatement: '' })).toBe(false);
+    expect(ok({ ...base, kind: 'STANDING', approverScope: 'ORGANIZATION' })).toBe(false);
+    expect(revokeOverlapAuthorizationRequestSchema.safeParse({ version: 1 }).success).toBe(false);
+    expect(
+      revokeOverlapAuthorizationRequestSchema.safeParse({ version: 1, reason: 'Synthetic' })
+        .success,
+    ).toBe(true);
+  });
+
+  it('a BUSY side carries nothing but the marker (S29, O3)', () => {
+    const busy = { visibility: 'BUSY', label: 'leak' };
+    const overlap = {
+      personId: ids.personId,
+      view: 'WORKING',
+      status: 'UNAUTHORIZED',
+      overlapStartAt: '2027-01-01T10:00:00.000Z',
+      overlapEndAt: '2027-01-01T11:00:00.000Z',
+      a: busy,
+      b: busy,
+      differentLocations: null,
+      authorizationId: null,
+    };
+    expect(overlapSchema.safeParse(overlap).success).toBe(false);
+    expect(
+      overlapSchema.safeParse({ ...overlap, a: { visibility: 'BUSY' }, b: { visibility: 'BUSY' } })
+        .success,
+    ).toBe(true);
+  });
+
+  it('list queries default to the working view and bound the page', () => {
+    const q = overlapListQuerySchema.parse({ from: '2027-01-01', to: '2027-01-07' });
+    expect(q).toMatchObject({ view: 'WORKING', limit: 100 });
+    expect(
+      overlapListQuerySchema.safeParse({ from: '2027-01-01', to: '2027-01-07', limit: 501 })
+        .success,
+    ).toBe(false);
+    expect(overlapListQuerySchema.safeParse({ from: '2027-01-07', to: '2027-01-01' }).success).toBe(
+      false,
+    );
   });
 });

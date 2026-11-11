@@ -294,6 +294,18 @@ export const PERMISSIONS = [
     status: 'ACTIVE',
     module: 'Scheduling (Phase 3)',
   },
+  {
+    // Batch 3.3 (S10, PERMISSIONS-AND-SCOPES §1): must cover BOTH assignments' programs;
+    // never the Person themselves or a holder of either assignment.
+    key: 'schedules.approve_overlap',
+    description:
+      'Authorize or revoke overlapping duties of one person on two assignments (never one’s own)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Scheduling (Phase 3)',
+  },
 
   // Attendance: Phase 4.
   {
@@ -479,6 +491,8 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   'schedules.manage': ['schedules.read', 'workforce.read'],
   // Batch 3.2 (PERMISSIONS-AND-SCOPES §1): a publisher reads what they publish.
   'schedules.publish': ['schedules.read'],
+  // Batch 3.3 (PERMISSIONS-AND-SCOPES §1): an approver reads what they approve.
+  'schedules.approve_overlap': ['schedules.read'],
 };
 
 /** The permissions in `keys` whose required companions are missing from `keys`. */
@@ -550,6 +564,7 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'schedules.read',
       'schedules.manage',
       'schedules.publish',
+      'schedules.approve_overlap',
       'attendance.read',
       'attendance.manage',
       'attendance.approve',
