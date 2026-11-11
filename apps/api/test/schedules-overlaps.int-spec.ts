@@ -653,6 +653,33 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       );
       // Same pair of assignments, but the Hifdh duty is now in another program.
       expect(await status()).toEqual(['UNAUTHORIZED']);
+      // Review L2: a reader of School and the new program does not inherit the authorization
+      // recorded for Hifdh (list and revoke agree); the organization still sees it.
+      const readerRole = await customRole(
+        app,
+        'Two-program reader',
+        ['schedules.read', 'schedules.approve_overlap'],
+        ['PROGRAM'],
+      );
+      const newReader = await scopedActor(
+        app,
+        'Synthetic New-Program Reader',
+        readerRole,
+        'PROGRAM',
+        school,
+      );
+      await grantRole(app, newReader.user.id, { id: readerRole }, 'PROGRAM', { scopeId: other });
+      const listFor = async (actor: Actor) =>
+        overlapAuthorizationListResponseSchema.parse(
+          s.ok(
+            await s.call(actor, 'get', `/schedules/overlap-authorizations?personId=${p.person}`),
+            200,
+          ).body,
+        ).items;
+      expect(await listFor(newReader)).toEqual([]);
+      const [recorded] = await listFor(w.actors.owner);
+      expect(recorded?.programBId ?? recorded?.programAId).toBeDefined();
+      s.problem(await revoke(newReader, recorded?.id as string, 1), 404, 'NOT_FOUND');
     });
 
     it('different work locations need an acknowledged warning (SA30)', async () => {
@@ -780,6 +807,18 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       // The one-program approver cannot revoke it (it does not exist for them).
       s.problem(await revoke(schoolApprover, a.id, a.version), 404, 'NOT_FOUND');
       s.problem(await revoke(halfApprover, a.id, a.version), 403, 'FORBIDDEN');
+      // Review L3: an organization-scope authorization is revoked only at organization scope.
+      const q = await person();
+      const orgAuth = await authorized(w.actors.owner, {
+        personId: q.person,
+        assignmentAId: q.school,
+        assignmentBId: q.hifdh,
+        kind: 'STANDING',
+      });
+      s.problem(await revoke(bothApprover, orgAuth.id, orgAuth.version), 403, 'FORBIDDEN');
+      s.ok(await revoke(w.actors.owner, orgAuth.id, orgAuth.version), 200);
+      // The PROGRAM-scope one may be revoked by a PROGRAM-scope approver of both programs.
+      s.ok(await revoke(bothApprover, a.id, a.version), 200);
       expect(
         overlapAuthorizationListResponseSchema.parse(
           s.ok(
@@ -939,6 +978,51 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       expect(after[0]?.authorizationId).toBeNull();
       // A caller with no access to either program sees nothing.
       expect(await overlaps(w.actors.unlinked, `from=${date}&to=${date}`)).toEqual([]);
+    });
+
+    it('pages through overlaps without skipping or repeating, also with BUSY sides (review L1)', async () => {
+      const date = nextDay();
+      for (let i = 0; i < 4; i++) {
+        const p = await person();
+        await duty(p.school, date, '09:00', '12:00');
+        await duty(p.hifdh, date, '11:00', '13:00');
+      }
+      for (const actor of [w.actors.owner, schoolScheduler]) {
+        const all = await overlaps(actor, `from=${date}&to=${date}&limit=500`);
+        expect(all.length).toBeGreaterThanOrEqual(4);
+        const paged: Overlap[] = [];
+        let cursor: string | null = null;
+        for (let guard = 0; guard < 100; guard++) {
+          const body = overlapListResponseSchema.parse(
+            s.ok(
+              await s.call(
+                actor,
+                'get',
+                `/schedules/overlaps?from=${date}&to=${date}&limit=1${cursor ? `&cursor=${cursor}` : ''}`,
+              ),
+              200,
+            ).body,
+          );
+          paged.push(...body.items);
+          cursor = body.nextCursor;
+          if (!cursor) break;
+        }
+        expect(paged).toEqual(all);
+      }
+    });
+
+    it('refuses a malformed authorization-list cursor as a client error (review L4)', async () => {
+      for (const cursor of [
+        Buffer.from('foo|bar').toString('base64url'),
+        'x',
+        Buffer.from(`2026-01-01T00:00:00.000Z|${randomUUID()}|z`).toString('base64url'),
+      ]) {
+        s.problem(
+          await s.call(w.actors.owner, 'get', `/schedules/overlap-authorizations?cursor=${cursor}`),
+          400,
+          'VALIDATION_FAILED',
+        );
+      }
     });
 
     it('validates the range and filters (93 days; status; program)', async () => {

@@ -211,6 +211,35 @@ describe('overlap authorization concurrency (PostgreSQL)', () => {
     }
   }, 300_000);
 
+  it('review M1: a duty created for another Person during a publication, with a concurrent revocation, is never published unreported', async () => {
+    for (let lap = 0; lap < LAPS; lap++) {
+      const date = d(130 + (lap % 20));
+      // Keeps the publication busy for a moment (another Person's pending duty in the range).
+      const filler = await person();
+      await duty(filler.school, date, '06:00', '07:00');
+      const p = await person();
+      await duty(p.hifdh, date, '11:00', '13:00');
+      const a = overlapAuthorizationSchema.parse(
+        s.ok(await authorize(owner, standing(p)), 201).body,
+      );
+      s.ok(await publish(hifdh, date), 201);
+      const [pub, created] = await Promise.all([
+        publish(school, date),
+        (async () => {
+          const x = await duty(p.school, date, '09:00', '12:00');
+          const rev = await revoke(owner, a.id, 1);
+          return { x, rev };
+        })(),
+      ]);
+      expect([201, 409, 422]).toContain(pub.status);
+      expect(created.rev.status).toBe(200);
+      const affected = revokeOverlapAuthorizationResponseSchema.parse(created.rev.body).affected
+        .count;
+      // Either x was published before the revocation (and reported), or it is not published.
+      expect((await unauthorizedPublished(p.person, date)).length).toBe(affected);
+    }
+  }, 300_000);
+
   it('ONE_TIME approval vs an edit of a named duty: the approved interval is the one approved', async () => {
     for (let lap = 0; lap < LAPS; lap++) {
       const p = await person();

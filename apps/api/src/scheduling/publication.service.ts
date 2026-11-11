@@ -427,9 +427,20 @@ export class PublicationService {
     await tx.$queryRaw`SELECT id FROM programs WHERE id = ${input.programId}::uuid FOR SHARE`;
     await tx.$queryRaw`
       SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${`timetable:${input.programId}`}, 0))`;
-    await this.lockPersons(tx, input.programId, input.from, input.to);
+    const locked = await this.lockPersons(tx, input.programId, input.from, input.to);
     const callerPersonId = await PublicationService.callerPerson(tx, auth);
     let rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
+    // Security review M1 (3.3): a duty created for another Person after the first lock is
+    // included only once its Person is locked too (Persons before slots and duties, the
+    // schedule-write lock order), so approval and revocation for it serialize with us.
+    for (let round = 0; round < 3; round++) {
+      const extra = [
+        ...new Set(rows.map((r) => r.person_id).filter((p): p is string => p !== null)),
+      ].filter((p) => !locked.has(p));
+      if (extra.length === 0) break;
+      await PublicationService.lockPersonIds(tx, extra, locked);
+      rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
+    }
     const slotIds = rows
       .filter((r) => r.subject_type === 'SLOT')
       .map((r) => r.id)
@@ -475,6 +486,13 @@ export class PublicationService {
       }
     }
     const members = units.flatMap((u) => u.members);
+    // M1 backstop: every published duty's Person is locked; otherwise retry (nothing written).
+    if (members.some((m) => m.person_id !== null && !locked.has(m.person_id))) {
+      throw new AccessRefusal(
+        'CONFLICT',
+        'The schedule changed while publishing. Nothing was published; publish again.',
+      );
+    }
     const duties = members.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
     const slots = members.filter((m) => m.subject_type === 'SLOT').map((m) => m.id);
     await PublicationService.lockAsPlanned(tx, members);
@@ -685,14 +703,27 @@ export class PublicationService {
    * for another Person after this read is caught by the recomputation: its Person's writer held
    * that Person's lock and committed before we read, or is not yet visible and stays pending.
    */
-  private async lockPersons(tx: Tx, programId: string, from: string, to: string): Promise<void> {
-    await tx.$queryRaw`
+  private async lockPersons(
+    tx: Tx,
+    programId: string,
+    from: string,
+    to: string,
+  ): Promise<Set<string>> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM persons WHERE id IN (
         SELECT DISTINCT o.person_id FROM shift_occurrences o
         WHERE o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
           AND o.published_revision IS DISTINCT FROM o.revision)
       ORDER BY id FOR UPDATE`;
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Locks more Persons (ascending), adding them to `locked`. */
+  private static async lockPersonIds(tx: Tx, ids: string[], locked: Set<string>): Promise<void> {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM persons WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
+    for (const r of rows) locked.add(r.id);
   }
 
   // -------------------------------------------------------------------------

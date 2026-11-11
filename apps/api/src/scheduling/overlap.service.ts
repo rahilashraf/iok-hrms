@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { createHmac, hkdfSync } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   type CreateOverlapAuthorizationRequest,
   type Overlap,
@@ -19,6 +20,7 @@ import type { EffectiveGrant } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
+import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import { getRequestContext } from '../common/context/request-context.js';
 import { AppException } from '../common/errors/app-exception.js';
 import {
@@ -51,6 +53,12 @@ type Reader = Tx | PrismaService;
 
 const NOT_FOUND_AUTHORIZATION = 'No overlap authorization with this ID.';
 const NOT_FOUND_ASSIGNMENTS = 'No such assignments of this person.';
+
+interface OccurrenceRow {
+  occurrence_id: string;
+  approved_start_at: Date;
+  approved_end_at: Date;
+}
 
 interface AuthorizationRow {
   id: string;
@@ -94,6 +102,9 @@ interface AuthorizationRow {
  */
 @Injectable()
 export class OverlapService {
+  /** Keys the opaque tiebreak of hidden sides in list cursors (review L1). */
+  private readonly cursorKey: Buffer;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mutations: AccessMutations,
@@ -101,7 +112,22 @@ export class OverlapService {
     private readonly audit: AuditService,
     private readonly idempotency: IdempotencyService,
     private readonly clock: Clock,
-  ) {}
+    @Inject(APP_CONFIG) config: AppConfig,
+  ) {
+    const secret = config.mfa.encryptionKeys[0];
+    if (!secret) throw new Error('A server secret is required for overlap list cursors');
+    this.cursorKey = Buffer.from(
+      hkdfSync('sha256', secret, Buffer.alloc(0), 'iok-hrms overlap cursor v1', 32),
+    );
+  }
+
+  /** A side's sort key: its id when visible; an opaque keyed digest of the id when hidden. */
+  private sideKey(o: Overlap, side: 'a' | 'b', r: OverlapRow): string {
+    const s = o[side];
+    if (s.visibility === 'FULL') return s.occurrenceId;
+    const id = side === 'a' ? r.x_id : r.y_id;
+    return `~${createHmac('sha256', this.cursorKey).update(id).digest('base64url').slice(0, 22)}`;
+  }
 
   private async timeZone(reader: Reader): Promise<string> {
     const rows = await reader.$queryRaw<{ tz: string }[]>`
@@ -236,28 +262,34 @@ export class OverlapService {
     const access = await OverlapService.sideAccess(this.prisma, acc, today, [
       ...new Set(rows.flatMap((r) => [r.x_id, r.y_id])),
     ]);
-    let items = OverlapService.project(rows, q.view, access).filter(
-      (o) =>
-        (q.status === undefined || o.status === q.status) &&
-        (q.programId === undefined ||
-          [o.a, o.b].some((s) => s.visibility === 'FULL' && s.programId === q.programId)),
-    );
-    // Cursor: the position after the last item (overlap start, then both duty ids or a stable
-    // key for busy sides).
-    const key = (o: Overlap) =>
-      `${o.overlapStartAt}|${o.a.visibility === 'FULL' ? o.a.occurrenceId : '~'}|${
-        o.b.visibility === 'FULL' ? o.b.occurrenceId : '~'
-      }`;
+    // Review L1: a unique, total order (overlap start and end, then both sides; a hidden side
+    // by a keyed digest that reveals nothing), so cursor pages never skip or repeat.
+    let keyed = rows
+      .flatMap((r) =>
+        OverlapService.project([r], q.view, access).map((o) => ({
+          o,
+          key: `${o.overlapStartAt}|${o.overlapEndAt}|${this.sideKey(o, 'a', r)}|${this.sideKey(o, 'b', r)}`,
+        })),
+      )
+      .filter(
+        ({ o }) =>
+          (q.status === undefined || o.status === q.status) &&
+          (q.programId === undefined ||
+            [o.a, o.b].some(
+              (side) => side.visibility === 'FULL' && side.programId === q.programId,
+            )),
+      )
+      .sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
     if (q.cursor) {
       const after = Buffer.from(q.cursor, 'base64url').toString('utf8');
-      items = items.filter((o) => key(o) > after);
+      keyed = keyed.filter((k) => k.key > after);
     }
-    const page = items.slice(0, q.limit);
+    const page = keyed.slice(0, q.limit);
     const last = page.at(-1);
     return {
-      items: page,
+      items: page.map((k) => k.o),
       nextCursor:
-        items.length > q.limit && last ? Buffer.from(key(last)).toString('base64url') : null,
+        keyed.length > q.limit && last ? Buffer.from(last.key).toString('base64url') : null,
     };
   }
 
@@ -271,16 +303,38 @@ export class OverlapService {
     return 'ACTIVE';
   }
 
+  private async occurrencesOf(
+    reader: Reader,
+    ids: string[],
+  ): Promise<Map<string, OccurrenceRow[]>> {
+    const out = new Map<string, OccurrenceRow[]>();
+    if (ids.length === 0) return out;
+    const rows = await reader.$queryRaw<(OccurrenceRow & { authorization_id: string })[]>`
+      SELECT authorization_id, occurrence_id, approved_start_at, approved_end_at
+      FROM overlap_authorization_occurrences
+      WHERE authorization_id = ANY(${ids}::uuid[])
+      ORDER BY authorization_id, approved_start_at, occurrence_id`;
+    for (const r of rows) out.set(r.authorization_id, [...(out.get(r.authorization_id) ?? []), r]);
+    return out;
+  }
+
   private async toAuthorization(
     reader: Reader,
     a: AuthorizationRow,
     today: string,
   ): Promise<OverlapAuthorization> {
-    const occ = await reader.$queryRaw<
-      { occurrence_id: string; approved_start_at: Date; approved_end_at: Date }[]
-    >`
-      SELECT occurrence_id, approved_start_at, approved_end_at FROM overlap_authorization_occurrences
-      WHERE authorization_id = ${a.id}::uuid ORDER BY approved_start_at, occurrence_id`;
+    return this.toAuthorizationWith(
+      a,
+      today,
+      (await this.occurrencesOf(reader, [a.id])).get(a.id) ?? [],
+    );
+  }
+
+  private toAuthorizationWith(
+    a: AuthorizationRow,
+    today: string,
+    occ: OccurrenceRow[],
+  ): OverlapAuthorization {
     return overlapAuthorizationSchema.parse({
       id: a.id,
       personId: a.person_id,
@@ -318,11 +372,28 @@ export class OverlapService {
     const today = localDate(this.clock.now(), await this.timeZone(this.prisma));
     let after: { at: string; id: string } | null = null;
     if (q.cursor) {
-      const [at, id] = Buffer.from(q.cursor, 'base64url').toString('utf8').split('|');
-      if (at && id) after = { at, id };
+      // Review L4: a malformed cursor is a client error, never a database cast failure.
+      const [at, id, extra] = Buffer.from(q.cursor, 'base64url').toString('utf8').split('|');
+      if (
+        extra !== undefined ||
+        !at ||
+        !id ||
+        Number.isNaN(Date.parse(at)) ||
+        !/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(at) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+      ) {
+        throw new AppException('VALIDATION_FAILED', {
+          detail: 'The request query is invalid.',
+          errors: [
+            { location: 'query', path: 'cursor', code: 'custom', message: 'invalid cursor' },
+          ],
+        });
+      }
+      after = { at, id };
     }
-    // Both assignments must be visible (schedules.read with age protection): an authorization
-    // reveals both assignments of one Person.
+    // Both assignments must be visible (schedules.read with age protection) WITH the programs
+    // recorded on the authorization (review L2: a program never inherits another program's
+    // history after a transfer): an authorization reveals both assignments of one Person.
     const rows = await this.prisma.$queryRaw<AuthorizationRow[]>`
       SELECT x.id, x.person_id, x.assignment_a_id, x.assignment_b_id, x.program_a_id,
              x.program_b_id, x.kind::text AS kind, x.valid_from, x.valid_to,
@@ -332,7 +403,8 @@ export class OverlapService {
       FROM overlap_authorizations x
       JOIN assignments a ON a.id = x.assignment_a_id
       JOIN assignments b ON b.id = x.assignment_b_id
-      WHERE ${scheduleVisibleSql(acc, 'a', today)} AND ${scheduleVisibleSql(acc, 'b', today)}
+      WHERE ${scheduleVisibleSql(acc, 'a', today, 'x.program_a_id')}
+        AND ${scheduleVisibleSql(acc, 'b', today, 'x.program_b_id')}
         AND (${q.personId ?? null}::uuid IS NULL OR x.person_id = ${q.personId ?? null}::uuid)
         AND (${q.assignmentId ?? null}::uuid IS NULL
              OR ${q.assignmentId ?? null}::uuid IN (x.assignment_a_id, x.assignment_b_id))
@@ -347,8 +419,12 @@ export class OverlapService {
       ORDER BY x.approved_at DESC, x.id DESC
       LIMIT ${q.limit + 1}`;
     const page = rows.slice(0, q.limit);
-    const items = [];
-    for (const r of page) items.push(await this.toAuthorization(this.prisma, r, today));
+    // Review L5: the named duties of the whole page in one query.
+    const occ = await this.occurrencesOf(
+      this.prisma,
+      page.map((r) => r.id),
+    );
+    const items = page.map((r) => this.toAuthorizationWith(r, today, occ.get(r.id) ?? []));
     const last = page.at(-1);
     return {
       items,
@@ -529,7 +605,7 @@ export class OverlapService {
                   outcome: 'SUCCESS',
                   actor: { type: 'USER', userId: auth.user.id },
                   subject: { type: 'overlap_authorization', id },
-                  reason: input.reason,
+                  reason: redactFreeText(input.reason),
                   details: {
                     personId: input.personId,
                     assignmentIds: [lo, hi],
@@ -639,12 +715,16 @@ export class OverlapService {
           await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR UPDATE`;
           await tx.$queryRaw`SELECT id FROM overlap_authorizations WHERE id = ${id}::uuid FOR UPDATE`;
           const row = await this.loadAuthorization(tx, id);
-          // Both assignments must be visible to the caller (else it does not exist for them).
+          // Both assignments must be visible to the caller with the recorded programs (else it
+          // does not exist for them; the same predicate as the list, review L2).
           const vis = await tx.$queryRaw<{ n: number }[]>`
-            SELECT count(*)::int AS n FROM assignments a
-            WHERE a.id IN (${row.assignment_a_id}::uuid, ${row.assignment_b_id}::uuid)
-              AND ${scheduleVisibleSql(acc, 'a', today)}`;
-          if ((vis[0]?.n ?? 0) !== 2) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_AUTHORIZATION);
+            SELECT count(*)::int AS n FROM overlap_authorizations x
+            JOIN assignments a ON a.id = x.assignment_a_id
+            JOIN assignments b ON b.id = x.assignment_b_id
+            WHERE x.id = ${id}::uuid
+              AND ${scheduleVisibleSql(acc, 'a', today, 'x.program_a_id')}
+              AND ${scheduleVisibleSql(acc, 'b', today, 'x.program_b_id')}`;
+          if ((vis[0]?.n ?? 0) !== 1) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_AUTHORIZATION);
           await this.assertApprover(
             tx,
             auth,
@@ -656,6 +736,22 @@ export class OverlapService {
               id,
             },
           );
+          // Review L3: an organization-scope authorization (it may cover organization-managed
+          // slot duties) is revoked only at organization scope, as only that scope creates it.
+          if (row.approver_scope === 'ORGANIZATION' && !approve.org) {
+            throw new AccessRefusal(
+              'FORBIDDEN',
+              'This authorization was approved organization-wide; only an organization-wide approver can revoke it.',
+              {
+                action: 'access.denied',
+                subject: { type: 'overlap_authorization', id },
+                details: {
+                  required: ['schedules.approve_overlap'],
+                  where: 'overlap:organization_authorization',
+                },
+              },
+            );
+          }
           if (row.version !== input.version) {
             throw new AccessRefusal(
               'CONFLICT',
@@ -701,7 +797,7 @@ export class OverlapService {
               outcome: 'SUCCESS',
               actor: { type: 'USER', userId: auth.user.id },
               subject: { type: 'overlap_authorization', id },
-              reason: input.reason,
+              reason: redactFreeText(input.reason),
               details: {
                 personId: row.person_id,
                 assignmentIds: [row.assignment_a_id, row.assignment_b_id],
