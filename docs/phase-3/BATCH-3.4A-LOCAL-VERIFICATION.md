@@ -1,0 +1,176 @@
+# Phase 3, Batch 3.4A — Local Verification Report
+
+**This is not GitHub CI.** The suite ran in the Claude Code development environment. Commits carry `[skip ci]`, and no GitHub Action was triggered.
+
+| Item            | Value                                                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)   |
+| Commit verified | `4de208bfb0a7fd83a0a98894c595d871b7bf9b2e`, the **final product-code commit**. Later commits change documentation only |
+| Working tree    | Clean at the start of the run (`dirty=0`)                                                                              |
+| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                               |
+| Date            | 2026-11-11 (UTC)                                                                                                       |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role   |
+| Data            | Synthetic only; disposable `*_test` databases                                                                          |
+| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                        |
+
+## The 15 checks (`4de208b`)
+
+| #   | Check                         | Exit | Duration | Result                                                                                                                                                                       |
+| --- | ----------------------------- | ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Formatting                    | 0    | 11 s     | Clean                                                                                                                                                                        |
+| 2   | Linting                       | 0    | 37 s     | No errors, no warnings                                                                                                                                                       |
+| 3   | Typechecking                  | 0    | 13 s     | All packages                                                                                                                                                                 |
+| 4   | Unit tests                    | 0    | 10 s     | contracts **148/148**, web **102/102**, API **507/507**                                                                                                                      |
+| 5   | Prisma validate               | 0    | 1 s      | Valid                                                                                                                                                                        |
+| 6   | Fresh database                | 0    | 0 s      | Dropped and recreated                                                                                                                                                        |
+| 7   | Migrations                    | 0    | 2 s      | **37** migrations, applied as the non-superuser owner                                                                                                                        |
+| 8   | Drift                         | 0    | 1 s      | No difference                                                                                                                                                                |
+| 9   | Migration status              | 0    | 1 s      | Up to date                                                                                                                                                                   |
+| 10  | API integration               | 0    | 1,216 s  | **1,050/1,050** tests in **93/93** files, none skipped (3.3: 1,025 in 91), the S31 performance suite included                                                                |
+| 11  | Production builds             | 0    | 12 s     | All three                                                                                                                                                                    |
+| 12  | Browser + accessibility       | 0    | 351 s    | **130/130**. `CI=1`: Playwright started its own API (after `prepare-db.ts` recreated and migrated the e2e database) and its own Next.js server; nothing was reused           |
+| 13  | Dependency audit              | 0    | 1 s      | No known vulnerabilities                                                                                                                                                     |
+| 14  | Secret scan (gitleaks 8.30.1) | 0    | 2 s      | 237 commits; no leaks                                                                                                                                                        |
+| 15  | Backup and restore            | 0    | 7 s      | All 11 PASS. The fingerprints include `eligibility_requirements` with `enforcement`, `scheduling_settings` and the publication snapshots; the new guard triggers are present |
+
+**Performance inside check 10 (S31):**
+
+- engine: 3,000 duties p95 **25 ms**; one duty p95 **2 ms**;
+- publication preview: p50 557 / p95 **639 ms** (limit 2.5 s);
+- publishing a program month: **1.33 s** (target ≤ 5 s);
+- report: p95 2,402 ms; state: p95 231 ms.
+
+**H1 race in this run:** the Admin's end ran first in 11 laps and the Owner's classification ran first in 1; both orderings were observed.
+
+**After the run:** no API, Next.js, Playwright or `prepare-db` processes remained.
+
+### Earlier runs in this batch, kept for the record
+
+**Run on `b76bc6b`: stopped after check 4 failed.** Two unit tests failed. Neither was a behaviour defect.
+
+- **The audit action catalogue** (`audit-actions.spec.ts`) requires every `organization.*` action the API records to be listed in `AUDIT_ACTIONS`, so the audit viewer can filter by it. `organization.eligibility_requirement.classified` and `organization.scheduling_eligibility.activated` were missing. They were added to the catalogue.
+- **The snapshot unit test** (`eligibility.spec.ts`) predated the security review's M1 fix, which adds `acknowledgementReason` to snapshots. The expectation was updated, and the test now also asserts that a reason is recorded with an eligibility acknowledgement.
+
+Both were fixed in `1de2ea4`. The remaining checks of that run were stopped.
+
+**Run on `1de2ea4`: checks 1–9 passed; stopped by me during check 10.** While the verification report was being written, I found that bulk one-off creation (`POST /schedules/occurrences/bulk`) had no eligibility test. The run was stopped. The test was added in `089a91c`; its first version expected one finding where the API correctly returns one per item, and that expectation was corrected. A mutant removing the bulk check (E24) was killed.
+
+**Run on `089a91c`: checks 1–9 and 11 passed; check 10 failed; stopped during check 12.** Integration ran 1,034 tests with none failing, but **two files failed to load**: `scope-parity.int-spec.ts` and `scoped-performance.int-spec.ts`. Nest reported "can't resolve dependencies of the DocumentsService … index [4]" (`PeopleService` was `undefined` at runtime).
+
+- **Cause: a runtime import cycle introduced by 3.4A.** `eligibility.ts` imported `bestQualification` from `qualifications.service.ts`, which closed the cycle `people.service → slot-safeguarding → scheduling.service → eligibility → qualifications.service → documents.service → people.service`.
+- Those two suites build their Nest module starting from `PeopleService`, so they hit the cycle. The rest of the suite boots through `AppModule`, whose import order happens to avoid it. That is why the targeted runs earlier in this batch did not show the problem.
+- **Fix (`f9a164e`):** `bestQualification` moved unchanged into the dependency-free module `documents/qualification-standing.ts`. A static check confirms `documents.service` is no longer reachable from `people.service`. The two suites, plus the qualifications, documents and eligibility suites, then passed: **72/72**.
+- **Hazard after the fix:** one standalone unit run immediately after the fix showed 1 failed out of 507. It came while the killed check processes (Next.js and Playwright) were still exiting, and its output was not captured. Eleven further consecutive runs passed 507/507, and check 4 below is the authoritative result. **The test was not identified. This is recorded as an unexplained, intermittent failure.**
+
+**Run on `f9a164e`: 14 of 15 checks passed; check 12 (browser) failed for an environmental reason, which was then corrected.**
+
+- **Integration:** 1,049/1,049 tests in 93/93 files, the performance suite included.
+- **First failure, environmental:** almost every browser test failed within about 90 ms with `relation "users" does not exist`.
+  - **Cause:** when I stopped the `089a91c` run, an e2e database-preparation process and its API server (`dist/main.js`) survived. Playwright's `reuseExistingServer` (enabled outside CI) attached to them. So the freshly recreated e2e database was never migrated.
+  - I killed the stale processes and re-ran check 12 alone on the same code. That time Playwright started its own servers, `prepare-db.ts` ran `prisma migrate deploy` on the new database, and 128 tests passed.
+- **Second failure, a real 3.4A regression:** `a11y.e2e.ts` "reflows at 320 CSS px (WCAG 1.4.10)" failed on `/roles/new`. Its dependent summary test did not run.
+  - **Diagnosis:** a temporary, uncommitted diagnostic listed the overflowing elements. Every item in the Organization permission group was 325 px wide in a 320 px viewport.
+  - **Cause:** the new key `organization.manage_safeguarding` (32 characters, the longest in the catalogue; the previous longest was 28) is rendered as unbreakable `<code>`, and it set the list's minimum width.
+  - **Fix (`dd9c58e`):** permission keys in the role editor and role view, and audit action names (3.4A adds a 47-character action), use the codebase's existing `break-all` convention.
+  - **Verification:** the web app was rebuilt, and `a11y.e2e.ts` and `admin.e2e.ts` passed 22/22 under `CI=1`.
+- **Also in `dd9c58e`:** the security review's H1 bypass-attempt test (see the security review).
+
+**Before the final run:**
+
+- no stale API, Next.js, Playwright, `prepare-db` or vitest processes;
+- the working tree was clean;
+- the suites target only local `*_test` databases, enforced by `test-database-guard.ts`. Scratch databases have unique names; a few left by interrupted runs were not reused.
+- The final run exported **`CI=1`**, which disables Playwright's `reuseExistingServer`. It is the only effect of `CI` in this repository; I checked with a search.
+
+**Run on `dd9c58e` (`CI=1`): checks 1–2 passed; check 3 (typecheck) failed and the run was stopped.**
+
+- **Cause:** the new H1 test probed `DELETE` through the shared test client, whose method type has no `delete`.
+- **Why it was missed:** my pre-commit typecheck was piped through `grep`, which hid both the error and the exit code.
+- **Fix (`4de208b`):** `PATCH` and `PUT` go through the client, and `DELETE` through supertest. Typecheck, lint and format were then run with their **exit codes checked** (all 0), and the eligibility suite passed 18/18.
+
+All 15 checks were then re-run on `4de208b`.
+
+**Lessons recorded:**
+
+- Targeted suite runs missed three defects that only the full checks caught:
+  - the unit-test pins after `4c41aea`;
+  - the import cycle, which is visible only to suites that build their own Nest module;
+  - the 320 px reflow.
+- A check's exit code must never be piped through `grep` (the `dd9c58e` typecheck).
+- Stopping a check run must also stop its e2e servers; the final run's `CI=1` prevents any reuse.
+
+No test was weakened, skipped or retried to obtain a pass.
+
+## Batch 3.4A evidence beyond the 15 checks
+
+All of the following are included in checks 4 and 10 unless stated otherwise.
+
+| Area                     | Evidence                                                                                                                                                                                                                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Eligibility enforcement  | `eligibility-enforcement.int-spec.ts`: **18 tests**, in their own scratch database because activation is one-way (listed below)                                                                                                                                                                       |
+| Migration and direct SQL | `eligibility-migration.int-spec.ts`: **5 tests**: fresh install; redeploy; the guards through direct SQL, including activation completeness; and the upgrade from `20261121120000_overlap_authorizations`, where existing requirements become `UNCLASSIFIED` and the Phase 2 fingerprint is unchanged |
+| Unit                     | `eligibility.spec.ts`: **6 tests** of the tiers, disclosure and snapshots                                                                                                                                                                                                                             |
+| Pins                     | Route protection: 4 new routes. Permission catalogue: `organization.manage_safeguarding`. Upgrade fingerprints of 10 migration tests. Audit action catalogue. Publication problem and warning code sets                                                                                               |
+| Mutation testing         | **24 of 24 source mutants and 5 of 5 database mutants killed**, after two survivors were found and the tests strengthened (below)                                                                                                                                                                     |
+| Performance (S31)        | Engine, 3,000 duties: p95 **29–33 ms**. One duty: p95 **2 ms**. Program-month publish: **1.41 s** (target ≤ 5 s). One preview outlier was investigated (not a code defect) and the threshold was kept. See [`../perf/phase-3-3.4a.md`](../perf/phase-3-3.4a.md)                                       |
+| Security review          | Independent and read-only. **1 High, 4 Medium, 5 Low.** The High finding and the Medium findings M1–M3 were fixed with regression tests, and M4 was mitigated. L2 and L5 were fixed; L1, L3 and L4 are documented as residuals. See [`BATCH-3.4A-SECURITY-REVIEW.md`](BATCH-3.4A-SECURITY-REVIEW.md)  |
+| Backup and restore       | Check 15. It fingerprints `eligibility_requirements`, `scheduling_settings` and the publication snapshots, checks the new guard triggers, and refuses a `DELETE` of `scheduling_settings` after restore                                                                                               |
+
+**Tests in `eligibility-enforcement.int-spec.ts`:**
+
+1. R11.5: creating a requirement requires `BLOCKING` or `ADVISORY`.
+2. S43 classification authority: upgrades need `organization.manage`; downgrades need the Owner; both are audited.
+3. Security review H1: ending a `BLOCKING` requirement needs the Owner.
+4. **H1 bypass attempts** (after activation):
+   - ending on past, current and future dates;
+   - a classification downgrade;
+   - recreating an `ADVISORY` copy over the same period, today or later (`409` clash);
+   - an additive `ADVISORY` requirement of another scope, after which the `BLOCKING` requirement still refuses one-off creation (`NOT_ELIGIBLE`) and publication (`SAFEGUARDING_REQUIREMENT_UNMET`);
+   - `PATCH` or `DELETE` (no such routes);
+   - an Admin end racing an Owner upgrade over 12 laps: the end succeeds only on the `ADVISORY` version, and a `BLOCKING` requirement is never ended by the Admin.
+5. Security review M3, M4 and L5: report counts, pending counts and SELF access.
+6. Before activation: unmet requirements are shown but block nothing; publications record `NOT_ACTIVE` and a snapshot.
+7. Before activation: a one-off duty for an ineligible holder is created normally.
+8. The preflight report (counts only); the static route is not captured by `GET /:id`.
+9. Activation is refused while requirements are unclassified, with stale counts, or without Owner authority; after it succeeds it is one-way.
+10. `UNVERIFIED`, `EXPIRED` by the end of an overnight duty, and `REVOKED` never meet a blocking requirement (one-off creation refused).
+11. **Bulk one-off creation:** a blocking failure refuses the whole request with one finding per item, and nothing is written. Advisory warnings need acknowledgement with a reason; each created duty is audited.
+12. A met requirement never blocks; its snapshot records the evidence and does not change when the qualification is archived later.
+13. **S35:** publication is blocked when the holder stops meeting a `BLOCKING` requirement. A cancellation of their duty is not blocked.
+14. **R3 tier 2:** `ADVISORY` unmet and `EXPIRING_SOON` warn and need acknowledgement **with a reason**, which is stored in the snapshot and the audit (M1).
+15. An unclassified requirement, which can only exist through the migration or SQL, blocks with its own code.
+16. Workforce impact: a `REASSIGN` target that fails a blocking requirement is refused; ineligible successors stay drafts.
+17. Move-future-duties: an ineligible successor stays a draft; an eligible one is published (the control).
+18. **Race:** a classification upgrade and a publication serialize under the access lock (8 laps). Each lap's outcome matches the rule set the publication saw.
+
+**Acceptance criteria affected by 3.4A:**
+
+| Criterion                          | 3.4A evidence                                                                                                                                     | Remainder                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| SA40 (eligibility tiers, snapshot) | Tests 10–15: missing or unmet blocks; advisory and expiring warn and need acknowledgement; the snapshot is stored and does not change             | The position-suitability warning and coverage candidates are **3.4B** |
+| SA42 (Scenario F, one-off duty)    | Tests 7, 10 and 11: eligibility on one-off creation, single and bulk, with the 3.1A `ONE_OFF` origin and audit and the 3.3 overlap gate unchanged | The coverer context is **3.4B**                                       |
+| SA44–SA47 (workforce impact)       | Tests 16 and 17, plus the 3.2 impact suites unchanged in check 10                                                                                 | `OPEN_COVERAGE` and coverage revalidation are **3.4B**                |
+| SA49 (route protection)            | The 4 new routes are pinned                                                                                                                       | —                                                                     |
+| SA55 (serialized publish)          | Tests 4 and 18, plus the 3.2 and 3.3 races unchanged                                                                                              | —                                                                     |
+| SA35–SA39, SA41, SA43, SA53, SA54  | —                                                                                                                                                 | **3.4B** (coverage)                                                   |
+
+**Mutation testing.** Each mutant was applied to a temporary copy of a file; none was committed.
+
+- **Source mutants E01–E17**, written before the review, cover:
+  - the tiers;
+  - activation;
+  - the evaluation date;
+  - the gates in publish, preview, one-off creation and impact;
+  - snapshots;
+  - Owner authority;
+  - the activation conditions;
+  - report counts and disclosure.
+
+  16 of the 17 were killed at first. **E15 survived:** the report treated a revoked or unverified qualification as met. Assertions that revoked and unverified qualifications stay unmet were added (`8f3b5d3`), and E15 is now killed. E15's first version also had invalid SQL; that was corrected before the result above was recorded.
+
+- **Source mutants E18–E23** cover the security fixes: H1, M1 on publish, M1 on one-off creation, M3, M4 and L5. All six were killed.
+- **Source mutant E24** removes the bulk one-off check. It is killed by test 11.
+- **Database mutants D1–D5:**
+  - **D1** (the `UNCLASSIFIED` guard), **D2** (one-way activation) and **D3** (no delete) were killed.
+  - **D4** (the activation completeness CHECK) **survived at first.** A direct-SQL case updating the settings without an actor was added (`8f3b5d3`), and D4 is now killed.
+  - **D5** (granting `manage_safeguarding` to Admin) cannot be deployed: the Phase 2 delegable-permission trigger refuses it, so the database itself blocks this mutant.

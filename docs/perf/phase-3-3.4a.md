@@ -41,6 +41,13 @@ The sample logging is committed as `b76bc6b` and does not change any measurement
 
 **The report:** it costs about 100 ms per requirement over a million duties, because it counts future duties per requirement. After the security review (M3/M4), the counts are computed only for organization-wide `documents.read` callers, and the state counts only for the Owner before activation. A cache is a recorded residual and can be added if the report is used often.
 
+**Final verification run** (check 10 on `4de208b`):
+
+- engine: 3,000 duties p95 25 ms; one duty p95 2 ms;
+- preview: p50 557 / p95 639 ms;
+- publishing a program month: 1.33 s;
+- report: p95 2,402 ms; state: p95 231 ms.
+
 ## The preview outlier in `perf-34a` (failed attempt, investigated; threshold not changed)
 
 **What failed:** in the full `perf-34a` run, the program-month preview had a p95 of **3,368 ms** against the suite's 2.5 s limit, with a normal p50 of 576 ms. 3.3 had once seen a similar single outlier, of 3.1 s.
