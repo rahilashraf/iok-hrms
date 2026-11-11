@@ -53,6 +53,34 @@ Added after the security review (see the review document): **P33-13** an organiz
 authorization is revoked only at organization scope; **P33-14** (owner decision requested)
 probe drafts can widen what a `BUSY` side reveals.
 
+## Owner acceptance review of PR #30 (2026-11-11)
+
+- **P33-1 … P33-13 approved**, subject to the privacy refinement below.
+- **P33-14 accepted with conditions.** Cross-program `BUSY` stays in both views, which is needed
+  to detect conflicts before publication. All visibility, scope and safeguarding restrictions
+  remain. The residual inference risk and the pre-production monitoring and anti-probing items
+  are recorded in `OPEN-DECISIONS.md` §12.
+- **P33-15, approval metadata visibility** (requirement 1, implemented in `47302ad`).
+  - Ordinary authorized readers see an authorization's status and scheduling information:
+    kind, dates, programs, approver scope, times, and the `ONE_TIME` duties and approved
+    intervals.
+  - Only callers with `schedules.approve_overlap` over **both recorded programs** see the
+    free-text statement and reasons and the approver and revoker identities. Organization
+    scope counts as both. Everyone else gets those fields as `null` with
+    `approvalDetails: 'WITHHELD'`.
+  - The fields became nullable and the marker is additive. Routes, queries and scopes are
+    unchanged. This is a recorded deviation.
+- **Requirement 2, `ONE_TIME` against Salah timetable changes.** A deterministic test in
+  `schedules-overlaps.int-spec.ts` covers four steps:
+  1. Shortening a slot duty within its approved interval keeps the overlap authorized, and
+     publication succeeds.
+  2. Moving it beyond the interval makes it unauthorized and blocks publication with
+     `OVERLAP_UNAUTHORIZED` on that duty. The published values are unchanged.
+  3. A new `ONE_TIME` at the moved interval permits publication.
+  4. Extending it beyond that interval blocks publication again until it is re-approved.
+- **Requirement 4.** F3, F8 and SM5 are preserved and remain open. The Batch 3.2
+  workforce-impact publication exception stays narrow.
+
 ## Database (forward-only, additive)
 
 `20261121120000_overlap_authorizations`:

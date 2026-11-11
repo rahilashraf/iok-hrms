@@ -326,3 +326,7 @@ workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are 
   `OVERLAP_DIFFERENT_LOCATIONS` a warning (P33-4). The standalone `422 OVERLAP_UNAUTHORIZED`
   row above is not used.
 - Audit: `schedule.overlap.authorized`, `schedule.overlap.revoked` (P33-9).
+- Owner acceptance review (P33-15): each authorization carries `approvalDetails`
+  (`FULL` | `WITHHELD`). When `WITHHELD`, `compatibilityStatement`, `reason`, `approvedById`,
+  `revokedById` and `revokeReason` are `null`. They are `FULL` only for callers with
+  `schedules.approve_overlap` covering both recorded programs (organization scope counts).
