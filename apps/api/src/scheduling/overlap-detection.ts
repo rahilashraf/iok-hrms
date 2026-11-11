@@ -184,10 +184,18 @@ export async function publicationOverlapCheck(
   subjects: readonly string[],
 ): Promise<PublicationOverlapCheck> {
   if (subjects.length === 0) return { unauthorized: [], differentLocations: [] };
+  // Lossless window: every pair includes a subject, so both sides intersect the span of the
+  // subjects' working intervals (the subjects are published at their working values).
+  const span = await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
+    SELECT min(start_at) AS f, max(end_at) AS t FROM shift_occurrences
+    WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'`;
+  const from = span[0]?.f ?? null;
+  const to = span[0]?.t ?? null;
+  if (from === null || to === null) return { unauthorized: [], differentLocations: [] };
   const rows = await overlapPairs(
     reader,
     { kind: 'POST_PUBLICATION', ids: publishing },
-    { onlyIds: subjects },
+    { onlyIds: subjects, from, to },
   );
   const wanted = new Set(subjects);
   const unauthorized = new Set<string>();

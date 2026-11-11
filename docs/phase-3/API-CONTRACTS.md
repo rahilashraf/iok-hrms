@@ -303,3 +303,26 @@ slotDuties?}`; `uncovered` and `slotDuties` are `CANCEL` or `REASSIGN {toAssignm
 - **New:** `POST /schedules/assignments/:id/move-future-duties` `{version, toAssignmentId,
 fromDate, reason}` with `Idempotency-Key` → `{moved: [{from, to}], publicationId}`.
 - **Program deactivation** is refused (`409 CONFLICT`) while future duties exist (C3).
+
+## Batch 3.3 as implemented (owner decisions of 2026-11-11)
+
+See [`BATCH-3.3-NOTES.md`](BATCH-3.3-NOTES.md) (O1–O4, P33-1…P33-12). Differences from the
+tables above:
+
+- `GET /schedules/overlaps` adds `view=WORKING|PUBLISHED` (default `WORKING`), `limit` (≤ 500)
+  and `cursor`; the range is at most 93 days. Each item has sides `a` and `b`, each
+  `{visibility: 'FULL', occurrenceId, assignmentId, programId, localDate, startAt, endAt, label,
+workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are the
+  overlapping portion; `authorizationId` and `differentLocations` are `null` unless both sides
+  are visible. `BUSY` is returned only to a caller who manages the visible side (P33-7).
+- `GET /schedules/overlap-authorizations` filters by `personId`, `assignmentId` and `state`
+  (`ACTIVE`, `EXPIRED`, `REVOKED`; P33-10); paginated by `cursor`.
+- `POST /schedules/overlap-authorizations`: `occurrenceIds` (2–50) only for `ONE_TIME`;
+  `validFrom`+`validTo` for `TEMPORARY`; optional `validFrom` for `STANDING`. `Idempotency-Key`
+  optional. Duplicates `409 CONFLICT` (O4).
+- `POST /schedules/overlap-authorizations/:id/revoke` returns
+  `{authorization, affected: {count, overlaps}}`, `overlaps` projected for the caller.
+- Publication: `OVERLAP_UNAUTHORIZED` is a problem of `422 PUBLICATION_BLOCKED` (P33-3), and
+  `OVERLAP_DIFFERENT_LOCATIONS` a warning (P33-4). The standalone `422 OVERLAP_UNAUTHORIZED`
+  row above is not used.
+- Audit: `schedule.overlap.authorized`, `schedule.overlap.revoked` (P33-9).
