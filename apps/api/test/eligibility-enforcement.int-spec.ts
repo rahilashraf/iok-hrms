@@ -1,0 +1,691 @@
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import {
+  classificationReportSchema,
+  eligibilityRequirementSchema,
+  type PublicationPreview,
+  publicationPreviewSchema,
+  publicationSchema,
+  schedulingEligibilitySchema,
+} from '@iok/contracts';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+import { startApp, testConfig } from './helpers.js';
+import { type Actor } from './support/access.js';
+import { scheduleClient } from './support/schedules.js';
+import {
+  buildScopedWorld,
+  customRole,
+  type ScopedWorld,
+  scopedActor,
+} from './support/scoped-world.js';
+import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
+import { addDays, torontoToday } from './support/work.js';
+
+/**
+ * Phase 3, Batch 3.4A: eligibility enforcement for scheduling (refinements R3, R11; Decisions
+ * S13, S28, S34, S35, S43) against the real API and PostgreSQL 17, synthetic data only.
+ *
+ * Activation is global and one-way, so this suite runs in its **own scratch database** (the
+ * shared test database is never activated). The first half runs before activation (display
+ * only, `NOT_ACTIVE`), the second after it (tiers enforced).
+ */
+describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
+  let scratch: ScratchDatabase;
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let s: ReturnType<typeof scheduleClient>;
+  let w: ScopedWorld;
+  let owner: Actor;
+  let admin: Actor;
+  let position: string;
+  const today = torontoToday();
+  const d = (n: number) => addDays(today, n);
+  let day = 10;
+  const nextDay = () => d((day += 1));
+
+  /** A fresh program with one adult EMPLOYMENT assignment in it (requirements stay local). */
+  async function setup() {
+    const program = await s.program(owner, `Synthetic Elig ${s.letters()}`);
+    const person = await s.person(owner);
+    const e = await s.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: d(-30) });
+    const assignment = (
+      await s.assignment(owner, e.id, {
+        positionId: position,
+        programId: program,
+        startDate: d(-30),
+      })
+    ).id;
+    return { program, person, engagement: e.id, assignment };
+  }
+
+  async function qualificationType(requiresExpiry = false): Promise<string> {
+    return (
+      s.ok(
+        await s.call(owner, 'post', '/organization/qualification-types', {
+          name: `Synthetic check ${s.letters()}`,
+          requiresExpiry,
+        }),
+        201,
+      ).body as { id: string }
+    ).id;
+  }
+
+  async function requirement(
+    typeId: string,
+    programId: string,
+    enforcement: 'BLOCKING' | 'ADVISORY',
+  ) {
+    return eligibilityRequirementSchema.parse(
+      s.ok(
+        await s.call(owner, 'post', '/organization/eligibility-requirements', {
+          qualificationTypeId: typeId,
+          programId,
+          startDate: d(-60),
+          enforcement,
+        }),
+        201,
+      ).body,
+    );
+  }
+
+  /** Records (admin) and optionally verifies (owner) a qualification; returns its id. */
+  async function qualification(
+    person: string,
+    typeId: string,
+    opts: { expiresOn?: string; verify?: 'VERIFIED' | 'REVOKED' | null } = {},
+  ): Promise<string> {
+    const q = s.ok(
+      await s.call(admin, 'post', `/people/${person}/qualifications`, {
+        qualificationTypeId: typeId,
+        ...(opts.expiresOn ? { expiresOn: opts.expiresOn } : {}),
+      }),
+      201,
+    ).body as { id: string; version: number };
+    const decide = async (decision: 'VERIFIED' | 'REVOKED') =>
+      s.ok(
+        await s.call(owner, 'post', `/qualifications/${q.id}/verifications`, {
+          qualificationVersion: q.version,
+          decision,
+          method: 'ORIGINAL_SIGHTED',
+          ...(decision === 'REVOKED' ? { note: 'Synthetic revocation' } : {}),
+        }),
+        201,
+      );
+    if (opts.verify === undefined || opts.verify === 'VERIFIED') await decide('VERIFIED');
+    if (opts.verify === 'REVOKED') {
+      await decide('VERIFIED');
+      await decide('REVOKED');
+    }
+    return q.id;
+  }
+
+  const duty = (assignmentId: string, date: string, from = '09:00', to = '10:00', extra = {}) =>
+    s.duty(owner, {
+      assignmentId,
+      localDate: date,
+      localStartTime: from,
+      localEndTime: to,
+      ...extra,
+    });
+
+  const preview = async (programId: string, date: string): Promise<PublicationPreview> =>
+    publicationPreviewSchema.parse(
+      s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/publications/preview?programId=${programId}&from=${date}&to=${date}`,
+        ),
+        200,
+      ).body,
+    );
+
+  const publish = (programId: string, date: string, acknowledgeWarnings?: string[]) =>
+    s.call(
+      owner,
+      'post',
+      '/schedules/publications',
+      { programId, from: date, to: date, ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}) },
+      randomUUID(),
+    );
+
+  const body = (res: { text: string }) =>
+    JSON.parse(res.text) as {
+      code: string;
+      publicationProblems?: { code: string; subjectId: string; requirementId?: string }[];
+      publicationWarnings?: { code: string; subjectIds: string[] }[];
+      eligibilityFindings?: Record<string, unknown>[];
+      activationCounts?: { blockedPublishedDuties: number; blockedWorkingDuties: number };
+    };
+
+  const snapshot = async (occurrenceId: string) =>
+    (
+      await prisma.$queryRaw<{ s: Record<string, unknown> }[]>`
+        SELECT eligibility_snapshot AS s FROM schedule_publication_items
+        WHERE subject_id = ${occurrenceId}::uuid ORDER BY subject_revision DESC LIMIT 1`
+    )[0]?.s;
+
+  const state = async (actor: Actor) =>
+    schedulingEligibilitySchema.parse(
+      s.ok(await s.call(actor, 'get', '/organization/scheduling-eligibility'), 200).body,
+    );
+
+  /** Inserts a requirement as UNCLASSIFIED (only the migration may: the guard is bypassed). */
+  async function legacyRequirement(typeId: string, programId: string): Promise<string> {
+    const id = randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        'ALTER TABLE eligibility_requirements DISABLE TRIGGER eligibility_requirements_enforcement_guard',
+      );
+      await tx.$executeRaw`
+        INSERT INTO eligibility_requirements (id, qualification_type_id, program_id, start_date,
+          enforcement, updated_at)
+        VALUES (${id}::uuid, ${typeId}::uuid, ${programId}::uuid, ${d(-60)}::date,
+                'UNCLASSIFIED', now())`;
+      await tx.$executeRawUnsafe(
+        'ALTER TABLE eligibility_requirements ENABLE TRIGGER eligibility_requirements_enforcement_guard',
+      );
+    });
+    return id;
+  }
+
+  beforeAll(async () => {
+    scratch = await createScratchDatabase('eligibility');
+    app = await startApp(
+      testConfig({
+        DATABASE_URL: scratch.url,
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        RATE_LIMIT_MAX: '100000',
+      }),
+    );
+    prisma = app.get(PrismaService);
+    s = scheduleClient(app);
+    w = await buildScopedWorld(app, today);
+    owner = w.actors.owner;
+    admin = w.actors.admin;
+    position = await s.position(owner, `Teacher ${s.letters()}`);
+  }, 120_000);
+
+  afterAll(async () => {
+    await app?.close();
+    await scratch?.drop();
+  });
+
+  describe('before activation (R11.4: displayed, never enforced)', () => {
+    it('requires an explicit BLOCKING or ADVISORY classification on new requirements (R11.5)', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const base = { qualificationTypeId: typeId, programId: program, startDate: d(-60) };
+      s.problem(
+        await s.call(owner, 'post', '/organization/eligibility-requirements', base),
+        400,
+        'VALIDATION_FAILED',
+      );
+      s.problem(
+        await s.call(owner, 'post', '/organization/eligibility-requirements', {
+          ...base,
+          enforcement: 'UNCLASSIFIED',
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      const r = await requirement(typeId, program, 'BLOCKING');
+      expect(r.enforcement).toBe('BLOCKING');
+      // The database refuses UNCLASSIFIED on any new row or as a change target.
+      await expect(
+        prisma.$executeRaw`UPDATE eligibility_requirements SET enforcement = 'UNCLASSIFIED'
+                           WHERE id = ${r.id}::uuid`,
+      ).rejects.toThrow(/UNCLASSIFIED is set only/);
+    });
+
+    it('classification authority (S43): upgrades with organization.manage, downgrades only by the Owner; audited', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const r = await requirement(typeId, program, 'ADVISORY');
+      const classify = (actor: Actor, version: number, enforcement: string) =>
+        s.call(actor, 'post', `/organization/eligibility-requirements/${r.id}/classify`, {
+          version,
+          enforcement,
+          reason: 'Synthetic classification',
+        });
+      s.problem(await classify(admin, 1, 'ADVISORY'), 409, 'CONFLICT');
+      s.problem(await classify(admin, 9, 'BLOCKING'), 409, 'CONFLICT');
+      s.problem(await classify(admin, 1, 'UNCLASSIFIED'), 400, 'VALIDATION_FAILED');
+      const up = eligibilityRequirementSchema.parse(
+        s.ok(await classify(admin, 1, 'BLOCKING'), 200).body,
+      );
+      expect(up).toMatchObject({ enforcement: 'BLOCKING', version: 2 });
+      s.problem(await classify(admin, 2, 'ADVISORY'), 403, 'FORBIDDEN');
+      const denied = await prisma.auditEvent.findFirstOrThrow({
+        where: { action: 'access.denied', actorUserId: admin.user.id },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(denied.details).toMatchObject({ where: 'eligibility:downgrade' });
+      const down = eligibilityRequirementSchema.parse(
+        s.ok(await classify(owner, 2, 'ADVISORY'), 200).body,
+      );
+      expect(down).toMatchObject({ enforcement: 'ADVISORY', version: 3 });
+      const events = await prisma.auditEvent.findMany({
+        where: { action: 'organization.eligibility_requirement.classified', subjectId: r.id },
+        orderBy: { occurredAt: 'asc' },
+      });
+      expect(events.map((e) => e.details)).toEqual([
+        { from: 'ADVISORY', to: 'BLOCKING' },
+        { from: 'BLOCKING', to: 'ADVISORY' },
+      ]);
+    });
+
+    it('displays unmet requirements but never blocks; records NOT_ACTIVE and a snapshot (R11.4, S28)', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment } = await setup();
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const date = nextDay();
+      const x = await duty(assignment, date);
+      const pv = await preview(program, date);
+      expect(pv.eligibilityEnforcement).toBe('NOT_ACTIVE');
+      expect(pv.blocking).toEqual([]);
+      expect(pv.eligibility).toEqual([
+        {
+          occurrenceId: x.id,
+          assignmentId: assignment,
+          requirementId: r.id,
+          qualificationTypeName: r.qualificationType.name,
+          enforcement: 'BLOCKING',
+          outcome: 'UNMET',
+        },
+      ]);
+      const pub = publicationSchema.parse(s.ok(await publish(program, date), 201).body);
+      expect(pub.eligibilityEnforcement).toBe('NOT_ACTIVE');
+      expect(await snapshot(x.id)).toMatchObject({
+        enforcement: 'NOT_ACTIVE',
+        evaluatedOn: date,
+        requirements: [{ requirementId: r.id, enforcement: 'BLOCKING', state: 'MISSING' }],
+      });
+    });
+
+    it('a one-off duty for an ineligible holder is created normally before activation', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment } = await setup();
+      await requirement(typeId, program, 'BLOCKING');
+      await duty(assignment, nextDay());
+    });
+
+    it('reports counts only (preflight, R11.3) and the route is not taken by GET /:id', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment, person } = await setup();
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const date = nextDay();
+      await duty(assignment, date);
+      const published = await duty(assignment, addDays(date, 1));
+      s.ok(await publish(program, addDays(date, 1)), 201);
+      const report = classificationReportSchema.parse(
+        s.ok(
+          await s.call(
+            owner,
+            'get',
+            '/organization/eligibility-requirements/classification-report',
+          ),
+          200,
+        ).body,
+      );
+      expect(report.items.find((i) => i.requirementId === r.id)).toMatchObject({
+        enforcement: 'BLOCKING',
+        applicableAssignments: 1,
+        unmetToday: 1,
+        unmetFutureDuties: 2,
+        blockedIfBlocking: 1,
+      });
+      expect(JSON.stringify(report)).not.toContain(person);
+      expect(JSON.stringify(report)).not.toContain(published.id);
+      // A verified qualification fixes all of them.
+      await qualification(person, typeId);
+      const after = classificationReportSchema.parse(
+        s.ok(
+          await s.call(
+            owner,
+            'get',
+            '/organization/eligibility-requirements/classification-report',
+          ),
+          200,
+        ).body,
+      );
+      expect(after.items.find((i) => i.requirementId === r.id)).toMatchObject({
+        unmetToday: 0,
+        unmetFutureDuties: 0,
+        blockedIfBlocking: 0,
+      });
+    });
+  });
+
+  describe('activation (R11.3 step 6; S43)', () => {
+    it('is refused while unclassified, with stale counts, or without Owner authority; then one-way', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const legacy = await legacyRequirement(typeId, program);
+      const pending = await state(owner);
+      expect(pending).toMatchObject({ state: 'NOT_ACTIVE' });
+      expect(pending.unclassified).toBeGreaterThanOrEqual(1);
+      expect(pending.pendingCounts).not.toBeNull();
+      // A program schedule reader sees the state but never the organization-wide counts.
+      const readerRole = await customRole(app, 'Reader', ['schedules.read'], ['PROGRAM']);
+      const reader = await scopedActor(app, 'Synthetic Reader', readerRole, 'PROGRAM', program);
+      expect(await state(reader)).toMatchObject({ state: 'NOT_ACTIVE', pendingCounts: null });
+      const activate = (actor: Actor, counts: object) =>
+        s.call(actor, 'post', '/organization/scheduling-eligibility/activate', {
+          reason: 'Synthetic activation',
+          confirmation: 'ENFORCE ELIGIBILITY',
+          expectedBlockedDuties: counts,
+        });
+      s.problem(
+        await activate(owner, pending.pendingCounts as object),
+        409,
+        'CLASSIFICATION_INCOMPLETE',
+      );
+      // Classify every unclassified requirement (this suite's legacy rows).
+      const unclassified = await prisma.eligibilityRequirement.findMany({
+        where: { enforcement: 'UNCLASSIFIED' },
+      });
+      expect(unclassified.map((u) => u.id)).toContain(legacy);
+      for (const u of unclassified) {
+        s.ok(
+          await s.call(owner, 'post', `/organization/eligibility-requirements/${u.id}/classify`, {
+            version: u.version,
+            enforcement: 'BLOCKING',
+            reason: 'Synthetic: IOK decided',
+          }),
+          200,
+        );
+      }
+      const ready = await state(owner);
+      expect(ready.unclassified).toBe(0);
+      const counts = ready.pendingCounts as {
+        blockedPublishedDuties: number;
+        blockedWorkingDuties: number;
+      };
+      s.problem(await activate(admin, counts), 403, 'FORBIDDEN');
+      const stale = await activate(owner, {
+        ...counts,
+        blockedWorkingDuties: counts.blockedWorkingDuties + 1,
+      });
+      s.problem(stale, 409, 'ACTIVATION_COUNTS_CHANGED');
+      expect(body(stale).activationCounts).toEqual(counts);
+      s.problem(
+        await s.call(owner, 'post', '/organization/scheduling-eligibility/activate', {
+          reason: 'x',
+          confirmation: 'enforce',
+          expectedBlockedDuties: counts,
+        }),
+        400,
+        'VALIDATION_FAILED',
+      );
+      const active = schedulingEligibilitySchema.parse(
+        s.ok(await activate(owner, counts), 200).body,
+      );
+      expect(active).toMatchObject({ state: 'ACTIVE', activatedById: owner.user.id });
+      s.problem(await activate(owner, counts), 409, 'CONFLICT');
+      const audit = await prisma.auditEvent.findFirstOrThrow({
+        where: { action: 'organization.scheduling_eligibility.activated' },
+      });
+      expect(audit.details).toEqual(counts);
+      // One-way in the database too.
+      await expect(
+        prisma.$executeRaw`UPDATE scheduling_settings SET eligibility_enforcement_active_at = NULL,
+          eligibility_activated_by_id = NULL, eligibility_activation_reason = NULL,
+          eligibility_activation_counts = NULL, version = version + 1`,
+      ).rejects.toThrow(/one-way/);
+      await expect(prisma.$executeRaw`DELETE FROM scheduling_settings`).rejects.toThrow(
+        /never deleted/,
+      );
+      expect((await state(owner)).state).toBe('ACTIVE');
+    });
+  });
+
+  describe('after activation (R3 tiers; S35 holders at publication)', () => {
+    it('UNVERIFIED, EXPIRED by the end of an overnight duty, and REVOKED never meet a blocking requirement', async () => {
+      const typeId = await qualificationType();
+      const blockingRequirement = async () => {
+        const ctx = await setup();
+        await requirement(typeId, ctx.program, 'BLOCKING');
+        return ctx;
+      };
+      const date = nextDay();
+      // Unverified.
+      const a = await blockingRequirement();
+      await qualification(a.person, typeId, { verify: null });
+      // Expires on the duty's start date; the overnight duty ends the next day.
+      const b = await blockingRequirement();
+      await qualification(b.person, typeId, { expiresOn: date });
+      // Verified, then revoked.
+      const c = await blockingRequirement();
+      await qualification(c.person, typeId, { verify: 'REVOKED' });
+      for (const ctx of [a, b, c]) {
+        const res = await s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: ctx.assignment,
+          localDate: date,
+          localStartTime: '22:00',
+          localEndTime: '02:00',
+          endDayOffset: 1,
+          reason: 'Synthetic one-off',
+        });
+        const problem = s.problem(res, 422, 'NOT_ELIGIBLE');
+        expect(body(res).eligibilityFindings).toEqual([
+          expect.objectContaining({ enforcement: 'BLOCKING', outcome: 'UNMET' }),
+        ]);
+        expect(problem.detail).toMatch(/mandatory eligibility requirement/);
+        // No qualification or verification ids are disclosed.
+        expect(res.text).not.toMatch(/qualificationId|verificationId|MISSING|UNVERIFIED|EXPIRED/);
+        expect(
+          await prisma.shiftOccurrence.count({ where: { assignmentId: ctx.assignment } }),
+        ).toBe(0);
+      }
+    });
+
+    it('a met requirement never blocks; the snapshot records the evidence and never changes', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment, person } = await setup();
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const q = await qualification(person, typeId, { expiresOn: d(400) });
+      const date = nextDay();
+      const x = await duty(assignment, date);
+      s.ok(await publish(program, date), 201);
+      const snap = await snapshot(x.id);
+      expect(snap).toMatchObject({
+        enforcement: 'ACTIVE',
+        requirements: [{ requirementId: r.id, state: 'MET', qualificationId: q }],
+      });
+      const verificationId = (snap as { requirements: { verificationId: string }[] })
+        .requirements[0]?.verificationId;
+      expect(verificationId).toMatch(/^[0-9a-f-]{36}$/);
+      // Append-only, and later evidence changes never rewrite it.
+      await expect(
+        prisma.$executeRaw`UPDATE schedule_publication_items SET eligibility_snapshot = '{}'::jsonb
+                           WHERE subject_id = ${x.id}::uuid`,
+      ).rejects.toThrow(/append-only/);
+      s.ok(
+        await s.call(admin, 'post', `/qualifications/${q}/archive`, {
+          version: (await prisma.personQualification.findUniqueOrThrow({ where: { id: q } }))
+            .version,
+          reason: 'Synthetic archive',
+        }),
+        200,
+      );
+      expect(await snapshot(x.id)).toEqual(snap);
+    });
+
+    it('publication is blocked when the holder stops meeting a BLOCKING requirement (S35)', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment, person } = await setup();
+      const q = await qualification(person, typeId);
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const date = nextDay();
+      const x = await duty(assignment, date);
+      // The verification is revoked after the duty was created.
+      const qv = await prisma.personQualification.findUniqueOrThrow({ where: { id: q } });
+      s.ok(
+        await s.call(owner, 'post', `/qualifications/${q}/verifications`, {
+          qualificationVersion: qv.version,
+          decision: 'REVOKED',
+          method: 'ORIGINAL_SIGHTED',
+          note: 'Synthetic revocation',
+        }),
+        201,
+      );
+      const pv = await preview(program, date);
+      expect(pv.blocking).toContainEqual({
+        code: 'SAFEGUARDING_REQUIREMENT_UNMET',
+        subjectType: 'OCCURRENCE',
+        subjectId: x.id,
+        requirementId: r.id,
+      });
+      const res = await publish(program, date, [
+        'ELIGIBILITY_ADVISORY_UNMET',
+        'QUALIFICATION_EXPIRING',
+      ]);
+      s.problem(res, 422, 'PUBLICATION_BLOCKED');
+      expect(body(res).publicationProblems).toEqual([
+        {
+          code: 'SAFEGUARDING_REQUIREMENT_UNMET',
+          subjectType: 'OCCURRENCE',
+          subjectId: x.id,
+          requirementId: r.id,
+        },
+      ]);
+      expect(
+        (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } })).publishedRevision,
+      ).toBeNull();
+      // Cancelling it is never blocked by eligibility.
+      s.ok(
+        await s.call(owner, 'post', `/schedules/occurrences/${x.id}/cancel`, {
+          version: (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } }))
+            .version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+      );
+    });
+
+    it('ADVISORY unmet and EXPIRING_SOON warn and need acknowledgement (R3 tier 2)', async () => {
+      const advisoryType = await qualificationType();
+      const expiringType = await qualificationType();
+      const { program, assignment, person } = await setup();
+      await requirement(advisoryType, program, 'ADVISORY');
+      await requirement(expiringType, program, 'BLOCKING');
+      const date = nextDay();
+      await qualification(person, expiringType, { expiresOn: addDays(date, 10) });
+      // One-off creation needs the acknowledgement too.
+      const create = (ack?: string[]) =>
+        s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId: assignment,
+          localDate: date,
+          localStartTime: '09:00',
+          localEndTime: '10:00',
+          reason: 'Synthetic one-off',
+          ...(ack ? { acknowledgeWarnings: ack } : {}),
+        });
+      const refused = await create();
+      s.problem(refused, 409, 'WARNINGS_UNACKNOWLEDGED');
+      expect(
+        body(refused)
+          .publicationWarnings?.map((w) => w.code)
+          .sort(),
+      ).toEqual(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']);
+      const x = s.ok(await create(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']), 201)
+        .body as { id: string };
+      const res = await publish(program, date);
+      s.problem(res, 409, 'WARNINGS_UNACKNOWLEDGED');
+      s.ok(
+        await publish(program, date, ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']),
+        201,
+      );
+      expect(await snapshot(x.id)).toMatchObject({
+        enforcement: 'ACTIVE',
+        acknowledged: ['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING'],
+      });
+    });
+
+    it('an unclassified requirement (impossible through the API) blocks with its own reason', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment } = await setup();
+      const date = nextDay();
+      const x = await duty(assignment, date);
+      const legacy = await legacyRequirement(typeId, program);
+      const res = await publish(program, date);
+      s.problem(res, 422, 'PUBLICATION_BLOCKED');
+      expect(body(res).publicationProblems).toEqual([
+        {
+          code: 'REQUIREMENT_UNCLASSIFIED',
+          subjectType: 'OCCURRENCE',
+          subjectId: x.id,
+          requirementId: legacy,
+        },
+      ]);
+      // Classify it so the rest of the suite is unaffected.
+      s.ok(
+        await s.call(owner, 'post', `/organization/eligibility-requirements/${legacy}/classify`, {
+          version: 1,
+          enforcement: 'ADVISORY',
+          reason: 'Synthetic',
+        }),
+        200,
+      );
+    });
+
+    it('workforce impact: a REASSIGN target that fails a blocking requirement is refused; ineligible successors stay drafts', async () => {
+      const typeId = await qualificationType();
+      const { program, assignment, person } = await setup();
+      await qualification(person, typeId);
+      await requirement(typeId, program, 'BLOCKING');
+      // The target (another Person in the program) does not meet it.
+      const target = await s.person(owner);
+      const te = await s.engagement(owner, target, { kind: 'EMPLOYMENT', startDate: d(-30) });
+      const targetAssignment = (
+        await s.assignment(owner, te.id, {
+          positionId: position,
+          programId: program,
+          startDate: d(-30),
+        })
+      ).id;
+      const date = nextDay();
+      await duty(assignment, date);
+      s.ok(await publish(program, date), 201);
+      const end = (extra: Record<string, unknown>) =>
+        s.call(
+          owner,
+          'post',
+          `/assignments/${assignment}/end`,
+          {
+            version: 0,
+            endDate: d(1),
+            endReasonCategory: 'COMPLETED',
+            reason: 'Synthetic end',
+            ...extra,
+          },
+          randomUUID(),
+        );
+      const version = async () =>
+        (await prisma.assignment.findUniqueOrThrow({ where: { id: assignment } })).version;
+      const refusal = s.problem(await end({ version: await version() }), 409, 'SCHEDULE_IMPACT');
+      const res = await end({
+        version: await version(),
+        scheduleResolution: {
+          impactToken: refusal.scheduleImpact?.impactToken,
+          uncovered: { action: 'REASSIGN', toAssignmentId: targetAssignment },
+        },
+      });
+      s.problem(res, 422, 'NOT_ELIGIBLE');
+      expect(body(res).eligibilityFindings).toEqual([
+        expect.objectContaining({
+          assignmentId: targetAssignment,
+          outcome: 'UNMET',
+          occurrenceId: null,
+        }),
+      ]);
+      expect(
+        (await prisma.assignment.findUniqueOrThrow({ where: { id: assignment } })).endDate,
+      ).toBeNull();
+    });
+  });
+});
