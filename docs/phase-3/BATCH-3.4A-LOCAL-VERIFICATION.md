@@ -2,16 +2,78 @@
 
 **This is not GitHub CI.** The suite ran in the Claude Code development environment. Commits carry `[skip ci]`, and no GitHub Action was triggered.
 
-| Item            | Value                                                                                                                                                                                                                                                                                                                                                                                                     |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)                                                                                                                                                                                                                                                                                      |
-| Commit verified | **Acceptance round (2026-11-12):** `0ee6088eeda6464eec873ac21cb46c6bc07abe7e`, the **final code commit**. The run was on `3577ed2`, which differs from it only in documentation. The product source (`apps/*/src`, `packages/contracts/src`, migrations) is unchanged since `4de208b`; this round changed only `apps/api/test/eligibility-enforcement.int-spec.ts`. **Previous round:** `4de208b` (below) |
-| Working tree    | Clean at the start of the run (`dirty=0`)                                                                                                                                                                                                                                                                                                                                                                 |
-| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                                                                                                                                                                                                                                                                                                                  |
-| Date            | 2026-11-12 (acceptance round); 2026-11-11 (previous round)                                                                                                                                                                                                                                                                                                                                                |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                                                                                                                                                                      |
-| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                                                                                                                                                                             |
-| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                                                                                                                                                                                                                                                                                                           |
+| Item            | Value                                                                                                                                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)                                                                                                                                                                        |
+| Commit verified | **R-1 round (2026-11-12):** the final code commit is `eff499b8efb9bd4adf79052e6c08383c683a248d`, verified at `1c741e5` (documentation only after it). **Result: 14 of 15** (check 10, see below). **Acceptance round:** `0ee6088` at `3577ed2`, 15/15. **Previous round:** `4de208b`, 15/15 |
+| Working tree    | Clean at the start of the run (`dirty=0`)                                                                                                                                                                                                                                                   |
+| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                                                                                                                                                                                                    |
+| Date            | 2026-11-12 (acceptance round); 2026-11-11 (previous round)                                                                                                                                                                                                                                  |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                                                        |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                                                               |
+| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                                                                                                                                                                                             |
+
+## R-1 round (2026-11-12): the 15 checks on `1c741e5` (code = `eff499b`)
+
+**The change under test:** R-1. `UNCLASSIFIED` → `ADVISORY` is Owner-only (one condition in `classify`), with two new tests.
+
+**Targeted verification before the full runs:**
+
+- **Eligibility suite:** **26/26** on three consecutive runs.
+- **Affected suites:** migration, route protection, organization, documents, qualifications, and the access and organization concurrency suites: **93/93**.
+- **Unit:** 507/507.
+- **Mutants E25–E32:** all killed; E31 (R-1 reverted) by both R-1 tests.
+- **Independent re-review:** no Critical, High or Medium findings.
+
+**Before each run:**
+
+- no stale processes;
+- a clean tree;
+- only `*_test` databases;
+- `CI=1`;
+- the pressure (PSI) sampler running.
+
+**Two full runs, both 14 of 15.** Checks 1–9 and 11–15 passed in both. Check 10 failed in both, on the same 3.1A test file. **Neither is reported as a pass.**
+
+| Run                                                | Check 10               | Failures                                                                                                                                                            |
+| -------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks-r1`                                        | 1,055 passed, 3 failed | `schedules-concurrency` T1/I1 (timeout at 15 s), then T1/I2 as a consequence; and the S31 program-month preview p95 (one slow sample; I/O pressure peaked at 18.6%) |
+| `checks-r1b` (instrumented: JSON reporter and PSI) | 1,055 passed, 3 failed | `schedules-concurrency` T1/I1 (timeout at 15 s), then T1/I2 and D1 as consequences. **The preview passed**                                                          |
+
+**The other results were the same in both runs:**
+
+- unit 148 + 102 + 507;
+- 37 migrations, with no drift;
+- browser and accessibility **130/130**;
+- no known vulnerabilities;
+- gitleaks: 246 commits, no leaks;
+- backup and restore 11/11;
+- eligibility suite 26/26 within check 10;
+- H1 race (`r1b`): end first 11, classification first 1.
+
+**Root cause of the T1/I1 timeouts, established in `checks-r1b`.** This **corrects the acceptance round's attribution to I/O stalls.**
+
+1. **I/O and CPU were idle.** In `r1b`, the JSON reporter's file start times put T1/I1 in a window where I/O pressure peaked at **0.18%** and CPU pressure at 3.9%.
+2. **The file uses its own fresh scratch database**, so database size is not a factor either.
+3. **The Postgres log shows exactly one `deadlock detected` per second** throughout T1/I1 (14:34:00 → 14:34:16, 16 deadlocks). `deadlock_timeout` is **1 s**.
+4. **Why each deadlock costs a second.** T1/I1 deliberately races two transactions to commit together. When both deferred exclusion checks wait on each other, PostgreSQL detects the deadlock only after `deadlock_timeout` and aborts one transaction. The test accepts that outcome (`40P01`) as correct; exactly one transaction committed on every lap that finished.
+5. **So the runtime is roughly the number of laps that deadlock, times 1 s.** That number varies from run to run by chance.
+6. **The passing diagnostic run (T1/I1 in 9.3 s) also logged one deadlock per second**, but only about 9 deadlocked laps. The failing runs reached 15 or more.
+
+**Conclusion:**
+
+- **The failure is a pre-existing Phase 3.1A test-design fragility.** The 15 s budget is exceeded whenever 15 or more of the 200 laps deadlock.
+- **It is not a 3.4A regression.** No 3.4A migration or trigger touches `shift_occurrences`, and the test inserts with raw SQL.
+- **The follow-on failures (I2, D1) are artifacts.** Vitest does not stop a timed-out test's loop, which keeps using the shared connections `a` and `b`.
+- **The preview outlier is a separate, intermittent single-sample effect** documented in `../perf/phase-3-3.4a.md`. It passed in `r1b`.
+
+**Not done:** no threshold was changed, no test was skipped, and no further blind reruns were made.
+
+**Options for the owner** (any of them changes test infrastructure, so it needs approval):
+
+- (a) lower `deadlock_timeout` for the **disposable test cluster** only (for example 100 ms in the test container and CI service configuration). The assertions and the 15 s budget stay unchanged, and deadlocks are detected faster;
+- (b) record T1/I1's deadlock count and budget its runtime per deadlock;
+- (c) accept a rerun, with the explanation above, as the verification for this round.
 
 ## Acceptance round (2026-11-12): the 15 checks on `3577ed2` (code = `0ee6088`)
 
@@ -79,7 +141,7 @@
    - T1/I1 took 9.3 s;
    - the preview samples were 539–625 ms in run order;
    - peak `io full` was 4.3%, and never above 5%.
-5. **Conclusion:** the failures coincide with transient I/O stalls in this shared container. Both tests are wall-clock bound, and T1/I1 normally uses about 62% of its limit.
+5. **Conclusion at the time (corrected in the R-1 round, above):** the failures coincide with transient I/O stalls in this shared container. For T1/I1 this was wrong: its timeouts come from deadlock detection (`deadlock_timeout` 1 s per deadlocked lap). Both tests are wall-clock bound, and T1/I1 normally uses about 62% of its limit.
 6. **Thresholds were not changed.**
 7. The passing run above was made with the sampler running, so any recurrence could be correlated with pressure. Its peak was 6.9%.
 8. **Recommendation:** treat T1/I1's margin as a known CI-environment sensitivity. If it recurs on GitHub CI, profile it there before considering any change to the test.
