@@ -70,9 +70,10 @@ function futureDutiesSql(state: 'WORKING' | 'PUBLISHED', now: Date): Prisma.Sql 
  * S43; API-CONTRACTS §10.1).
  *
  * - **Classify** (`POST /organization/eligibility-requirements/:id/classify`): the only way to
- *   change `enforcement`. `UNCLASSIFIED` → `BLOCKING`/`ADVISORY` and `ADVISORY` → `BLOCKING`
- *   need `organization.manage`; `BLOCKING` → `ADVISORY` needs the Owner-only
- *   `organization.manage_safeguarding` (S43). Audited with old → new and the reason.
+ *   change `enforcement`. `UNCLASSIFIED` → `BLOCKING` and `ADVISORY` → `BLOCKING` need
+ *   `organization.manage`; `BLOCKING` → `ADVISORY` (S43) and `UNCLASSIFIED` → `ADVISORY` (R-1,
+ *   Owner decision 2026-11-12) need the Owner-only `organization.manage_safeguarding`.
+ *   Audited with old → new and the reason.
  * - **Report** (read-only): per requirement, counts only (no names).
  * - **Activate** (`organization.manage_safeguarding`): refused while any requirement is
  *   unclassified (`409 CLASSIFICATION_INCOMPLETE`) or when the echoed blocked-duty counts
@@ -122,20 +123,33 @@ export class EligibilityEnforcementService {
             `The requirement is already ${input.enforcement.toLowerCase()}.`,
           );
         }
-        if (row.enforcement === 'BLOCKING' && input.enforcement === 'ADVISORY') {
+        // S43 / P34A-15 / R-1 (Owner decision 2026-11-12): anything that ends up ADVISORY from
+        // a mandatory state is Owner-only. BLOCKING -> ADVISORY is a downgrade; UNCLASSIFIED ->
+        // ADVISORY would otherwise let a delegate weaken an unclassified (blocking once active)
+        // requirement and then end it as ADVISORY. UNCLASSIFIED -> BLOCKING stays delegable.
+        // Re-checked here, against the grants re-read under the exclusive lock.
+        if (
+          input.enforcement === 'ADVISORY' &&
+          (row.enforcement === 'BLOCKING' || row.enforcement === 'UNCLASSIFIED')
+        ) {
           const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
             'organization.manage_safeguarding',
           ] as const);
           if (!cov['organization.manage_safeguarding'].org) {
+            const fromBlocking = row.enforcement === 'BLOCKING';
             throw new AccessRefusal(
               'FORBIDDEN',
-              'Only the Owner can downgrade a blocking safeguarding requirement.',
+              fromBlocking
+                ? 'Only the Owner can downgrade a blocking safeguarding requirement.'
+                : 'Only the Owner can classify an unclassified safeguarding requirement as advisory.',
               {
                 action: 'access.denied',
                 subject: { type: 'eligibility_requirement', id },
                 details: {
                   required: ['organization.manage_safeguarding'],
-                  where: 'eligibility:downgrade',
+                  where: fromBlocking
+                    ? 'eligibility:downgrade'
+                    : 'eligibility:unclassified_advisory',
                 },
               },
             );

@@ -1372,5 +1372,94 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         where: 'transaction',
       });
     }, 60_000);
+
+    it('R-1: a delegated Admin cannot classify an UNCLASSIFIED requirement as ADVISORY, nor then end it', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const legacy = await legacyRequirement(typeId, program);
+      const at = (id: string, action: string) =>
+        `/organization/eligibility-requirements/${id}/${action}`;
+      const classifyAs = (actor: Actor, id: string, version: number, enforcement: string) =>
+        s.call(actor, 'post', at(id, 'classify'), {
+          version,
+          enforcement,
+          reason: 'R-1 classification',
+        });
+      const endIt = (actor: Actor, id: string, version: number) =>
+        s.call(actor, 'post', at(id, 'end'), { version, endDate: d(-1), reason: 'R-1 end' });
+      const before = await requirementState(legacy);
+      expect(before.enforcement).toBe('UNCLASSIFIED');
+      const { actor } = await delegatedAdmin(['ADMIN']);
+      // Step 1 of the loophole: UNCLASSIFIED -> ADVISORY by a delegate is refused, audited.
+      s.problem(await classifyAs(actor, legacy, before.version, 'ADVISORY'), 403, 'FORBIDDEN');
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({
+        subjectType: 'eligibility_requirement',
+        subjectId: legacy,
+      });
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage_safeguarding'],
+        where: 'eligibility:unclassified_advisory',
+      });
+      // Step 2: ending the still-UNCLASSIFIED requirement is refused too (P34A-15).
+      s.problem(await endIt(actor, legacy, before.version), 403, 'FORBIDDEN');
+      expect(await requirementState(legacy)).toEqual(before);
+      expect(
+        await prisma.auditEvent.count({
+          where: {
+            action: {
+              in: [
+                'organization.eligibility_requirement.classified',
+                'organization.eligibility_requirement.ended',
+              ],
+            },
+            subjectId: legacy,
+          },
+        }),
+      ).toBe(0);
+      // UNCLASSIFIED -> BLOCKING stays delegable (approved policy); the BLOCKING -> ADVISORY
+      // downgrade and its end stay Owner-only.
+      const other = await legacyRequirement(await qualificationType(), program);
+      const upgraded = eligibilityRequirementSchema.parse(
+        s.ok(await classifyAs(actor, other, 1, 'BLOCKING'), 200).body,
+      );
+      expect(upgraded).toMatchObject({ enforcement: 'BLOCKING', version: 2 });
+      s.problem(await classifyAs(actor, other, 2, 'ADVISORY'), 403, 'FORBIDDEN');
+      s.problem(await endIt(actor, other, 2), 403, 'FORBIDDEN');
+      // The Owner may classify as ADVISORY; an ADVISORY requirement is then ordinary.
+      s.ok(await classifyAs(owner, legacy, before.version, 'ADVISORY'), 200);
+      s.ok(await endIt(actor, legacy, before.version + 1), 200);
+    });
+
+    it('R-1 race: Owner authority revoked after the route guard: UNCLASSIFIED -> ADVISORY is refused by its recheck', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const legacy = await legacyRequirement(typeId, program);
+      const before = await requirementState(legacy);
+      // ADMIN keeps organization.manage, so only the R-1 Owner-only recheck can refuse.
+      const { actor, grantOf } = await delegatedAdmin(['ADMIN', 'OWNER']);
+      const res = await raceAgainstRecheck(
+        classifyCall(actor, legacy, before.version, 'ADVISORY'),
+        revoke(grantOf('OWNER')),
+      );
+      s.problem(res, 403, 'FORBIDDEN');
+      expect(await requirementState(legacy)).toEqual(before);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'organization.eligibility_requirement.classified', subjectId: legacy },
+        }),
+      ).toBe(0);
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage_safeguarding'],
+        where: 'eligibility:unclassified_advisory',
+      });
+    }, 60_000);
   });
 });
