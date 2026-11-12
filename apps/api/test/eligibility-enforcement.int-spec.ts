@@ -1141,7 +1141,15 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
           let parked: Awaited<ReturnType<typeof waiters>>;
           for (;;) {
             parked = await waiters();
-            if (parked.length >= 1 || settled) break;
+            // Fully parked: pg_locks lists the ungranted request as soon as it is queued, and
+            // the backend sets wait_event_type = 'Lock' a moment later, just before sleeping.
+            // Wait for both (an observation taken in between is not yet a parked request).
+            if (
+              settled ||
+              (parked.length >= 1 && parked.every((p) => p.wait_event_type === 'Lock'))
+            ) {
+              break;
+            }
             if (Date.now() > deadline) throw new Error('the request never reached the lock');
             await new Promise((resolve) => setImmediate(resolve));
           }
