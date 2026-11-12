@@ -10,6 +10,7 @@ import {
 } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
@@ -1103,5 +1104,193 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         version += 1;
       }
     });
+  });
+
+  describe('transactional permission rechecks (security review M2; S43)', () => {
+    /**
+     * A deterministic race barrier. The test holds the access-control lock exclusively, as a
+     * real grant revocation does, in its own transaction (so both shared and exclusive
+     * operations park behind it), fires the request, and waits until
+     * PostgreSQL reports a backend waiting for that exact lock in this database. That wait
+     * proves the request passed its route guard (which runs before any lock) and is parked
+     * before the transactional recheck. `between` then runs inside the lock-holding
+     * transaction (for example, a grant revocation), which commits and releases the lock.
+     */
+    async function raceAgainstRecheck(
+      send: () => Promise<request.Response>,
+      between: (tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0]) => Promise<void>,
+    ): Promise<request.Response> {
+      let pending: Promise<request.Response> | undefined;
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
+          pending = send();
+          const deadline = Date.now() + 15_000;
+          for (;;) {
+            const waiting = await prisma.$queryRaw<{ n: number }[]>`
+              SELECT count(*)::int AS n FROM pg_locks
+              WHERE locktype = 'advisory' AND NOT granted
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                AND ((classid::bigint << 32) | objid::bigint) = ${ACCESS_CONTROL_LOCK_KEY}::bigint`;
+            if ((waiting[0]?.n ?? 0) >= 1) break;
+            if (Date.now() > deadline) throw new Error('the request never reached the lock');
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          await between(tx);
+        },
+        { maxWait: 10_000, timeout: 30_000 },
+      );
+      if (!pending) throw new Error('request not started');
+      return pending;
+    }
+
+    const classifyCall = (actor: Actor, id: string, version: number, enforcement: string) => () =>
+      s
+        .call(actor, 'post', `/organization/eligibility-requirements/${id}/classify`, {
+          version,
+          enforcement,
+          reason: 'Race classification',
+        })
+        .then((r) => r);
+
+    const revoke =
+      (grantId: string) =>
+      async (tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0]) => {
+        await tx.userRoleGrant.update({
+          where: { id: grantId },
+          data: { revokedAt: new Date(), revokedById: owner.user.id, revocationReason: 'REVOKED' },
+        });
+      };
+
+    async function delegatedAdmin(roles: readonly ('ADMIN' | 'OWNER')[]) {
+      const actor = await actorWith(app, roles, 'Synthetic Race Admin');
+      const grants = await prisma.userRoleGrant.findMany({
+        where: { userId: actor.user.id, revokedAt: null },
+        include: { role: { select: { key: true } } },
+      });
+      const grantOf = (key: string) => {
+        const g = grants.find((x) => x.role.key === key);
+        if (!g) throw new Error(`no ${key} grant`);
+        return g.id;
+      };
+      return { actor, grantOf };
+    }
+
+    const requirementState = async (id: string) =>
+      prisma.eligibilityRequirement.findUniqueOrThrow({
+        where: { id },
+        select: { enforcement: true, version: true, endDate: true, updatedAt: true },
+      });
+
+    it('control: with the same barrier and no revocation, the parked classification succeeds', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const r = await requirement(typeId, program, 'ADVISORY');
+      const { actor } = await delegatedAdmin(['ADMIN']);
+      const res = await raceAgainstRecheck(
+        classifyCall(actor, r.id, r.version, 'BLOCKING'),
+        async () => {},
+      );
+      s.ok(res, 200);
+      expect((await requirementState(r.id)).enforcement).toBe('BLOCKING');
+    }, 60_000);
+
+    it('organization.manage revoked after the route guard: the classification is refused in the transaction', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const r = await requirement(typeId, program, 'ADVISORY');
+      const before = await requirementState(r.id);
+      const { actor, grantOf } = await delegatedAdmin(['ADMIN']);
+      const res = await raceAgainstRecheck(
+        classifyCall(actor, r.id, r.version, 'BLOCKING'),
+        revoke(grantOf('ADMIN')),
+      );
+      s.problem(res, 403, 'FORBIDDEN');
+      // The requirement is unchanged and no successful classification was committed.
+      expect(await requirementState(r.id)).toEqual(before);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'organization.eligibility_requirement.classified', subjectId: r.id },
+        }),
+      ).toBe(0);
+      // The refusal comes from the transactional recheck (not the route guard), and is audited
+      // after the rollback as access.denied.
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({ outcome: 'DENIED' });
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage'],
+        where: 'transaction',
+      });
+    }, 60_000);
+
+    it('Owner authority revoked after the route guard: the BLOCKING -> ADVISORY downgrade is refused by its own recheck', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const before = await requirementState(r.id);
+      // Both roles: organization.manage (ADMIN) survives the revocation, so only the
+      // downgrade-specific Owner-only recheck can refuse.
+      const { actor, grantOf } = await delegatedAdmin(['ADMIN', 'OWNER']);
+      const res = await raceAgainstRecheck(
+        classifyCall(actor, r.id, r.version, 'ADVISORY'),
+        revoke(grantOf('OWNER')),
+      );
+      s.problem(res, 403, 'FORBIDDEN');
+      expect(await requirementState(r.id)).toEqual(before);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'organization.eligibility_requirement.classified', subjectId: r.id },
+        }),
+      ).toBe(0);
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]).toMatchObject({
+        outcome: 'DENIED',
+        subjectType: 'eligibility_requirement',
+        subjectId: r.id,
+      });
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage_safeguarding'],
+        where: 'eligibility:downgrade',
+      });
+      // Control: the requirement is not stuck; the Owner can still downgrade it.
+      s.ok(await classifyCall(owner, r.id, before.version, 'ADVISORY')(), 200);
+    }, 60_000);
+
+    it('Owner authority revoked after the route guard: ending a BLOCKING requirement is refused by its own recheck', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const before = await requirementState(r.id);
+      const { actor, grantOf } = await delegatedAdmin(['ADMIN', 'OWNER']);
+      const res = await raceAgainstRecheck(
+        () =>
+          s
+            .call(actor, 'post', `/organization/eligibility-requirements/${r.id}/end`, {
+              version: r.version,
+              endDate: d(-1),
+              reason: 'Race end',
+            })
+            .then((x) => x),
+        revoke(grantOf('OWNER')),
+      );
+      s.problem(res, 403, 'FORBIDDEN');
+      expect(await requirementState(r.id)).toEqual(before);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'organization.eligibility_requirement.ended', subjectId: r.id },
+        }),
+      ).toBe(0);
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]?.details).toMatchObject({ where: 'eligibility:end_blocking' });
+    }, 60_000);
   });
 });
