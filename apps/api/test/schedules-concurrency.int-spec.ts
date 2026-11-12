@@ -9,7 +9,7 @@ import {
   attempt,
   barrier,
   cancelDuty,
-  connect,
+  connectForRaces,
   insertDuty,
   insertTemplateDuty,
   jitter,
@@ -18,6 +18,7 @@ import {
   pgCode,
   publishDuty,
   slot,
+  TEST_DEADLOCK_TIMEOUT,
 } from './support/schedule-sql.js';
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -106,8 +107,8 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
     owner = await actorWith(app, ['OWNER'], 'Synthetic Owner');
     program = await s.program(owner);
     position = await s.position(owner);
-    a = await connect();
-    b = await connect();
+    a = await connectForRaces();
+    b = await connectForRaces();
   });
 
   afterAll(async () => {
@@ -134,6 +135,49 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
       }),
     ]);
   }
+
+  it('test configuration (Option A): the race connections detect a genuine deadlock after 100 ms', async () => {
+    // The effective setting on the very connections that run the races.
+    for (const c of [a, b]) {
+      const row = (await c.query<{ deadlock_timeout: string }>('SHOW deadlock_timeout')).rows[0];
+      expect(row?.deadlock_timeout).toBe(TEST_DEADLOCK_TIMEOUT);
+    }
+    // A genuine deadlock (opposite lock order): PostgreSQL still detects it and aborts exactly
+    // one transaction with 40P01; the other then acquires its lock and commits.
+    const k1 = Math.floor(Math.random() * 1e12);
+    const k2 = k1 + 1;
+    await a.query('BEGIN');
+    await b.query('BEGIN');
+    await a.query('SELECT pg_advisory_xact_lock($1)', [k1]);
+    await b.query('SELECT pg_advisory_xact_lock($1)', [k2]);
+    const grab = (c: pg.Client, key: number) =>
+      c.query('SELECT pg_advisory_xact_lock($1)', [key]).then(
+        () => 'acquired' as const,
+        async (error: unknown) => {
+          // An aborted transaction keeps its locks until it ends: end it so the survivor runs.
+          await c.query('ROLLBACK');
+          return pgCode(error);
+        },
+      );
+    const started = performance.now();
+    const outcomes = await Promise.all([grab(a, k2), grab(b, k1)]);
+    const elapsed = performance.now() - started;
+    expect([...outcomes].sort()).toEqual(['40P01', 'acquired']);
+    const survivor = outcomes[0] === 'acquired' ? a : b;
+    await survivor.query('COMMIT');
+    // Detected well before the 1 s PostgreSQL default would allow.
+    expect(elapsed).toBeLessThan(1_000);
+    // Both sessions are idle and usable again; no lock is left behind.
+    for (const c of [a, b]) {
+      expect((await c.query<{ s: number }>('SELECT 1 AS s')).rows[0]?.s).toBe(1);
+    }
+    const held = await a.query<{ n: string }>(
+      `SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory'
+         AND ((classid::bigint << 32) | objid::bigint) IN ($1, $2)`,
+      [k1, k2],
+    );
+    expect(Number(held.rows[0]?.n)).toBe(0);
+  });
 
   it(`T1/I1: concurrent conflicting inserts — exactly one commits (${RUNS} runs)`, async () => {
     const k = await keys();
@@ -452,7 +496,7 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
   async function stress(url: string | undefined, ks: Keys[], workers: number, ops: number) {
     const unexpected: string[] = [];
     const tally: Record<string, number> = {};
-    const clients = await Promise.all(Array.from({ length: workers }, () => connect(url)));
+    const clients = await Promise.all(Array.from({ length: workers }, () => connectForRaces(url)));
     try {
       await Promise.all(
         clients.map(async (c) => {
@@ -527,8 +571,8 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
           RATE_LIMIT_MAX: '100000',
         }),
       );
-      m1 = await connect(scratch.url);
-      m2 = await connect(scratch.url);
+      m1 = await connectForRaces(scratch.url);
+      m2 = await connectForRaces(scratch.url);
       // The mutation: remove I1's exclusion constraint (only in this scratch database).
       await m1.query(
         'ALTER TABLE shift_occurrences DROP CONSTRAINT shift_occurrences_assignment_no_overlap',

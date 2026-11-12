@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { assertSafeTestDatabase } from '../../scripts/test-database-guard.js';
 
 /**
  * Raw SQL writers for the Batch 3.1A concurrency suite (ARCHITECTURE-CLARIFICATIONS R10.6).
@@ -32,6 +33,53 @@ export function slot(h: number): { start: string; end: string; from: string; to:
 export async function connect(url = process.env.DATABASE_URL): Promise<pg.Client> {
   const client = new pg.Client({ connectionString: url });
   await client.connect();
+  return client;
+}
+
+/**
+ * Deadlock detection delay for race connections on **disposable test clusters only**
+ * (Owner decision "Option A", Batch 3.4A, 2026-11-12). PostgreSQL's default is 1 s. The T1
+ * races accept a deadlock abort (`40P01`) as a correct outcome, and each one used to cost a
+ * full second, so the suite's runtime depended on how many laps happened to deadlock. Faster
+ * detection changes no outcome: a deadlock is still detected and one transaction aborted.
+ */
+export const TEST_DEADLOCK_TIMEOUT = '100ms';
+
+/**
+ * A raw connection for the concurrency races, with {@link TEST_DEADLOCK_TIMEOUT} in effect.
+ *
+ * - Refuses anything but a guarded, local `*_test` database (the repository's own guard).
+ * - Uses the session setting when the role may set it (the CI service user is the
+ *   container's superuser). Otherwise the dedicated test container must already be
+ *   configured with it (`ALTER SYSTEM`, see docs/phase-3/BATCH-3.4A-LOCAL-VERIFICATION.md); no
+ *   privilege is granted to the application role.
+ * - Fails loudly if the effective value is anything else, so the races never run silently
+ *   under the 1 s default.
+ */
+export async function connectForRaces(url = process.env.DATABASE_URL): Promise<pg.Client> {
+  assertSafeTestDatabase({ ...process.env, DATABASE_URL: url });
+  const client = await connect(url);
+  const show = async () =>
+    (await client.query<{ deadlock_timeout: string }>('SHOW deadlock_timeout')).rows[0]
+      ?.deadlock_timeout;
+  if ((await show()) !== TEST_DEADLOCK_TIMEOUT) {
+    try {
+      await client.query(`SET deadlock_timeout = '${TEST_DEADLOCK_TIMEOUT}'`);
+    } catch (error) {
+      await client.end();
+      throw new Error(
+        `deadlock_timeout must be ${TEST_DEADLOCK_TIMEOUT} for the concurrency races. This role ` +
+          'cannot set it per session, so configure the disposable test container instead ' +
+          `(ALTER SYSTEM SET deadlock_timeout = '${TEST_DEADLOCK_TIMEOUT}').`,
+        { cause: error },
+      );
+    }
+  }
+  const effective = await show();
+  if (effective !== TEST_DEADLOCK_TIMEOUT) {
+    await client.end();
+    throw new Error(`deadlock_timeout is ${effective}, expected ${TEST_DEADLOCK_TIMEOUT}`);
+  }
   return client;
 }
 
