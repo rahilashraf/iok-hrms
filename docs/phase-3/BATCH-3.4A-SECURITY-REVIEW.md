@@ -269,6 +269,29 @@ The race tests are genuine.
 - **Low (documentation):** the permission description seeded by the applied migration still reads "Downgrade a blocking eligibility requirement and activate…" and does not mention UNCLASSIFIED → ADVISORY. It is cosmetic. **Not changed:** the applied migration must not be edited; a later migration may refresh the description.
 - **Info:** the R-1 test asserts the audit only for the first refusal. The second refusal comes from the H1 check, whose audit is asserted in the H1 test.
 
+### Test-infrastructure change "Option A" (Owner decision 2026-11-12): independent review
+
+**The change** (`cc7dd1d`, `0d61ef5`, `a0d6397`): the concurrency races run with `deadlock_timeout = 100ms` on disposable `*_test` databases only. It uses a session setting (CI and docker compose run as their containers' superusers); otherwise a container-level `ALTER SYSTEM` on a dedicated test server. Details are in `BATCH-3.4A-LOCAL-VERIFICATION.md` and `docs/LOCAL-SETUP.md`.
+
+**Independent read-only review: approved. No Critical, High or Medium findings.**
+
+- **No leakage to production or staging.** Only test code and one setup document changed. The helper runs `assertSafeTestDatabase` on the exact URL it connects to. `src/`, the migrations, the CI workflow and docker compose are unchanged.
+- **No change to application-level deadlock handling.**
+- **No reduction in coverage.** Timeouts, lap counts, barriers, accepted codes, the committed-exactly-once checks and the invariant checks are unchanged. The new test proves the effective value and that a genuine deadlock is still detected.
+- **No privileges granted.** A non-superuser fails loudly. The fallback is configuration of the test server by its own superuser.
+- **No effect on integrity safeguards.**
+- **Local and CI are consistent:** session `SET` in both CI and compose. Nowhere do the races run silently at 1 s.
+
+**Low findings, all corrected in `a0d6397`:**
+
+- a comment pointed to the wrong document;
+- the documentation now states that the compose server, which also hosts `iok_hrms_dev`, does not qualify for the container-level fallback;
+- the configuration test now ends both transactions in a `finally` block.
+
+**Info:** `schedules-timetable-concurrency.int-spec.ts` still uses plain connections at the 1 s default. Its tests have 300 s budgets, so this is not a defect, but it is a possible follow-up for consistency.
+
+**A separate correction to the 3.4A M2 race barrier** (`c4eecd9`, test code): the barrier now waits until the request is fully parked (`wait_event_type = 'Lock'` as well as the ungranted lock) before its self-verification. Mutants **E25–E32** were re-run and are all still killed, so the R-1, H1 and M2 protections are unchanged.
+
 ## Info notes (no change)
 
 - **Ended unclassified requirements:** they are not counted as unclassified, but after activation they still block past or backfilled duties. Classifying them needs only `organization.manage`, as a first classification (S43).

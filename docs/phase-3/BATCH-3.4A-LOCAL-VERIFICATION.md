@@ -106,7 +106,29 @@ Every run used effective `deadlock_timeout` 100 ms.
 - **This is a pre-existing sensitivity of the 3.1A/3.2 performance suite**, unrelated to Option A or to 3.4A. **The threshold was not changed.**
 - **The 3.1B RM3-C test executed and passed** in this run, at about 11:30 Toronto time, outside its self-skip window.
 
-A second full run on the same commit is recorded below.
+**Run 2** (`checks-optA3`, on `a0d6397`): **14 of 15.** Check 10: 1,058 passed, 1 failed, 0 skipped.
+
+- `schedules-concurrency` passed: T1/I1 took 2.5 s.
+- **The preview passed** (p95 641 ms).
+- **The failure was a defect in my own 3.4A race barrier** (test code), in the M2 test "control and race for activation".
+  - The barrier saw the request's ungranted lock in `pg_locks` before the backend had set `wait_event_type = 'Lock'` in `pg_stat_activity`. PostgreSQL sets that field just before the backend sleeps.
+  - The self-verification then asserted on that in-between observation.
+  - **Fix (`c4eecd9`):** the polling loop waits until both conditions hold. It is still condition-based, and no assertion was weakened.
+  - **After the fix:** the eligibility suite passed **26/26 on three consecutive runs**, on freshly migrated databases. Mutants **E25–E32 were re-run and are all still killed**, each by its targeted race test.
+
+**Run 3** (`checks-optA4`, on `c4eecd9`): **14 of 15.** Check 10: 1,058 passed, 1 failed, 0 skipped.
+
+- `schedules-concurrency` passed, the preview passed (p95 613 ms), and the eligibility suite passed.
+- **The failure was the Phase 2 test `work.int-spec.ts` A6.** Its setup step, creating a person, got `409` after 20 ms. A6 is a pre-existing Phase 2 test, unchanged since Batch 2.7, and shares no code with Option A or 3.4A.
+- **The likely cause is a random test-data collision.**
+  - The helper names every person "Amina Work⟨suffix⟩". The suffix keeps only the a–f characters of a random UUID, truncated to 8. That is shorter than 8 characters in about 5.4% of draws, and only 1,296 values at 4 letters.
+  - The Phase 2 duplicate rule refuses an exact `name_key` match (`409 POSSIBLE_DUPLICATE`).
+  - By the end of the run the shared test database held **745** "Amina" people.
+- **Not fully confirmed:** the log truncates the response body.
+- **Not systematic:** `work.int-spec.ts` alone on fresh databases passed **20/20 three times**.
+- **Recommended follow-up, outside this authorization:** make that fixture's suffix full-entropy, as `schedules-concurrency` already does.
+
+**Run 4** (`checks-optA5`, on `c4eecd9`) is recorded below.
 
 ## R-1 round (2026-11-12): the 15 checks on `1c741e5` (code = `eff499b`)
 
