@@ -2,16 +2,111 @@
 
 **This is not GitHub CI.** The suite ran in the Claude Code development environment. Commits carry `[skip ci]`, and no GitHub Action was triggered.
 
-| Item            | Value                                                                                                                                                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)                                                                                                                                                                        |
-| Commit verified | **R-1 round (2026-11-12):** the final code commit is `eff499b8efb9bd4adf79052e6c08383c683a248d`, verified at `1c741e5` (documentation only after it). **Result: 14 of 15** (check 10, see below). **Acceptance round:** `0ee6088` at `3577ed2`, 15/15. **Previous round:** `4de208b`, 15/15 |
-| Working tree    | Clean at the start of the run (`dirty=0`)                                                                                                                                                                                                                                                   |
-| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                                                                                                                                                                                                    |
-| Date            | 2026-11-12 (acceptance round); 2026-11-11 (previous round)                                                                                                                                                                                                                                  |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                                                        |
-| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                                                               |
-| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                                                                                                                                                                                             |
+| Item            | Value                                                                                                                                                                                                                                                                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)                                                                                                                                                                                                                                                |
+| Commit verified | **Option A round (2026-11-12):** final **product** code `eff499b8efb9bd4adf79052e6c08383c683a248d` (unchanged); final **test** code `a0d6397861c12d08e1fa2488e8b419a1c40963c9`. See that section for the 15-check results. **Earlier rounds:** R-1 (`eff499b`, 14/15 twice, root cause below), acceptance (`0ee6088`, 15/15) and the first round (`4de208b`, 15/15) |
+| Working tree    | Clean at the start of the run (`dirty=0`)                                                                                                                                                                                                                                                                                                                           |
+| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                                                                                                                                                                                                                                                                            |
+| Date            | 2026-11-12 (acceptance round); 2026-11-11 (previous round)                                                                                                                                                                                                                                                                                                          |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                                                                                                                                |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                                                                                                                                       |
+| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                                                                                                                                                                                                                                                                     |
+
+## Option A round (2026-11-12): test-only `deadlock_timeout` and final verification
+
+**Owner decision:** Option A was approved. PostgreSQL's deadlock detection drops to **100 ms on disposable test databases only**, to fix the T1/I1 runtime variance diagnosed in the R-1 round (below). No product code changed. The final product code is still `eff499b`.
+
+### The change (test infrastructure and documentation only)
+
+| File                                              | Change                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps/api/test/support/schedule-sql.ts`           | `TEST_DEADLOCK_TIMEOUT = '100ms'` and `connectForRaces(url)`, described below                                                                                                                                                                     |
+| `apps/api/test/schedules-concurrency.int-spec.ts` | The race connections use `connectForRaces`: T1/T2 `a`/`b`, the 8 T8 workers, and the T10 scratch `m1`/`m2`. A new first test, "test configuration (Option A)", checks the effective value on both race connections and a genuine deadlock (below) |
+| `docs/LOCAL-SETUP.md`                             | How the setting is applied, and which servers may and may not be configured                                                                                                                                                                       |
+
+**What `connectForRaces(url)` does:**
+
+1. It runs the repository's guard, `assertSafeTestDatabase`, on the exact URL it connects to, so only local `*_test` targets pass.
+2. If the effective value is not `100ms`, it sets it **per session**.
+3. If the role may not set it, it fails loudly and names the container-level fix. **No privilege is granted.**
+4. It re-reads `SHOW deadlock_timeout` and fails on any other value. The races therefore never run silently at the 1 s default.
+
+**Unchanged:** the 15 s timeout, the lap counts (`RUNS` 200, `STRESS_OPS` 2000), the barriers and jitter, the accepted codes (`23P01`/`40P01`, `23514`/`40P01`, `40P01`/`23505`), the committed-exactly-once checks, the invariant-view checks, application code, migrations, the CI workflow and docker compose.
+
+### Where the setting applies
+
+| Environment                                                                                                                      | Mechanism                                                                                                                                                               | Effective value                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| **CI** (`.github/workflows/ci.yml`)                                                                                              | The tests connect as the service container's `POSTGRES_USER` `iok`, a superuser, so the **session** `SET` succeeds. No workflow change                                  | 100 ms on the race sessions only                                                              |
+| **docker compose** (local)                                                                                                       | Same: the compose user is the container superuser, so the session `SET` applies. **The compose server is not reconfigured**; it also hosts `iok_hrms_dev`               | 100 ms on the race sessions only                                                              |
+| **This verification container** (`iok-pg17`, disposable, test databases only), with the **non-superuser** role `iok_local_owner` | The session `SET` is refused (`42501`), as demonstrated. The container's own superuser ran `ALTER SYSTEM SET deadlock_timeout = '100ms'` and reloaded the configuration | `SHOW` returns `100ms` from the configuration file for `iok_local_owner`; nothing was granted |
+| **Staging and production**                                                                                                       | Not touched; the helper is test code and refuses non-`*_test` targets                                                                                                   | PostgreSQL default                                                                            |
+
+**Negative control,** before the container was configured: the suite failed at once with "deadlock_timeout must be 100ms … configure the disposable test container instead". It did not run the races at 1 s.
+
+### The new configuration test
+
+The test (about 110 ms):
+
+- **Effective value:** `SHOW deadlock_timeout` is `100ms` on both race connections.
+- **A genuine deadlock:** two sessions take advisory locks in opposite order. Exactly one gets `40P01`, and the other acquires its lock and **commits**. Detection takes **< 1,000 ms**, which proves the 1 s default is not in effect.
+- **Clean-up:** both sessions are usable afterwards, and no advisory lock is left. Both transactions are ended in a `finally` block, so a failure cannot poison the later races (a review fix).
+
+### Stability: `schedules-concurrency` on freshly recreated, migrated databases
+
+Every run used effective `deadlock_timeout` 100 ms.
+
+| Code                  | Run | Result | File | Config test | T1/I1  | Deadlocks in T1/I1 | T1/I2  | D1     | T8     | Deadlocks in the file |
+| --------------------- | --- | ------ | ---- | ----------- | ------ | ------------------ | ------ | ------ | ------ | --------------------- |
+| `cc7dd1d`             | 1   | 12/12  | 94 s | 0.11 s      | 4.83 s | ~8                 | 35.8 s | 13.7 s | 32.3 s | 676                   |
+| `cc7dd1d`             | 2   | 12/12  | 81 s | 0.11 s      | 2.12 s | ~18                | 29.8 s | 13.8 s | 27.8 s | 608                   |
+| `cc7dd1d`             | 3   | 12/12  | 82 s | 0.11 s      | 2.47 s | ~18                | 30.9 s | 13.3 s | 27.7 s | 608                   |
+| **`a0d6397`** (final) | 1   | 12/12  | 86 s | 0.11 s      | 3.20 s | ~27                | 30.8 s | 13.8 s | 31.0 s | 658                   |
+| **`a0d6397`** (final) | 2   | 12/12  | 81 s | 0.11 s      | 2.99 s | ~26                | 30.6 s | 14.1 s | 25.4 s | 602                   |
+| **`a0d6397`** (final) | 3   | 12/12  | 85 s | 0.11 s      | 2.35 s | ~18                | 32.0 s | 13.8 s | 29.5 s | 643                   |
+
+**Before Option A:**
+
+- T1/I1 took 9.3 s, up to more than 15 s (a timeout);
+- T1/I2 took about 207 s;
+- T8 took about 236 s;
+- the file took about 280 s.
+
+**What the numbers show:**
+
+- Deadlocks are still produced and detected in volume (600+ per file), so **the races remain fully adversarial**.
+- Up to 27 deadlocked laps now cost about 3 s instead of about 27 s. The runtime no longer depends on how many laps deadlock.
+- The per-lap assertions held throughout: exactly one commit, the loser `23P01` or `40P01`, the invariant view empty.
+
+### Full 15-check runs on the final commit `a0d6397`
+
+**Before each run:**
+
+- no stale API, Next.js, Playwright or `prepare-db` processes;
+- a clean tree;
+- `DATABASE_URL` and `E2E_DATABASE_URL` on local `*_test` databases, with effective `deadlock_timeout` 100 ms;
+- `CI=1`;
+- the pressure sampler and the JSON reporter on.
+
+**Run 1** (`checks-optA2`): **14 of 15.** Checks 1–9 and 11–15 passed:
+
+- unit 148 + 102 + 507;
+- 37 migrations, no drift;
+- builds;
+- browser and accessibility **130/130**;
+- no known vulnerabilities;
+- gitleaks clean;
+- backup and restore 11/11.
+
+**Check 10:** 1,058 passed, 1 failed, **0 skipped**. **`schedules-concurrency` passed completely.** Inside the full run, T1/I1 took 2.0 s, and I/O pressure during the file was 0.28%.
+
+- **The one failure** was the S31 program-month **preview p95: 3,365 ms** against 2.5 s. Its p50 was a normal 566 ms: one slow sample in 20. It is the intermittent outlier documented in `../perf/phase-3-3.4a.md`.
+- **The JSON reporter's timestamps confirm the I/O cause.** During the performance file, I/O pressure peaked at **21.4% "full"**, with 23 samples above 5%, while CPU pressure was at most 0.19%. The file seeds about a million rows right before measuring; checkpoint and write-back I/O from that seed is the likely source of the stall.
+- **This is a pre-existing sensitivity of the 3.1A/3.2 performance suite**, unrelated to Option A or to 3.4A. **The threshold was not changed.**
+- **The 3.1B RM3-C test executed and passed** in this run, at about 11:30 Toronto time, outside its self-skip window.
+
+A second full run on the same commit is recorded below.
 
 ## R-1 round (2026-11-12): the 15 checks on `1c741e5` (code = `eff499b`)
 
