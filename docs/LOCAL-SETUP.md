@@ -193,8 +193,9 @@ deadlock.
   psql -U <superuser> -d postgres -c "ALTER SYSTEM SET deadlock_timeout = '100ms'" -c "SELECT pg_reload_conf()"
   ```
 
-  Never do this on a shared, staging or production server. Application connections there keep
-  PostgreSQL's default.
+  Never do this on a shared, staging or production server; application connections there
+  keep PostgreSQL's default. **The docker compose server does not qualify:** it also hosts
+  `iok_hrms_dev`. It needs no change anyway, because its superuser sets the value per session.
 
 `pnpm db:drift` is read-only. It exits non-zero when the live database differs from
 `schema.prisma`:

@@ -146,10 +146,6 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
     // one transaction with 40P01; the other then acquires its lock and commits.
     const k1 = Math.floor(Math.random() * 1e12);
     const k2 = k1 + 1;
-    await a.query('BEGIN');
-    await b.query('BEGIN');
-    await a.query('SELECT pg_advisory_xact_lock($1)', [k1]);
-    await b.query('SELECT pg_advisory_xact_lock($1)', [k2]);
     const grab = (c: pg.Client, key: number) =>
       c.query('SELECT pg_advisory_xact_lock($1)', [key]).then(
         () => 'acquired' as const,
@@ -159,12 +155,25 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
           return pgCode(error);
         },
       );
-    const started = performance.now();
-    const outcomes = await Promise.all([grab(a, k2), grab(b, k1)]);
-    const elapsed = performance.now() - started;
+    let outcomes: (string | null)[];
+    let elapsed: number;
+    try {
+      await a.query('BEGIN');
+      await b.query('BEGIN');
+      await a.query('SELECT pg_advisory_xact_lock($1)', [k1]);
+      await b.query('SELECT pg_advisory_xact_lock($1)', [k2]);
+      const started = performance.now();
+      outcomes = await Promise.all([grab(a, k2), grab(b, k1)]);
+      elapsed = performance.now() - started;
+      const survivor = outcomes[0] === 'acquired' ? a : b;
+      await survivor.query('COMMIT');
+    } finally {
+      // Whatever happened, leave both race connections outside any transaction (a no-op
+      // warning if already ended), so a failure here cannot poison the later races.
+      await a.query('ROLLBACK');
+      await b.query('ROLLBACK');
+    }
     expect([...outcomes].sort()).toEqual(['40P01', 'acquired']);
-    const survivor = outcomes[0] === 'acquired' ? a : b;
-    await survivor.query('COMMIT');
     // Detected well before the 1 s PostgreSQL default would allow.
     expect(elapsed).toBeLessThan(1_000);
     // Both sessions are idle and usable again; no lock is left behind.

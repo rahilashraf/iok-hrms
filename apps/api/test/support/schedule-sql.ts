@@ -51,7 +51,7 @@ export const TEST_DEADLOCK_TIMEOUT = '100ms';
  * - Refuses anything but a guarded, local `*_test` database (the repository's own guard).
  * - Uses the session setting when the role may set it (the CI service user is the
  *   container's superuser). Otherwise the dedicated test container must already be
- *   configured with it (`ALTER SYSTEM`, see docs/phase-3/BATCH-3.4A-LOCAL-VERIFICATION.md); no
+ *   configured with it (`ALTER SYSTEM`, see docs/LOCAL-SETUP.md, "Integration tests"); no
  *   privilege is granted to the application role.
  * - Fails loudly if the effective value is anything else, so the races never run silently
  *   under the 1 s default.
