@@ -1120,23 +1120,41 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       send: () => Promise<request.Response>,
       between: (tx: Parameters<Parameters<PrismaService['$transaction']>[0]>[0]) => Promise<void>,
     ): Promise<request.Response> {
+      const waiters = () =>
+        prisma.$queryRaw<{ pid: number; query: string; wait_event_type: string | null }[]>`
+          SELECT l.pid, a.query, a.wait_event_type FROM pg_locks l
+          JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND NOT l.granted
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND ((l.classid::bigint << 32) | l.objid::bigint) = ${ACCESS_CONTROL_LOCK_KEY}::bigint`;
       let pending: Promise<request.Response> | undefined;
+      let settled = false;
       await prisma.$transaction(
         async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(${ACCESS_CONTROL_LOCK_KEY}::bigint)`;
-          pending = send();
+          // Nothing else is waiting before the request is sent (the waiter below is ours).
+          expect(await waiters()).toEqual([]);
+          pending = send().finally(() => {
+            settled = true;
+          });
           const deadline = Date.now() + 15_000;
+          let parked: Awaited<ReturnType<typeof waiters>> = [];
           for (;;) {
-            const waiting = await prisma.$queryRaw<{ n: number }[]>`
-              SELECT count(*)::int AS n FROM pg_locks
-              WHERE locktype = 'advisory' AND NOT granted
-                AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                AND ((classid::bigint << 32) | objid::bigint) = ${ACCESS_CONTROL_LOCK_KEY}::bigint`;
-            if ((waiting[0]?.n ?? 0) >= 1) break;
+            parked = await waiters();
+            if (parked.length >= 1 || settled) break;
             if (Date.now() > deadline) throw new Error('the request never reached the lock');
             await new Promise((resolve) => setImmediate(resolve));
           }
+          // Self-verification of the race window: exactly one backend is parked on the
+          // access-control lock statement of a mutation (AccessMutations.run takes it before
+          // the recheck), and the request has not completed. So the route guard has passed
+          // and the recheck has not run yet when `between` commits.
+          expect(settled).toBe(false);
+          expect(parked).toHaveLength(1);
+          expect(parked[0]).toMatchObject({ wait_event_type: 'Lock' });
+          expect(parked[0]?.query).toMatch(/pg_advisory_xact_lock(_shared)?\(/);
           await between(tx);
+          expect(settled).toBe(false);
         },
         { maxWait: 10_000, timeout: 30_000 },
       );
@@ -1291,6 +1309,68 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       });
       expect(denied).toHaveLength(1);
       expect(denied[0]?.details).toMatchObject({ where: 'eligibility:end_blocking' });
+    }, 60_000);
+
+    it('control and race for activation: Owner authority revoked after the route guard is refused by the activation recheck', async () => {
+      // Enforcement is already active here: an authorized activation reaches the one-way check
+      // (409), which comes after the Owner-only recheck.
+      const activateCall = (actor: Actor) => () =>
+        s
+          .call(actor, 'post', '/organization/scheduling-eligibility/activate', {
+            reason: 'Race activation',
+            confirmation: 'ENFORCE ELIGIBILITY',
+            expectedBlockedDuties: { blockedPublishedDuties: 0, blockedWorkingDuties: 0 },
+          })
+          .then((x) => x);
+      const control = await delegatedAdmin(['OWNER']);
+      s.problem(
+        await raceAgainstRecheck(activateCall(control.actor), async () => {}),
+        409,
+        'CONFLICT',
+      );
+      const before = await prisma.schedulingSettings.findFirstOrThrow();
+      const { actor, grantOf } = await delegatedAdmin(['OWNER']);
+      const res = await raceAgainstRecheck(activateCall(actor), revoke(grantOf('OWNER')));
+      s.problem(res, 403, 'FORBIDDEN');
+      expect(await prisma.schedulingSettings.findFirstOrThrow()).toEqual(before);
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage_safeguarding'],
+        where: 'eligibility:activate',
+      });
+    }, 60_000);
+
+    it('organization.manage revoked after the route guard: creating a requirement is refused in the transaction', async () => {
+      const typeId = await qualificationType();
+      const { program } = await setup();
+      const { actor, grantOf } = await delegatedAdmin(['ADMIN']);
+      const res = await raceAgainstRecheck(
+        () =>
+          s
+            .call(actor, 'post', '/organization/eligibility-requirements', {
+              qualificationTypeId: typeId,
+              programId: program,
+              startDate: d(0),
+              enforcement: 'ADVISORY',
+            })
+            .then((x) => x),
+        revoke(grantOf('ADMIN')),
+      );
+      s.problem(res, 403, 'FORBIDDEN');
+      expect(
+        await prisma.eligibilityRequirement.count({ where: { qualificationTypeId: typeId } }),
+      ).toBe(0);
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: actor.user.id },
+      });
+      expect(denied).toHaveLength(1);
+      expect(denied[0]?.details).toMatchObject({
+        required: ['organization.manage'],
+        where: 'transaction',
+      });
     }, 60_000);
   });
 });
