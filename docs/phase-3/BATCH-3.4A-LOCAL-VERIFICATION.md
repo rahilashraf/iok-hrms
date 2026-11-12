@@ -2,18 +2,101 @@
 
 **This is not GitHub CI.** The suite ran in the Claude Code development environment. Commits carry `[skip ci]`, and no GitHub Action was triggered.
 
-| Item            | Value                                                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)   |
-| Commit verified | `4de208bfb0a7fd83a0a98894c595d871b7bf9b2e`, the **final product-code commit**. Later commits change documentation only |
-| Working tree    | Clean at the start of the run (`dirty=0`)                                                                              |
-| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                               |
-| Date            | 2026-11-11 (UTC)                                                                                                       |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role   |
-| Data            | Synthetic only; disposable `*_test` databases                                                                          |
-| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                        |
+| Item            | Value                                                                                                                                                                                                                                                                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4A: eligibility enforcement for scheduling (backend, plus one Phase 2 compatibility field, P34A-13)                                                                                                                                                                                                                                                                                      |
+| Commit verified | **Acceptance round (2026-11-12):** `0ee6088eeda6464eec873ac21cb46c6bc07abe7e`, the **final code commit**. The run was on `3577ed2`, which differs from it only in documentation. The product source (`apps/*/src`, `packages/contracts/src`, migrations) is unchanged since `4de208b`; this round changed only `apps/api/test/eligibility-enforcement.int-spec.ts`. **Previous round:** `4de208b` (below) |
+| Working tree    | Clean at the start of the run (`dirty=0`)                                                                                                                                                                                                                                                                                                                                                                 |
+| Baseline        | `main` at `534c2c8171fea1d7e860539151fa28825154bc1d` (Batch 3.3, PR #30)                                                                                                                                                                                                                                                                                                                                  |
+| Date            | 2026-11-12 (acceptance round); 2026-11-11 (previous round)                                                                                                                                                                                                                                                                                                                                                |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                                                                                                                                                                      |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                                                                                                                                                                             |
+| Production      | **Not touched.** No Railway access, no deployment, no change to production data                                                                                                                                                                                                                                                                                                                           |
 
-## The 15 checks (`4de208b`)
+## Acceptance round (2026-11-12): the 15 checks on `3577ed2` (code = `0ee6088`)
+
+**Before the run:**
+
+- no stale API, Next.js, Playwright, `prepare-db` or vitest processes;
+- the working tree was clean (`dirty=0`);
+- the suites target only local `*_test` databases (`iok_hrms_test`, `iok_hrms_e2e_test`, uniquely named scratch databases), enforced by `test-database-guard.ts`;
+- **`CI=1`**, so Playwright reused no server;
+- a pressure (PSI) sampler recorded I/O and CPU stalls every second.
+
+| #   | Check                         | Exit | Duration | Result                                                                                                                  |
+| --- | ----------------------------- | ---- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
+| 1   | Formatting                    | 0    | 11 s     | Clean                                                                                                                   |
+| 2   | Linting                       | 0    | 34 s     | No errors, no warnings                                                                                                  |
+| 3   | Typechecking                  | 0    | 15 s     | All packages                                                                                                            |
+| 4   | Unit tests                    | 0    | 12 s     | contracts **148/148**, web **102/102**, API **507/507**                                                                 |
+| 5   | Prisma validate               | 0    | 1 s      | Valid                                                                                                                   |
+| 6   | Fresh database                | 0    | 0 s      | Dropped and recreated                                                                                                   |
+| 7   | Migrations                    | 0    | 2 s      | **37** migrations                                                                                                       |
+| 8   | Drift                         | 0    | 2 s      | No difference                                                                                                           |
+| 9   | Migration status              | 0    | 1 s      | Up to date                                                                                                              |
+| 10  | API integration               | 0    | 1,241 s  | **1,055 passed, 1 skipped** (1,056) in **93/93** files, the S31 performance suite included. The skip is explained below |
+| 11  | Production builds             | 0    | 11 s     | All three                                                                                                               |
+| 12  | Browser + accessibility       | 0    | 337 s    | **130/130** (`CI=1`, servers started by Playwright)                                                                     |
+| 13  | Dependency audit              | 0    | 1 s      | No known vulnerabilities                                                                                                |
+| 14  | Secret scan (gitleaks 8.30.1) | 0    | 2 s      | 242 commits; no leaks                                                                                                   |
+| 15  | Backup and restore            | 0    | 8 s      | All 11 PASS                                                                                                             |
+
+**The one skipped test** is `schedules-slot-protection-corrections.int-spec.ts:528`, "RM3-C: a later JOINT holder duty in a started slot…", from Batch 3.1B.
+
+- It calls `ctx.skip()` by design when its three-hour slot, starting 10 minutes before "now", would cross local midnight in Toronto. A Salah slot never crosses midnight.
+- The run reached it at about 21:40 Toronto time, so it skipped. It is a pre-existing time-of-day guard, not a hidden failure.
+- **It did not execute in this run.** It executed and passed in the previous round's full run (`4de208b`: 1,050 passed, none skipped).
+
+**Acceptance-round evidence:**
+
+- **Eligibility suite:** 24/24 (H1 race in this run: end first 12, classification first 0).
+- **Performance:**
+  - engine: 3,000 duties p95 27 ms; one duty p95 2 ms;
+  - preview: p50 571 / p95 621 ms;
+  - publish: 1.39 s;
+  - report: p95 2,533 ms; state: p95 227 ms.
+- **I/O pressure during the run:** peak "full" 6.9%; 12 samples above 5%.
+
+### Acceptance-round runs before the passing one, kept for the record
+
+**Affected-suites run (before the full checks), on the non-fresh shared `iok_hrms_test`, immediately after a Docker restart:** 186 of 188 passed.
+
+- `schedules-concurrency` T1/I1 (200 laps of committing transactions; limit 15 s) timed out.
+- T1/I2 then failed at run 0 (`committed: 0`). Vitest does not stop a timed-out test's loop, so I1 kept racing on the same two connections while I2 ran. I2's failure is a consequence of I1's, not a separate defect.
+- Run alone afterwards, the file passed 11/11, with T1/I1 at **9.5 s**.
+
+**Full 15-check run on `3577ed2` (fresh database, `CI=1`): 14 of 15 passed; check 10 failed** with 1,053 passed and 3 failed. **No product code was involved.** The code under test is identical to `4de208b`, where these tests passed, and this round changed only the eligibility test file.
+
+- `schedules-concurrency` T1/I1 timed out at 15 s, and T1/I2 again followed as its consequence.
+- The S31 program-month preview had a p95 of **3,260 ms** against the 2.5 s limit. Its p50 was a normal 548 ms: one slow sample in 20, the outlier pattern documented in `../perf/phase-3-3.4a.md`.
+
+**Investigation, rather than a blind rerun:**
+
+1. Host I/O pressure at the end of that run was `io full avg10` **10.5%**.
+2. `pg_test_fsync` on the database volume afterwards measured about 270 µs per fsync (3,600–4,400 per second), so the disk is healthy when it is not stalled.
+3. Postgres checkpoint write times are dominated by pacing, so they are not evidence either way.
+4. **A diagnostic run** of the two affected files alone, on a freshly recreated and migrated database, with the pressure sampler running, passed **23/23**:
+   - T1/I1 took 9.3 s;
+   - the preview samples were 539–625 ms in run order;
+   - peak `io full` was 4.3%, and never above 5%.
+5. **Conclusion:** the failures coincide with transient I/O stalls in this shared container. Both tests are wall-clock bound, and T1/I1 normally uses about 62% of its limit.
+6. **Thresholds were not changed.**
+7. The passing run above was made with the sampler running, so any recurrence could be correlated with pressure. Its peak was 6.9%.
+8. **Recommendation:** treat T1/I1's margin as a known CI-environment sensitivity. If it recurs on GitHub CI, profile it there before considering any change to the test.
+
+**Concurrency tests added in this round:**
+
+- six permission-revocation race tests, each self-verifying its race window;
+- mutants E25–E30, each killed by its targeted test (results in `BATCH-3.4A-SECURITY-REVIEW.md`).
+
+**Fixes to this round's own test code:**
+
+- the race barrier first held the lock in shared mode, so the shared-lock end operation never waited; it was changed to exclusive, as a real revocation holds it;
+- a lint error (an unused initial value), fixed in `0ee6088`.
+
+Neither changed product behaviour.
+
+## Previous round: the 15 checks (`4de208b`, 2026-11-11)
 
 | #   | Check                         | Exit | Duration | Result                                                                                                                                                                       |
 | --- | ----------------------------- | ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
