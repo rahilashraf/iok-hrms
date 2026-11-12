@@ -217,14 +217,57 @@ The race tests are genuine.
 
 **Findings and disposition:**
 
-| ID  | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                                                  | Disposition                                                                                                                                                                                                                                                                                                                                                                                           |
-| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R-1 | Low      | **UNCLASSIFIED → ADVISORY → end.** `classify` allows UNCLASSIFIED → ADVISORY with `organization.manage`, because S43 permits a first classification by delegates. An Admin can then end the now-ADVISORY requirement, so the UNCLASSIFIED half of P34A-15 can be side-stepped in two audited steps. After activation this matters only for ended UNCLASSIFIED requirements, which still block past or backfilled duties. | **Reported for an owner decision; not changed** (it is approved S43 behaviour). Options: (a) accept, since the first classification is a delegated act by design; or (b) require `manage_safeguarding` for UNCLASSIFIED → ADVISORY, leaving UNCLASSIFIED → BLOCKING delegable. **Recommendation: (b).** It is a one-line change in `classify` plus a test, and would be done after an owner decision. |
-| R-2 | Low      | **L4 also affects backfilled duties** with correct data.                                                                                                                                                                                                                                                                                                                                                                 | Folded into **PP-L4** (assessment and tests above).                                                                                                                                                                                                                                                                                                                                                   |
-| R-3 | Low      | The race tests did not self-verify; activation and creation were not raced.                                                                                                                                                                                                                                                                                                                                              | **Fixed** (`6466ac8`, `0ee6088`): six race tests, mutants E25–E30 killed.                                                                                                                                                                                                                                                                                                                             |
-| R-4 | Info     | A grant whose `valid_until` passes between the in-transaction re-read and the commit still commits. Time is not serialized by the lock; the window is milliseconds. A user's own sign-out is likewise not serialized.                                                                                                                                                                                                    | Accepted; inherent.                                                                                                                                                                                                                                                                                                                                                                                   |
-| R-5 | Info     | Two simultaneous, overlapping requirement creations under the shared lock can both succeed (the clash check's `FOR UPDATE` cannot lock rows that do not exist yet).                                                                                                                                                                                                                                                      | Harmless: requirements only add to each other.                                                                                                                                                                                                                                                                                                                                                        |
-| R-6 | Info     | Publication and `endRequirement` both hold the shared lock and can interleave, so a publication sees either version of a concurrent Owner end.                                                                                                                                                                                                                                                                           | Benign. This is already P34A-8.                                                                                                                                                                                                                                                                                                                                                                       |
+| ID  | Severity | Finding                                                                                                                                                                                                                                                                 | Disposition                                                                                                       |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| R-1 | Low      | **UNCLASSIFIED → ADVISORY → end.** `classify` allowed UNCLASSIFIED → ADVISORY with `organization.manage` (a delegable first classification). An Admin could then end the now-ADVISORY requirement, side-stepping the UNCLASSIFIED half of P34A-15 in two audited steps. | **✅ Resolved** (Owner decision 2026-11-12: correct before merge; fixed in `eff499b`; see the R-1 section below). |
+| R-2 | Low      | **L4 also affects backfilled duties** with correct data.                                                                                                                                                                                                                | Folded into **PP-L4** (assessment and tests above).                                                               |
+| R-3 | Low      | The race tests did not self-verify; activation and creation were not raced.                                                                                                                                                                                             | **Fixed** (`6466ac8`, `0ee6088`): six race tests, mutants E25–E30 killed.                                         |
+| R-4 | Info     | A grant whose `valid_until` passes between the in-transaction re-read and the commit still commits. Time is not serialized by the lock; the window is milliseconds. A user's own sign-out is likewise not serialized.                                                   | Accepted; inherent.                                                                                               |
+| R-5 | Info     | Two simultaneous, overlapping requirement creations under the shared lock can both succeed (the clash check's `FOR UPDATE` cannot lock rows that do not exist yet).                                                                                                     | Harmless: requirements only add to each other.                                                                    |
+| R-6 | Info     | Publication and `endRequirement` both hold the shared lock and can interleave, so a publication sees either version of a concurrent Owner end.                                                                                                                          | Benign. This is already P34A-8.                                                                                   |
+
+### R-1 correction (Owner decision 2026-11-12, `eff499b`)
+
+**Change** (`eligibility-enforcement.service.ts`, `classify`): a move to `ADVISORY` from either `BLOCKING` **or `UNCLASSIFIED`** requires the Owner-only, non-delegable `organization.manage_safeguarding`.
+
+- It is checked against the grants re-read inside the transaction, under the exclusive access-control lock.
+- A refusal is `403`, audited after the rollback as `access.denied` with `where: eligibility:downgrade` (from BLOCKING) or `eligibility:unclassified_advisory` (from UNCLASSIFIED).
+- `UNCLASSIFIED` → `BLOCKING` keeps the approved delegable policy (`organization.manage`).
+- Ending a `BLOCKING` or `UNCLASSIFIED` requirement stays Owner-only (P34A-15).
+
+**Tests** (`eligibility-enforcement.int-spec.ts`):
+
+- **"R-1":** on a real `UNCLASSIFIED` row, a delegated Admin's UNCLASSIFIED → ADVISORY is refused (exact audit fields; the row unchanged; no `classified` or `ended` event), and so is its subsequent end. Also asserted:
+  - the Admin's UNCLASSIFIED → BLOCKING still succeeds;
+  - BLOCKING → ADVISORY and ending stay refused for the Admin;
+  - the Owner may classify as ADVISORY, after which the requirement is ordinary.
+- **"R-1 race":** an Admin+Owner actor loses only the Owner grant after the route guard; the self-verifying barrier is used. Because ADMIN keeps `organization.manage`, only the R-1 recheck can refuse it (`eligibility:unclassified_advisory`).
+
+**Results:**
+
+- The suite passed **26/26 on three consecutive runs**.
+- **Mutation:**
+  - **E31** (R-1 reverted to BLOCKING only) is killed by both R-1 tests;
+  - **E32** (the Owner-only check uses pre-transaction grants) is killed by the downgrade race and the R-1 race;
+  - **E25–E30** re-run and all still killed.
+- The H1 bypass and M2 race tests are unchanged and pass.
+
+**Independent re-review of `eff499b`** (read-only): **R-1 is fully closed. No Critical, High or Medium findings.** It confirmed:
+
+- **No other route reaches an endable state:**
+  - creation cannot produce `UNCLASSIFIED` (schema and trigger);
+  - an `ADVISORY` copy over a live requirement is refused by the clash check;
+  - no row can return to `UNCLASSIFIED`;
+  - a classify replay meets the version check;
+  - classify and end serialize (exclusive and shared locks, row `FOR UPDATE`, version).
+- **The approved delegable path is unchanged:** UNCLASSIFIED → BLOCKING still needs only `organization.manage`.
+- **The audit is correct.**
+- **The new tests cannot pass vacuously.**
+
+**Its findings:**
+
+- **Low (documentation):** the permission description seeded by the applied migration still reads "Downgrade a blocking eligibility requirement and activate…" and does not mention UNCLASSIFIED → ADVISORY. It is cosmetic. **Not changed:** the applied migration must not be edited; a later migration may refresh the description.
+- **Info:** the R-1 test asserts the audit only for the first refusal. The second refusal comes from the H1 check, whose audit is asserted in the H1 test.
 
 ## Info notes (no change)
 
