@@ -128,7 +128,46 @@ Every run used effective `deadlock_timeout` 100 ms.
 - **Not systematic:** `work.int-spec.ts` alone on fresh databases passed **20/20 three times**.
 - **Recommended follow-up, outside this authorization:** make that fixture's suffix full-entropy, as `schedules-concurrency` already does.
 
-**Run 4** (`checks-optA5`, on `c4eecd9`) is recorded below.
+**Run 4** (`checks-optA5`, on `c4eecd9`, the final test code): ✅ **15 of 15.**
+
+| #   | Check                   | Exit | Duration | Result                                                     |
+| --- | ----------------------- | ---- | -------- | ---------------------------------------------------------- |
+| 1   | Formatting              | 0    | 12 s     | Clean                                                      |
+| 2   | Linting                 | 0    | 40 s     | No errors, no warnings                                     |
+| 3   | Typechecking            | 0    | 14 s     | All packages                                               |
+| 4   | Unit tests              | 0    | 11 s     | contracts 148/148, web 102/102, API 507/507                |
+| 5   | Prisma validate         | 0    | 2 s      | Valid                                                      |
+| 6   | Fresh database          | 0    | 0 s      | Dropped and recreated                                      |
+| 7   | Migrations              | 0    | 1 s      | 37 migrations                                              |
+| 8   | Drift                   | 0    | 2 s      | No difference                                              |
+| 9   | Migration status        | 0    | 1 s      | Up to date                                                 |
+| 10  | API integration         | 0    | 857 s    | **1,059/1,059** tests in **93/93** files, **none skipped** |
+| 11  | Production builds       | 0    | 14 s     | All three                                                  |
+| 12  | Browser + accessibility | 0    | 350 s    | **130/130** (`CI=1`; servers started by Playwright)        |
+| 13  | Dependency audit        | 0    | 1 s      | No known vulnerabilities                                   |
+| 14  | Secret scan (gitleaks)  | 0    | 1 s      | 253 commits; no leaks                                      |
+| 15  | Backup and restore      | 0    | 7 s      | All 11 PASS                                                |
+
+**What check 10 included:**
+
+- the Option A configuration test (0.11 s);
+- T1/I1 in **1.9 s**;
+- the eligibility suite 26/26 (H1 race: end first 12, classification first 0);
+- **the 3.1B RM3-C test, which executed and passed** (outside its near-midnight self-skip window);
+- performance: preview p50 551 / p95 632 ms; publish 1.44 s; engine p95 25 ms;
+- peak I/O pressure: 5.3%.
+
+**After the run:** no API, Next.js, Playwright or `prepare-db` processes remained.
+
+**Summary of the Option A round:**
+
+- **Four full runs on the final test code, `a0d6397` then `c4eecd9`.** `schedules-concurrency` passed in every one.
+- **The three 14/15 runs** each had a different, investigated failure, unrelated to the deadlock change:
+  - an I/O-correlated preview outlier;
+  - a defect in my M2 barrier's self-check, now fixed;
+  - a Phase 2 random-name collision.
+- **The final run passed 15 of 15.**
+- **No threshold was changed and no test was skipped.**
 
 ## R-1 round (2026-11-12): the 15 checks on `1c741e5` (code = `eff499b`)
 
