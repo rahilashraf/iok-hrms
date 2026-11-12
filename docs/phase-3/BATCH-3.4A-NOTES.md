@@ -30,7 +30,9 @@
 | Q3  | Overlaps created by coverage (3.4B) | `ONE_TIME` overlap authorizations may also name coverage assignments, with the approved interval recorded as for duties (O1). This needs an additive migration on the 3.3 tables.                 |
 | Q4  | Releasing confirmed coverage (3.4B) | **Staged until published**, as every other schedule change (S7).                                                                                                                                  |
 
-## Design choices made while implementing (owner confirmation requested)
+## Design choices made while implementing (✅ all Owner-approved 2026-11-12)
+
+The owner approved P34A-1 … P34A-17 on 2026-11-12 (see [`OPEN-DECISIONS.md` §13](OPEN-DECISIONS.md)). The P34A-13 frontend exceptions are not to be expanded. P34A-15 resolves the S43 gap. P34A-17's privacy restrictions are kept.
 
 | ID      | Choice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -48,7 +50,7 @@
 | P34A-12 | **New codes.** Errors: `422 NOT_ELIGIBLE`, `409 CLASSIFICATION_INCOMPLETE`, `409 ACTIVATION_COUNTS_CHANGED`. Publication problems: `SAFEGUARDING_REQUIREMENT_UNMET`, `REQUIREMENT_UNCLASSIFIED`, each with an optional `requirementId`. Warnings: `ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`.                                                                                                                                                                                                                                                                                                                           |
 | P34A-13 | **Phase 2 compatibility (deviation from "backend only").** Creating a requirement now needs `enforcement` (R11.5), so the existing Phase 2 requirement form gains one required **"Scheduling enforcement"** select (Blocking or Advisory). Without it the existing UI would break. **Also (`dd9c58e`):** permission keys in the role editor and role view, and audit action names, wrap at narrow widths (`break-all`). Without that, the new 32-character `organization.manage_safeguarding` key made `/roles/new` overflow at 320 px (WCAG 1.4.10). Nothing else changed in the frontend.                                         |
 | P34A-14 | A requirement whose qualification type is **inactive** is still evaluated, as in the Phase 2 display.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| P34A-15 | **Ending a `BLOCKING` or unclassified requirement is Owner-only** (security review H1). Ending it and re-creating it as `ADVISORY` would otherwise side-step the Owner-only downgrade. It needs `organization.manage_safeguarding`, re-read under the lock; refusals are `403` and audited. Ending an `ADVISORY` requirement is unchanged. **S43 does not mention ending a requirement: this is a decision gap for the owner.**                                                                                                                                                                                                     |
+| P34A-15 | **Ending a `BLOCKING` or unclassified requirement is Owner-only** (security review H1). Ending it and re-creating it as `ADVISORY` would otherwise side-step the Owner-only downgrade. It needs `organization.manage_safeguarding`, re-read under the lock; refusals are `403` and audited. Ending an `ADVISORY` requirement is unchanged. **Owner decision (2026-11-12): this resolves the S43 gap. Ending a mandatory requirement is a security-sensitive operation, equivalent to weakening its enforcement.**                                                                                                                   |
 | P34A-16 | **Acknowledgement reason** (security review M1, R3.2). Acknowledging `ELIGIBILITY_ADVISORY_UNMET` or `QUALIFICATION_EXPIRING`, on publish or one-off creation, requires `eligibilityAcknowledgementReason` (otherwise `400`). The reason is redacted, stored in each snapshot as `acknowledgementReason`, and audited. One-off acknowledgements are audited as `schedule.eligibility.acknowledged`, per duty.                                                                                                                                                                                                                       |
 | P34A-17 | **Deviation from R11.3: report counts withheld** (security review M3). The report's per-requirement counts can identify a person when a requirement covers one or two holders. Counts are returned only to callers with **organization-wide `documents.read`**. Other `organization.read` callers get the rows with `null` counts and `countsWithheld: true`.                                                                                                                                                                                                                                                                       |
 
@@ -84,11 +86,12 @@
 
 - **No override (S35):** a blocking failure is a blocking problem with no acknowledgement path. An unclassified requirement is never treated as advisory (R11.2).
 - **Authority (S43):** a downgrade, ending a blocking requirement (P34A-15) and activation each need the Owner-only, non-delegable permission, checked inside the transaction against grants re-read under the lock.
+- **Revocation races (security review M2, acceptance round):** deterministic race tests revoke a grant after the route guard has passed but before the transactional recheck. The barrier is the access-control lock, and the wait is observed in `pg_locks`. The tests cover classification (`organization.manage`), the `BLOCKING` → `ADVISORY` downgrade and ending a `BLOCKING` requirement (Owner grant). Each is refused, nothing changes, and no success audit event is committed. Activation and requirement creation are raced as well, and the barrier verifies its own race window. Mutants E25–E30 prove that the tests exercise the recheck itself.
 - **One-way activation:** enforced by the API and by the database.
 - **History:** snapshots are append-only. Later changes to qualifications or verifications never rewrite them; this is tested by archiving the qualification afterwards.
 - **Minimal disclosure:** see P34A-2. The report and the counts never name a person.
 
-## Residual risks carried forward (none resolved by this batch)
+## Residual risks carried forward (none resolved by this batch; classified 2026-11-12)
 
 - **F3** and **F8:** accepted residual risks; the pre-production items remain open.
 - **P33-14:** accepted with conditions; the monitoring and anti-probing items for pre-production remain open.
@@ -103,7 +106,16 @@
     - L3: applicability uses the duty's start (attribution) date, so a requirement starting on an overnight duty's end date does not apply to it;
     - L4: a qualification's `issued_on` is not compared with the duty date (inherited from Phase 2);
     - M4: the report and pending counts are not cached;
-  - the S43 decision gap on ending requirements (P34A-15).
+  - ~~the S43 decision gap on ending requirements~~: **resolved** by the owner's approval of P34A-15 (2026-11-12).
+- **Classification** (details in `OPEN-DECISIONS.md` §13):
+  - **accepted design behaviour:** L1, L3, P34A-8;
+  - **mitigated:** M4;
+  - **unresolved pre-production requirements:**
+    - **PP-L4:** must be fixed before production enforcement is activated (see the L4 assessment in the security review);
+    - the open items of F3, F8 and P33-14;
+  - **owner decision requested:** R-1, the UNCLASSIFIED → ADVISORY → end path (re-review, Low);
+  - **future design item:** SM5;
+  - **conditionally approved exception:** P32-10/F1.
 
 ## Changes to earlier code
 

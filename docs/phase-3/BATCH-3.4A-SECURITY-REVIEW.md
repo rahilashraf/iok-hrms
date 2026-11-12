@@ -58,6 +58,174 @@ I analysed every route that could weaken a `BLOCKING` requirement. Each one is p
 - **The S43 gap:** S43 does not say who may _end_ a requirement. 3.4A treats ending one as a downgrade (P34A-15).
 - **First classification:** classifying an `UNCLASSIFIED` requirement as `ADVISORY` needs only `organization.manage`, as S43 allows for a first classification. That matters only before activation, or for ended unclassified requirements.
 
+## Acceptance round (2026-11-12)
+
+### M2: transactional permission recheck, now with a deterministic revocation race test
+
+The M2 fix (`organization.manage` re-read under the lock) had no dedicated concurrency test. This round adds six tests to `eligibility-enforcement.int-spec.ts` under "transactional permission rechecks".
+
+**The barrier, with no timing dependence:**
+
+1. The test holds the access-control advisory lock exclusively in its own transaction, as a real grant revocation does.
+2. It fires the HTTP request.
+3. It waits until `pg_locks` shows a backend **waiting on that exact lock key** in the scratch database. The route guard runs before any lock, so this proves the request was authorized by the guard and is parked **before** the transactional recheck.
+4. Inside the lock-holding transaction, the test revokes the grant (`revoked_at`, `REVOKED`) and commits, which releases the lock.
+5. **Self-verification, added after the re-review** (`6466ac8`). Every test asserts:
+   - there is no waiter before the request is sent;
+   - exactly one backend is then waiting (`wait_event_type = Lock`) on the access-control lock statement, which `AccessMutations.run` issues before the recheck;
+   - the request is still pending both before and after the revocation commits.
+
+   A mis-parked barrier would therefore fail the test instead of passing vacuously.
+
+| Test                                                    | Revoked                                              | Expected refusal                                                                                                                                     | Assertions                                                                                                                                                                                                                |
+| ------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Control                                                 | nothing                                              | none: `200`                                                                                                                                          | Proves the barrier parks and releases a request that then succeeds                                                                                                                                                        |
+| Classification ADVISORY → BLOCKING by a delegated Admin | the ADMIN grant (`organization.manage`)              | `403` from `AccessMutations.run`                                                                                                                     | Requirement unchanged (enforcement, version, end date, `updated_at`). No `…classified` event. Exactly one `access.denied` (`DENIED`, `required: [organization.manage]`, `where: transaction`), audited after the rollback |
+| Downgrade BLOCKING → ADVISORY by an Admin+Owner         | only the OWNER grant; `organization.manage` survives | `403` from the **downgrade-specific** recheck                                                                                                        | Unchanged; no `…classified`; one `access.denied` with `where: eligibility:downgrade` and the requirement as subject. The Owner can still downgrade afterwards                                                             |
+| Ending a BLOCKING requirement by an Admin+Owner         | only the OWNER grant                                 | `403` from the **end-specific** recheck (P34A-15)                                                                                                    | Unchanged; no `…ended`; one `access.denied` with `where: eligibility:end_blocking`                                                                                                                                        |
+| Activation by an Owner (re-review)                      | the OWNER grant                                      | `403` from the activation recheck. The control, an unrevoked Owner, gets `409` already active, because that check comes after the permission recheck | `scheduling_settings` unchanged; one `access.denied` with `where: eligibility:activate`                                                                                                                                   |
+| Requirement creation by a delegated Admin (re-review)   | the ADMIN grant                                      | `403` from `AccessMutations.run`                                                                                                                     | No requirement row; one `access.denied` with `where: transaction`                                                                                                                                                         |
+
+**Mutation proof** (each mutant applied to a temporary copy and never committed):
+
+| Mutant | Change                                                                          | Result                                                        |
+| ------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| E25    | `classify` passes `[]` to `mutations.run` (the original M2 defect)              | Killed, only by the classification race test (21 others pass) |
+| E26    | The downgrade check uses grants loaded **before** the transaction               | Killed, only by the downgrade race test                       |
+| E27    | `AccessMutations.run` skips its permission loop                                 | Killed, only by the classification race test                  |
+| E28    | `endRequirement`'s Owner check uses grants loaded before the transaction        | Killed, only by the end race test                             |
+| E29    | `activate`'s Owner check uses grants loaded before the transaction              | Killed, only by the activation race test                      |
+| E30    | The requirement write path passes `[]` (no transactional `organization.manage`) | Killed, only by the creation race test                        |
+
+These mutants are invisible to the rest of the suite, which shows the new tests exercise the actual transactional authorization boundary rather than a denial before the transaction.
+
+- E25–E28 were first run against the original four tests, then all of E25–E30 against the hardened six.
+- E27 is killed by both tests that rely on the generic recheck.
+- The final file passed **24/24 on three consecutive runs** (plus a fourth after a lint-only change).
+- The H1 bypass tests are unchanged.
+
+### L4: future-dated qualifications (assessment; **unresolved pre-production requirement PP-L4**)
+
+**Exact behaviour.** A qualification's standing is derived by `bestQualification` (moved unchanged to `documents/qualification-standing.ts`), which uses only the following:
+
+- **`EXPIRED`:** `expires_on < date`;
+- **`UNVERIFIED`:** the latest decision on the current version is not `VERIFIED`;
+- **`EXPIRING_SOON`:** expiry within 30 days;
+- **`MET`:** otherwise.
+
+`issued_on` is never compared with the evaluation date. Creation and correction validate only `expires_on >= issued_on` (a CHECK constraint and the contract); a future `issued_on` is accepted. If the type has a default validity, `expires_on` is derived from `issued_on`, which pushes the expiry into the future as well.
+
+**Affected paths:** every eligibility consumer.
+
+| Path                                                        | Where                                                                                | Effect of a future `issued_on`                                                                              |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| Phase 2 derived eligibility (`GET /people/:id/eligibility`) | `qualifications.service.ts` → `bestQualification(…, today)`                          | Shown as met before the qualification is effective                                                          |
+| 3.4A engine                                                 | `scheduling/eligibility.ts` `evaluateDuties` → `bestQualification(…, duty end date)` | Treated as `MET` for duties before the issue date                                                           |
+| Publication preview and publish gate (S35)                  | `publication.service.ts`                                                             | **No `SAFEGUARDING_REQUIREMENT_UNMET` problem; the duty is published**                                      |
+| One-off creation, single and bulk (Scenario F)              | `scheduling.service.ts` `assertOneOffEligible`                                       | **The duty is created**                                                                                     |
+| Workforce impact (`REASSIGN`, successors)                   | `workforce-impact.service.ts`                                                        | Not refused or held                                                                                         |
+| Snapshots                                                   | `publication-writer.ts`                                                              | Record `state: MET`. The record is accurate about what was evaluated, but wrong as a safeguarding statement |
+| Preflight report, activation and pending counts             | `MET_SQL` in `eligibility-enforcement.service.ts`                                    | Counted as met, so the counts understate the blocked duties                                                 |
+
+**Demonstrated** with an uncommitted probe, after activation, on a `BLOCKING` requirement:
+
+1. A qualification with `issuedOn` 120 days ahead was created (`201`) and verified (`201`).
+2. A one-off duty before that date was created (`201`).
+3. An earlier duty was published (`201`), and its snapshot recorded `state: "MET"` with the verification id.
+
+**Impact on mandatory safeguarding.** A person whose mandatory (`BLOCKING`) qualification is not yet effective can be scheduled and published with no warning. This defeats the purpose of S35 for that person and period.
+
+**Exploitability:**
+
+- **For future duties, not reachable by a scheduler alone.** It needs a `documents.manage` holder to record the future date, and a **different** `documents.verify` holder to verify it, since the creator cannot decide (Phase 2 separation of duties).
+- **Corrected by the re-review:** both permissions are delegable at PROGRAM scope, so two program-scoped holders suffice; neither needs organization-wide authority.
+- **Realistic cause:** a data-entry error, such as a wrong year or a certificate issued for a future start, that a verifier misses.
+- **Backfilled duties (re-review, undocumented before):** a one-off created with `backfill: true` for a past date that precedes a **correctly entered** past or present `issued_on` evaluates as `MET`.
+  - Example: someone qualifies today, and a duty they worked last month without the qualification is backfilled.
+  - This needs **no data-entry error and no second privileged person**.
+  - Its snapshot then falsely asserts the requirement was met. The impact is the accuracy of the historical safeguarding record, not future scheduling.
+
+**Severity: Medium** (safeguarding correctness, no authorization bypass).
+
+**Not an additional bypass:** editing `issued_on` after verification creates a new version, which is unverified until decided again, so a verified record cannot be silently back- or forward-dated.
+
+**Pre-production resolution requirement (PP-L4).** It must be fixed before eligibility enforcement is activated in production with real data. It is recorded in `OPEN-DECISIONS.md` §13.
+
+**Recommended correction** (for owner approval; Phase 2 semantics were not changed in this round):
+
+1. **Standing:** add an effectivity rule to `bestQualification`. A qualification with `issued_on > date` is **`NOT_YET_EFFECTIVE`**, ranked as unmet (between `UNVERIFIED` and `EXPIRED`). It is never `MET` and never `EXPIRING_SOON`. A `null` `issued_on` keeps today's behaviour.
+2. **Which date:** for duties, a qualification must be effective **on the duty's start (local) date** and still valid on its end date. That keeps P34A-4 and closes the overnight case. The Phase 2 display uses today.
+   - `bestQualification` therefore needs two dates: effective-on and valid-on.
+   - **This includes backfilled duties.**
+3. **SQL parity:** add `AND (q.issued_on IS NULL OR q.issued_on <= <date>)` to `MET_SQL`, so the report and the activation counts match the engine.
+   The `unmet_today` derived table in `report` exposes only `person_id` and `end_date`, so a start-date column must be added there. The future-duty tables already expose `local_date`.
+4. **Disclosure:** findings keep `UNMET` (P34A-2); `NOT_YET_EFFECTIVE` appears only in snapshots and in the `documents.read` Phase 2 display.
+5. **Optional input guard:** a warning (not a refusal) when `issued_on` is in the future at creation or verification. Future issue dates can be legitimate.
+
+**Regression tests needed:**
+
+- **Unit:** `issued_on` after, on and before the evaluation date; `null`; combined with expiry; ranking against `EXPIRED` and `UNVERIFIED`.
+- **Integration, after activation:**
+  - a one-off duty is refused (`NOT_ELIGIBLE`);
+  - publication is blocked (`SAFEGUARDING_REQUIREMENT_UNMET`);
+  - `REASSIGN` is refused and successors are held;
+  - the snapshot records `NOT_YET_EFFECTIVE`;
+  - a duty on or after the issue date passes.
+- **Overnight:** a qualification issued on the duty's end date is refused.
+- **Backfill:** a backfilled duty dated before the issue date is refused (`NOT_ELIGIBLE`).
+- **Report and counts:** parity with the engine.
+- **Phase 2 display:** the new state.
+- **Mutants:** removing the rule, and comparing against the end date instead of the start date.
+
+**Compatibility and historical data:**
+
+- **No migration:** the change is computed.
+- **Published snapshots stay as they are** (append-only, S28). Duties already published under `MET` are not rewritten.
+- **Remediation query:** before activation, list future published or working duties whose holder's only qualifying record is future-dated, using the same shape as the activation counts.
+- **API contract:** the Phase 2 eligibility state gains an enum value, an **additive change**, and Phase 2 screens need a label for it. This is a frontend touch to be approved separately (P34A-13 forbids expanding the frontend here).
+- **Phase 2 display:** some people currently shown as "met" will be shown as "not yet effective".
+
+### Independent security re-review (2026-11-12)
+
+**Reviewer:** an independent, read-only review agent. It made no edits and ran no tests.
+
+**Scope:**
+
+- HEAD `b382b36` compared with `534c2c8`;
+- the M2 race tests (as first committed);
+- the transactional rechecks, revocation races, Owner-only downgrade and ending, non-delegation, H1 and L4.
+
+**Verdict: no Critical or High findings.** It found the following correctly implemented:
+
+- the transactional rechecks;
+- revocation serialization;
+- the Owner-only downgrade and ending;
+- the non-delegation of `manage_safeguarding`;
+- the H1 defences.
+
+The race tests are genuine.
+
+| Area                                 | Verdict                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Transactional permission rechecks | **Pass.** `classify`, `activate`, requirement create and end all authorize against grants re-read inside the transaction after the lock. No mutation path uses authority read before the transaction; `report` and `state` are read-only.                                                                                                                                                         |
+| 2. Revocation races                  | **Pass.** Grant revocation and role or user changes take the exclusive lock, which conflicts with both the shared and the exclusive mutations. Isolation is READ COMMITTED with a fresh snapshot per statement, so the re-read sees a committed revocation.                                                                                                                                       |
+| 3. Owner-only downgrade and ending   | **Pass, with Low R-1 below.** End and recreate, scope changes, editing and deleting, idempotency replay and concurrency are all covered.                                                                                                                                                                                                                                                          |
+| 4. Non-delegable permission          | **Pass.** The permission is ORGANIZATION scope only (`loadGrants` drops it at other scopes); the delegable trigger blocks any role but OWNER; only an Owner can grant OWNER; the migration seeds OWNER only.                                                                                                                                                                                      |
+| 5. H1                                | **Pass.** `published_live` is written only by `publication-writer.ts`, behind the gate.                                                                                                                                                                                                                                                                                                           |
+| 6. L4                                | **Assessment mostly confirmed:** the affected paths, the severity (Medium, a pre-production blocker) and the fix. **Corrections**, now incorporated above: backfilled duties are affected without any error; holders at PROGRAM scope suffice; the two-date `bestQualification`; the `unmet_today` column.                                                                                        |
+| 7. Race tests                        | **Genuine.** The key decomposition is correct, files run serially, and the test that relies on the generic recheck asserts `where: transaction`. **Low test gaps:** the downgrade and end tests could not detect a mis-parked barrier, and activation and creation had no race test. **All addressed** in `6466ac8` (self-verifying barrier; activation and creation tests; mutants E29 and E30). |
+
+**Findings and disposition:**
+
+| ID  | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                                                  | Disposition                                                                                                                                                                                                                                                                                                                                                                                           |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1 | Low      | **UNCLASSIFIED → ADVISORY → end.** `classify` allows UNCLASSIFIED → ADVISORY with `organization.manage`, because S43 permits a first classification by delegates. An Admin can then end the now-ADVISORY requirement, so the UNCLASSIFIED half of P34A-15 can be side-stepped in two audited steps. After activation this matters only for ended UNCLASSIFIED requirements, which still block past or backfilled duties. | **Reported for an owner decision; not changed** (it is approved S43 behaviour). Options: (a) accept, since the first classification is a delegated act by design; or (b) require `manage_safeguarding` for UNCLASSIFIED → ADVISORY, leaving UNCLASSIFIED → BLOCKING delegable. **Recommendation: (b).** It is a one-line change in `classify` plus a test, and would be done after an owner decision. |
+| R-2 | Low      | **L4 also affects backfilled duties** with correct data.                                                                                                                                                                                                                                                                                                                                                                 | Folded into **PP-L4** (assessment and tests above).                                                                                                                                                                                                                                                                                                                                                   |
+| R-3 | Low      | The race tests did not self-verify; activation and creation were not raced.                                                                                                                                                                                                                                                                                                                                              | **Fixed** (`6466ac8`, `0ee6088`): six race tests, mutants E25–E30 killed.                                                                                                                                                                                                                                                                                                                             |
+| R-4 | Info     | A grant whose `valid_until` passes between the in-transaction re-read and the commit still commits. Time is not serialized by the lock; the window is milliseconds. A user's own sign-out is likewise not serialized.                                                                                                                                                                                                    | Accepted; inherent.                                                                                                                                                                                                                                                                                                                                                                                   |
+| R-5 | Info     | Two simultaneous, overlapping requirement creations under the shared lock can both succeed (the clash check's `FOR UPDATE` cannot lock rows that do not exist yet).                                                                                                                                                                                                                                                      | Harmless: requirements only add to each other.                                                                                                                                                                                                                                                                                                                                                        |
+| R-6 | Info     | Publication and `endRequirement` both hold the shared lock and can interleave, so a publication sees either version of a concurrent Owner end.                                                                                                                                                                                                                                                                           | Benign. This is already P34A-8.                                                                                                                                                                                                                                                                                                                                                                       |
+
 ## Info notes (no change)
 
 - **Ended unclassified requirements:** they are not counted as unclassified, but after activation they still block past or backfilled duties. Classifying them needs only `organization.manage`, as a first classification (S43).
