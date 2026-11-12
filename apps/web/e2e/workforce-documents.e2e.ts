@@ -505,6 +505,7 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
     );
     await call(w.owner, 'POST', '/organization/eligibility-requirements', {
       qualificationTypeId: type.id,
+      enforcement: 'ADVISORY',
       programId: w.programs.weekend,
       startDate: addDays(today, -10),
     });
@@ -707,6 +708,9 @@ test.describe('configuration', () => {
     const req = page.getByRole('dialog', { name: 'New eligibility requirement' });
     await req.getByLabel('Qualification type (required)').selectOption({ label: name });
     await req.getByLabel('Engagement kind').selectOption({ label: 'Employment' });
+    await req
+      .getByLabel('Scheduling enforcement (required)')
+      .selectOption({ label: 'Advisory (warn and acknowledge)' });
     await req.getByLabel('Starts (required)').fill(addDays(today, 1));
     await expect(
       req.getByText(/will be expected for Any position in any program \(Employment only\)/),

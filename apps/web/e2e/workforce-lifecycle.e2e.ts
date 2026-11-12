@@ -279,6 +279,7 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
   ).id;
   await call(owner, 'POST', '/organization/eligibility-requirements', {
     qualificationTypeId: firstAid,
+    enforcement: 'ADVISORY',
     programId: weekend,
     startDate: addDays(today, -10),
   });

@@ -94,6 +94,9 @@ SELECT 'schedule_publication_items=' || count(*) || ' ' || coalesce(md5(string_a
 SELECT 'schedule_impact_resolutions=' || count(*) FROM schedule_impact_resolutions;
 SELECT 'overlap_authorizations=' || count(*) || ' active=' || count(*) FILTER (WHERE status = 'ACTIVE') || ' ' || coalesce(md5(string_agg(id::text || person_id || assignment_a_id || assignment_b_id || kind || status || version, '|' ORDER BY id)), '-') FROM overlap_authorizations;
 SELECT 'overlap_authorization_occurrences=' || count(*) FROM overlap_authorization_occurrences;
+SELECT 'eligibility_requirements=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || enforcement || version, '|' ORDER BY id)), '-') FROM eligibility_requirements;
+SELECT 'scheduling_settings=' || count(*) || ' active=' || count(*) FILTER (WHERE eligibility_enforcement_active_at IS NOT NULL) FROM scheduling_settings;
+SELECT 'publication_snapshots=' || count(*) FILTER (WHERE eligibility_snapshot IS NOT NULL) FROM schedule_publication_items;
 SELECT 'slot_duties=' || count(*) FILTER (WHERE slot_id IS NOT NULL) || ' successors=' || count(*) FILTER (WHERE succeeds_occurrence_id IS NOT NULL) FROM shift_occurrences;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;
@@ -261,7 +264,9 @@ for trigger in shift_occurrences_guard schedule_templates_guard shift_occurrence
   schedule_publications_append_only schedule_publication_items_append_only \
   schedule_impact_resolutions_append_only overlap_authorizations_guard \
   overlap_authorizations_no_delete overlap_authorizations_commit_check \
-  overlap_authorization_occurrences_guard overlap_authorization_occurrences_append_only; do
+  overlap_authorization_occurrences_guard overlap_authorization_occurrences_append_only \
+  eligibility_requirements_enforcement_guard scheduling_settings_guard \
+  scheduling_settings_no_delete scheduling_settings_no_truncate; do
   if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_trigger WHERE tgname = '$trigger' AND NOT tgisinternal")" != "1" ]]; then
     echo "FAIL: trigger $trigger is missing after restore" >&2; exit 1
   fi
@@ -273,6 +278,11 @@ fi
 # Batch 3.3: one ACTIVE STANDING per pair (O4) and non-overlapping ACTIVE TEMPORARY ranges.
 if [[ "$(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_constraint WHERE conname = 'overlap_authorizations_temporary_key'") + $(psql "$TARGET_URL" -qAtXc "SELECT count(*) FROM pg_indexes WHERE indexname = 'overlap_authorizations_standing_key'")" != "1 + 1" ]]; then
   echo "FAIL: an overlap authorization duplicate guard (O4) is missing after restore" >&2; exit 1
+fi
+# Batch 3.4A: the one-way eligibility setting survives and is still guarded.
+OUT="$(psql "$TARGET_URL" -qXc "DELETE FROM scheduling_settings" 2>&1 || true)"
+if ! grep -q "never deleted" <<<"$OUT"; then
+  echo "FAIL: scheduling_settings DELETE was not refused after restore: $OUT" >&2; exit 1
 fi
 echo "PASS: schedules, slots, publications and overlap authorizations undeletable, history append-only, I1/I2/I8/I9 present, invariant view empty (T9)"
 

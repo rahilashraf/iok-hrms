@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { classifiedEnforcementSchema, requirementEnforcementSchema } from './enforcement.js';
 import { calendarDateSchema } from './organization.js';
 
 /**
@@ -329,6 +330,20 @@ export const createOccurrenceRequestSchema = z.strictObject({
    * managers only, never for one's own assignment; recorded as a `CORRECTION` revision).
    */
   backfill: z.boolean().optional(),
+  /**
+   * Batch 3.4A (Scenario F; R3): once eligibility enforcement is active, warnings about the
+   * holder (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`) must be acknowledged.
+   */
+  acknowledgeWarnings: z
+    .array(z.enum(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']))
+    .max(2)
+    .optional(),
+  /**
+   * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+   * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+   * snapshot and the audit trail.
+   */
+  eligibilityAcknowledgementReason: reason.optional(),
   reason,
 });
 export type CreateOccurrenceRequest = z.infer<typeof createOccurrenceRequestSchema>;
@@ -351,6 +366,17 @@ export const bulkOccurrencesRequestSchema = z.strictObject({
   workLocationId: z.uuid().nullable().optional(),
   /** D5: see `createOccurrenceRequestSchema.backfill`. */
   backfill: z.boolean().optional(),
+  /** Batch 3.4A: see `createOccurrenceRequestSchema.acknowledgeWarnings` (for every item). */
+  acknowledgeWarnings: z
+    .array(z.enum(['ELIGIBILITY_ADVISORY_UNMET', 'QUALIFICATION_EXPIRING']))
+    .max(2)
+    .optional(),
+  /**
+   * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+   * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+   * snapshot and the audit trail.
+   */
+  eligibilityAcknowledgementReason: reason.optional(),
   reason,
 });
 export type BulkOccurrencesRequest = z.infer<typeof bulkOccurrencesRequestSchema>;
@@ -728,6 +754,116 @@ export const publicationSubjectSchema = z.enum(PUBLICATION_SUBJECTS);
 export const PUBLICATION_KINDS = ['MANUAL', 'IMPACT_RESOLUTION', 'DISCARD'] as const;
 export const publicationKindSchema = z.enum(PUBLICATION_KINDS);
 
+// ---------------------------------------------------------------------------
+// Batch 3.4A: eligibility enforcement for scheduling (R3, R11; S13, S34, S35, S43)
+// ---------------------------------------------------------------------------
+
+export const ELIGIBILITY_ENFORCEMENT_STATES = ['NOT_ACTIVE', 'ACTIVE'] as const;
+export const eligibilityEnforcementStateSchema = z.enum(ELIGIBILITY_ENFORCEMENT_STATES);
+export type EligibilityEnforcementState = z.infer<typeof eligibilityEnforcementStateSchema>;
+
+/**
+ * One requirement a duty's holder does not fully meet (R3). Only the requirement, its
+ * qualification type and classification, and an outcome are disclosed: the exact state
+ * (missing, unverified, expired) and the qualification and verification ids stay in the
+ * immutable snapshot (they are `documents.read` information, Phase 2).
+ */
+export const eligibilityFindingSchema = z
+  .object({
+    occurrenceId: z.uuid().nullable(),
+    assignmentId: z.uuid(),
+    requirementId: z.uuid(),
+    qualificationTypeName: z.string(),
+    enforcement: requirementEnforcementSchema,
+    /** `UNMET`: not met on the duty's dates; `EXPIRING_SOON`: met, expiring within 30 days. */
+    outcome: z.enum(['UNMET', 'EXPIRING_SOON']),
+  })
+  .strict();
+export type EligibilityFinding = z.infer<typeof eligibilityFindingSchema>;
+
+export const ELIGIBILITY_ROUTES = {
+  classify: (id: string) => `/organization/eligibility-requirements/${id}/classify`,
+  classificationReport: '/organization/eligibility-requirements/classification-report',
+  state: '/organization/scheduling-eligibility',
+  activate: '/organization/scheduling-eligibility/activate',
+} as const;
+
+/** `POST /organization/eligibility-requirements/:id/classify` (S43 authority). */
+export const classifyRequirementRequestSchema = z.strictObject({
+  version: z.number().int().min(1),
+  enforcement: classifiedEnforcementSchema,
+  reason: z.string().trim().min(1).max(500),
+});
+export type ClassifyRequirementRequest = z.infer<typeof classifyRequirementRequestSchema>;
+
+/** One row of the read-only preflight report (R11.3 step 2): counts only, no names. */
+export const classificationReportRowSchema = z
+  .object({
+    requirementId: z.uuid(),
+    qualificationType: z.object({ id: z.uuid(), name: z.string() }).strict(),
+    programId: z.uuid().nullable(),
+    positionId: z.uuid().nullable(),
+    engagementKind: z.string().nullable(),
+    startDate: calendarDateSchema,
+    endDate: calendarDateSchema.nullable(),
+    enforcement: requirementEnforcementSchema,
+    /**
+     * Counts (security review M3): `null` unless the caller reads qualification status
+     * organization-wide (`documents.read`), because a small count can single out a Person.
+     */
+    /** Current and upcoming assignments the requirement applies to. */
+    applicableAssignments: z.number().int().min(0).nullable(),
+    /** Of those, the holders who do not meet it today. */
+    unmetToday: z.number().int().min(0).nullable(),
+    /** Live future duties (working copy) whose holder does not meet it on the duty's dates. */
+    unmetFutureDuties: z.number().int().min(0).nullable(),
+    /** Future published duties that would block their next publication if it were BLOCKING. */
+    blockedIfBlocking: z.number().int().min(0).nullable(),
+  })
+  .strict();
+export type ClassificationReportRow = z.infer<typeof classificationReportRowSchema>;
+
+export const classificationReportSchema = z
+  .object({
+    asOf: calendarDateSchema,
+    unclassified: z.number().int().min(0),
+    /** True when the per-requirement counts are withheld from this caller (M3). */
+    countsWithheld: z.boolean(),
+    items: z.array(classificationReportRowSchema),
+  })
+  .strict();
+export type ClassificationReport = z.infer<typeof classificationReportSchema>;
+
+/** The counts an activation must echo (R11.3 step 6). */
+export const activationCountsSchema = z
+  .object({
+    /** Future published duties blocked from their next publication under BLOCKING requirements. */
+    blockedPublishedDuties: z.number().int().min(0),
+    /** Live future duties (working copy) whose holder does not meet a BLOCKING requirement. */
+    blockedWorkingDuties: z.number().int().min(0),
+  })
+  .strict();
+export type ActivationCounts = z.infer<typeof activationCountsSchema>;
+
+export const schedulingEligibilitySchema = z
+  .object({
+    state: eligibilityEnforcementStateSchema,
+    unclassified: z.number().int().min(0),
+    activatedAt: isoDateTime.nullable(),
+    activatedById: z.uuid().nullable(),
+    /** Only before activation: what activating now would block (to echo). */
+    pendingCounts: activationCountsSchema.nullable(),
+  })
+  .strict();
+export type SchedulingEligibility = z.infer<typeof schedulingEligibilitySchema>;
+
+export const activateEligibilityRequestSchema = z.strictObject({
+  reason: z.string().trim().min(1).max(500),
+  confirmation: z.literal('ENFORCE ELIGIBILITY'),
+  expectedBlockedDuties: activationCountsSchema,
+});
+export type ActivateEligibilityRequest = z.infer<typeof activateEligibilityRequestSchema>;
+
 /** Blocking problems (422 PUBLICATION_BLOCKED); the whole publication is refused. */
 export const PUBLICATION_PROBLEM_CODES = [
   /** R6/S39: the item involves the publisher's own Person; another publisher decides. */
@@ -741,6 +877,13 @@ export const PUBLICATION_PROBLEM_CODES = [
    * the same Person without an applicable authorization.
    */
   'OVERLAP_UNAUTHORIZED',
+  /**
+   * Batch 3.4A (R3, S35): once eligibility enforcement is active, the duty's holder does not
+   * meet a `BLOCKING` requirement on the duty's dates. No override in Phase 3.
+   */
+  'SAFEGUARDING_REQUIREMENT_UNMET',
+  /** Batch 3.4A (R11.2): as above for a requirement IOK has not classified yet (treated as blocking). */
+  'REQUIREMENT_UNCLASSIFIED',
 ] as const;
 export const publicationProblemCodeSchema = z.enum(PUBLICATION_PROBLEM_CODES);
 
@@ -752,6 +895,10 @@ export const PUBLICATION_WARNING_CODES = [
   'STARTED_DUTY_CHANGE',
   /** Batch 3.3 (ARCHITECTURE §7.3, SA30): an authorized overlap at two different work locations. */
   'OVERLAP_DIFFERENT_LOCATIONS',
+  /** Batch 3.4A (R3 tier 2): the holder does not meet an `ADVISORY` requirement. */
+  'ELIGIBILITY_ADVISORY_UNMET',
+  /** Batch 3.4A (R3): a qualification a requirement relies on expires within 30 days of the duty. */
+  'QUALIFICATION_EXPIRING',
 ] as const;
 export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
 
@@ -760,6 +907,8 @@ export const publicationProblemSchema = z
     code: publicationProblemCodeSchema,
     subjectType: publicationSubjectSchema,
     subjectId: z.uuid(),
+    /** Batch 3.4A: the requirement for eligibility problems. */
+    requirementId: z.uuid().optional(),
   })
   .strict();
 export type PublicationProblem = z.infer<typeof publicationProblemSchema>;
@@ -817,6 +966,12 @@ export const publicationPreviewSchema = z
     selfInvolved: z
       .object({ count: z.number().int().min(0), otherPublisherAvailable: z.boolean() })
       .strict(),
+    /**
+     * Batch 3.4A (R11.4): whether eligibility is enforced, and every unmet or expiring
+     * requirement of the duties that would be published (displayed even before activation).
+     */
+    eligibilityEnforcement: eligibilityEnforcementStateSchema,
+    eligibility: z.array(eligibilityFindingSchema),
   })
   .strict();
 export type PublicationPreview = z.infer<typeof publicationPreviewSchema>;
@@ -832,6 +987,12 @@ export const publishRequestSchema = z
     /** Narrows the publication; each expands to its whole unit. */
     occurrenceIds: z.array(z.uuid()).min(1).max(PUBLICATION_OCCURRENCE_LIMIT).optional(),
     acknowledgeWarnings: z.array(publicationWarningCodeSchema).max(10).optional(),
+    /**
+     * Batch 3.4A (R3.2; security review M1): required when an eligibility warning is acknowledged
+     * (`ELIGIBILITY_ADVISORY_UNMET`, `QUALIFICATION_EXPIRING`); recorded (redacted) in the
+     * snapshot and the audit trail.
+     */
+    eligibilityAcknowledgementReason: reason.optional(),
     /** R6.3: publish everything except the items involving the caller ("all except mine"). */
     excludeSelfInvolved: z.boolean().optional(),
   })
@@ -857,6 +1018,8 @@ export const publicationSchema = z
     narrowed: z.boolean(),
     excludedSelfInvolved: z.boolean(),
     warningsAcknowledged: z.array(z.string()),
+    /** Batch 3.4A (R11.4): the enforcement state recorded with the publication. */
+    eligibilityEnforcement: eligibilityEnforcementStateSchema,
     itemCount: z.number().int().min(0),
     items: z.array(publishedItemSchema),
     publishedById: z.uuid(),

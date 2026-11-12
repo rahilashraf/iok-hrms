@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { calendarDateSchema, recordStatusSchema } from './organization.js';
 import { engagementKindSchema } from './work.js';
+import { classifiedEnforcementSchema, requirementEnforcementSchema } from './enforcement.js';
 
 /**
  * Documents, qualifications and eligibility (Phase 2, Batch 2.10). Design:
@@ -252,6 +253,8 @@ export const eligibilityRequirementSchema = z
     startDate: calendarDateSchema,
     endDate: calendarDateSchema.nullable(),
     phase: z.enum(REQUIREMENT_PHASES),
+    /** Batch 3.4A: changed only through `POST …/:id/classify` (audited, S43). */
+    enforcement: requirementEnforcementSchema,
     note: z.string().nullable(),
     version: z.number().int(),
     createdAt: isoDateTime,
@@ -291,6 +294,8 @@ export const createEligibilityRequirementRequestSchema = z
     engagementKind: engagementKindSchema.optional(),
     startDate: calendarDateSchema,
     endDate: calendarDateSchema.optional(),
+    /** Batch 3.4A (R11.5): an explicit choice; there is no default and `UNCLASSIFIED` is refused. */
+    enforcement: classifiedEnforcementSchema,
     note: note.optional(),
   })
   .strict()

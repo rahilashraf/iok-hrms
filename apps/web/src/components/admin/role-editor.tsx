@@ -309,7 +309,7 @@ export function RoleEditor({
                           {p.description}
                         </label>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <code className="text-xs text-ink-subtle">{p.key}</code>
+                          <code className="text-xs break-all text-ink-subtle">{p.key}</code>
                           {p.status === 'RESERVED' ? (
                             <StatusBadge tone="info">Reserved</StatusBadge>
                           ) : null}

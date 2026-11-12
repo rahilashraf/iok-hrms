@@ -435,6 +435,7 @@ describe('Batch 2.10 documents (PostgreSQL)', () => {
       // A requirement for Weekend work only (eligibility narrowing).
       w.ok(
         await w.call(owner, 'post', '/organization/eligibility-requirements', {
+          enforcement: 'ADVISORY',
           qualificationTypeId: typeId,
           programId: world.programs.weekend,
           startDate: addDays(today, -30),

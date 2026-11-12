@@ -1,4 +1,6 @@
 import type {
+  ActivationCounts,
+  EligibilityFinding,
   PublicationProblem,
   PublicationWarning,
   ScheduleImpact,
@@ -42,6 +44,9 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   WARNINGS_UNACKNOWLEDGED: { status: 409, title: 'Warnings not acknowledged' },
   SCHEDULE_IMPACT_CHANGED: { status: 409, title: 'Schedule impact changed' },
   ASSIGNMENT_HAS_STARTED_DUTIES: { status: 409, title: 'Assignment has started duties' },
+  NOT_ELIGIBLE: { status: 422, title: 'Not eligible' },
+  CLASSIFICATION_INCOMPLETE: { status: 409, title: 'Classification incomplete' },
+  ACTIVATION_COUNTS_CHANGED: { status: 409, title: 'Activation counts changed' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -79,6 +84,9 @@ export interface ScheduleExtension {
   /** Batch 3.2: `PUBLICATION_BLOCKED` problems and `WARNINGS_UNACKNOWLEDGED` warnings. */
   readonly publicationProblems?: readonly PublicationProblem[];
   readonly publicationWarnings?: readonly PublicationWarning[];
+  /** Batch 3.4A: `NOT_ELIGIBLE` findings and `ACTIVATION_COUNTS_CHANGED` counts. */
+  readonly eligibilityFindings?: readonly EligibilityFinding[];
+  readonly activationCounts?: ActivationCounts;
 }
 
 /**

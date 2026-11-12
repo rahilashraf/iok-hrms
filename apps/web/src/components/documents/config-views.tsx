@@ -995,6 +995,7 @@ function RequirementDialog({
   const [programId, setProgramId] = useState('');
   const [positionId, setPositionId] = useState('');
   const [kind, setKind] = useState('');
+  const [enforcement, setEnforcement] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [note, setNote] = useState('');
@@ -1005,10 +1006,12 @@ function RequirementDialog({
     'positionId',
     'startDate',
     'endDate',
+    'enforcement',
     'note',
   ]);
   const errors = {
     type: typeId ? undefined : 'Choose a qualification type.',
+    enforcement: enforcement ? undefined : 'Choose how scheduling treats this requirement.',
     start: startDate ? undefined : 'Choose the date it starts to apply.',
     end:
       endDate && startDate && endDate < startDate
@@ -1028,7 +1031,7 @@ function RequirementDialog({
       size="lg"
       onSubmit={() => {
         setTouched(true);
-        if (errors.type || errors.start || errors.end) return;
+        if (errors.type || errors.enforcement || errors.start || errors.end) return;
         const body = {
           qualificationTypeId: typeId,
           programId: programId || undefined,
@@ -1036,6 +1039,7 @@ function RequirementDialog({
           engagementKind: (kind || undefined) as (typeof ENGAGEMENT_KINDS)[number] | undefined,
           startDate,
           endDate: endDate || undefined,
+          enforcement: enforcement as 'BLOCKING' | 'ADVISORY',
           note: optionalText(note),
         };
         void action
@@ -1108,6 +1112,18 @@ function RequirementDialog({
           ]}
         />
       </div>
+      <Select
+        label="Scheduling enforcement (required)"
+        value={enforcement}
+        onChange={(e) => setEnforcement(e.target.value)}
+        error={touched ? (errors.enforcement ?? api.enforcement) : api.enforcement}
+        hint="Blocking: a duty cannot be published or covered by someone who does not meet it (once enforcement is activated). Advisory: a warning that must be acknowledged."
+        options={[
+          { value: '', label: 'Choose' },
+          { value: 'BLOCKING', label: 'Blocking (mandatory safeguarding)' },
+          { value: 'ADVISORY', label: 'Advisory (warn and acknowledge)' },
+        ]}
+      />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
           label="Starts (required)"

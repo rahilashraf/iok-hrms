@@ -175,6 +175,16 @@ export const PERMISSIONS = [
     status: 'ACTIVE',
     module: 'Organization: protected legal identity (Phase 2, Batch 2.1)',
   },
+  {
+    key: 'organization.manage_safeguarding',
+    description:
+      'Downgrade a blocking eligibility requirement and activate eligibility enforcement for scheduling (one-way)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: false,
+    status: 'ACTIVE',
+    module: 'Scheduling eligibility enforcement (Phase 3, Batch 3.4A; S43)',
+  },
 
   // Workforce: Phase 2.
   {
@@ -493,6 +503,8 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   'schedules.publish': ['schedules.read'],
   // Batch 3.3 (PERMISSIONS-AND-SCOPES §1): an approver reads what they approve.
   'schedules.approve_overlap': ['schedules.read'],
+  // Batch 3.4A (S43): safeguarding authority extends ordinary organization management.
+  'organization.manage_safeguarding': ['organization.read', 'organization.manage'],
 };
 
 /** The permissions in `keys` whose required companions are missing from `keys`. */

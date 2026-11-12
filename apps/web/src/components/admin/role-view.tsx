@@ -155,7 +155,7 @@ export function RoleView({ id }: { id: string }) {
                         {permissionDescription(key, !r.grantableScopes.includes('SELF'))}
                       </span>
                       <span className="flex flex-wrap items-center gap-1.5">
-                        <code className="text-xs text-ink-subtle">{key}</code>
+                        <code className="text-xs break-all text-ink-subtle">{key}</code>
                         {p?.status === 'RESERVED' ? (
                           <StatusBadge tone="info">Reserved</StatusBadge>
                         ) : null}
