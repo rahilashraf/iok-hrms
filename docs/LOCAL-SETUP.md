@@ -173,6 +173,29 @@ they create temporary databases named `iok_<label>_<random>_test` on the same lo
 and drop them afterwards. The test database user therefore needs permission to create
 databases. The docker compose and CI users have it.
 
+**Deadlock detection in the concurrency races (test databases only).** The scheduling
+concurrency suite (`schedules-concurrency.int-spec.ts`) races transactions that may deadlock
+on purpose, and a deadlock abort is an accepted outcome. Its race connections therefore run
+with `deadlock_timeout = 100ms` instead of PostgreSQL's 1 s default (Owner decision, Batch
+3.4A "Option A"). Otherwise the runtime of the 200-lap race depends on how many laps happen to
+deadlock.
+
+- The helper `connectForRaces` (`apps/api/test/support/schedule-sql.ts`) applies the setting.
+  It refuses any target that fails the test-database guard, sets the value **per session**,
+  and fails the suite if the effective value is anything else.
+- With the docker compose and CI users, which are the containers' own superusers, the
+  session setting just works.
+- If you run the tests with a **non-superuser** role, the session setting is refused. Do not
+  grant that role extra privileges. Configure the **disposable test server** itself, as its
+  superuser:
+
+  ```bash
+  psql -U <superuser> -d postgres -c "ALTER SYSTEM SET deadlock_timeout = '100ms'" -c "SELECT pg_reload_conf()"
+  ```
+
+  Never do this on a shared, staging or production server. Application connections there keep
+  PostgreSQL's default.
+
 `pnpm db:drift` is read-only. It exits non-zero when the live database differs from
 `schema.prisma`:
 
