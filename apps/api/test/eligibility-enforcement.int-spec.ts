@@ -1138,7 +1138,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
             settled = true;
           });
           const deadline = Date.now() + 15_000;
-          let parked: Awaited<ReturnType<typeof waiters>> = [];
+          let parked: Awaited<ReturnType<typeof waiters>>;
           for (;;) {
             parked = await waiters();
             if (parked.length >= 1 || settled) break;
