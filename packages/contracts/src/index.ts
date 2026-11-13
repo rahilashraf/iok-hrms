@@ -16,3 +16,4 @@ export * from './supervision.js';
 export * from './enforcement.js';
 export * from './documents.js';
 export * from './schedules.js';
+export * from './coverage.js';

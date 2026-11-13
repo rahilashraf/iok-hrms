@@ -749,7 +749,8 @@ export type TimetableSaveResponse = z.infer<typeof timetableSaveResponseSchema>;
 
 export const PUBLICATION_CHANGES = ['ADDED', 'CHANGED', 'CANCELLED'] as const;
 export const publicationChangeSchema = z.enum(PUBLICATION_CHANGES);
-export const PUBLICATION_SUBJECTS = ['OCCURRENCE', 'SLOT'] as const;
+/** Batch 3.4B: coverage requests (R12.4) and coverage assignments (`COVERAGE`) are published too. */
+export const PUBLICATION_SUBJECTS = ['OCCURRENCE', 'SLOT', 'COVERAGE_REQUIREMENT', 'COVERAGE'] as const;
 export const publicationSubjectSchema = z.enum(PUBLICATION_SUBJECTS);
 export const PUBLICATION_KINDS = ['MANUAL', 'IMPACT_RESOLUTION', 'DISCARD'] as const;
 export const publicationKindSchema = z.enum(PUBLICATION_KINDS);
@@ -884,6 +885,16 @@ export const PUBLICATION_PROBLEM_CODES = [
   'SAFEGUARDING_REQUIREMENT_UNMET',
   /** Batch 3.4A (R11.2): as above for a requirement IOK has not classified yet (treated as blocking). */
   'REQUIREMENT_UNCLASSIFIED',
+  /**
+   * Batch 3.4B (R12.2): coverage would be confirmed although its request is not released in
+   * the same publication or earlier.
+   */
+  'COVERAGE_REQUIREMENT_NOT_RELEASED',
+  /**
+   * Batch 3.4B (S12, S14): the substitute is no longer allowed (assignment ended, cancelled,
+   * moved to another program, or another structural refusal). Never overridable.
+   */
+  'NOT_ELIGIBLE_SUBSTITUTE',
 ] as const;
 export const publicationProblemCodeSchema = z.enum(PUBLICATION_PROBLEM_CODES);
 
@@ -899,6 +910,8 @@ export const PUBLICATION_WARNING_CODES = [
   'ELIGIBILITY_ADVISORY_UNMET',
   /** Batch 3.4A (R3): a qualification a requirement relies on expires within 30 days of the duty. */
   'QUALIFICATION_EXPIRING',
+  /** Batch 3.4B (S13 tier 3): a substitute whose position differs from the duty's. */
+  'POSITION_DIFFERENT',
 ] as const;
 export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
 
@@ -1106,6 +1119,31 @@ export type ImpactAction = z.infer<typeof impactActionSchema>;
 export const scheduleResolutionSchema = z.strictObject({
   impactToken: z.string().min(1).max(512),
   uncovered: impactActionSchema.optional(),
+  /**
+   * Batch 3.4B (R4.3 H2): duties partly covered by confirmed coverage. The covered parts become
+   * duties of the substitutes (`SUCCESSION`); the rest is cancelled or reassigned.
+   */
+  partlyCovered: z
+    .strictObject({ covered: z.literal('ATTRIBUTE_TO_SUBSTITUTE'), uncovered: impactActionSchema })
+    .optional(),
+  /** Batch 3.4B (R4.3 H3): duties wholly covered by confirmed coverage. */
+  fullyCovered: z
+    .discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('ATTRIBUTE_TO_SUBSTITUTE') }),
+      z.strictObject({ action: z.literal('CANCEL') }),
+    ])
+    .optional(),
+  /**
+   * Batch 3.4B (R4.3 S1): coverage the assignment provides as a substitute. `RELEASE` reopens
+   * the covered interval (its holder stays released); `REASSIGN_COVERAGE` moves it to another
+   * eligible assignment (P34B-9).
+   */
+  providedCoverage: z
+    .discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('RELEASE') }),
+      z.strictObject({ action: z.literal('REASSIGN_COVERAGE'), toAssignmentId: z.uuid() }),
+    ])
+    .optional(),
   transfer: z.strictObject({ action: z.literal('MOVE_WITH_ASSIGNMENT') }).optional(),
   slotDuties: impactActionSchema.optional(),
 });
@@ -1142,6 +1180,8 @@ export const impactDutySchema = z
     /** A pending (unpublished) change exists; a successor copies the published values. */
     pendingChange: z.boolean(),
     started: z.boolean(),
+    /** Batch 3.4B (S1): the coverage this item is (the duty is the one it covers). */
+    coverageId: z.uuid().optional(),
   })
   .strict();
 
@@ -1173,9 +1213,13 @@ export const scheduleImpactPreviewSchema = z
         started: z.number().int().min(0),
         slotDuties: z.number().int().min(0),
         templates: z.number().int().min(0),
+        /** Batch 3.4B (R4.2): H2, H3 and S1. */
+        partlyCovered: z.number().int().min(0),
+        fullyCovered: z.number().int().min(0),
+        providedCoverage: z.number().int().min(0),
       })
       .strict(),
-    /** R4.2 categories. H2, H3 and S1 depend on coverage (Batch 3.4) and are empty in 3.2. */
+    /** R4.2 categories (H2, H3 and S1 since Batch 3.4B). */
     categories: z
       .object({
         H1: z.array(impactDutySchema),
@@ -1325,6 +1369,16 @@ export const overlapAuthorizationSchema = z
         })
         .strict(),
     ),
+    /** Batch 3.4B (Q3): coverage named by a ONE_TIME authorization, with its approved interval. */
+    coverage: z.array(
+      z
+        .object({
+          coverageId: z.uuid(),
+          approvedStartAt: isoDateTime,
+          approvedEndAt: isoDateTime,
+        })
+        .strict(),
+    ),
     version,
   })
   .strict();
@@ -1357,7 +1411,9 @@ export const createOverlapAuthorizationRequestSchema = z
     kind: overlapAuthorizationKindSchema,
     validFrom: calendarDateSchema.optional(),
     validTo: calendarDateSchema.optional(),
-    occurrenceIds: z.array(z.uuid()).min(2).max(OVERLAP_ONE_TIME_LIMIT).optional(),
+    occurrenceIds: z.array(z.uuid()).min(1).max(OVERLAP_ONE_TIME_LIMIT).optional(),
+    /** Batch 3.4B (Q3): coverage assignments a ONE_TIME authorization names. */
+    coverageIds: z.array(z.uuid()).min(1).max(OVERLAP_ONE_TIME_LIMIT).optional(),
     /** Why the duties are physically compatible (ARCHITECTURE §7.2, §7.3). */
     compatibilityStatement: statement,
     reason,
@@ -1385,13 +1441,22 @@ export const createOverlapAuthorizationRequestSchema = z
   .refine(
     (v) =>
       v.kind !== 'ONE_TIME' ||
-      (v.occurrenceIds !== undefined && v.validFrom === undefined && v.validTo === undefined),
-    { path: ['occurrenceIds'], message: 'a one-time authorization names its duties and no dates' },
+      ((v.occurrenceIds?.length ?? 0) + (v.coverageIds?.length ?? 0) >= 2 &&
+        (v.occurrenceIds?.length ?? 0) + (v.coverageIds?.length ?? 0) <= OVERLAP_ONE_TIME_LIMIT &&
+        v.validFrom === undefined &&
+        v.validTo === undefined),
+    {
+      path: ['occurrenceIds'],
+      message: 'a one-time authorization names at least two duties or coverage, and no dates',
+    },
   )
-  .refine((v) => v.kind === 'ONE_TIME' || v.occurrenceIds === undefined, {
-    path: ['occurrenceIds'],
-    message: 'only a one-time authorization names duties',
-  });
+  .refine(
+    (v) => v.kind === 'ONE_TIME' || (v.occurrenceIds === undefined && v.coverageIds === undefined),
+    {
+      path: ['occurrenceIds'],
+      message: 'only a one-time authorization names duties or coverage',
+    },
+  );
 export type CreateOverlapAuthorizationRequest = z.infer<
   typeof createOverlapAuthorizationRequestSchema
 >;

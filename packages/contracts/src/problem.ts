@@ -7,6 +7,7 @@ import {
   scheduleImpactSchema,
   scheduleOverlapSchema,
 } from './schedules.js';
+import { coverageRefusalCodeSchema, coverageWarningCodeSchema } from './coverage.js';
 import { duplicateCandidateSchema } from './people.js';
 import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
@@ -60,6 +61,8 @@ export const ERROR_CODES = [
   'CLASSIFICATION_INCOMPLETE',
   /** Batch 3.4A (R11): the echoed blocked-duty counts differ from the current ones. */
   'ACTIVATION_COUNTS_CHANGED',
+  /** Batch 3.4B (R2, §9.6): a change would leave a coverage request or coverage outside its duty. */
+  'COVERAGE_OUTSIDE_DUTY',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -120,6 +123,9 @@ export const problemDetailsSchema = z
     eligibilityFindings: z.array(eligibilityFindingSchema).optional(),
     /** `ACTIVATION_COUNTS_CHANGED` / `CLASSIFICATION_INCOMPLETE` extension (Batch 3.4A). */
     activationCounts: activationCountsSchema.optional(),
+    /** Batch 3.4B: why a substitute is refused (`NOT_ELIGIBLE`) or what to acknowledge. */
+    coverageRefusals: z.array(coverageRefusalCodeSchema).optional(),
+    coverageWarnings: z.array(coverageWarningCodeSchema).optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

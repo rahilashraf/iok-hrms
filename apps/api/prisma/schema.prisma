@@ -595,6 +595,9 @@ model Program {
   overlapAuthorizationsA   OverlapAuthorization[]    @relation("OverlapProgramA")
   overlapAuthorizationsB   OverlapAuthorization[]    @relation("OverlapProgramB")
 
+  coverageRequirements CoverageRequirement[]
+  coverageAssignments  CoverageAssignment[]
+
   @@index([status], map: "programs_status_idx")
   @@map("programs")
 }
@@ -795,6 +798,8 @@ model Person {
   documentVersions      WorkforceDocumentVersion[]
   qualifications        PersonQualification[]
   overlapAuthorizations OverlapAuthorization[]
+
+  coverageAsHolder CoverageAssignment[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -1031,6 +1036,9 @@ model Assignment {
   overlapAuthorizationsB OverlapAuthorization[]    @relation("OverlapAssignmentB")
 
   /// Phase 3: duties reference an assignment together with its Person.
+  coverageRequirements CoverageRequirement[]
+  coverageProvided     CoverageAssignment[]
+
   @@unique([id, personId], map: "assignments_id_person_key")
   @@index([personId, status, endDate], map: "assignments_person_idx")
   @@index([engagementId], map: "assignments_engagement_idx")
@@ -1597,6 +1605,9 @@ model ShiftOccurrence {
   successors            ShiftOccurrence[]                @relation("OccurrenceSuccession")
   revisions             ShiftOccurrenceRevision[]
   overlapAuthorizations OverlapAuthorizationOccurrence[]
+  coverageRequirements  CoverageRequirement[]
+  coverage              CoverageAssignment[]             @relation("CoverageOccurrence")
+  coverageSuccessors    CoverageAssignment[]             @relation("CoverageSuccessor")
 
   @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
   @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
@@ -1761,6 +1772,10 @@ enum SchedulePublicationKind {
 enum SchedulePublicationSubject {
   OCCURRENCE
   SLOT
+  /// Batch 3.4B (R12.4): a coverage request's published revision.
+  COVERAGE_REQUIREMENT
+  /// Batch 3.4B (DATA-MODEL §2.4): a coverage assignment's published revision.
+  COVERAGE
 
   @@map("schedule_publication_subject")
 }
@@ -1888,6 +1903,7 @@ model OverlapAuthorization {
   approvedBy  User                             @relation("OverlapApprover", fields: [approvedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_approved_by_id_fkey")
   revokedBy   User?                            @relation("OverlapRevoker", fields: [revokedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorizations_revoked_by_id_fkey")
   occurrences OverlapAuthorizationOccurrence[]
+  coverage    OverlapAuthorizationCoverage[]
 
   @@index([personId, status], map: "overlap_authorizations_person_idx")
   @@index([assignmentAId, assignmentBId], map: "overlap_authorizations_pair_idx")
@@ -1938,4 +1954,214 @@ model SchedulingSettings {
   eligibilityActivatedBy User? @relation("EligibilityActivator", fields: [eligibilityActivatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "scheduling_settings_eligibility_activated_by_id_fkey")
 
   @@map("scheduling_settings")
+}
+
+// Phase 3, Batch 3.4B: supply coverage (R12, S12–S15, S22, S28, S42; Q2–Q4) ------------------
+
+/// S22: why cover is needed (no medical detail).
+enum CoverageReasonCategory {
+  UNAVAILABLE
+  ILLNESS
+  LEAVE
+  TRAINING
+  OTHER
+
+  @@map("coverage_reason_category")
+}
+
+/// R12.2: a coverage request's state.
+enum CoverageReleaseState {
+  EXPLORING
+  RELEASED
+  WITHDRAWN
+  CANCELLED
+  SUPERSEDED
+
+  @@map("coverage_release_state")
+}
+
+/// R12.4: a coverage assignment's state (PROPOSED while exploring).
+enum CoverageAssignmentStatus {
+  PROPOSED
+  DRAFT
+  CONFIRMED
+  RELEASED
+  CANCELLED
+  SUPERSEDED
+
+  @@map("coverage_assignment_status")
+}
+
+/// S15: the pay arrangement category only (no rates).
+enum CoveragePayArrangement {
+  INCLUDED_IN_SALARY
+  SEPARATELY_PAID
+  UNPAID_VOLUNTEER
+  TO_BE_DETERMINED
+
+  @@map("coverage_pay_arrangement")
+}
+
+enum CoverageChangeReason {
+  CREATED
+  RELEASED
+  WITHDRAWN
+  REINSTATED
+  STAGED
+  CANCELLED
+  PUBLISHED
+  DUTY_CANCELLED
+  SUPERSEDED
+
+  @@map("coverage_change_reason")
+}
+
+/// A coverage request on one duty (R12): EXPLORING never affects anyone; a published RELEASED
+/// request releases the holder for its interval. Interval, duty and holder are immutable.
+/// I3 (exclusion constraints `coverage_requirements_no_overlap`, `…_published_no_overlap`).
+model CoverageRequirement {
+  id                    String                 @id @db.Uuid
+  occurrenceId          String                 @map("occurrence_id") @db.Uuid
+  programId             String                 @map("program_id") @db.Uuid
+  holderAssignmentId    String                 @map("holder_assignment_id") @db.Uuid
+  holderPersonId        String                 @map("holder_person_id") @db.Uuid
+  startAt               DateTime               @map("start_at") @db.Timestamptz(3)
+  endAt                 DateTime               @map("end_at") @db.Timestamptz(3)
+  reasonCategory        CoverageReasonCategory @map("reason_category")
+  /// Redacted, ≤ 300 (S22); never returned to employees or substitutes.
+  reasonNote            String?                @map("reason_note") @db.VarChar(300)
+  releaseState          CoverageReleaseState   @map("release_state")
+  selfPrepared          Boolean                @default(false) @map("self_prepared")
+  revision              Int                    @default(1)
+  publishedRevision     Int?                   @map("published_revision")
+  publishedReleaseState CoverageReleaseState?  @map("published_release_state")
+  publishedStartAt      DateTime?              @map("published_start_at") @db.Timestamptz(3)
+  publishedEndAt        DateTime?              @map("published_end_at") @db.Timestamptz(3)
+  createdById           String?                @map("created_by_id") @db.Uuid
+  updatedById           String?                @map("updated_by_id") @db.Uuid
+  createdAt             DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version               Int                    @default(1)
+
+  occurrence ShiftOccurrence               @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_requirements_occurrence_id_fkey")
+  program    Program                       @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_requirements_program_id_fkey")
+  holder     Assignment                    @relation(fields: [holderAssignmentId, holderPersonId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "coverage_requirements_holder_fkey")
+  revisions  CoverageRequirementRevision[]
+  coverage   CoverageAssignment[]
+
+  @@index([occurrenceId], map: "coverage_requirements_occurrence_idx")
+  @@index([programId, startAt], map: "coverage_requirements_program_idx")
+  @@index([holderAssignmentId], map: "coverage_requirements_holder_idx")
+  @@map("coverage_requirements")
+}
+
+/// Append-only history of a coverage request.
+model CoverageRequirementRevision {
+  requirementId  String                 @map("requirement_id") @db.Uuid
+  revision       Int
+  occurrenceId   String                 @map("occurrence_id") @db.Uuid
+  startAt        DateTime               @map("start_at") @db.Timestamptz(3)
+  endAt          DateTime               @map("end_at") @db.Timestamptz(3)
+  reasonCategory CoverageReasonCategory @map("reason_category")
+  reasonNote     String?                @map("reason_note") @db.VarChar(300)
+  releaseState   CoverageReleaseState   @map("release_state")
+  selfPrepared   Boolean                @map("self_prepared")
+  changeReason   CoverageChangeReason   @map("change_reason")
+  /// Redacted.
+  changeNote     String?                @map("change_note") @db.VarChar(500)
+  actorUserId    String?                @map("actor_user_id") @db.Uuid
+  correlationId  String?                @map("correlation_id") @db.VarChar(128)
+  recordedAt     DateTime               @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  requirement CoverageRequirement @relation(fields: [requirementId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_requirement_revisions_requirement_id_fkey")
+
+  @@id([requirementId, revision], map: "coverage_requirement_revisions_pkey")
+  @@map("coverage_requirement_revisions")
+}
+
+/// One substitute covering part or all of a request (S12: an assignment of the substitute in
+/// the duty's program). Confirmed only by publication; its interval, substitute and pay category
+/// are immutable; the eligibility snapshot is written once, at confirmation (S28).
+model CoverageAssignment {
+  id                     String                    @id @db.Uuid
+  requirementId          String                    @map("requirement_id") @db.Uuid
+  occurrenceId           String                    @map("occurrence_id") @db.Uuid
+  programId              String                    @map("program_id") @db.Uuid
+  holderPersonId         String                    @map("holder_person_id") @db.Uuid
+  substituteAssignmentId String                    @map("substitute_assignment_id") @db.Uuid
+  substitutePersonId     String                    @map("substitute_person_id") @db.Uuid
+  startAt                DateTime                  @map("start_at") @db.Timestamptz(3)
+  endAt                  DateTime                  @map("end_at") @db.Timestamptz(3)
+  payArrangement         CoveragePayArrangement    @map("pay_arrangement")
+  status                 CoverageAssignmentStatus
+  publishedStatus        CoverageAssignmentStatus? @map("published_status")
+  revision               Int                       @default(1)
+  publishedRevision      Int?                      @map("published_revision")
+  eligibilitySnapshot    Json?                     @map("eligibility_snapshot")
+  acknowledgedWarnings   String[]                  @default([]) @map("acknowledged_warnings")
+  acknowledgementReason  String?                   @map("acknowledgement_reason") @db.VarChar(500)
+  releasedReasonCategory CoverageReasonCategory?   @map("released_reason_category")
+  releasedNote           String?                   @map("released_note") @db.VarChar(300)
+  successorOccurrenceId  String?                   @map("successor_occurrence_id") @db.Uuid
+  selfPrepared           Boolean                   @default(false) @map("self_prepared")
+  createdById            String?                   @map("created_by_id") @db.Uuid
+  updatedById            String?                   @map("updated_by_id") @db.Uuid
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  version                Int                       @default(1)
+
+  requirement           CoverageRequirement            @relation(fields: [requirementId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_requirement_id_fkey")
+  occurrence            ShiftOccurrence                @relation("CoverageOccurrence", fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_occurrence_id_fkey")
+  program               Program                        @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_program_id_fkey")
+  holderPerson          Person                         @relation(fields: [holderPersonId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_holder_person_id_fkey")
+  substituteAssignment  Assignment                     @relation(fields: [substituteAssignmentId, substitutePersonId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_substitute_fkey")
+  successorOccurrence   ShiftOccurrence?               @relation("CoverageSuccessor", fields: [successorOccurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignments_successor_occurrence_id_fkey")
+  revisions             CoverageAssignmentRevision[]
+  overlapAuthorizations OverlapAuthorizationCoverage[]
+
+  @@index([requirementId], map: "coverage_assignments_requirement_idx")
+  @@index([occurrenceId], map: "coverage_assignments_occurrence_idx")
+  @@index([substituteAssignmentId, startAt], map: "coverage_assignments_substitute_idx")
+  @@map("coverage_assignments")
+}
+
+/// Append-only history of a coverage assignment.
+model CoverageAssignmentRevision {
+  coverageId             String                   @map("coverage_id") @db.Uuid
+  revision               Int
+  requirementId          String                   @map("requirement_id") @db.Uuid
+  substituteAssignmentId String                   @map("substitute_assignment_id") @db.Uuid
+  substitutePersonId     String                   @map("substitute_person_id") @db.Uuid
+  startAt                DateTime                 @map("start_at") @db.Timestamptz(3)
+  endAt                  DateTime                 @map("end_at") @db.Timestamptz(3)
+  payArrangement         CoveragePayArrangement   @map("pay_arrangement")
+  status                 CoverageAssignmentStatus
+  selfPrepared           Boolean                  @map("self_prepared")
+  releasedReasonCategory CoverageReasonCategory?  @map("released_reason_category")
+  changeReason           CoverageChangeReason     @map("change_reason")
+  /// Redacted.
+  changeNote             String?                  @map("change_note") @db.VarChar(500)
+  actorUserId            String?                  @map("actor_user_id") @db.Uuid
+  correlationId          String?                  @map("correlation_id") @db.VarChar(128)
+  recordedAt             DateTime                 @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  coverage CoverageAssignment @relation(fields: [coverageId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "coverage_assignment_revisions_coverage_id_fkey")
+
+  @@id([coverageId, revision], map: "coverage_assignment_revisions_pkey")
+  @@map("coverage_assignment_revisions")
+}
+
+/// Q3: coverage named by a ONE_TIME overlap authorization, with its interval at approval.
+model OverlapAuthorizationCoverage {
+  authorizationId String   @map("authorization_id") @db.Uuid
+  coverageId      String   @map("coverage_id") @db.Uuid
+  approvedStartAt DateTime @map("approved_start_at") @db.Timestamptz(3)
+  approvedEndAt   DateTime @map("approved_end_at") @db.Timestamptz(3)
+
+  authorization OverlapAuthorization @relation(fields: [authorizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorization_coverages_authorization_id_fkey")
+  coverage      CoverageAssignment   @relation(fields: [coverageId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "overlap_authorization_coverages_coverage_id_fkey")
+
+  @@id([authorizationId, coverageId], map: "overlap_authorization_coverages_pkey")
+  @@index([coverageId], map: "overlap_authorization_coverages_coverage_idx")
+  @@map("overlap_authorization_coverages")
 }
