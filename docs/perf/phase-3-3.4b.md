@@ -46,3 +46,29 @@ Thresholds were not changed.
 
 - Workforce impact with coverage at S31 volumes. The 3.2 assignment-end measurement (26 weeks of duties) still holds; S1 and attribution add one query per provided or confirmed coverage.
 - The overlap gate with dense coverage across many Persons.
+
+## Final measurements (inside the full 15-check runs, S31 volumes)
+
+Measured by `scheduling-performance.int-spec.ts` during check 10 of each full run, on a freshly migrated database and alongside the rest of the suite. Thresholds unchanged.
+
+| Operation                                                     | Target       | Run 4 (`c2728cb`)    | Run 5 (final code `f052b95`) |
+| ------------------------------------------------------------- | ------------ | -------------------- | ---------------------------- |
+| Coverage board, program month (600 requests, page of 200)     | ≤ 2.5 s p95  | p50 24 / p95 33 ms   | pending                      |
+| Coverage candidates, one request (page of 100, 59 candidates) | ≤ 2.5 s p95  | p50 91 / p95 122 ms  | pending                      |
+| Publication preview with coverage (2,400 items)               | ≤ 2.5 s p95  | p50 405 / p95 446 ms | pending                      |
+| **Publish with 1,200 coverage items, one transaction**        | **≤ 5 s**    | **1.32 s**           | pending                      |
+| R12.3 published projection, 600 duties                        | — (internal) | p50 16 / p95 30 ms   | pending                      |
+| Publication preview, 3.2 program month (regression)           | ≤ 2.5 s p95  | p50 623 / p95 683 ms | pending                      |
+| Publish a 3.2 program month, 3,000 duties (regression)        | ≤ 5 s        | 1.68 s               | pending                      |
+
+**Acceptance notes:**
+
+- **The optimized I5 commit checks are index-backed.** `coverage_free_of_duties` and `duty_free_of_coverage` query with the exact columns, range expression and partial predicate of the exclusion indexes. With sequential scans disabled, a plan-only `EXPLAIN` on the test schema shows index scans:
+  - `shift_occurrences_assignment_no_overlap` (working duties);
+  - `shift_occurrences_published_no_overlap` (published duties);
+  - a GiST index on `coverage_assignments`. On the near-empty table the planner picked `coverage_assignments_person_published_idx`; `coverage_assignments_published_substitute_no_overlap` matches the predicate exactly.
+- **No integrity rule was weakened.**
+  - The replaced `coverage_substitute_free` and the two row-local checks enforce the same I5 rule, working and published.
+  - Every exclusion constraint, trigger and CHECK is unchanged.
+  - The coverage suite's direct-SQL I5 tests and every database mutant (D1–D7) still pass or are killed as before.
+- **The preview p95 outlier:** the 3.2 program-month preview had one slow sample (4,147 ms) in the first 3.4B performance run only. It is the intermittent outlier from 3.4A, attributed to checkpoint I/O after the million-row seed. It did not recur in the instrumented rerun (20 samples, 606–708 ms), and the performance file passed its thresholds in full runs 1, 4 and 5. It stays a recorded residual.

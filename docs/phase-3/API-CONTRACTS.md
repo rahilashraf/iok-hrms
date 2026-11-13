@@ -373,3 +373,5 @@ The full reconciliation of §4 with §10.2 and Q2–Q4 is in [`BATCH-3.4B-NOTES.
 - **New error:** `409 COVERAGE_OUTSIDE_DUTY`.
 - **New problem extensions:** `coverageRefusals` and `coverageWarnings`.
 - **New permission:** `schedules.read_coverage_terms`, granted to OWNER and ADMIN.
+- **`POST /schedules/occurrences/:id/discard-change`** (3.2) now returns `409 CONFLICT` for a duty whose pending cancellation cascaded to published coverage (P34B-20).
+- **Pagination cursors** on `GET /schedules/coverage` and `…/candidates` are opaque. A cursor the API did not issue (an impossible date, a malformed UUID, a NUL character or an over-long name) is `400 VALIDATION_FAILED` on `cursor`.

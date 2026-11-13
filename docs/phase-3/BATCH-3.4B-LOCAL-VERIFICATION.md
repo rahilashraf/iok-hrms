@@ -2,16 +2,16 @@
 
 **This is not GitHub CI.** The suite ran in the Claude Code development environment. No GitHub Action was triggered manually.
 
-| Item            | Value                                                                                                                                                                                                                                                   |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Batch           | Phase 3, Batch 3.4B: supply coverage (backend, database, API contracts)                                                                                                                                                                                 |
-| Commit verified | **`c2728cb4a46e7df3a7801202b083abd3f281ae20`** (final code: product and tests). **Final product code** (everything outside tests and docs) is **`24c1ee1`**; the later commits `c42cfa0`, `0371cae`, `e660946` and `c2728cb` change only tests and docs |
-| Later commits   | Documentation only (this report, the notes); identified in the PR                                                                                                                                                                                       |
-| Baseline        | `main` at `815a013effb807dca0f98fce890176a68de6d34e` (Batch 3.4A, PR #31), confirmed before work began                                                                                                                                                  |
-| Date            | 2026-11-13                                                                                                                                                                                                                                              |
-| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                    |
-| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                           |
-| Production      | **Not touched.** No Railway access, no deployment, no production migration, enforcement not activated anywhere but scratch test databases                                                                                                               |
+| Item            | Value                                                                                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4B: supply coverage (backend, database, API contracts)                                                                                                                 |
+| Commit verified | **Run 5 on `c4b6430`**, a documentation-only commit whose `apps` and `packages` are identical to **`f052b95`, the final code** (product and tests). Earlier: run 4 on `c2728cb` (15/15) |
+| Later commits   | Documentation only (`[skip ci]`); listed in the PR                                                                                                                                      |
+| Baseline        | `main` at `815a013effb807dca0f98fce890176a68de6d34e` (Batch 3.4A, PR #31), confirmed before work began                                                                                  |
+| Date            | 2026-11-13                                                                                                                                                                              |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                    |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                           |
+| Production      | **Not touched.** No Railway access, no deployment, no production migration, enforcement not activated anywhere but scratch test databases                                               |
 
 **The test-only `deadlock_timeout` (3.4A Option A) is unchanged.** It is still 100 ms on the disposable test container and on race sessions only; the coverage races use the same `connectForRaces` helper. Nothing broadened it.
 
@@ -48,9 +48,42 @@ Checks 1–9 and 11–15 passed. **Check 10:** 1,090 passed, **2 failed**, 0 ski
 - The same hazard was searched for in the other specs: only `mfa-login` combines `Math.random` with a negative match, and its random values are decimal digits, which cannot match its patterns.
 - Because the code changed, run 3 was stopped (both runs would have shared the test databases) and all 15 checks were rerun.
 
-### Run 4 (`checks-34b4`, on `c2728cb`, the final code)
+### Run 4 (`checks-34b4`, on `c2728cb`): ✅ 15 of 15
 
-_In progress at the time of this commit; the results are added in a later documentation-only commit._
+| #   | Check                   | Exit | Duration | Result                                                     |
+| --- | ----------------------- | ---- | -------- | ---------------------------------------------------------- |
+| 1   | Formatting              | 0    | 13 s     | Clean                                                      |
+| 2   | Linting                 | 0    | 50 s     | No errors, no warnings                                     |
+| 3   | Typechecking            | 0    | 17 s     | All packages                                               |
+| 4   | Unit tests              | 0    | 10 s     | contracts 151/151, web 102/102, API 515/515                |
+| 5   | Prisma validate         | 0    | 2 s      | Valid                                                      |
+| 6   | Fresh database          | 0    | 0 s      | Dropped and recreated                                      |
+| 7   | Migrations              | 0    | 2 s      | Applied, including the two 3.4B migrations                 |
+| 8   | Drift                   | 0    | 1 s      | No difference                                              |
+| 9   | Migration status        | 0    | 1 s      | Up to date                                                 |
+| 10  | API integration         | 0    | 848 s    | **1,092/1,092** tests in **94/94** files, **none skipped** |
+| 11  | Production builds       | 0    | 14 s     | All three                                                  |
+| 12  | Browser + accessibility | 0    | 362 s    | **130/130** (`CI=1`; servers started by Playwright)        |
+| 13  | Dependency audit        | 0    | 1 s      | No known vulnerabilities                                   |
+| 14  | Secret scan (gitleaks)  | 0    | 1 s      | 269 commits; no leaks                                      |
+| 15  | Backup and restore      | 0    | 8 s      | All PASS                                                   |
+
+**Superseded by run 5:** the focused security re-review (below) found two defects, so product code changed after run 4.
+
+### Product change after run 4: re-review fixes (`f052b95`)
+
+- **L4 incomplete:** the board cursor accepted dates that do not exist (`2026-02-30`) and 36-dash "UUIDs". The candidates' name cursor accepted NUL. PostgreSQL rejects all three, so each was a likely `500`. **Fix:** an ISO round trip, year ≥ 0001, a strict UUID pattern, and a bounded, NUL-free name.
+- **L2 aggravation:** discarding a duty cancellation that had cascaded to published coverage left the cascade pending on a live duty. **Fix:** `discard-change` refuses that case (`409`).
+- **Tests added** to `coverage.int-spec.ts`, which stays at 32 tests because the new assertions extend existing tests:
+  - six crafted cursors, with a well-formed control;
+  - the SA43 discard refusal;
+  - the SA35 direct-SQL published-branch assertion (C16, below).
+- **A test defect found while doing this:** the first version of the candidates-cursor assertions was **vacuous**. `s.ok` returns the HTTP response, not its body, so `first.id` was `undefined`, and every call got `400` for the malformed path, not for the cursor. Mutant E4 survived and exposed it. The test now uses the body's id, includes a `200` control, and checks that each `400` names `cursor`. E4 is now killed.
+- **Targeted re-runs before run 5:** coverage 32/32; coverage + `schedules-publication` (3.2 discard tests) 49/49; lint, typecheck and format clean.
+
+### Run 5 (`checks-34b5`, on `c4b6430` = code `f052b95`, the final code)
+
+_Run 5 was in progress at the time of this commit; its results follow in a later documentation-only commit._
 
 ## Targeted suites
 
@@ -73,7 +106,7 @@ Each race holds a lock on a raw connection (`connectForRaces`), starts the reque
 | Release racing publication, both orders, on the holder's Person lock   | 3 each order | Serial outcome each way; the request is never left half-released            |
 | Substitute assignment ending while a publication confirms its coverage | Both orders  | Serialized by the access lock; no confirmed coverage on an ended assignment |
 
-## Mutation testing (24 mutants; 23 killed)
+## Mutation testing (24 original mutants: 23 killed, C16 equivalent; plus 5 added in the final round, all killed)
 
 Mutants were applied one at a time to a scratch copy, the targeted suites were run, and the tree was restored.
 
@@ -111,11 +144,21 @@ Mutants were applied one at a time to a scratch copy, the targeted suites were r
      - **(b)** A request and its coverage share the unit key `occurrence:<duty>` (`publication-plan.ts:76–86`). A unit publishes all-or-nothing: units with any withheld member are dropped (`publication-plan.ts:96`).
      - So the request of a confirming coverage is either in the same publication (working `RELEASED` by (a)), or not pending. A request that is not pending is not in the pending query (`publication.service.ts:273`), which means its published revision equals its working revision. The CREV/CPUB invariants make the published state equal that revision, so it is published `RELEASED`.
      - In both cases the `NOT (…)` predicate is false and the loop body never runs.
-  3. **Direct database writes cannot reach it either.** A direct SQL write that confirms or publishes coverage without a `RELEASED` request (working or published) is refused at commit by the same trigger: `(published_status = 'CONFIRMED' AND published_release_state IS DISTINCT FROM 'RELEASED')`, error `coverage_not_released`. It is also listed in the invariant view (CPUB row). The SA tests "database invariants: … CONFIRMED without RELEASED" exercise this by direct SQL.
+  3. **Direct database writes cannot reach it either.** A direct SQL write that confirms or publishes coverage without a `RELEASED` request (working or published) is refused at commit by the same trigger: `(published_status = 'CONFIRMED' AND published_release_state IS DISTINCT FROM 'RELEASED')`, error `coverage_not_released`. It is also listed in the invariant view (CPUB row). The database-invariant test covers the **working** branch by direct SQL (`DRAFT` on an `EXPLORING` request). The **published** branch was not tested on its own: D4 removed both branches together and was killed through the working one. **SA35 now tests the published branch directly:** the request's published state is moved off `RELEASED` while its coverage is published `CONFIRMED`, with only that constraint trigger made immediate, and the database refuses it with `coverage_not_released`. **Mutant D7** (the published branch removed from both checks) is killed by it.
   4. **The database enforces the invariant independently:** D4 (that check removed) is killed by 15 tests.
-  5. **Conclusion: C16 is a defensive layer with no reachable trigger under the current invariants.** If it ever fired, it would turn a database `check_violation` at commit into a clean, itemized `409` problem. Removing it changes no observable behaviour today, and no security invariant depends on it alone. No test was added, because reaching the branch would need a crafted publication plan that bypasses (a) and (b). It stays as defence in depth.
+  5. **Conclusion: C16 is an equivalent mutant through the API, guarding a defensive layer.** If the gate's branch ever fired, it would turn a database `check_violation` at commit into a clean, itemized `409` problem. Removing it changes no observable behaviour today. The security invariant it fronts, that published confirmation needs a published release, is **independently enforced and now tested** (SA35, D7). No test reaches the gate branch itself, because that would need a crafted publication plan that bypasses (a) and (b).
 - C3, C10 and C11 first failed to compile (unused variables) and were rewritten as behavioural mutants; the kills above are the rewritten forms.
 - C17 and C18 first survived. The tests SA91 and SA92 were strengthened to drive the API path directly (not only the database check), and both are now killed.
+
+**Added in the final round** (`/tmp` runners; same procedure: one mutant, the coverage suite on a scratch database, the file restored):
+
+| ID  | Mutant                                                                            | Result                                                   |
+| --- | --------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| D7  | Published branch of R12.2 removed from both database checks (working branch kept) | Killed (SA35 direct-SQL assertion, added for C16)        |
+| E1  | Cursor ISO round trip removed                                                     | Killed                                                   |
+| E2  | Strict UUID pattern replaced by the old lenient one                               | Killed                                                   |
+| E3  | Discard of a cascaded cancellation allowed                                        | Killed (SA43)                                            |
+| E4  | Name cursor accepts NUL                                                           | Killed only after the vacuous test was corrected (above) |
 
 ## Performance (S31)
 
