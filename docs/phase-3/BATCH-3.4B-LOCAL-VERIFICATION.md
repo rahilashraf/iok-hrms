@@ -1,0 +1,128 @@
+# Phase 3, Batch 3.4B — Local Verification Report
+
+**This is not GitHub CI.** The suite ran in the Claude Code development environment. No GitHub Action was triggered manually.
+
+| Item            | Value                                                                                                                                                                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batch           | Phase 3, Batch 3.4B: supply coverage (backend, database, API contracts)                                                                                                                                                                                 |
+| Commit verified | **`c2728cb4a46e7df3a7801202b083abd3f281ae20`** (final code: product and tests). **Final product code** (everything outside tests and docs) is **`24c1ee1`**; the later commits `c42cfa0`, `0371cae`, `e660946` and `c2728cb` change only tests and docs |
+| Later commits   | Documentation only (this report, the notes); identified in the PR                                                                                                                                                                                       |
+| Baseline        | `main` at `815a013effb807dca0f98fce890176a68de6d34e` (Batch 3.4A, PR #31), confirmed before work began                                                                                                                                                  |
+| Date            | 2026-11-13                                                                                                                                                                                                                                              |
+| Environment     | Linux container; Node.js 24; pnpm 10; **PostgreSQL 17.11** in a disposable local container; non-superuser owner role                                                                                                                                    |
+| Data            | Synthetic only; disposable `*_test` databases                                                                                                                                                                                                           |
+| Production      | **Not touched.** No Railway access, no deployment, no production migration, enforcement not activated anywhere but scratch test databases                                                                                                               |
+
+**The test-only `deadlock_timeout` (3.4A Option A) is unchanged.** It is still 100 ms on the disposable test container and on race sessions only; the coverage races use the same `connectForRaces` helper. Nothing broadened it.
+
+## Before each run
+
+- no stale API, Next.js, Playwright or `prepare-db` processes;
+- a clean tree (`dirty=0`);
+- `DATABASE_URL` and `E2E_DATABASE_URL` on local `*_test` databases only;
+- `CI=1`;
+- the pressure sampler and the JSON reporter on.
+
+## 15-check runs
+
+### Run 1 (`checks-34b1`, on `c42cfa0`): 14 of 15; check 10 had 2 failures
+
+Checks 1–9 and 11–15 passed. **Check 10:** 1,090 passed, **2 failed**, 0 skipped (1,092 tests, 94 files).
+
+1. **`phase2-acceptance` A18 (a real pin miss, fixed).** A18 asserts that no payroll or compensation table, column, enum or permission exists before its phase. 3.4B adds the S15 coverage pay-arrangement enum and the `schedules.read_coverage_terms` permission, which store the **category** of payment only (no amount, rate or payroll value; P34B-11). The pin was updated to allow exactly those two named items (`0371cae`, `e660946`); every other A18 assertion is unchanged. `0371cae` was committed while A18 still failed on the permission list; a run on it (`checks-34b2`) was stopped after check 3 and is not counted.
+2. **`schedules-publication-concurrency`, "publish vs assignment end with a resolution"** got `409` in its setup. It is a **pre-existing test-data collision**, not a coverage defect:
+   - the setup creates a person whose name suffix comes from the short `letters()` helper, and the Phase 2 duplicate rule refuses an exact `name_key` match (`409 POSSIBLE_DUPLICATE`);
+   - it is the same mechanism recorded for `work.int-spec.ts` A6 in the 3.4A report;
+   - the file (6 tests) passed in the partial check 10 of run 3 and in run 4.
+   - **It was not rerun away:** it is recorded here and in the residuals; fixing the shared fixture's entropy is outside this authorization (recommended follow-up).
+
+### Run 2 (`checks-34b2`, on `0371cae`): stopped after check 3, not counted
+
+### Run 3 (`checks-34b3`, on `e660946`): stopped at check 10 after a check 4 failure
+
+**Check 4 (unit) failed:** 1 of 515 API unit tests, `eligibility.spec.ts` "discloses only the requirement, its classification and the outcome", a **3.4A test that 3.4B does not touch**.
+
+- **Cause (a test defect):** the test builds a random 12-hex-digit requirement id, then asserts the serialized findings do not match `/c1|d1|UNVERIFIED|qualificationId/` (S28: no qualification or verification ids are disclosed). The random id was `…1544c34a41d1`, which contains `d1`. A random id contains `c1` or `d1` about 8% of the time.
+- **Not a disclosure:** the received findings were exactly the six disclosed fields.
+- **Fix (`c2728cb`, test only):** that requirement gets a fixed id that cannot match. **The assertion is unchanged.** The file passed 5 consecutive runs.
+- The same hazard was searched for in the other specs: only `mfa-login` combines `Math.random` with a negative match, and its random values are decimal digits, which cannot match its patterns.
+- Because the code changed, run 3 was stopped (both runs would have shared the test databases) and all 15 checks were rerun.
+
+### Run 4 (`checks-34b4`, on `c2728cb`, the final code)
+
+_In progress at the time of this commit; the results are added in a later documentation-only commit._
+
+## Targeted suites
+
+| Suite                                                      | Result                                                     |
+| ---------------------------------------------------------- | ---------------------------------------------------------- |
+| `coverage.int-spec.ts` (scratch database, 32 tests)        | 32/32, repeatedly during development and in every full run |
+| `eligibility.int-spec.ts` (3.4A, regression)               | 26/26                                                      |
+| Coverage + eligibility after the security-review fixes     | 58/58                                                      |
+| Unit: `coverage-intervals`, `coverage-substitute`, planner | Included in check 4                                        |
+| Contracts: `coverage.spec.ts`, `schedules.spec.ts`         | Included in check 4                                        |
+
+## Concurrency (deterministic barriers, no sleeps)
+
+Each race holds a lock on a raw connection (`connectForRaces`), starts the request, and waits until `pg_locks` shows it **waiting** (`wait_event_type = 'Lock'`) before releasing. Lap counts were not reduced.
+
+| Race                                                                   | Laps         | Outcome required                                                            |
+| ---------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------- |
+| SA54: two managers cover the same interval                             | 6            | Exactly one succeeds; the other `409` (I4); invariant view empty            |
+| A coverage release racing a publication                                | 5            | One of the two serial orders                                                |
+| Release racing publication, both orders, on the holder's Person lock   | 3 each order | Serial outcome each way; the request is never left half-released            |
+| Substitute assignment ending while a publication confirms its coverage | Both orders  | Serialized by the access lock; no confirmed coverage on an ended assignment |
+
+## Mutation testing (24 mutants; 23 killed)
+
+Mutants were applied one at a time to a scratch copy, the targeted suites were run, and the tree was restored.
+
+| ID      | Mutant                                                                  | Result                                      |
+| ------- | ----------------------------------------------------------------------- | ------------------------------------------- |
+| C1      | Structural refusals ignored at creation/staging                         | Killed (SA39, SA40, SA41)                   |
+| C2      | Publication does not re-evaluate substitutes' blocking requirements     | Killed (SA40/SA68)                          |
+| C3      | R6: holder may release their own request                                | Killed (R6)                                 |
+| C4      | Publication involvement ignores the substitute                          | Killed (R6)                                 |
+| C5      | Snapshot drops the acknowledgement reason                               | Killed (S13 tier 3)                         |
+| C6      | Board shows `EXPLORING` to readers without working access               | Killed (board)                              |
+| C7      | S15 pay arrangement never withheld                                      | Killed (S15/minors)                         |
+| C8      | Minor substitutes always named                                          | Killed (S15/minors)                         |
+| C9      | Coverage left out of the publication overlap gate (I7)                  | Killed (atomic publication, Q3)             |
+| C10     | Impact: every duty treated as H1                                        | Killed (SA71/SA72, SA72/SA75)               |
+| C11     | Impact token ignores coverage versions (SA73)                           | Killed (SA45/SA73 and its race)             |
+| C12     | Projection does not release the holder                                  | Killed (7 tests)                            |
+| C13     | Duty cancellation does not cascade (SA43)                               | Killed (SA43)                               |
+| C14     | Q4 violated: coverage release published at once                         | Killed (SA92 and both release races)        |
+| C15     | Position suitability not warned                                         | Killed (S13 tier 3)                         |
+| **C16** | Publication confirms `DRAFT` coverage without its request `RELEASED`    | **Survived: equivalent** (below)            |
+| C17     | Stage does not require a `RELEASED` request                             | Killed after a test was strengthened (SA91) |
+| C18     | Reinstatement allowed while confirmed coverage remains (API check)      | Killed after a test was strengthened (SA92) |
+| D1      | I3 exclusion on live requests removed                                   | Killed (15 tests)                           |
+| D2      | Not-the-holder `CHECK` removed                                          | Killed (SA41)                               |
+| D3      | Volunteer-for-paid trigger check removed                                | Killed (SA41)                               |
+| D4      | `CONFIRMED`/`DRAFT` without a `RELEASED` request allowed (commit check) | Killed (15 tests)                           |
+| D5      | I3 containment on the duty removed                                      | Killed (16 tests)                           |
+| D6      | Snapshot immutability removed                                           | Killed (S13 tier 3)                         |
+
+- **C16 is equivalent:** a `DRAFT` coverage can only exist on a `RELEASED` request (D4's commit check, and stage requires it, C17), and a request and its coverage publish in the same unit. The mutated branch is unreachable; the database backstop (D4) is killed separately.
+- C3, C10 and C11 first failed to compile (unused variables) and were rewritten as behavioural mutants; the kills above are the rewritten forms.
+- C17 and C18 first survived. The tests SA91 and SA92 were strengthened to drive the API path directly (not only the database check), and both are now killed.
+
+## Performance (S31)
+
+See [`../perf/phase-3-3.4b.md`](../perf/phase-3-3.4b.md). Thresholds were not changed.
+
+- Board p95 58 ms; candidates p95 131 ms; preview with coverage p95 432 ms; **publish with 1,200 coverage items 1.23 s** (≤ 5 s); projection p95 28 ms.
+- **A real cost was found and fixed:** the first publication with coverage took 5.0 s, then 10.3 s after batching; the time was in commit-time trigger `coverage_substitute_free`, replaced with two row-local, index-probing checks with the same I5 semantics.
+- `track_functions = 'pl'` was set **temporarily on the disposable container only** to find that cost, then reset (`RESET`; `SHOW track_functions` = `none`).
+- The 3.2 preview p95 outlier (4,147 ms in the first run; 606–708 ms on every sample of the instrumented rerun) is the pre-existing intermittent checkpoint-I/O outlier from 3.4A and stays a residual.
+
+## Security review
+
+See [`BATCH-3.4B-SECURITY-REVIEW.md`](BATCH-3.4B-SECURITY-REVIEW.md): no Critical or High; M1, M2, L1, L3, L4 and L6 fixed in `24c1ee1` with regression tests; L2 documented; L5 already enforced.
+
+## Migrations
+
+- Two new additive migrations: `20261123120000_coverage_enums` and `20261123130000_supply_coverage`.
+- **No already-applied migration was modified.** The 3.4B migration was edited locally before it was ever shared or pushed; the local test databases were recreated so their checksums match.
+- Check 8 (drift) passed: the Prisma schema matches the migrations exactly.

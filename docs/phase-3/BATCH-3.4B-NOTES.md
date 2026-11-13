@@ -306,3 +306,21 @@ The following are carried forward unchanged:
 - SM5;
 - the P32-10/F1 exception, not widened;
 - the 3.4A residuals: L1, L3, the requirement create/end race (P34A-8), and the uncached report.
+
+**New residuals from 3.4B (recorded, not resolved):**
+
+- **L2** (security review): a holder's own duty cancellation cascades their confirmed coverage to a pending `RELEASED`; publication still needs a different publisher (R6).
+- **Test-data collisions in shared fixtures:** the short `letters()` name suffix can collide with the Phase 2 duplicate rule (`409 POSSIBLE_DUPLICATE`). Seen once in `schedules-publication-concurrency` (run 1); the same mechanism as 3.4A's `work.int-spec.ts` A6. Recommended follow-up: full-entropy suffixes.
+- **The S31 3.2 preview outlier** (one slow sample after the million-row seed), unchanged from 3.4A.
+- **Not measured at S31:** workforce impact with coverage, and the overlap gate with dense coverage across many Persons.
+- **Mutation C16** survived as an equivalent mutant (unreachable branch; the database check D4 is killed).
+- **P34B-7:** the holder's overlap detection still uses the whole duty interval (conservative).
+
+## 11. Tests and verification
+
+- **Integration:** `coverage.int-spec.ts`, 32 tests on a scratch database: SA35–SA37, SA39–SA43, SA45, SA54, SA68, SA69, SA71–SA73, SA75, SA91, SA92, R6, S13, S14, S15, minors, candidates (S29), atomic publication, Q3, R2/§9.6, database invariants, idempotency and audit, board, P34B-8 and P34B-9, and four deterministic races. Enforcement is activated only on the scratch database, at the end.
+- **Performance:** a coverage S31 test in `scheduling-performance.int-spec.ts` (see `../perf/phase-3-3.4b.md`).
+- **Unit and contract:** `coverage-intervals`, `coverage-substitute`, the publication planner, `coverage.spec.ts`, plus pin updates to existing migration, route-protection and A18 tests.
+- **Mutation:** 24 mutants, 23 killed, C16 equivalent.
+- **Security review:** `BATCH-3.4B-SECURITY-REVIEW.md`.
+- **15 checks:** `BATCH-3.4B-LOCAL-VERIFICATION.md`.
