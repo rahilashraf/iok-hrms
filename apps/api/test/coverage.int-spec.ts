@@ -1647,7 +1647,9 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       if (order === 'publish-first') {
         expect(res.map((r) => r.status)).toEqual([201, 409]);
         // The confirmation changed what the token described: nothing was changed by the end.
-        expect(JSON.parse(res[1]?.text ?? '{}').code).toBe('SCHEDULE_IMPACT_CHANGED');
+        expect((JSON.parse(res[1]?.text ?? '{}') as { code?: string }).code).toBe(
+          'SCHEDULE_IMPACT_CHANGED',
+        );
         expect(await coverageRow(c.id)).toMatchObject({
           status: 'CONFIRMED',
           publishedStatus: 'CONFIRMED',

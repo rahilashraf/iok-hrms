@@ -105,6 +105,17 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/schedules/overlap-authorizations': 'resource:schedules.read',
   'POST /api/v1/schedules/overlap-authorizations': 'resource:schedules.approve_overlap',
   'POST /api/v1/schedules/overlap-authorizations/:id/revoke': 'resource:schedules.approve_overlap',
+  // Phase 3, Batch 3.4B: supply coverage (R12, Q2–Q4; API-CONTRACTS §4, §10.2 reconciled).
+  'GET /api/v1/schedules/coverage': 'resource:schedules.read',
+  'POST /api/v1/schedules/occurrences/:id/coverage-requirements': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-requirements/:id/release': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-requirements/:id/withdraw': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-requirements/:id/cancel': 'resource:schedules.manage',
+  'GET /api/v1/schedules/coverage-requirements/:id/candidates': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-requirements/:id/assignments': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-assignments/:id/stage': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-assignments/:id/release': 'resource:schedules.manage',
+  'POST /api/v1/schedules/coverage-assignments/:id/cancel': 'resource:schedules.manage',
   // Phase 3, Batch 3.4A: eligibility classification and enforcement activation (R11).
   'GET /api/v1/organization/eligibility-requirements/classification-report':
     'perm:organization.read',
@@ -304,13 +315,26 @@ describe('route protection', () => {
     // Batch 3.3 (authorized): overlap detection and authorization.
     const overlap =
       /^[A-Z]+ \/api\/v1\/(schedules\/(overlaps|overlap-authorizations)|organization\/scheduling-eligibility)(\/|$)/;
+    // Batch 3.4B (authorized): supply coverage.
+    const coverage =
+      /^[A-Z]+ \/api\/v1\/schedules\/(coverage|coverage-requirements|coverage-assignments)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
         .filter(
           (r) =>
-            later.test(r) && !coreScheduling.test(r) && !publication.test(r) && !overlap.test(r),
+            later.test(r) &&
+            !coreScheduling.test(r) &&
+            !publication.test(r) &&
+            !overlap.test(r) &&
+            !coverage.test(r),
         ),
+    ).toEqual([]);
+    // The Batch 3.4B routes mention nothing of a later batch (swaps, attendance, payroll).
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter((r) => coverage.test(r) && /(attendance|payroll|swap|leave|rate|me\/)/i.test(r)),
     ).toEqual([]);
     // The Batch 3.3 routes mention nothing of a later batch (supply coverage, swaps, attendance).
     expect(

@@ -120,3 +120,78 @@ describe('publication planning (Batch 3.2)', () => {
     expect(changed.changedFields).toEqual(['time']);
   });
 });
+
+describe('publication units with coverage (Batch 3.4B)', () => {
+  const base = {
+    program_id: 'p',
+    slot_id: null,
+    succeeds_id: null,
+    series_key: null,
+    local_date: new Date('2027-01-10T00:00:00Z'),
+    local_start_time: new Date('1970-01-01T09:00:00Z'),
+    local_end_time: new Date('1970-01-01T10:00:00Z'),
+    label: null,
+    revision: 1,
+    published_revision: null,
+    start_at: new Date('2027-01-10T14:00:00Z'),
+    published_start_at: null,
+    self_prepared: false,
+    updated_at: new Date(),
+    publishable: true,
+    changed_fields: [],
+  };
+
+  it('a request and its coverage join their duty; involvement covers the holder and the substitute', () => {
+    const rows = [
+      {
+        ...base,
+        subject_type: 'OCCURRENCE' as const,
+        id: 'o1',
+        assignment_id: 'a1',
+        person_id: 'h',
+        status: 'DRAFT',
+      },
+      {
+        ...base,
+        subject_type: 'COVERAGE_REQUIREMENT' as const,
+        id: 'q1',
+        assignment_id: 'a1',
+        person_id: 'h',
+        status: 'PUBLISHED',
+        parent_occurrence_id: 'o1',
+      },
+      {
+        ...base,
+        subject_type: 'COVERAGE' as const,
+        id: 'c1',
+        assignment_id: 'a2',
+        person_id: 's',
+        other_person_id: 'h',
+        status: 'DRAFT',
+        parent_occurrence_id: 'o1',
+      },
+      // Coverage whose duty has no pending change still has the duty's unit key.
+      {
+        ...base,
+        subject_type: 'COVERAGE' as const,
+        id: 'c2',
+        assignment_id: 'a2',
+        person_id: 's',
+        other_person_id: 'h2',
+        status: 'DRAFT',
+        parent_occurrence_id: 'o9',
+      },
+    ];
+    const plan = planUnits(rows, 's');
+    expect(plan.units.map((u) => [u.key, u.members.map((m) => m.id)])).toEqual([
+      ['occurrence:o1', ['o1', 'q1', 'c1']],
+      ['occurrence:o9', ['c2']],
+    ]);
+    expect([...plan.selfUnits].sort()).toEqual(['occurrence:o1', 'occurrence:o9']);
+    expect([...planUnits(rows, 'h2').selfUnits]).toEqual(['occurrence:o9']);
+    // A withheld member withholds its whole unit.
+    expect(
+      planUnits([...rows.slice(0, 2), { ...rows[2]!, publishable: false }], null).units,
+    ).toEqual([]);
+  });
+});
