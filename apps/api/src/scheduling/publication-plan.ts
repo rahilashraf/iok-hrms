@@ -7,9 +7,12 @@ import { timeFromDb } from './scheduling.service.js';
  * of I/O so it is unit-tested directly (`publication-plan.spec.ts`). See `PublicationService`.
  */
 
-/** One pending subject (a duty or a responsibility slot) in a program and range. */
+/**
+ * One pending subject in a program and range: a duty, a responsibility slot or (Batch 3.4B) a
+ * coverage request or coverage assignment. Coverage items publish in their duty's unit.
+ */
 export interface PendingRow {
-  subject_type: 'OCCURRENCE' | 'SLOT';
+  subject_type: 'OCCURRENCE' | 'SLOT' | 'COVERAGE_REQUIREMENT' | 'COVERAGE';
   id: string;
   program_id: string;
   assignment_id: string | null;
@@ -30,6 +33,15 @@ export interface PendingRow {
   updated_at: Date;
   publishable: boolean;
   changed_fields: string[];
+  /** Batch 3.4B: the covered duty of a coverage item (its unit). */
+  parent_occurrence_id?: string | null;
+  /** Batch 3.4B: a coverage's holder (involved too, R6.1); `person_id` is the substitute. */
+  other_person_id?: string | null;
+}
+
+/** Whether the Person is involved in the item (R6.1: holder, substitute). */
+export function involves(r: PendingRow, personId: string | null): boolean {
+  return personId !== null && (r.person_id === personId || r.other_person_id === personId);
 }
 
 export interface Unit {
@@ -61,7 +73,7 @@ export function planUnits(rows: PendingRow[], callerPersonId: string | null): Pl
     if (ra !== rb) parent.set(ra < rb ? rb : ra, ra < rb ? ra : rb);
   };
   const keyOf = (r: PendingRow) =>
-    r.slot_id !== null ? `slot:${r.slot_id}` : `occurrence:${r.id}`;
+    r.slot_id !== null ? `slot:${r.slot_id}` : `occurrence:${r.parent_occurrence_id ?? r.id}`;
   const byId = new Map(rows.filter((r) => r.subject_type === 'OCCURRENCE').map((r) => [r.id, r]));
   for (const r of rows) {
     const k = keyOf(r);
@@ -70,6 +82,8 @@ export function planUnits(rows: PendingRow[], callerPersonId: string | null): Pl
   for (const r of rows) {
     const predecessor = r.succeeds_id ? byId.get(r.succeeds_id) : undefined;
     if (predecessor) union(keyOf(r), keyOf(predecessor));
+    const parent = r.parent_occurrence_id ? byId.get(r.parent_occurrence_id) : undefined;
+    if (parent) union(keyOf(r), keyOf(parent));
   }
   const groups = new Map<string, PendingRow[]>();
   for (const r of rows) {
@@ -80,15 +94,15 @@ export function planUnits(rows: PendingRow[], callerPersonId: string | null): Pl
   const selfUnits = new Set<string>();
   for (const [key, members] of [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (!members.every((m) => m.publishable)) continue; // withheld silently (F3)
-    members.sort((a, b) =>
-      a.subject_type !== b.subject_type
-        ? a.subject_type === 'SLOT'
-          ? -1
-          : 1
-        : a.start_at.getTime() - b.start_at.getTime() || (a.id < b.id ? -1 : 1),
+    const order = { SLOT: 0, OCCURRENCE: 1, COVERAGE_REQUIREMENT: 2, COVERAGE: 3 } as const;
+    members.sort(
+      (a, b) =>
+        order[a.subject_type] - order[b.subject_type] ||
+        a.start_at.getTime() - b.start_at.getTime() ||
+        (a.id < b.id ? -1 : 1),
     );
     units.push({ key, members });
-    if (callerPersonId !== null && members.some((m) => m.person_id === callerPersonId)) {
+    if (members.some((m) => involves(m, callerPersonId))) {
       selfUnits.add(key);
     }
   }
@@ -104,7 +118,7 @@ export function itemView(r: PendingRow, unit: string, now: Date): PublicationIte
     publishedRevision: r.published_revision,
     unit,
     assignmentId: r.assignment_id,
-    slotId: r.subject_type === 'OCCURRENCE' ? r.slot_id : r.id,
+    slotId: r.subject_type === 'SLOT' ? r.id : r.slot_id,
     seriesKey: r.series_key,
     localDate: fromDbDate(r.local_date),
     localStartTime: timeFromDb(r.local_start_time),

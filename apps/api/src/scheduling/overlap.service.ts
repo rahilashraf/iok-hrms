@@ -323,6 +323,34 @@ export class OverlapService {
     return out;
   }
 
+  /** Batch 3.4B (Q3): the coverage named by ONE_TIME authorizations. */
+  private async coverageOf(
+    reader: Reader,
+    ids: string[],
+  ): Promise<
+    Map<string, { coverage_id: string; approved_start_at: Date; approved_end_at: Date }[]>
+  > {
+    const out = new Map<
+      string,
+      { coverage_id: string; approved_start_at: Date; approved_end_at: Date }[]
+    >();
+    if (ids.length === 0) return out;
+    const rows = await reader.$queryRaw<
+      {
+        authorization_id: string;
+        coverage_id: string;
+        approved_start_at: Date;
+        approved_end_at: Date;
+      }[]
+    >`
+      SELECT authorization_id, coverage_id, approved_start_at, approved_end_at
+      FROM overlap_authorization_coverages
+      WHERE authorization_id = ANY(${ids}::uuid[])
+      ORDER BY authorization_id, approved_start_at, coverage_id`;
+    for (const r of rows) out.set(r.authorization_id, [...(out.get(r.authorization_id) ?? []), r]);
+    return out;
+  }
+
   private async toAuthorization(
     reader: Reader,
     a: AuthorizationRow,
@@ -332,6 +360,8 @@ export class OverlapService {
       a,
       today,
       (await this.occurrencesOf(reader, [a.id])).get(a.id) ?? [],
+      true,
+      (await this.coverageOf(reader, [a.id])).get(a.id) ?? [],
     );
   }
 
@@ -340,6 +370,7 @@ export class OverlapService {
     today: string,
     occ: OccurrenceRow[],
     full = true,
+    cov: { coverage_id: string; approved_start_at: Date; approved_end_at: Date }[] = [],
   ): OverlapAuthorization {
     return overlapAuthorizationSchema.parse({
       id: a.id,
@@ -365,6 +396,11 @@ export class OverlapService {
         occurrenceId: o.occurrence_id,
         approvedStartAt: o.approved_start_at.toISOString(),
         approvedEndAt: o.approved_end_at.toISOString(),
+      })),
+      coverage: cov.map((c) => ({
+        coverageId: c.coverage_id,
+        approvedStartAt: c.approved_start_at.toISOString(),
+        approvedEndAt: c.approved_end_at.toISOString(),
       })),
       version: a.version,
     });
@@ -431,6 +467,10 @@ export class OverlapService {
       this.prisma,
       page.map((r) => r.id),
     );
+    const cov = await this.coverageOf(
+      this.prisma,
+      page.map((r) => r.id),
+    );
     // Owner acceptance review: approval metadata only for approvers of both recorded programs.
     const approve = await OverlapService.approveCoverage(this.prisma, auth, grants);
     const items = page.map((r) =>
@@ -439,6 +479,7 @@ export class OverlapService {
         today,
         occ.get(r.id) ?? [],
         OverlapService.approvesBoth(approve, r.program_a_id, r.program_b_id),
+        cov.get(r.id) ?? [],
       ),
     );
     const last = page.at(-1);
@@ -594,10 +635,11 @@ export class OverlapService {
                   },
                 );
               }
-              const occurrences =
+              const named =
                 input.kind === 'ONE_TIME'
-                  ? await this.oneTimeDuties(tx, input, approve, now, [lo, hi])
-                  : [];
+                  ? await this.oneTimeDuties(tx, auth, input, approve, now, [lo, hi])
+                  : { occurrences: [], coverage: [] };
+              const occurrences = named.occurrences;
               const id = uuid7();
               const correlationId = getRequestContext()?.correlationId ?? null;
               await tx.$executeRaw`
@@ -619,6 +661,14 @@ export class OverlapService {
                   SELECT ${id}::uuid, o.id, o.start_at, o.end_at FROM shift_occurrences o
                   WHERE o.id = ANY(${occurrences}::uuid[])`;
               }
+              if (named.coverage.length > 0) {
+                // Q3: the approved interval of each named coverage (immutable, P34B-1).
+                await tx.$executeRaw`
+                  INSERT INTO overlap_authorization_coverages (authorization_id, coverage_id,
+                    approved_start_at, approved_end_at)
+                  SELECT ${id}::uuid, c.id, c.start_at, c.end_at FROM coverage_assignments c
+                  WHERE c.id = ANY(${named.coverage}::uuid[])`;
+              }
               const row = await this.loadAuthorization(tx, id);
               await this.audit.record(
                 {
@@ -635,6 +685,7 @@ export class OverlapService {
                     validFrom: input.validFrom ?? null,
                     validTo: input.validTo ?? null,
                     occurrenceIds: occurrences,
+                    coverageIds: named.coverage,
                     approverScope: approve.org ? 'ORGANIZATION' : 'PROGRAM',
                   },
                 },
@@ -649,15 +700,73 @@ export class OverlapService {
     );
   }
 
-  /** ONE_TIME duties: live, future, of the two assignments, at least one of each (O1). */
+  /**
+   * ONE_TIME duties: live, future, of the two assignments, at least one of each (O1). Batch
+   * 3.4B (Q3): or coverage of the Person on one of the two assignments (live, not started;
+   * never one whose covered duty the approver holds, R6).
+   */
   private async oneTimeDuties(
     tx: Tx,
+    auth: AuthContext,
     input: CreateOverlapAuthorizationRequest,
     approve: Coverage,
     now: Date,
     pair: [string, string],
-  ): Promise<string[]> {
+  ): Promise<{ occurrences: string[]; coverage: string[] }> {
     const ids = [...new Set(input.occurrenceIds ?? [])].sort();
+    const covIds = [...new Set(input.coverageIds ?? [])].sort();
+    const covRows =
+      covIds.length === 0
+        ? []
+        : await tx.$queryRaw<
+            {
+              id: string;
+              assignment_id: string;
+              person_id: string;
+              holder_person_id: string;
+              status: string;
+              start_at: Date;
+              management: string | null;
+            }[]
+          >`
+            SELECT c.id, c.substitute_assignment_id AS assignment_id,
+                   c.substitute_person_id AS person_id, c.holder_person_id,
+                   c.status::text AS status, c.start_at, s.management::text AS management
+            FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
+            LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+            WHERE c.id = ANY(${covIds}::uuid[]) ORDER BY c.id FOR SHARE OF c`;
+    const invalidCoverage = (message: string) =>
+      new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
+        errors: [{ location: 'body', path: 'coverageIds', code: 'custom', message }],
+      });
+    if (
+      covRows.length !== covIds.length ||
+      covRows.some((c) => !pair.includes(c.assignment_id) || c.person_id !== input.personId)
+    ) {
+      throw invalidCoverage('each must be coverage of this person on one of the two assignments');
+    }
+    if (
+      covRows.some(
+        (c) => !['PROPOSED', 'DRAFT', 'CONFIRMED'].includes(c.status) || c.start_at <= now,
+      )
+    ) {
+      throw invalidCoverage('each must be live coverage that has not started');
+    }
+    if (covRows.length > 0) {
+      const me = await tx.$queryRaw<{ person_id: string | null }[]>`
+        SELECT person_id FROM users WHERE id = ${auth.user.id}::uuid`;
+      const mine = me[0]?.person_id ?? null;
+      if (mine !== null && covRows.some((c) => c.holder_person_id === mine)) {
+        throw new AccessRefusal(
+          'FORBIDDEN',
+          'You cannot authorize an overlap of coverage of your own duty. Ask another approver.',
+          {
+            action: 'access.escalation_blocked',
+            details: { reason: 'self_overlap_approval', required: ['schedules.approve_overlap'] },
+          },
+        );
+      }
+    }
     const rows = await tx.$queryRaw<
       {
         id: string;
@@ -681,10 +790,15 @@ export class OverlapService {
     if (rows.some((r) => r.status === 'CANCELLED' || r.start_at <= now)) {
       throw invalid('each must be a live duty that has not started');
     }
-    if (!pair.every((p) => rows.some((r) => r.assignment_id === p))) {
-      throw invalid('name at least one duty of each assignment');
+    if (
+      !pair.every(
+        (p) =>
+          rows.some((r) => r.assignment_id === p) || covRows.some((c) => c.assignment_id === p),
+      )
+    ) {
+      throw invalid('name at least one duty or coverage of each assignment');
     }
-    if (rows.some((r) => r.management === 'ORGANIZATION') && !approve.org) {
+    if ([...rows, ...covRows].some((r) => r.management === 'ORGANIZATION') && !approve.org) {
       throw new AccessRefusal(
         'FORBIDDEN',
         'A duty of an organization-managed slot needs an organization-wide approver.',
@@ -697,7 +811,7 @@ export class OverlapService {
         },
       );
     }
-    return ids;
+    return { occurrences: ids, coverage: covIds };
   }
 
   private async loadAuthorization(reader: Reader, id: string): Promise<AuthorizationRow> {

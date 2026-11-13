@@ -316,6 +316,17 @@ export const PERMISSIONS = [
     status: 'ACTIVE',
     module: 'Scheduling (Phase 3)',
   },
+  {
+    // Batch 3.4B (S15, PERMISSIONS-AND-SCOPES §1): the pay arrangement CATEGORY of coverage
+    // only (no rates; payroll is Phase 6).
+    key: 'schedules.read_coverage_terms',
+    description: 'See the pay arrangement category of supply coverage (no rates)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Scheduling (Phase 3)',
+  },
 
   // Attendance: Phase 4.
   {
@@ -503,6 +514,8 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   'schedules.publish': ['schedules.read'],
   // Batch 3.3 (PERMISSIONS-AND-SCOPES §1): an approver reads what they approve.
   'schedules.approve_overlap': ['schedules.read'],
+  // Batch 3.4B: the pay category is read together with the coverage it belongs to.
+  'schedules.read_coverage_terms': ['schedules.read'],
   // Batch 3.4A (S43): safeguarding authority extends ordinary organization management.
   'organization.manage_safeguarding': ['organization.read', 'organization.manage'],
 };
@@ -577,6 +590,7 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'schedules.manage',
       'schedules.publish',
       'schedules.approve_overlap',
+      'schedules.read_coverage_terms',
       'attendance.read',
       'attendance.manage',
       'attendance.approve',

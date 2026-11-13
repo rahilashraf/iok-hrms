@@ -46,21 +46,21 @@
 
 ## 2. API contract reconciliation (§4 vs R12/§10.2 vs Q2/Q4)
 
-| Route | Original (§4) | Governing rule | As implemented |
-| ----- | ------------- | -------------- | -------------- |
-| `GET /schedules/coverage?programId&from&to&state` | Board with covered and uncovered intervals | R12.2: fill status only for `RELEASED` | Unchanged route. `state` filters by `EXPLORING`, `RELEASED`, `OPEN`, `PARTIALLY_COVERED` or `COVERED`. The working fill status and the published uncovered intervals are both returned. Paginated. |
-| `POST /schedules/occurrences/:id/coverage-requirements` | `{localStartTime?, localEndTime?, reasonCategory, note?}` | §10.2: `releaseState`, default `EXPLORING`; R6/R12: the holder may create only `EXPLORING` | As §10.2. `RELEASED` at creation needs a non-involved actor. |
-| `POST /schedules/coverage-requirements/:id/release` | — | §10.2 (R12): `EXPLORING` → `RELEASED`, pending | As §10.2: `{version, reasonCategory, note?}`. |
-| `POST /schedules/coverage-requirements/:id/withdraw` | — | §10.2 (R12): immediate from `EXPLORING`; "reinstate" (pending) from published `RELEASED` | As §10.2, plus `{version, reason}` (see P34B-3 for a never-published `RELEASED`). |
-| `POST /schedules/coverage-requirements/:id/cancel` | `{version, reason}`; the requirement status `CANCELLED` | R12: `CANCELLED` is reserved for a cancelled **duty**; a request the manager ends is `WITHDRAWN` | **Kept as an alias of `withdraw`**, with the same result (`WITHDRAWN`) and audit `via: "cancel"`. **P34B-2, owner choice.** |
-| `GET /schedules/coverage-requirements/:id/candidates` | Eligible assignments with eligibility, warnings, conflicts and overlap needs | S12, S13, S14, S29, R3 | As §4, paginated (`cursor`, `limit` ≤ 100). |
-| `POST /schedules/coverage-requirements/:id/assignments` | `{substituteAssignmentId, localStartTime, localEndTime, payArrangement, acknowledgeWarnings?}` → `201 DRAFT` | §10.2: `status: PROPOSED\|DRAFT`; DRAFT needs `RELEASED`; R6: the substitute may prepare | As §10.2, plus `eligibilityAcknowledgementReason` (P34A-16). `status` defaults to `PROPOSED` while `EXPLORING` and to `DRAFT` while `RELEASED` (P34B-4). |
-| `POST /schedules/coverage-assignments/:id/stage` | — | Q2: `PROPOSED` → `DRAFT`, working `RELEASED` requirement, re-runs eligibility and exclusions | As Q2: `{version, acknowledgeWarnings?, eligibilityAcknowledgementReason?}`. |
-| `POST /schedules/coverage-assignments/:id/release` | `{version, reasonCategory, note?}`: `CONFIRMED` → `RELEASED` (immediate) | **Q4: staged until published** | As §4's body. The result is a **pending** release; the published state stays `CONFIRMED` until publication. |
-| `POST /schedules/coverage-assignments/:id/cancel` | `DRAFT` only | R12 adds `PROPOSED` | `PROPOSED` or `DRAFT` (never published), immediate: `{version, reason?}`. |
-| `POST /schedules/overlaps/authorizations` | `occurrenceIds` for `ONE_TIME` | Q3: may also name coverage assignments | New optional `coverageAssignmentIds` (additive). Each needs a ≥ 2-item total. |
-| `POST /schedules/publications`, preview | Duties and slots | DATA-MODEL §2.4 and R12: `subject_type = COVERAGE`; requirements are published too (R12.4) | Requirements and coverage publish **in their duty's unit**. New subject types `COVERAGE_REQUIREMENT` and `COVERAGE`. New problems and warnings: §6. |
-| `scheduleResolution` (Phase 2 changes) | P32-14 refused `partlyCovered`, `fullyCovered` and `providedCoverage` "until 3.4/3.5" | R4.3 | **Accepted now**: H2, H3 and S1 per R4.3. `acknowledgeWarnings` stays refused (notifications are 3.5). |
+| Route                                                   | Original (§4)                                                                                                | Governing rule                                                                                   | As implemented                                                                                                                                                                                     |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /schedules/coverage?programId&from&to&state`       | Board with covered and uncovered intervals                                                                   | R12.2: fill status only for `RELEASED`                                                           | Unchanged route. `state` filters by `EXPLORING`, `RELEASED`, `OPEN`, `PARTIALLY_COVERED` or `COVERED`. The working fill status and the published uncovered intervals are both returned. Paginated. |
+| `POST /schedules/occurrences/:id/coverage-requirements` | `{localStartTime?, localEndTime?, reasonCategory, note?}`                                                    | §10.2: `releaseState`, default `EXPLORING`; R6/R12: the holder may create only `EXPLORING`       | As §10.2. `RELEASED` at creation needs a non-involved actor.                                                                                                                                       |
+| `POST /schedules/coverage-requirements/:id/release`     | —                                                                                                            | §10.2 (R12): `EXPLORING` → `RELEASED`, pending                                                   | As §10.2: `{version, reasonCategory, note?}`.                                                                                                                                                      |
+| `POST /schedules/coverage-requirements/:id/withdraw`    | —                                                                                                            | §10.2 (R12): immediate from `EXPLORING`; "reinstate" (pending) from published `RELEASED`         | As §10.2, plus `{version, reason}` (see P34B-3 for a never-published `RELEASED`).                                                                                                                  |
+| `POST /schedules/coverage-requirements/:id/cancel`      | `{version, reason}`; the requirement status `CANCELLED`                                                      | R12: `CANCELLED` is reserved for a cancelled **duty**; a request the manager ends is `WITHDRAWN` | **Kept as an alias of `withdraw`**, with the same result (`WITHDRAWN`) and audit `via: "cancel"`. **P34B-2, owner choice.**                                                                        |
+| `GET /schedules/coverage-requirements/:id/candidates`   | Eligible assignments with eligibility, warnings, conflicts and overlap needs                                 | S12, S13, S14, S29, R3                                                                           | As §4, paginated (`cursor`, `limit` ≤ 100).                                                                                                                                                        |
+| `POST /schedules/coverage-requirements/:id/assignments` | `{substituteAssignmentId, localStartTime, localEndTime, payArrangement, acknowledgeWarnings?}` → `201 DRAFT` | §10.2: `status: PROPOSED\|DRAFT`; DRAFT needs `RELEASED`; R6: the substitute may prepare         | As §10.2, plus `eligibilityAcknowledgementReason` (P34A-16). `status` defaults to `PROPOSED` while `EXPLORING` and to `DRAFT` while `RELEASED` (P34B-4).                                           |
+| `POST /schedules/coverage-assignments/:id/stage`        | —                                                                                                            | Q2: `PROPOSED` → `DRAFT`, working `RELEASED` requirement, re-runs eligibility and exclusions     | As Q2: `{version, acknowledgeWarnings?, eligibilityAcknowledgementReason?}`.                                                                                                                       |
+| `POST /schedules/coverage-assignments/:id/release`      | `{version, reasonCategory, note?}`: `CONFIRMED` → `RELEASED` (immediate)                                     | **Q4: staged until published**                                                                   | As §4's body. The result is a **pending** release; the published state stays `CONFIRMED` until publication.                                                                                        |
+| `POST /schedules/coverage-assignments/:id/cancel`       | `DRAFT` only                                                                                                 | R12 adds `PROPOSED`                                                                              | `PROPOSED` or `DRAFT` (never published), immediate: `{version, reason?}`.                                                                                                                          |
+| `POST /schedules/overlaps/authorizations`               | `occurrenceIds` for `ONE_TIME`                                                                               | Q3: may also name coverage assignments                                                           | New optional `coverageAssignmentIds` (additive). Each needs a ≥ 2-item total.                                                                                                                      |
+| `POST /schedules/publications`, preview                 | Duties and slots                                                                                             | DATA-MODEL §2.4 and R12: `subject_type = COVERAGE`; requirements are published too (R12.4)       | Requirements and coverage publish **in their duty's unit**. New subject types `COVERAGE_REQUIREMENT` and `COVERAGE`. New problems and warnings: §6.                                                |
+| `scheduleResolution` (Phase 2 changes)                  | P32-14 refused `partlyCovered`, `fullyCovered` and `providedCoverage` "until 3.4/3.5"                        | R4.3                                                                                             | **Accepted now**: H2, H3 and S1 per R4.3. `acknowledgeWarnings` stays refused (notifications are 3.5).                                                                                             |
 
 **No other routes are added.** In particular:
 
@@ -74,31 +74,31 @@ Each requirement and coverage row has a **working** state and a **published** st
 
 ### 3.1 Requirement (`release_state`)
 
-| From (working) | Action | To (working) | Published? |
-| -------------- | ------ | ------------ | ---------- |
-| — | create `EXPLORING` (holder allowed, R12) | `EXPLORING` | never published |
-| — | create `RELEASED` (not involved) | `RELEASED` | pending |
-| `EXPLORING` | `release` (not involved) | `RELEASED` | pending |
-| `EXPLORING` | `withdraw` / `cancel` | `WITHDRAWN` | immediate (nothing was published); its `PROPOSED` coverage → `CANCELLED` |
-| `RELEASED`, never published | `withdraw` / `cancel` (not involved) | `WITHDRAWN` | immediate; refused while `DRAFT` coverage exists (P34B-3) |
-| `RELEASED`, published | `withdraw` = reinstate the holder (not involved) | `WITHDRAWN` | **pending**; refused while any coverage is `CONFIRMED` or `DRAFT` in the working copy |
-| live | the duty is cancelled | `CANCELLED` | pending if it was published, with the duty |
-| live | workforce impact (R4) | `SUPERSEDED` | published by the impact publication |
+| From (working)              | Action                                           | To (working) | Published?                                                                            |
+| --------------------------- | ------------------------------------------------ | ------------ | ------------------------------------------------------------------------------------- |
+| —                           | create `EXPLORING` (holder allowed, R12)         | `EXPLORING`  | never published                                                                       |
+| —                           | create `RELEASED` (not involved)                 | `RELEASED`   | pending                                                                               |
+| `EXPLORING`                 | `release` (not involved)                         | `RELEASED`   | pending                                                                               |
+| `EXPLORING`                 | `withdraw` / `cancel`                            | `WITHDRAWN`  | immediate (nothing was published); its `PROPOSED` coverage → `CANCELLED`              |
+| `RELEASED`, never published | `withdraw` / `cancel` (not involved)             | `WITHDRAWN`  | immediate; refused while `DRAFT` coverage exists (P34B-3)                             |
+| `RELEASED`, published       | `withdraw` = reinstate the holder (not involved) | `WITHDRAWN`  | **pending**; refused while any coverage is `CONFIRMED` or `DRAFT` in the working copy |
+| live                        | the duty is cancelled                            | `CANCELLED`  | pending if it was published, with the duty                                            |
+| live                        | workforce impact (R4)                            | `SUPERSEDED` | published by the impact publication                                                   |
 
 `EXPLORING` is never published and never enters the projections. `WITHDRAWN`, `CANCELLED` and `SUPERSEDED` are terminal.
 
 ### 3.2 Coverage assignment (`status`)
 
-| From (working) | Action | To (working) | Published |
-| -------------- | ------ | ------------ | --------- |
-| — | create `PROPOSED` (requirement `EXPLORING` or `RELEASED`) | `PROPOSED` | never published |
-| — | create `DRAFT` (requirement working `RELEASED`) | `DRAFT` | pending: confirmation |
-| `PROPOSED` | `stage` (Q2) | `DRAFT` | pending |
-| `PROPOSED` / `DRAFT` | `cancel` | `CANCELLED` | immediate (never published) |
-| `DRAFT` | publication | `CONFIRMED` | `CONFIRMED`, with the eligibility snapshot |
-| `CONFIRMED` | `release` (Q4) | `RELEASED` | **pending**; published `CONFIRMED` until then |
-| `CONFIRMED` | the duty is cancelled (SA43) | `RELEASED` | pending, with the duty |
-| live | workforce impact | `SUPERSEDED`, or `RELEASED` for S1 `RELEASE` | impact publication |
+| From (working)       | Action                                                    | To (working)                                 | Published                                     |
+| -------------------- | --------------------------------------------------------- | -------------------------------------------- | --------------------------------------------- |
+| —                    | create `PROPOSED` (requirement `EXPLORING` or `RELEASED`) | `PROPOSED`                                   | never published                               |
+| —                    | create `DRAFT` (requirement working `RELEASED`)           | `DRAFT`                                      | pending: confirmation                         |
+| `PROPOSED`           | `stage` (Q2)                                              | `DRAFT`                                      | pending                                       |
+| `PROPOSED` / `DRAFT` | `cancel`                                                  | `CANCELLED`                                  | immediate (never published)                   |
+| `DRAFT`              | publication                                               | `CONFIRMED`                                  | `CONFIRMED`, with the eligibility snapshot    |
+| `CONFIRMED`          | `release` (Q4)                                            | `RELEASED`                                   | **pending**; published `CONFIRMED` until then |
+| `CONFIRMED`          | the duty is cancelled (SA43)                              | `RELEASED`                                   | pending, with the duty                        |
+| live                 | workforce impact                                          | `SUPERSEDED`, or `RELEASED` for S1 `RELEASE` | impact publication                            |
 
 Nothing confirms automatically:
 
@@ -154,21 +154,21 @@ They are computed with `tstzmultirange` in one SQL function (`coverage_projectio
 
 **Database guarantees** (Option A; deferrable GiST exclusions and deferred constraint triggers; DATA-MODEL §5.1/§6.3):
 
-| Invariant | Mechanism |
-| --------- | --------- |
-| I3 working: live (`EXPLORING`, `RELEASED`) requirements of one occurrence do not overlap | `EXCLUDE (occurrence_id =, tstzrange &&) WHERE release_state IN (…)` deferrable |
-| I3 published: published `RELEASED` requirements do not overlap | `EXCLUDE … WHERE published_release_state = 'RELEASED'` |
-| I3 containment: working live ⊆ the occurrence's working interval (occurrence live); published `RELEASED` ⊆ the occurrence's published interval (`published_live`) | deferred constraint triggers on both tables (occurrence changes re-check), locking the occurrence `FOR SHARE` |
-| I4: `DRAFT`/`CONFIRMED` coverage of one requirement does not overlap; containment in the requirement | exclusion + `CHECK`-by-trigger at insert (intervals are immutable) |
-| I4 published: published `CONFIRMED` coverage of one requirement does not overlap | exclusion |
-| I5 working: `DRAFT`/`CONFIRMED` coverage of one substitute assignment does not overlap other such coverage, nor that assignment's live duties | exclusion + deferred triggers on both tables, locking the substitute assignment `FOR SHARE` |
-| I5 published: published `CONFIRMED` coverage vs other published `CONFIRMED` coverage and published live duties of that assignment | exclusion + the same triggers |
-| Status vs requirement: `PROPOSED` needs a live requirement; `DRAFT`/`CONFIRMED` (working) need working `RELEASED`; published `CONFIRMED` needs published `RELEASED` | deferred trigger on both tables |
-| I6 for coverage: the substitute assignment is `ACTIVE`, in the occurrence's program (S12), and current on the duty's local date | deferred trigger on coverage and on `assignments` (an end or transfer that would strand live coverage fails) |
-| Not the holder | `CHECK (substitute_person_id <> holder_person_id)` |
-| No volunteer for paid (S14) | trigger: a `VOLUNTEER` substitute engagement needs a `VOLUNTEER` holder engagement |
-| Transitions, immutable fields, snapshot set once | `BEFORE UPDATE` triggers; `DELETE`/`TRUNCATE` refused |
-| Revisions are append-only; the working and published copies equal their revisions; a published revision has its publication item | triggers mirroring the 3.1A `schedule_revision` and 3.2 `schedule_publication` guards |
+| Invariant                                                                                                                                                           | Mechanism                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| I3 working: live (`EXPLORING`, `RELEASED`) requirements of one occurrence do not overlap                                                                            | `EXCLUDE (occurrence_id =, tstzrange &&) WHERE release_state IN (…)` deferrable                               |
+| I3 published: published `RELEASED` requirements do not overlap                                                                                                      | `EXCLUDE … WHERE published_release_state = 'RELEASED'`                                                        |
+| I3 containment: working live ⊆ the occurrence's working interval (occurrence live); published `RELEASED` ⊆ the occurrence's published interval (`published_live`)   | deferred constraint triggers on both tables (occurrence changes re-check), locking the occurrence `FOR SHARE` |
+| I4: `DRAFT`/`CONFIRMED` coverage of one requirement does not overlap; containment in the requirement                                                                | exclusion + `CHECK`-by-trigger at insert (intervals are immutable)                                            |
+| I4 published: published `CONFIRMED` coverage of one requirement does not overlap                                                                                    | exclusion                                                                                                     |
+| I5 working: `DRAFT`/`CONFIRMED` coverage of one substitute assignment does not overlap other such coverage, nor that assignment's live duties                       | exclusion + deferred triggers on both tables, locking the substitute assignment `FOR SHARE`                   |
+| I5 published: published `CONFIRMED` coverage vs other published `CONFIRMED` coverage and published live duties of that assignment                                   | exclusion + the same triggers                                                                                 |
+| Status vs requirement: `PROPOSED` needs a live requirement; `DRAFT`/`CONFIRMED` (working) need working `RELEASED`; published `CONFIRMED` needs published `RELEASED` | deferred trigger on both tables                                                                               |
+| I6 for coverage: the substitute assignment is `ACTIVE`, in the occurrence's program (S12), and current on the duty's local date                                     | deferred trigger on coverage and on `assignments` (an end or transfer that would strand live coverage fails)  |
+| Not the holder                                                                                                                                                      | `CHECK (substitute_person_id <> holder_person_id)`                                                            |
+| No volunteer for paid (S14)                                                                                                                                         | trigger: a `VOLUNTEER` substitute engagement needs a `VOLUNTEER` holder engagement                            |
+| Transitions, immutable fields, snapshot set once                                                                                                                    | `BEFORE UPDATE` triggers; `DELETE`/`TRUNCATE` refused                                                         |
+| Revisions are append-only; the working and published copies equal their revisions; a published revision has its publication item                                    | triggers mirroring the 3.1A `schedule_revision` and 3.2 `schedule_publication` guards                         |
 
 No existing migration is modified. Functions and triggers created by earlier migrations are left untouched. New behaviour on existing tables, such as the occurrence-side containment and I5 checks and the assignment-side I6 check, is added as **new** triggers.
 
@@ -235,12 +235,12 @@ No existing migration is modified. Functions and triggers created by earlier mig
 
 **Categories:**
 
-| Category | Definition |
-| -------- | ---------- |
-| H1 | No published or working `RELEASED` requirement with confirmed coverage |
-| H2 | Some, but not all, of the interval is covered by `CONFIRMED` coverage |
-| H3 | The whole interval is covered by `CONFIRMED` coverage |
-| S1 | Coverage the subject assignment provides after the cut-off (`DRAFT` or `CONFIRMED`; `PROPOSED` is cancelled automatically, because it is only a candidate) |
+| Category | Definition                                                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| H1       | No published or working `RELEASED` requirement with confirmed coverage                                                                                     |
+| H2       | Some, but not all, of the interval is covered by `CONFIRMED` coverage                                                                                      |
+| H3       | The whole interval is covered by `CONFIRMED` coverage                                                                                                      |
+| S1       | Coverage the subject assignment provides after the cut-off (`DRAFT` or `CONFIRMED`; `PROPOSED` is cancelled automatically, because it is only a candidate) |
 
 **Resolutions:**
 
@@ -259,19 +259,19 @@ No existing migration is modified. Functions and triggers created by earlier mig
 
 ## 8. Design choices (owner confirmation requested)
 
-| ID | Choice | Why |
-| -- | ------ | --- |
-| P34B-1 | **Intervals are immutable.** Requirements and coverage have no edit route; a change is a withdrawal or release plus a new row. The only interval movement is the duty's own (§9). | §4 and §10.2 define no edit route. Immutability makes "approved interval" and history unambiguous, and keeps Q3 bounded. |
-| P34B-2 | **`POST …/coverage-requirements/:id/cancel` is kept as an alias of `withdraw`** (result `WITHDRAWN`). | R12 reserves `CANCELLED` for a cancelled duty. The brief lists both routes. The owner may remove the alias. |
-| P34B-3 | **A pending, never-published `RELEASED` request is withdrawn immediately** (nothing was published). R12's "discard → `EXPLORING`" has no route; re-create an `EXPLORING` request instead. | §10.2 defines only `release` and `withdraw`; no new route is invented. |
-| P34B-4 | **The coverage `status` default** follows the requirement: `PROPOSED` while `EXPLORING`, `DRAFT` while `RELEASED`. An explicit `DRAFT` on `EXPLORING` is `409`. | §10.2 makes `status` a request field without a default. |
-| P34B-5 | **R6 for coverage:** the holder and the substitute may prepare (create, stage, cancel), marked `self_prepared`. Releasing a request or a coverage, reinstating the holder, and publishing need someone else. | PERMISSIONS §5 and §7 (R6) supersede §4's "substitute not oneself". |
-| P34B-6 | **`POSITION_DIFFERENT` warns even before activation.** | S13 tier 3 does not depend on R11 classification. Qualification tiers still follow P34A-5. |
-| P34B-7 | **The holder's overlap detection is unchanged:** it still uses the duty's full interval, even when part of it is released. | Conservative: it can only ask for more authorizations, never fewer. Changing it would alter 3.3 semantics. |
-| P34B-8 | **`moveFutureDuties`** (position change) is **refused** (`409 COVERAGE_ON_MOVED_DUTIES`) while a moved duty has a live requirement or coverage. | SA47 says "re-validates coverage" without a rule. Refusal is fail-safe and never silently drops a substitute. |
-| P34B-9 | **S1 `REASSIGN_COVERAGE`** creates the new coverage and confirms it in the impact publication **only if** it has no blocking problem, no warning and no unauthorized overlap. Otherwise it stays `DRAFT` and the old coverage is still released. | The same rule as successors (P34A-7). It never widens the P32-10/F1 exception. |
-| P34B-10 | **The board** is paginated (`limit` ≤ 200). Notes and pay are withheld as §5 describes. | S31 and PERMISSIONS §4. |
-| P34B-11 | **The payment arrangement is required at creation** (§4), even for a manager without `read_coverage_terms`, who then cannot read it back. | S15 gates reading only. |
+| ID      | Choice                                                                                                                                                                                                                                           | Why                                                                                                                      |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| P34B-1  | **Intervals are immutable.** Requirements and coverage have no edit route; a change is a withdrawal or release plus a new row. The only interval movement is the duty's own (§9).                                                                | §4 and §10.2 define no edit route. Immutability makes "approved interval" and history unambiguous, and keeps Q3 bounded. |
+| P34B-2  | **`POST …/coverage-requirements/:id/cancel` is kept as an alias of `withdraw`** (result `WITHDRAWN`).                                                                                                                                            | R12 reserves `CANCELLED` for a cancelled duty. The brief lists both routes. The owner may remove the alias.              |
+| P34B-3  | **A pending, never-published `RELEASED` request is withdrawn immediately** (nothing was published). R12's "discard → `EXPLORING`" has no route; re-create an `EXPLORING` request instead.                                                        | §10.2 defines only `release` and `withdraw`; no new route is invented.                                                   |
+| P34B-4  | **The coverage `status` default** follows the requirement: `PROPOSED` while `EXPLORING`, `DRAFT` while `RELEASED`. An explicit `DRAFT` on `EXPLORING` is `409`.                                                                                  | §10.2 makes `status` a request field without a default.                                                                  |
+| P34B-5  | **R6 for coverage:** the holder and the substitute may prepare (create, stage, cancel), marked `self_prepared`. Releasing a request or a coverage, reinstating the holder, and publishing need someone else.                                     | PERMISSIONS §5 and §7 (R6) supersede §4's "substitute not oneself".                                                      |
+| P34B-6  | **`POSITION_DIFFERENT` warns even before activation.**                                                                                                                                                                                           | S13 tier 3 does not depend on R11 classification. Qualification tiers still follow P34A-5.                               |
+| P34B-7  | **The holder's overlap detection is unchanged:** it still uses the duty's full interval, even when part of it is released.                                                                                                                       | Conservative: it can only ask for more authorizations, never fewer. Changing it would alter 3.3 semantics.               |
+| P34B-8  | **`moveFutureDuties`** (position change) is **refused** (`409 COVERAGE_ON_MOVED_DUTIES`) while a moved duty has a live requirement or coverage.                                                                                                  | SA47 says "re-validates coverage" without a rule. Refusal is fail-safe and never silently drops a substitute.            |
+| P34B-9  | **S1 `REASSIGN_COVERAGE`** creates the new coverage and confirms it in the impact publication **only if** it has no blocking problem, no warning and no unauthorized overlap. Otherwise it stays `DRAFT` and the old coverage is still released. | The same rule as successors (P34A-7). It never widens the P32-10/F1 exception.                                           |
+| P34B-10 | **The board** is paginated (`limit` ≤ 200). Notes and pay are withheld as §5 describes.                                                                                                                                                          | S31 and PERMISSIONS §4.                                                                                                  |
+| P34B-11 | **The payment arrangement is required at creation** (§4), even for a manager without `read_coverage_terms`, who then cannot read it back.                                                                                                        | S15 gates reading only.                                                                                                  |
 
 ## 9. Changes to earlier behaviour
 
@@ -282,6 +282,7 @@ No existing migration is modified. Functions and triggers created by earlier mig
   - releases its `CONFIRMED` coverage.
 
   These changes are pending and published with the duty (SA43).
+
 - **Publication** has new subject types, problems and warnings (§6).
 - **Overlap detection** includes coverage items (the substitute's side).
 - **`ONE_TIME` authorizations** may name coverage (Q3). The Phase 3.3 list, busy and authorization responses are unchanged for duty-only data.

@@ -1,4 +1,6 @@
 import type {
+  CoverageRefusalCode,
+  CoverageWarningCode,
   ActivationCounts,
   EligibilityFinding,
   PublicationProblem,
@@ -47,6 +49,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   NOT_ELIGIBLE: { status: 422, title: 'Not eligible' },
   CLASSIFICATION_INCOMPLETE: { status: 409, title: 'Classification incomplete' },
   ACTIVATION_COUNTS_CHANGED: { status: 409, title: 'Activation counts changed' },
+  COVERAGE_OUTSIDE_DUTY: { status: 409, title: 'Coverage outside the duty' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -87,6 +90,9 @@ export interface ScheduleExtension {
   /** Batch 3.4A: `NOT_ELIGIBLE` findings and `ACTIVATION_COUNTS_CHANGED` counts. */
   readonly eligibilityFindings?: readonly EligibilityFinding[];
   readonly activationCounts?: ActivationCounts;
+  /** Batch 3.4B: why a substitute is refused, or which coverage warnings need acknowledging. */
+  readonly coverageRefusals?: readonly CoverageRefusalCode[];
+  readonly coverageWarnings?: readonly CoverageWarningCode[];
 }
 
 /**

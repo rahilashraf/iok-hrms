@@ -136,6 +136,12 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.schedule?.activationCounts
       ? { activationCounts: { ...error.schedule.activationCounts } }
       : {}),
+    ...(error.schedule?.coverageRefusals
+      ? { coverageRefusals: [...error.schedule.coverageRefusals] }
+      : {}),
+    ...(error.schedule?.coverageWarnings
+      ? { coverageWarnings: [...error.schedule.coverageWarnings] }
+      : {}),
   };
   return problem;
 }

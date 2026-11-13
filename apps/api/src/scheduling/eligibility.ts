@@ -125,6 +125,64 @@ export async function evaluateDuties(
      AND d.local_date <= coalesce(r.end_date, 'infinity'::date)
     LEFT JOIN qualification_types t ON t.id = r.qualification_type_id
     ORDER BY d.id, t.name, r.id`;
+  return evaluateRows(reader, rows, ids);
+}
+
+/** One substitute evaluated for one duty (Batch 3.4B): `key` identifies the result. */
+export interface SubstituteSubject {
+  readonly key: string;
+  readonly occurrenceId: string;
+  readonly substituteAssignmentId: string;
+}
+
+/**
+ * Batch 3.4B (S13, R3.3): evaluates **substitutes** with the same engine as the holders. A
+ * requirement applies by the covered duty's frozen program and position and the duty's
+ * attribution date, and by the **substitute's** engagement kind; it is met by the
+ * **substitute Person**'s qualifications valid on the duty's end local date (P34A-4). One entry
+ * per subject in input order; `occurrenceId` of each result carries the subject's `key`.
+ * The Phase 2 and 3.4A semantics are unchanged (PP-L4 stays open).
+ */
+export async function evaluateSubstitutes(
+  reader: Reader,
+  subjects: readonly SubstituteSubject[],
+): Promise<DutyEvaluation[]> {
+  if (subjects.length === 0) return [];
+  const keys = subjects.map((x) => x.key);
+  const rows = await reader.$queryRaw<AppliesRow[]>`
+    WITH x AS (
+      SELECT * FROM unnest(${keys}::text[], ${subjects.map((x) => x.occurrenceId)}::uuid[],
+                           ${subjects.map((x) => x.substituteAssignmentId)}::uuid[])
+        AS x(key, occurrence_id, assignment_id)),
+    d AS (
+      SELECT x.key AS id, a.id AS assignment_id, a.person_id, o.program_id, o.position_id,
+             o.local_date, (o.local_date + o.end_day_offset) AS end_date,
+             e.kind AS engagement_kind
+      FROM x
+      JOIN shift_occurrences o ON o.id = x.occurrence_id
+      JOIN assignments a ON a.id = x.assignment_id
+      JOIN engagements e ON e.id = a.engagement_id)
+    SELECT d.id AS occurrence_id, d.assignment_id, d.person_id, d.end_date,
+           r.id AS requirement_id, r.enforcement::text AS enforcement,
+           t.id AS type_id, t.name::text AS type_name
+    FROM d
+    LEFT JOIN eligibility_requirements r
+      ON (r.program_id IS NULL OR r.program_id = d.program_id)
+     AND (r.position_id IS NULL OR r.position_id = d.position_id)
+     AND (r.engagement_kind IS NULL OR r.engagement_kind = d.engagement_kind)
+     AND d.local_date >= r.start_date
+     AND d.local_date <= coalesce(r.end_date, 'infinity'::date)
+    LEFT JOIN qualification_types t ON t.id = r.qualification_type_id
+    ORDER BY d.id, t.name, r.id`;
+  return evaluateRows(reader, rows, [...new Set(keys)]);
+}
+
+/** The qualification step shared by duties and substitutes (unchanged from Batch 3.4A). */
+async function evaluateRows(
+  reader: Reader,
+  rows: AppliesRow[],
+  ids: readonly string[],
+): Promise<DutyEvaluation[]> {
   const persons = [...new Set(rows.map((r) => r.person_id))];
   const types = [...new Set(rows.flatMap((r) => (r.type_id ? [r.type_id] : [])))];
   const quals =

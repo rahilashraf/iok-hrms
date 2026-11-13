@@ -750,7 +750,12 @@ export type TimetableSaveResponse = z.infer<typeof timetableSaveResponseSchema>;
 export const PUBLICATION_CHANGES = ['ADDED', 'CHANGED', 'CANCELLED'] as const;
 export const publicationChangeSchema = z.enum(PUBLICATION_CHANGES);
 /** Batch 3.4B: coverage requests (R12.4) and coverage assignments (`COVERAGE`) are published too. */
-export const PUBLICATION_SUBJECTS = ['OCCURRENCE', 'SLOT', 'COVERAGE_REQUIREMENT', 'COVERAGE'] as const;
+export const PUBLICATION_SUBJECTS = [
+  'OCCURRENCE',
+  'SLOT',
+  'COVERAGE_REQUIREMENT',
+  'COVERAGE',
+] as const;
 export const publicationSubjectSchema = z.enum(PUBLICATION_SUBJECTS);
 export const PUBLICATION_KINDS = ['MANUAL', 'IMPACT_RESOLUTION', 'DISCARD'] as const;
 export const publicationKindSchema = z.enum(PUBLICATION_KINDS);
