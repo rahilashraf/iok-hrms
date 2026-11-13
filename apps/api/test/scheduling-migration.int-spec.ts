@@ -69,6 +69,15 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { conname: string; condeferrable: boolean; condeferred: boolean }[]
     >`SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE contype = 'x' ORDER BY 1`;
     expect(exclusions).toEqual([
+      // Batch 3.4B (R2 I3–I5, R12.4): coverage requests and coverage, working and published.
+      ...[
+        'coverage_assignments_published_requirement_no_overlap',
+        'coverage_assignments_published_substitute_no_overlap',
+        'coverage_assignments_requirement_no_overlap',
+        'coverage_assignments_substitute_no_overlap',
+        'coverage_requirements_no_overlap',
+        'coverage_requirements_published_no_overlap',
+      ].map((conname) => ({ conname, condeferrable: true, condeferred: true })),
       // Batch 3.3 (O4): non-overlapping ACTIVE TEMPORARY authorization ranges per pair.
       {
         conname: 'overlap_authorizations_temporary_key',
@@ -119,6 +128,8 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { t: 'shift_occurrence_revisions_append_only', deferred: false },
       { t: 'shift_occurrence_revisions_no_truncate', deferred: false },
       { t: 'shift_occurrences_commit_check', deferred: true },
+      // Batch 3.4B: a duty change re-checks its coverage requests and its assignment's coverage.
+      { t: 'shift_occurrences_coverage_check', deferred: true },
       { t: 'shift_occurrences_guard', deferred: false },
       { t: 'shift_occurrences_no_delete', deferred: false },
       { t: 'shift_occurrences_no_truncate', deferred: false },
@@ -137,6 +148,8 @@ describe('core scheduling migration (PostgreSQL)', () => {
       // Batch 3.2 (20261120130000): publication, OWNER and ADMIN (S27).
       { key: 'schedules.publish', status: 'ACTIVE' },
       { key: 'schedules.read', status: 'ACTIVE' },
+      // Batch 3.4B (S15).
+      { key: 'schedules.read_coverage_terms', status: 'ACTIVE' },
     ]);
     // D2 (20261116170000): the structured cancellation category, guarded by CHECKs.
     expect(
@@ -220,11 +233,11 @@ describe('core scheduling migration (PostgreSQL)', () => {
         -- Batch 3.2 grants schedules.publish to OWNER and ADMIN (S27); asserted separately.
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-           WHERE rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS role_permissions,
+           WHERE rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text || description, ',' ORDER BY key))
            FROM permissions WHERE key NOT LIKE 'schedules.%' AND key <> 'organization.manage_safeguarding') AS permissions,
         (SELECT md5(string_agg(key || delegable::text || allowed_scopes::text || sensitivity::text, ',' ORDER BY key))
-           FROM permissions WHERE key LIKE 'schedules.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding')) AS schedule_permission_shape,
+           FROM permissions WHERE key LIKE 'schedules.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS schedule_permission_shape,
         (SELECT md5(string_agg(coalesce(key, '-') || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles,
         (SELECT count(*)::text FROM user_role_grants) AS grants`;
     const before = await fingerprint();
@@ -245,6 +258,8 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { key: 'schedules.manage', status: 'ACTIVE' },
       { key: 'schedules.publish', status: 'ACTIVE' },
       { key: 'schedules.read', status: 'ACTIVE' },
+      // Batch 3.4B (S15).
+      { key: 'schedules.read_coverage_terms', status: 'ACTIVE' },
     ]);
     // The only new role grants: schedules.publish for OWNER and ADMIN (S27); never a custom role.
     expect(

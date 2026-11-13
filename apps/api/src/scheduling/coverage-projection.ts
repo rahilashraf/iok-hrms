@@ -1,0 +1,83 @@
+import type { Prisma } from '../generated/prisma/client.js';
+import { type Interval, subtract, union } from './coverage-intervals.js';
+
+type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
+
+/**
+ * Batch 3.4B (R12.3): who is expected for a published duty, from the PUBLISHED state only:
+ *
+ * - holder expected = O.published − ⋃ (published RELEASED requests of O);
+ * - each substitute expected = their published CONFIRMED coverage;
+ * - uncovered = ⋃ (published RELEASED) − ⋃ (published CONFIRMED coverage).
+ *
+ * EXPLORING, WITHDRAWN, CANCELLED, PROPOSED, DRAFT and unpublished changes never enter it. This
+ * is the internal calculation Phase 4 will build on; Batch 3.4B exposes no API for it (the
+ * board shows the uncovered gaps).
+ */
+export interface DutyProjection {
+  readonly occurrenceId: string;
+  readonly holderPersonId: string;
+  readonly holder: Interval[];
+  readonly substitutes: {
+    coverageId: string;
+    personId: string;
+    assignmentId: string;
+    interval: Interval;
+  }[];
+  readonly uncovered: Interval[];
+}
+
+export async function publishedProjection(
+  reader: Reader,
+  occurrenceIds: readonly string[],
+): Promise<DutyProjection[]> {
+  if (occurrenceIds.length === 0) return [];
+  const ids = [...new Set(occurrenceIds)];
+  const duties = await reader.$queryRaw<
+    { id: string; person_id: string; s: Date | null; e: Date | null; live: boolean }[]
+  >`
+    SELECT id, person_id, published_start_at AS s, published_end_at AS e, published_live AS live
+    FROM shift_occurrences WHERE id = ANY(${ids}::uuid[]) ORDER BY id`;
+  const requests = await reader.$queryRaw<{ occurrence_id: string; s: Date; e: Date }[]>`
+    SELECT occurrence_id, published_start_at AS s, published_end_at AS e
+    FROM coverage_requirements
+    WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_release_state = 'RELEASED'`;
+  const coverage = await reader.$queryRaw<
+    {
+      id: string;
+      occurrence_id: string;
+      person_id: string;
+      assignment_id: string;
+      s: Date;
+      e: Date;
+    }[]
+  >`
+    SELECT id, occurrence_id, substitute_person_id AS person_id,
+           substitute_assignment_id AS assignment_id, start_at AS s, end_at AS e
+    FROM coverage_assignments
+    WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_status = 'CONFIRMED'
+    ORDER BY start_at, id`;
+  const iv = (s: Date, e: Date): Interval => ({ start: s.getTime(), end: e.getTime() });
+  return duties.map((d) => {
+    const released = union(
+      requests.filter((q) => q.occurrence_id === d.id).map((q) => iv(q.s, q.e)),
+    );
+    const mine = coverage.filter((c) => c.occurrence_id === d.id);
+    const confirmed = mine.map((c) => iv(c.s, c.e));
+    const live = d.live && d.s !== null && d.e !== null;
+    return {
+      occurrenceId: d.id,
+      holderPersonId: d.person_id,
+      holder: live && d.s && d.e ? subtract([iv(d.s, d.e)], released) : [],
+      substitutes: live
+        ? mine.map((c) => ({
+            coverageId: c.id,
+            personId: c.person_id,
+            assignmentId: c.assignment_id,
+            interval: iv(c.s, c.e),
+          }))
+        : [],
+      uncovered: live ? subtract(released, confirmed) : [],
+    };
+  });
+}

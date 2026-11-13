@@ -685,7 +685,7 @@ BEGIN
                     WHERE x."authorization_id" = auth."id" AND o."assignment_id" = auth."assignment_b_id")
         AND NOT EXISTS (SELECT 1 FROM "overlap_authorization_coverages" x JOIN "coverage_assignments" c ON c."id" = x."coverage_id"
                         WHERE x."authorization_id" = auth."id" AND c."substitute_assignment_id" = auth."assignment_b_id"))) THEN
-    RAISE EXCEPTION 'overlap_authorization: a one-time authorization names a duty or coverage of each assignment'
+    RAISE EXCEPTION 'overlap_authorization: a one-time authorization names a duty of each assignment (or, Q3, coverage on it)'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
