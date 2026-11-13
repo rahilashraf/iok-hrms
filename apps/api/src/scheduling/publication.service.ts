@@ -1290,6 +1290,30 @@ export class PublicationService {
           'This duty belongs to a responsibility slot. Change its holders through the timetable.',
         );
       }
+      // Batch 3.4B (re-review of L2): a pending cancellation that cascaded to published coverage
+      // (requests CANCELLED, confirmed coverage RELEASED; SA43) cannot be discarded. Restoring only
+      // the duty would leave those pending changes on a live duty, where a later publication
+      // would reinstate the holder and release the substitute without the cancellation that
+      // caused it. A cancelled request is permanent history, so the cascade cannot be undone
+      // either. The cancellation must be published (or the coverage re-requested afterwards).
+      const cascaded = await ctx.tx.$queryRaw<{ n: bigint }[]>`
+        SELECT (SELECT count(*) FROM coverage_requirements q
+                JOIN coverage_requirement_revisions r
+                  ON r.requirement_id = q.id AND r.revision = q.revision
+                WHERE q.occurrence_id = ${o.id}::uuid AND q.published_revision IS NOT NULL
+                  AND q.published_revision <> q.revision AND r.change_reason = 'DUTY_CANCELLED')
+             + (SELECT count(*) FROM coverage_assignments c
+                JOIN coverage_assignment_revisions r
+                  ON r.coverage_id = c.id AND r.revision = c.revision
+                WHERE c.occurrence_id = ${o.id}::uuid AND c.published_revision IS NOT NULL
+                  AND c.published_revision <> c.revision AND r.change_reason = 'DUTY_CANCELLED')
+               AS n`;
+      if (Number(cascaded[0]?.n ?? 0) > 0) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This cancellation also cancelled published coverage for the duty. It cannot be discarded; publish it, then request coverage again if the duty is restored.',
+        );
+      }
       const published = await ctx.tx.shiftOccurrenceRevision.findUnique({
         where: { occurrenceId_revision: { occurrenceId: o.id, revision: o.publishedRevision } },
       });

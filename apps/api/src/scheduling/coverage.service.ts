@@ -72,6 +72,7 @@ const NOT_FOUND_REQUEST = 'No coverage request with this ID.';
 const NOT_FOUND_COVERAGE = 'No coverage with this ID.';
 const NOT_FOUND_ASSIGNMENT = 'No assignment with this ID.';
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STALE = 'The record was changed by someone else. Reload it and try again.';
 const STARTED = 'This interval has already started; coverage for it cannot be changed.';
 
@@ -1377,11 +1378,15 @@ export class CoverageService {
       };
       if (
         typeof v.t === 'string' &&
-        // Review L4: only the exact ISO form this API emits (PostgreSQL accepts it as well).
+        // Review L4 (and its re-review): only the exact ISO form this API emits, for a date that
+        // exists (the round trip rejects 2026-02-30, which Date.parse accepts but PostgreSQL does
+        // not), and a well-formed UUID; anything else is 400, never a database error.
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v.t) &&
+        v.t >= '0001' &&
         !Number.isNaN(Date.parse(v.t)) &&
+        new Date(v.t).toISOString() === v.t &&
         typeof v.id === 'string' &&
-        /^[0-9a-f-]{36}$/i.test(v.id)
+        UUID.test(v.id)
       ) {
         return { t: v.t, id: v.id };
       }
@@ -1535,7 +1540,13 @@ export class CoverageService {
         n?: unknown;
         id?: unknown;
       };
-      if (typeof v.n === 'string' && typeof v.id === 'string' && /^[0-9a-f-]{36}$/i.test(v.id)) {
+      if (
+        typeof v.n === 'string' &&
+        v.n.length <= 1000 &&
+        !v.n.includes('\u0000') &&
+        typeof v.id === 'string' &&
+        UUID.test(v.id)
+      ) {
         return { n: v.n, id: v.id };
       }
     } catch {

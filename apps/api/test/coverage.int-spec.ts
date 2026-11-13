@@ -1141,6 +1141,20 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       status: 'RELEASED',
       publishedStatus: 'CONFIRMED',
     });
+    // Re-review of L2: the cancellation cannot be discarded once it has cascaded to published
+    // coverage. Restoring only the duty would leave the request's cancellation and the coverage's
+    // release pending on a live duty. Nothing changes.
+    const discard = s.problem(
+      await s.call(admin, 'post', `/schedules/occurrences/${o.id}/discard-change`, {
+        version: (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o.id } })).version,
+      }),
+      409,
+      'CONFLICT',
+    );
+    expect(discard.detail).toMatch(/cancelled published coverage/);
+    expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o.id } })).toMatchObject({
+      status: 'CANCELLED',
+    });
     const pub = await published(admin, w.program, date);
     expect(pub.items.map((i) => `${i.subjectType}:${i.change}`).sort()).toEqual([
       'COVERAGE:CANCELLED',
@@ -1347,6 +1361,51 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         'VALIDATION_FAILED',
       ).code,
     ).toBe('VALIDATION_FAILED');
+    // Re-review of L4: every cursor PostgreSQL would reject is a 400, never a database error:
+    // a date that does not exist (Date.parse accepts it), year 0000, and a malformed UUID.
+    const enc = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    for (const cursor of [
+      { t: '2026-02-30T00:00:00.000Z', id: randomUUID() },
+      { t: '2026-04-31T10:00:00.000Z', id: randomUUID() },
+      { t: '0000-01-01T00:00:00.000Z', id: randomUUID() },
+      { t: '2026-01-01T00:00:00.000Z', id: '-'.repeat(36) },
+    ]) {
+      const bad = s.problem(
+        await s.call(
+          admin,
+          'get',
+          `/schedules/coverage?programId=${w.program}&from=${d(1)}&to=${d(2)}&cursor=${enc(cursor)}`,
+        ),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expect(JSON.stringify(bad)).toMatch(/cursor/);
+    }
+    // The candidates' name cursor: a NUL character (refused by PostgreSQL text) or a bad UUID.
+    // Control: a well-formed cursor is accepted, so each 400 below is the cursor's own.
+    s.ok(
+      await s.call(
+        admin,
+        'get',
+        `/schedules/coverage-requirements/${(first.body as { id: string }).id}/candidates?cursor=${enc({ n: 'Name', id: randomUUID() })}`,
+      ),
+      200,
+    );
+    for (const cursor of [
+      { n: 'a\u0000b', id: randomUUID() },
+      { n: 'Name', id: '-'.repeat(36) },
+    ]) {
+      const bad = s.problem(
+        await s.call(
+          admin,
+          'get',
+          `/schedules/coverage-requirements/${(first.body as { id: string }).id}/candidates?cursor=${enc(cursor)}`,
+        ),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expect(JSON.stringify(bad)).toMatch(/cursor/);
+    }
   });
 
   // -------------------------------------------------------------------------
