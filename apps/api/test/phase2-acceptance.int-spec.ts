@@ -407,11 +407,31 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       tables.map((t) => t.name).filter((n) => forbidden.test(n) && !scheduling.has(n)),
     ).toEqual([]);
     expect(tables.filter((t) => scheduling.has(t.name))).toHaveLength(scheduling.size);
+    // Phase 3, Batch 3.4B (S15, authorized): the coverage pay arrangement CATEGORY only, an enum
+    // with no amount or rate (asserted below); nothing else pay-related exists.
+    const coverageTerms = new Set([
+      'coverage_assignments.pay_arrangement',
+      'coverage_assignment_revisions.pay_arrangement',
+    ]);
     expect(
       columns
         .map((c) => c.name)
+        .filter((n) => !coverageTerms.has(n))
         .filter((n) => (inScheduling(n) ? laterThanScheduling : forbidden).test(n)),
     ).toEqual([]);
+    expect(
+      await prisma.$queryRaw`
+        SELECT table_name, udt_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'pay_arrangement' ORDER BY 1`,
+    ).toEqual([
+      { table_name: 'coverage_assignment_revisions', udt_name: 'coverage_pay_arrangement' },
+      { table_name: 'coverage_assignments', udt_name: 'coverage_pay_arrangement' },
+    ]);
+    expect(
+      await prisma.$queryRaw`SELECT enum_range(NULL::coverage_pay_arrangement)::text[] AS v`,
+    ).toEqual([
+      { v: ['INCLUDED_IN_SALARY', 'SEPARATELY_PAID', 'UNPAID_VOLUNTEER', 'TO_BE_DETERMINED'] },
+    ]);
     // The later-phase permissions exist only as RESERVED catalogue entries (built-in roles may
     // list them for later phases; no route enforces them: route-protection.int-spec), except the
     // two Batch 3.1A activates and the one Batch 3.2 adds.
