@@ -358,7 +358,14 @@ export class PublicationService {
       problems.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'COVERAGE', subjectId: r.id });
     }
     // S12–S14 and S35 for substitutes: re-evaluated now, under the Person locks.
-    for (const a of await assessCoverageItems(reader, confirming, active)) {
+    const assessed = await assessCoverageItems(reader, confirming, active);
+    // Review L6: fail closed — a coverage that could not be assessed is never confirmed.
+    for (const id of confirming) {
+      if (!assessed.some((a) => a.coverageId === id)) {
+        problems.push({ code: 'NOT_ELIGIBLE_SUBSTITUTE', subjectType: 'COVERAGE', subjectId: id });
+      }
+    }
+    for (const a of assessed) {
       const structural = a.assessment.refusals.filter(
         (r) => r !== 'SAFEGUARDING_REQUIREMENT_UNMET' && r !== 'REQUIREMENT_UNCLASSIFIED',
       );
@@ -889,7 +896,8 @@ export class PublicationService {
           coverageConfirmed: confirming.length,
         },
         ...(eligibilityWarned && input.eligibilityAcknowledgementReason
-          ? { reason: input.eligibilityAcknowledgementReason }
+          ? // Batch 3.4B review M2: redacted like the snapshot copy.
+            { reason: redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500) }
           : {}),
       },
       tx,

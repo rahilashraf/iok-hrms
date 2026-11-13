@@ -902,6 +902,24 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
     // The program scheduler cannot publish an item involving a Person they cannot see.
     const pub = await published(pm, w.program, date);
     expect(pub.items).toEqual([]);
+    // Review M1: a response the scheduler receives never evaluates a withheld substitute.
+    const later = await duty(w.holderAssignment, nextDay(), '09:00', '10:00');
+    const q2 = await request(pm, later.id);
+    await cover(owner, q2.id, {
+      substituteAssignmentId: minorAssignment,
+      localStartTime: '09:00',
+      localEndTime: '10:00',
+      payArrangement: 'UNPAID_VOLUNTEER',
+    });
+    const released = await releaseRequest(pm, q2);
+    expect(released.coverage).toHaveLength(1);
+    expect(released.coverage[0]).toMatchObject({
+      substituteWithheld: true,
+      substituteAssignmentId: null,
+      eligibility: null,
+      conflicts: null,
+    });
+    expect(JSON.stringify(released)).not.toContain(minorAssignment);
   });
 
   it('candidates: eligibility, availability (I5) and busy times only for other programs (S29)', async () => {
@@ -1253,7 +1271,10 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
     const w = await world();
     const { o } = await publishedDuty(w);
     const key = randomUUID();
-    const body = { reasonCategory: 'LEAVE', note: 'Leave (synthetic)' };
+    const body = {
+      reasonCategory: 'LEAVE',
+      note: 'Leave (synthetic) postgres://scheduler:hunter2@db.example/hr',
+    };
     const first = s.ok(
       await s.call(
         admin,
@@ -1278,8 +1299,35 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       where: { action: 'coverage.requested', subjectId: (first.body as { id: string }).id },
     });
     expect(audit.details).toMatchObject({ releaseState: 'EXPLORING', reasonCategory: 'LEAVE' });
+    // Review M2: the audit reason is the redacted note, never the raw text.
+    expect(audit.reason).toContain('Leave (synthetic)');
+    expect(audit.reason).not.toContain('hunter2');
+    expect((await requirementRow((first.body as { id: string }).id)).reasonNote).not.toContain(
+      'hunter2',
+    );
     // The note is stored redacted and never returned.
     expect(JSON.stringify(first.body)).not.toContain('Leave (synthetic)');
+    // Review L3: a missing request and a request on a duty the caller cannot see are the same 404.
+    const missing = s.problem(
+      await s.call(admin, 'post', `/schedules/coverage-requirements/${randomUUID()}/release`, {
+        version: 1,
+        reasonCategory: 'LEAVE',
+      }),
+      404,
+      'NOT_FOUND',
+    );
+    expect(missing.detail).toBe('No coverage request with this ID.');
+    expect(
+      s.problem(
+        await s.call(
+          admin,
+          'get',
+          `/schedules/coverage?programId=${w.program}&from=${d(1)}&to=${d(2)}&cursor=${Buffer.from(JSON.stringify({ t: '1', id: randomUUID() })).toString('base64url')}`,
+        ),
+        400,
+        'VALIDATION_FAILED',
+      ).code,
+    ).toBe('VALIDATION_FAILED');
   });
 
   // -------------------------------------------------------------------------

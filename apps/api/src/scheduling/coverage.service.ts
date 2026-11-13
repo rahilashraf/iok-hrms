@@ -71,6 +71,7 @@ const NOT_FOUND_DUTY = 'No duty with this ID.';
 const NOT_FOUND_REQUEST = 'No coverage request with this ID.';
 const NOT_FOUND_COVERAGE = 'No coverage with this ID.';
 const NOT_FOUND_ASSIGNMENT = 'No assignment with this ID.';
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const STALE = 'The record was changed by someone else. Reload it and try again.';
 const STARTED = 'This interval has already started; coverage for it cannot be changed.';
 
@@ -217,6 +218,7 @@ export class CoverageService {
     occurrenceId: string,
     persons: readonly string[],
     work: (ctx: Ctx) => Promise<T>,
+    notFound = NOT_FOUND_DUTY,
   ): Promise<T> {
     return mapScheduleDatabaseErrors(
       this.mutations.run(
@@ -231,7 +233,7 @@ export class CoverageService {
           const holder = await tx.$queryRaw<{ person_id: string }[]>`
             SELECT person_id FROM shift_occurrences WHERE id = ${occurrenceId}::uuid`;
           const holderPerson = holder[0]?.person_id;
-          if (!holderPerson) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_DUTY);
+          if (!holderPerson) throw new AccessRefusal('NOT_FOUND', notFound);
           const ids = [...new Set([holderPerson, ...persons])].sort();
           const lockedRows = await tx.$queryRaw<{ id: string }[]>`
             SELECT id FROM persons WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
@@ -242,7 +244,7 @@ export class CoverageService {
             WHERE o.id = ${occurrenceId}::uuid`;
           const f = flags[0];
           if (!f || (!f.visible && !f.working)) {
-            throw new AccessRefusal('NOT_FOUND', NOT_FOUND_DUTY);
+            throw new AccessRefusal('NOT_FOUND', notFound);
           }
           if (!f.working) {
             throw new AccessRefusal(
@@ -405,7 +407,8 @@ export class CoverageService {
         outcome: 'SUCCESS',
         actor: { type: 'USER', userId: ctx.auth.user.id },
         subject,
-        ...(reason ? { reason } : {}),
+        // Security review M2: the audit reason is redacted and bounded like the stored note.
+        ...(reason ? { reason: redactFreeText(reason).slice(0, 500) } : {}),
         details: {
           occurrenceId: ctx.duty.id,
           programId: ctx.duty.program_id,
@@ -530,12 +533,25 @@ export class CoverageService {
     );
   }
 
+  /** Request routes: a missing request and a hidden one are the same 404 (review L3). */
+  private withRequest<T>(auth: AuthContext, occurrenceId: string, work: (ctx: Ctx) => Promise<T>) {
+    return this.withDuty(auth, occurrenceId, [], work, NOT_FOUND_REQUEST);
+  }
+
+  /** Coverage routes: a missing coverage and a hidden one are the same 404 (review L3). */
+  private withCoverage<T>(
+    auth: AuthContext,
+    c: { occurrence_id: string; substitute_person_id: string },
+    work: (ctx: Ctx) => Promise<T>,
+  ) {
+    return this.withDuty(auth, c.occurrence_id, [c.substitute_person_id], work, NOT_FOUND_COVERAGE);
+  }
+
   private async requirementDuty(id: string): Promise<string> {
     const rows = await this.prisma.$queryRaw<{ occurrence_id: string }[]>`
       SELECT occurrence_id FROM coverage_requirements WHERE id = ${id}::uuid`;
-    const o = rows[0]?.occurrence_id;
-    if (!o) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_REQUEST });
-    return o;
+    // Security review L3: a missing request and a request on a hidden duty are the same 404.
+    return rows[0]?.occurrence_id ?? NIL_UUID;
   }
 
   /** `POST /schedules/coverage-requirements/:id/release` (§10.2): EXPLORING → RELEASED. */
@@ -544,7 +560,7 @@ export class CoverageService {
     id: string,
     input: ReleaseCoverageRequirementRequest,
   ): Promise<CoverageRequirement> {
-    return this.withDuty(auth, await this.requirementDuty(id), [], async (ctx) => {
+    return this.withRequest(auth, await this.requirementDuty(id), async (ctx) => {
       const q = await CoverageService.lockRequirement(ctx, id);
       if (q.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       if (q.release_state !== 'EXPLORING') {
@@ -593,7 +609,7 @@ export class CoverageService {
     input: WithdrawCoverageRequirementRequest,
     via: 'withdraw' | 'cancel',
   ): Promise<CoverageRequirement> {
-    return this.withDuty(auth, await this.requirementDuty(id), [], async (ctx) => {
+    return this.withRequest(auth, await this.requirementDuty(id), async (ctx) => {
       const q = await CoverageService.lockRequirement(ctx, id);
       if (q.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       if (q.release_state !== 'EXPLORING' && q.release_state !== 'RELEASED') {
@@ -797,10 +813,9 @@ export class CoverageService {
     const rows = await this.prisma.$queryRaw<{ occurrence_id: string; person_id: string | null }[]>`
       SELECT q.occurrence_id, (SELECT person_id FROM assignments WHERE id = ${assignmentId}::uuid) AS person_id
       FROM coverage_requirements q WHERE q.id = ${requirementId}::uuid`;
+    // Review L3: decided after the duty's reach check (withDuty, substituteAccess), never here.
     const r = rows[0];
-    if (!r) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_REQUEST });
-    if (!r.person_id) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_ASSIGNMENT });
-    return { occurrenceId: r.occurrence_id, personId: r.person_id };
+    return { occurrenceId: r?.occurrence_id ?? NIL_UUID, personId: r?.person_id ?? null };
   }
 
   /** `POST /schedules/coverage-requirements/:id/assignments` (§4, §10.2). */
@@ -811,55 +826,59 @@ export class CoverageService {
     key: string | null,
   ): Promise<IdempotentResult<CoverageAssignment>> {
     const who = await this.coverageAccessPersons(requirementId, input.substituteAssignmentId);
-    return this.withDuty(auth, who.occurrenceId, [who.personId], (ctx) =>
-      this.idempotency.run(
-        ctx.tx,
-        {
-          actorUserId: auth.user.id,
-          key,
-          scope: 'POST /schedules/coverage-requirements/:id/assignments',
-          body: { requirementId, ...input },
-        },
-        (stored) => coverageAssignmentSchema.parse(stored),
-        async () => {
-          const q = await CoverageService.lockRequirement(ctx, requirementId);
-          if (q.release_state !== 'EXPLORING' && q.release_state !== 'RELEASED') {
-            throw new AccessRefusal('CONFLICT', 'This request is no longer open.');
-          }
-          const status = input.status ?? (q.release_state === 'RELEASED' ? 'DRAFT' : 'PROPOSED');
-          if (status === 'DRAFT' && q.release_state !== 'RELEASED') {
-            throw new AccessRefusal(
-              'CONFLICT',
-              'Draft coverage needs a released request (R12). Propose the candidate, or release the request first.',
+    return this.withDuty(
+      auth,
+      who.occurrenceId,
+      who.personId ? [who.personId] : [],
+      (ctx) =>
+        this.idempotency.run(
+          ctx.tx,
+          {
+            actorUserId: auth.user.id,
+            key,
+            scope: 'POST /schedules/coverage-requirements/:id/assignments',
+            body: { requirementId, ...input },
+          },
+          (stored) => coverageAssignmentSchema.parse(stored),
+          async () => {
+            const q = await CoverageService.lockRequirement(ctx, requirementId);
+            if (q.release_state !== 'EXPLORING' && q.release_state !== 'RELEASED') {
+              throw new AccessRefusal('CONFLICT', 'This request is no longer open.');
+            }
+            const status = input.status ?? (q.release_state === 'RELEASED' ? 'DRAFT' : 'PROPOSED');
+            if (status === 'DRAFT' && q.release_state !== 'RELEASED') {
+              throw new AccessRefusal(
+                'CONFLICT',
+                'Draft coverage needs a released request (R12). Propose the candidate, or release the request first.',
+              );
+            }
+            const sub = await CoverageService.substituteAccess(ctx, input.substituteAssignmentId);
+            const interval = CoverageService.place(
+              ctx,
+              input.localStartTime,
+              input.localEndTime,
+              iv(q.start_at, q.end_at),
+              'the request',
             );
-          }
-          const sub = await CoverageService.substituteAccess(ctx, input.substituteAssignmentId);
-          const interval = CoverageService.place(
-            ctx,
-            input.localStartTime,
-            input.localEndTime,
-            iv(q.start_at, q.end_at),
-            'the request',
-          );
-          CoverageService.assertNotStarted(ctx, new Date(interval.start));
-          const { assessment } = await CoverageService.gate(
-            ctx,
-            sub,
-            input.acknowledgeWarnings,
-            input.eligibilityAcknowledgementReason,
-          );
-          if (status === 'DRAFT') {
-            await CoverageService.assertBookable(ctx, requirementId, sub, interval, null);
-          }
-          const id = uuid7();
-          const self =
-            ctx.actorPersonId !== null &&
-            [q.holder_person_id, sub.personId].includes(ctx.actorPersonId);
-          const reason = input.eligibilityAcknowledgementReason
-            ? redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500)
-            : null;
-          const acknowledged = assessment.warnings;
-          await ctx.tx.$executeRaw`
+            CoverageService.assertNotStarted(ctx, new Date(interval.start));
+            const { assessment } = await CoverageService.gate(
+              ctx,
+              sub,
+              input.acknowledgeWarnings,
+              input.eligibilityAcknowledgementReason,
+            );
+            if (status === 'DRAFT') {
+              await CoverageService.assertBookable(ctx, requirementId, sub, interval, null);
+            }
+            const id = uuid7();
+            const self =
+              ctx.actorPersonId !== null &&
+              [q.holder_person_id, sub.personId].includes(ctx.actorPersonId);
+            const reason = input.eligibilityAcknowledgementReason
+              ? redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500)
+              : null;
+            const acknowledged = assessment.warnings;
+            await ctx.tx.$executeRaw`
             INSERT INTO coverage_assignments (id, requirement_id, occurrence_id, program_id,
               holder_person_id, substitute_assignment_id, substitute_person_id, start_at, end_at,
               pay_arrangement, status, acknowledged_warnings, acknowledgement_reason,
@@ -872,26 +891,27 @@ export class CoverageService {
                     ${status}::coverage_assignment_status, ${[...acknowledged]}::text[],
                     ${acknowledged.length > 0 ? reason : null}, ${self},
                     ${auth.user.id}::uuid, ${auth.user.id}::uuid)`;
-          await CoverageService.coverageRevision(ctx.tx, auth.user.id, [id], 'CREATED', null);
-          await this.auditCoverage(
-            ctx,
-            'coverage.assigned',
-            { type: 'coverage_assignment', id },
-            acknowledged.length > 0 ? input.eligibilityAcknowledgementReason : null,
-            {
-              requirementId,
-              substituteAssignmentId: sub.assignmentId,
-              status,
-              startAt: new Date(interval.start).toISOString(),
-              endAt: new Date(interval.end).toISOString(),
-              warningsAcknowledged: acknowledged,
-              selfPrepared: self,
-            },
-          );
-          const view = await this.coverageView(ctx, requirementId, id);
-          return { status: 201, body: view };
-        },
-      ),
+            await CoverageService.coverageRevision(ctx.tx, auth.user.id, [id], 'CREATED', null);
+            await this.auditCoverage(
+              ctx,
+              'coverage.assigned',
+              { type: 'coverage_assignment', id },
+              acknowledged.length > 0 ? input.eligibilityAcknowledgementReason : null,
+              {
+                requirementId,
+                substituteAssignmentId: sub.assignmentId,
+                status,
+                startAt: new Date(interval.start).toISOString(),
+                endAt: new Date(interval.end).toISOString(),
+                warningsAcknowledged: acknowledged,
+                selfPrepared: self,
+              },
+            );
+            const view = await this.coverageView(ctx, requirementId, id);
+            return { status: 201, body: view };
+          },
+        ),
+      NOT_FOUND_REQUEST,
     );
   }
 
@@ -901,9 +921,13 @@ export class CoverageService {
     >`
       SELECT occurrence_id, substitute_person_id, requirement_id
       FROM coverage_assignments WHERE id = ${id}::uuid`;
-    const r = rows[0];
-    if (!r) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_COVERAGE });
-    return r;
+    return (
+      rows[0] ?? {
+        occurrence_id: NIL_UUID,
+        substitute_person_id: NIL_UUID,
+        requirement_id: NIL_UUID,
+      }
+    );
   }
 
   private static async lockOneCoverage(ctx: Ctx, id: string): Promise<CoverageRow> {
@@ -925,7 +949,7 @@ export class CoverageService {
     input: StageCoverageAssignmentRequest,
   ): Promise<CoverageAssignment> {
     const c0 = await this.coverageDuty(id);
-    return this.withDuty(auth, c0.occurrence_id, [c0.substitute_person_id], async (ctx) => {
+    return this.withCoverage(auth, c0, async (ctx) => {
       const q = await CoverageService.lockRequirement(ctx, c0.requirement_id);
       const c = await CoverageService.lockOneCoverage(ctx, id);
       if (c.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
@@ -982,7 +1006,7 @@ export class CoverageService {
     input: ReleaseCoverageAssignmentRequest,
   ): Promise<CoverageAssignment> {
     const c0 = await this.coverageDuty(id);
-    return this.withDuty(auth, c0.occurrence_id, [c0.substitute_person_id], async (ctx) => {
+    return this.withCoverage(auth, c0, async (ctx) => {
       const c = await CoverageService.lockOneCoverage(ctx, id);
       if (c.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       if (c.status !== 'CONFIRMED') {
@@ -1026,7 +1050,7 @@ export class CoverageService {
     input: CancelCoverageAssignmentRequest,
   ): Promise<CoverageAssignment> {
     const c0 = await this.coverageDuty(id);
-    return this.withDuty(auth, c0.occurrence_id, [c0.substitute_person_id], async (ctx) => {
+    return this.withCoverage(auth, c0, async (ctx) => {
       const c = await CoverageService.lockOneCoverage(ctx, id);
       if (c.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
       if (c.status !== 'PROPOSED' && c.status !== 'DRAFT') {
@@ -1106,7 +1130,7 @@ export class CoverageService {
       JOIN persons p ON p.id = q.holder_person_id
       WHERE q.id = ANY(${[...ids]}::uuid[])`;
     const covs = await reader.$queryRaw<
-      (CoverageRow & { visible: boolean; substitute_name: string })[]
+      (CoverageRow & { visible: boolean; sub_working: boolean; substitute_name: string })[]
     >`
       SELECT c.id, c.requirement_id, c.occurrence_id, c.program_id, c.holder_person_id,
              c.substitute_assignment_id, c.substitute_person_id, c.start_at, c.end_at,
@@ -1114,6 +1138,7 @@ export class CoverageService {
              c.published_status::text AS published_status, c.revision, c.published_revision,
              c.self_prepared, c.version,
              ${scheduleVisibleSql(a.acc, 'sa', a.today)} AS visible,
+             ${scheduleWorkingSql(a.acc, 'sa', a.today)} AS sub_working,
              person_display_name(p.legal_given_names, p.legal_family_name, p.preferred_name) AS substitute_name
       FROM coverage_assignments c
       JOIN assignments sa ON sa.id = c.substitute_assignment_id
@@ -1163,7 +1188,14 @@ export class CoverageService {
       for (const c of shown) {
         let eligibility: CoverageAssignment['eligibility'] = null;
         let conflicts: CoverageAssignment['conflicts'] = null;
-        if (detailed && working && ['PROPOSED', 'DRAFT', 'CONFIRMED'].includes(c.status)) {
+        // Security review M1: the substitute's eligibility and busy times only to callers with
+        // working access to the substitute's assignment (never for a withheld substitute).
+        if (
+          detailed &&
+          working &&
+          c.sub_working &&
+          ['PROPOSED', 'DRAFT', 'CONFIRMED'].includes(c.status)
+        ) {
           facts ??= await dutyFacts(reader, q.occurrence_id);
           const sub = (await substituteFacts(reader, [c.substitute_assignment_id])).get(
             c.substitute_assignment_id,
@@ -1345,6 +1377,8 @@ export class CoverageService {
       };
       if (
         typeof v.t === 'string' &&
+        // Review L4: only the exact ISO form this API emits (PostgreSQL accepts it as well).
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v.t) &&
         !Number.isNaN(Date.parse(v.t)) &&
         typeof v.id === 'string' &&
         /^[0-9a-f-]{36}$/i.test(v.id)

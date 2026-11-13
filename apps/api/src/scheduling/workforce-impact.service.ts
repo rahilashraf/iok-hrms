@@ -1244,10 +1244,19 @@ export class WorkforceImpactService {
           'schedules.publish',
         ] as const);
         const pub = cov['schedules.publish'];
-        const progs = await ctx.tx.$queryRaw<{ id: string; program_id: string }[]>`
-          SELECT id, program_id FROM coverage_assignments WHERE id = ANY(${toConfirm}::uuid[])`;
+        // Review L1: as for successors, an organization-managed slot duty needs an
+        // organization-wide publisher.
+        const progs = await ctx.tx.$queryRaw<
+          { id: string; program_id: string; org_slot: boolean }[]
+        >`
+          SELECT c.id, c.program_id, coalesce(s.management = 'ORGANIZATION', false) AS org_slot
+          FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
+          LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+          WHERE c.id = ANY(${toConfirm}::uuid[])`;
         const allowed = progs
-          .filter((p) => pub.org || pub.programs.includes(p.program_id))
+          .filter(
+            (p) => (pub.org || pub.programs.includes(p.program_id)) && (!p.org_slot || pub.org),
+          )
           .map((p) => p.id);
         if (allowed.length > 0) {
           const active = await enforcementActive(ctx.tx);
