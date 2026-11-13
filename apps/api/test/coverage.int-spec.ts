@@ -442,13 +442,15 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       409,
       'CONFLICT',
     );
-    s.problem(
-      await s.call(admin, 'post', `/schedules/coverage-assignments/${a.id}/stage`, {
-        version: a.version,
-      }),
-      409,
-      'CONFLICT',
-    );
+    expect(
+      s.problem(
+        await s.call(admin, 'post', `/schedules/coverage-assignments/${a.id}/stage`, {
+          version: a.version,
+        }),
+        409,
+        'CONFLICT',
+      ).detail,
+    ).toMatch(/must be released before coverage can be staged/);
     // Nothing is publishable: proposals are never published (R12.2).
     const pub = await published(admin, w.program, date);
     expect(pub.items).toEqual([]);
@@ -489,14 +491,16 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
     const confirmed = await coverageRow(c.id);
     // Reinstating the holder is refused while confirmed coverage remains.
     const qv = (await requirementRow(q.id)).version;
-    s.problem(
-      await s.call(admin, 'post', `/schedules/coverage-requirements/${q.id}/withdraw`, {
-        version: qv,
-        reason: 'Back at work (synthetic)',
-      }),
-      409,
-      'CONFLICT',
-    );
+    expect(
+      s.problem(
+        await s.call(admin, 'post', `/schedules/coverage-requirements/${q.id}/withdraw`, {
+          version: qv,
+          reason: 'Back at work (synthetic)',
+        }),
+        409,
+        'CONFLICT',
+      ).detail,
+    ).toMatch(/never reinstated automatically/);
     const released = coverageAssignmentSchema.parse(
       s.ok(
         await s.call(admin, 'post', `/schedules/coverage-assignments/${c.id}/release`, {
