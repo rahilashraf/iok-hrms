@@ -104,7 +104,16 @@ Mutants were applied one at a time to a scratch copy, the targeted suites were r
 | D5      | I3 containment on the duty removed                                      | Killed (16 tests)                           |
 | D6      | Snapshot immutability removed                                           | Killed (S13 tier 3)                         |
 
-- **C16 is equivalent:** a `DRAFT` coverage can only exist on a `RELEASED` request (D4's commit check, and stage requires it, C17), and a request and its coverage publish in the same unit. The mutated branch is unreachable; the database backstop (D4) is killed separately.
+- **C16 is not counted as killed. It is an equivalent mutant through the API, and the database independently enforces the invariant it would weaken.** We do not claim 24/24.
+  1. **The mutated condition:** `PublicationService.coverageGate` (`publication.service.ts:325–337`) emits `COVERAGE_REQUIREMENT_NOT_RELEASED` for each `DRAFT` coverage being confirmed whose request is neither `RELEASED` in this publication nor already published `RELEASED`. The mutant iterates over an empty slice, so the problem is never emitted.
+  2. **Why the API cannot reach it:**
+     - **(a)** The working state never holds a `DRAFT` coverage on a request that is not `RELEASED`. The deferred `coverage_assignment_commit_check` and `coverage_requirement_coverage_check` refuse that at commit (D4 is killed). Stage also refuses it (C17 is killed), and so does a request's withdrawal or cancellation while coverage remains (C18 is killed).
+     - **(b)** A request and its coverage share the unit key `occurrence:<duty>` (`publication-plan.ts:76–86`). A unit publishes all-or-nothing: units with any withheld member are dropped (`publication-plan.ts:96`).
+     - So the request of a confirming coverage is either in the same publication (working `RELEASED` by (a)), or not pending. A request that is not pending is not in the pending query (`publication.service.ts:273`), which means its published revision equals its working revision. The CREV/CPUB invariants make the published state equal that revision, so it is published `RELEASED`.
+     - In both cases the `NOT (…)` predicate is false and the loop body never runs.
+  3. **Direct database writes cannot reach it either.** A direct SQL write that confirms or publishes coverage without a `RELEASED` request (working or published) is refused at commit by the same trigger: `(published_status = 'CONFIRMED' AND published_release_state IS DISTINCT FROM 'RELEASED')`, error `coverage_not_released`. It is also listed in the invariant view (CPUB row). The SA tests "database invariants: … CONFIRMED without RELEASED" exercise this by direct SQL.
+  4. **The database enforces the invariant independently:** D4 (that check removed) is killed by 15 tests.
+  5. **Conclusion: C16 is a defensive layer with no reachable trigger under the current invariants.** If it ever fired, it would turn a database `check_violation` at commit into a clean, itemized `409` problem. Removing it changes no observable behaviour today, and no security invariant depends on it alone. No test was added, because reaching the branch would need a crafted publication plan that bypasses (a) and (b). It stays as defence in depth.
 - C3, C10 and C11 first failed to compile (unused variables) and were rewritten as behavioural mutants; the kills above are the rewritten forms.
 - C17 and C18 first survived. The tests SA91 and SA92 were strengthened to drive the API path directly (not only the database check), and both are now killed.
 

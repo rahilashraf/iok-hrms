@@ -283,6 +283,21 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         (r) => r.releaseState,
       ),
     ).toEqual(['RELEASED']);
+    // The published side of R12.2, enforced by the database on its own (the invariant behind
+    // the publication gate's COVERAGE_REQUIREMENT_NOT_RELEASED, mutation C16): a request whose
+    // published state leaves RELEASED while its coverage is published CONFIRMED is refused. Only
+    // that constraint trigger is made immediate, so no other commit check can answer first.
+    await expect(
+      prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(
+          'SET CONSTRAINTS "coverage_requirements_coverage_check" IMMEDIATE',
+        );
+        await tx.$executeRaw`UPDATE coverage_requirements
+          SET published_release_state = 'WITHDRAWN', version = version + 1
+          WHERE id = ${q.id}::uuid`;
+      }),
+    ).rejects.toThrow(/coverage_not_released/);
+    expect(await coverageRow(c.id)).toMatchObject({ publishedStatus: 'CONFIRMED' });
   });
 
   it('SA36 (r3) Scenario C: exploring changes nothing; released 08:30–11:00 with S 08:30–10:00 leaves 10:00–11:00 uncovered', async () => {
