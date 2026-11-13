@@ -96,7 +96,9 @@ describe('eligibilityOutcome (R3 tiers, R11.2)', () => {
 
 describe('findingsOf and snapshotOf (disclosure, S28)', () => {
   it('discloses only the requirement, its classification and the outcome', () => {
-    const unmet = req('BLOCKING', 'UNVERIFIED');
+    // A fixed id: a random one contains "c1" or "d1" about 8% of the time and would
+    // falsely match the disclosure assertion below.
+    const unmet = req('BLOCKING', 'UNVERIFIED', '0196f1a0-0000-7000-8000-0000000000e7');
     const findings = findingsOf(duty(O1, [unmet, req('BLOCKING', 'MET')]));
     expect(findings).toEqual([
       {
