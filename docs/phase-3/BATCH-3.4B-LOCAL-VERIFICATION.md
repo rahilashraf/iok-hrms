@@ -83,7 +83,27 @@ Checks 1–9 and 11–15 passed. **Check 10:** 1,090 passed, **2 failed**, 0 ski
 
 ### Run 5 (`checks-34b5`, on `c4b6430` = code `f052b95`, the final code)
 
-_Run 5 was in progress at the time of this commit; its results follow in a later documentation-only commit._
+✅ **15 of 15.** Clean tree (`dirty=0`), `CI=1`, no stale servers, `*_test` databases only, test-only `deadlock_timeout` 100 ms on race sessions.
+
+| #   | Check                   | Exit | Duration | Result                                                                    |
+| --- | ----------------------- | ---- | -------- | ------------------------------------------------------------------------- |
+| 1   | Formatting              | 0    | 13 s     | Clean                                                                     |
+| 2   | Linting                 | 0    | 40 s     | No errors, no warnings                                                    |
+| 3   | Typechecking            | 0    | 15 s     | All packages                                                              |
+| 4   | Unit tests              | 0    | 12 s     | contracts 151/151, web 102/102, API 515/515                               |
+| 5   | Prisma validate         | 0    | 1 s      | Valid                                                                     |
+| 6   | Fresh database          | 0    | 0 s      | Dropped and recreated                                                     |
+| 7   | Migrations              | 0    | 2 s      | Applied, including the two 3.4B migrations                                |
+| 8   | Drift                   | 0    | 2 s      | No difference                                                             |
+| 9   | Migration status        | 0    | 1 s      | Up to date                                                                |
+| 10  | API integration         | 0    | 865 s    | **1,092/1,092** tests in **94/94** files, **0 failed, 0 skipped, 0 todo** |
+| 11  | Production builds       | 0    | 14 s     | All three                                                                 |
+| 12  | Browser + accessibility | 0    | 355 s    | **130/130** (`CI=1`; servers started by Playwright)                       |
+| 13  | Dependency audit        | 0    | 1 s      | No known vulnerabilities                                                  |
+| 14  | Secret scan (gitleaks)  | 0    | 1 s      | 273 commits; no leaks                                                     |
+| 15  | Backup and restore      | 0    | 8 s      | All 11 PASS                                                               |
+
+**This is the final verification.** Commits after `c4b6430` are documentation only (`[skip ci]`).
 
 ## Targeted suites
 

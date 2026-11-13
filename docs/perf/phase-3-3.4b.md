@@ -51,15 +51,17 @@ Thresholds were not changed.
 
 Measured by `scheduling-performance.int-spec.ts` during check 10 of each full run, on a freshly migrated database and alongside the rest of the suite. Thresholds unchanged.
 
-| Operation                                                     | Target       | Run 4 (`c2728cb`)    | Run 5 (final code `f052b95`) |
-| ------------------------------------------------------------- | ------------ | -------------------- | ---------------------------- |
-| Coverage board, program month (600 requests, page of 200)     | ≤ 2.5 s p95  | p50 24 / p95 33 ms   | pending                      |
-| Coverage candidates, one request (page of 100, 59 candidates) | ≤ 2.5 s p95  | p50 91 / p95 122 ms  | pending                      |
-| Publication preview with coverage (2,400 items)               | ≤ 2.5 s p95  | p50 405 / p95 446 ms | pending                      |
-| **Publish with 1,200 coverage items, one transaction**        | **≤ 5 s**    | **1.32 s**           | pending                      |
-| R12.3 published projection, 600 duties                        | — (internal) | p50 16 / p95 30 ms   | pending                      |
-| Publication preview, 3.2 program month (regression)           | ≤ 2.5 s p95  | p50 623 / p95 683 ms | pending                      |
-| Publish a 3.2 program month, 3,000 duties (regression)        | ≤ 5 s        | 1.68 s               | pending                      |
+| Operation                                                     | Target       | Run 4 (`c2728cb`)    | Run 5 (final code `f052b95`)       |
+| ------------------------------------------------------------- | ------------ | -------------------- | ---------------------------------- |
+| Coverage board, program month (600 requests, page of 200)     | ≤ 2.5 s p95  | p50 24 / p95 33 ms   | p50 27 / p95 52 ms                 |
+| Coverage candidates, one request (page of 100, 59 candidates) | ≤ 2.5 s p95  | p50 91 / p95 122 ms  | p50 124 / p95 144 ms               |
+| Publication preview with coverage (2,400 items)               | ≤ 2.5 s p95  | p50 405 / p95 446 ms | p50 423 / p95 470 ms (2,460 items) |
+| **Publish with 1,200 coverage items, one transaction**        | **≤ 5 s**    | **1.32 s**           | **1.38 s** (2,460 items)           |
+| R12.3 published projection, 600 duties                        | — (internal) | p50 16 / p95 30 ms   | p50 16 / p95 28 ms                 |
+| Publication preview, 3.2 program month (regression)           | ≤ 2.5 s p95  | p50 623 / p95 683 ms | p50 641 / p95 714 ms               |
+| Publish a 3.2 program month, 3,000 duties (regression)        | ≤ 5 s        | 1.68 s               | 1.56 s                             |
+
+**Item counts:** run 5's coverage preview and publication covered 2,460 items, against 2,400 in run 4 and in the stand-alone runs. The cause was not investigated; it is probably the date window of the seeded month relative to the run time. The thresholds hold for the larger set.
 
 **Acceptance notes:**
 
