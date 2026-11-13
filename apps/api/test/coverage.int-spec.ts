@@ -10,13 +10,17 @@ import {
   publicationPreviewSchema,
   publicationSchema,
 } from '@iok/contracts';
+import type pg from 'pg';
+import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { publishedProjection } from '../src/scheduling/coverage-projection.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
 import { assignmentVersion, scheduleClient } from './support/schedules.js';
+import { connectForRaces } from './support/schedule-sql.js';
 import { customRole } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
@@ -176,6 +180,15 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       uncovered: p.uncovered.map(fmt),
     };
   };
+
+  const endAssignment = (actor: Actor, id: string, body: Record<string, unknown>, key?: string) =>
+    s.call(
+      actor,
+      'post',
+      `/assignments/${id}/end`,
+      { endReasonCategory: 'COMPLETED', reason: 'Synthetic end', ...body },
+      key,
+    );
 
   /** A published 08:30–15:30 duty of the holder. */
   async function publishedDuty(w: Awaited<ReturnType<typeof world>>, date = nextDay()) {
@@ -1226,15 +1239,6 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
   // Workforce impact (R4.3): H2, H3 and S1
   // -------------------------------------------------------------------------
 
-  const endAssignment = (actor: Actor, id: string, body: Record<string, unknown>, key?: string) =>
-    s.call(
-      actor,
-      'post',
-      `/assignments/${id}/end`,
-      { endReasonCategory: 'COMPLETED', reason: 'Synthetic end', ...body },
-      key,
-    );
-
   it('SA71 / SA72: ending the holder attributes covered parts to substitutes and cancels the rest', async () => {
     const w = await world();
     const full = await publishedDuty(w);
@@ -1509,6 +1513,418 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       expect(items.some((i) => i.subjectId === other.id)).toBe(true);
     }
   }, 120_000);
+
+  // -------------------------------------------------------------------------
+  // Deterministic races (a held lock parks the requests in a known order; no sleeps)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Holds `lock` in a raw transaction, sends each request in turn and waits until it is parked
+   * on that lock (pg_locks ungranted AND wait_event_type = 'Lock'), then commits. PostgreSQL
+   * grants the queued requests in arrival order, so the outcome is the serial order given.
+   */
+  async function inOrder(
+    lock: (c: pg.Client) => Promise<void>,
+    waiting: (pid: number) => Promise<number>,
+    sends: (() => Promise<request.Response>)[],
+  ): Promise<request.Response[]> {
+    const holder = await connectForRaces(scratch.url);
+    try {
+      await holder.query('BEGIN');
+      await lock(holder);
+      const pid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]
+        ?.pid as number;
+      const pending: Promise<request.Response>[] = [];
+      for (const [i, send] of sends.entries()) {
+        // supertest requests are lazy: `.then` sends it now.
+        pending.push(send().then((r) => r));
+        const deadline = Date.now() + 15_000;
+        while ((await waiting(pid)) < i + 1) {
+          if (Date.now() > deadline) throw new Error('a request never reached the lock');
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+      }
+      await holder.query('COMMIT');
+      return await Promise.all(pending);
+    } finally {
+      await holder.end();
+    }
+  }
+
+  /** Backends parked on a lock (any kind) other than the holder's own. */
+  const parked = async (pid: number) =>
+    Number(
+      (
+        await prisma.$queryRaw<{ n: bigint }[]>`
+          SELECT count(DISTINCT l.pid) AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE NOT l.granted AND l.pid <> ${pid}
+            AND a.wait_event_type = 'Lock'
+            AND a.datname = current_database()`
+      )[0]?.n ?? 0n,
+    );
+
+  it('release racing publication, both orders (holder Person lock; 3 laps each)', async () => {
+    for (const order of ['release-first', 'publish-first'] as const) {
+      for (let lap = 0; lap < 3; lap++) {
+        const w = await world();
+        const { o, date } = await publishedDuty(w);
+        const q = await request(admin, o.id, { releaseState: 'RELEASED' });
+        const c = await cover(admin, q.id, {
+          substituteAssignmentId: w.subAssignment,
+          localStartTime: '08:30',
+          localEndTime: '15:30',
+        });
+        await published(admin, w.program, date);
+        const v = (await coverageRow(c.id)).version;
+        // A pending change of the holder, so the publication needs the holder's Person lock too.
+        const other = await duty(w.holderAssignment, date, '16:00', '17:00');
+        const release = () =>
+          s.call(admin, 'post', `/schedules/coverage-assignments/${c.id}/release`, {
+            version: v,
+            reasonCategory: 'UNAVAILABLE',
+          });
+        const pub = () => publish(owner, w.program, date);
+        const [first, second] = await inOrder(
+          async (h) => {
+            await h.query('SELECT id FROM persons WHERE id = $1 FOR UPDATE', [w.holder]);
+          },
+          parked,
+          order === 'release-first' ? [release, pub] : [pub, release],
+        );
+        const [rel, p] = order === 'release-first' ? [first, second] : [second, first];
+        expect(rel?.status).toBe(200);
+        expect(p?.status).toBe(201);
+        const row = await coverageRow(c.id);
+        expect(row.status).toBe('RELEASED');
+        // Release first: the publication publishes it. Publish first: the release stays pending.
+        expect(row.publishedStatus).toBe(order === 'release-first' ? 'RELEASED' : 'CONFIRMED');
+        expect(publicationSchema.parse(p?.body).items.map((i) => i.subjectId)).toContain(other.id);
+      }
+    }
+  }, 120_000);
+
+  it('the substitute assignment ending while a publication confirms its coverage: serialized both ways (access lock)', async () => {
+    for (const order of ['publish-first', 'end-first'] as const) {
+      const w = await world();
+      const { o, date } = await publishedDuty(w);
+      const q = await request(admin, o.id, { releaseState: 'RELEASED' });
+      const c = await cover(admin, q.id, {
+        substituteAssignmentId: w.subAssignment,
+        localStartTime: '08:30',
+        localEndTime: '15:30',
+      });
+      const endDate = d(1);
+      const token = s.problem(
+        await endAssignment(admin, w.subAssignment, {
+          version: await assignmentVersion(app, w.subAssignment),
+          endDate,
+        }),
+        409,
+        'SCHEDULE_IMPACT',
+      ).scheduleImpact?.impactToken as string;
+      const version = await assignmentVersion(app, w.subAssignment);
+      const end = () =>
+        endAssignment(
+          admin,
+          w.subAssignment,
+          {
+            version,
+            endDate,
+            scheduleResolution: { impactToken: token, providedCoverage: { action: 'RELEASE' } },
+          },
+          randomUUID(),
+        );
+      const pub = () => publish(owner, w.program, date);
+      const res = await inOrder(
+        async (h) => {
+          await h.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+            ACCESS_CONTROL_LOCK_KEY.toString(),
+          ]);
+        },
+        parked,
+        order === 'publish-first' ? [pub, end] : [end, pub],
+      );
+      if (order === 'publish-first') {
+        expect(res.map((r) => r.status)).toEqual([201, 409]);
+        // The confirmation changed what the token described: nothing was changed by the end.
+        expect(JSON.parse(res[1]?.text ?? '{}').code).toBe('SCHEDULE_IMPACT_CHANGED');
+        expect(await coverageRow(c.id)).toMatchObject({
+          status: 'CONFIRMED',
+          publishedStatus: 'CONFIRMED',
+        });
+      } else {
+        expect(res.map((r) => r.status)).toEqual([200, 201]);
+        // The end cancelled the draft coverage first; the publication then published the request only.
+        expect(await coverageRow(c.id)).toMatchObject({
+          status: 'CANCELLED',
+          publishedStatus: null,
+        });
+        expect(await projection(o.id)).toEqual({
+          holder: [],
+          substitutes: [],
+          uncovered: ['08:30-15:30'],
+        });
+      }
+    }
+  }, 120_000);
+
+  it('P34B-9: REASSIGN_COVERAGE moves confirmed coverage to another eligible assignment, confirmed only when nothing warns', async () => {
+    const w = await world();
+    const other = await s.person(owner);
+    const oe = await s.engagement(owner, other, { kind: 'EMPLOYMENT', startDate: d(-30) });
+    const target = (
+      await s.assignment(owner, oe.id, {
+        positionId: teacher,
+        programId: w.program,
+        startDate: d(-30),
+        kind: 'SUPPLY_POOL',
+      })
+    ).id;
+    const { o, date } = await publishedDuty(w);
+    const q = await request(admin, o.id, { releaseState: 'RELEASED' });
+    const c = await cover(admin, q.id, {
+      substituteAssignmentId: w.subAssignment,
+      localStartTime: '08:30',
+      localEndTime: '15:30',
+    });
+    await published(admin, w.program, date);
+    const endDate = d(1);
+    const token = s.problem(
+      await endAssignment(admin, w.subAssignment, {
+        version: await assignmentVersion(app, w.subAssignment),
+        endDate,
+      }),
+      409,
+      'SCHEDULE_IMPACT',
+    ).scheduleImpact?.impactToken as string;
+    s.ok(
+      await endAssignment(
+        admin,
+        w.subAssignment,
+        {
+          version: await assignmentVersion(app, w.subAssignment),
+          endDate,
+          scheduleResolution: {
+            impactToken: token,
+            providedCoverage: { action: 'REASSIGN_COVERAGE', toAssignmentId: target },
+          },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    expect(await coverageRow(c.id)).toMatchObject({
+      status: 'RELEASED',
+      publishedStatus: 'RELEASED',
+    });
+    const replacement = await prisma.coverageAssignment.findFirstOrThrow({
+      where: { requirementId: q.id, substituteAssignmentId: target },
+    });
+    expect(replacement).toMatchObject({
+      status: 'CONFIRMED',
+      publishedStatus: 'CONFIRMED',
+      payArrangement: 'SEPARATELY_PAID',
+    });
+    expect(replacement.eligibilitySnapshot).not.toBeNull();
+    expect(await projection(o.id)).toEqual({
+      holder: [],
+      substitutes: [`${other}:08:30-15:30`],
+      uncovered: [],
+    });
+  });
+
+  it('SA72 / SA75: H2 uncovered parts REASSIGN to a target; a transfer supersedes coverage instead of carrying it', async () => {
+    const w = await world();
+    const t = await s.person(owner);
+    const te = await s.engagement(owner, t, { kind: 'EMPLOYMENT', startDate: d(-30) });
+    const target = (
+      await s.assignment(owner, te.id, {
+        positionId: teacher,
+        programId: w.program,
+        startDate: d(-30),
+      })
+    ).id;
+    const { o, date } = await publishedDuty(w);
+    const q = await request(admin, o.id, {
+      releaseState: 'RELEASED',
+      localStartTime: '10:00',
+      localEndTime: '12:00',
+    });
+    await cover(admin, q.id, {
+      substituteAssignmentId: w.subAssignment,
+      localStartTime: '10:00',
+      localEndTime: '12:00',
+    });
+    await published(admin, w.program, date);
+    const endDate = d(1);
+    const token = s.problem(
+      await endAssignment(admin, w.holderAssignment, {
+        version: await assignmentVersion(app, w.holderAssignment),
+        endDate,
+      }),
+      409,
+      'SCHEDULE_IMPACT',
+    ).scheduleImpact?.impactToken as string;
+    s.ok(
+      await endAssignment(
+        admin,
+        w.holderAssignment,
+        {
+          version: await assignmentVersion(app, w.holderAssignment),
+          endDate,
+          scheduleResolution: {
+            impactToken: token,
+            partlyCovered: {
+              covered: 'ATTRIBUTE_TO_SUBSTITUTE',
+              uncovered: { action: 'REASSIGN', toAssignmentId: target },
+            },
+          },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    const successors = await prisma.shiftOccurrence.findMany({
+      where: { succeedsOccurrenceId: o.id },
+      orderBy: { startAt: 'asc' },
+    });
+    expect(successors.map((x) => `${x.assignmentId === target ? 'T' : 'S'}`)).toEqual([
+      'T',
+      'S',
+      'T',
+    ]);
+    expect(successors.map((x) => x.origin)).toEqual(['SUCCESSION', 'SUCCESSION', 'SUCCESSION']);
+    expect(date).toBeTruthy();
+
+    // A transfer: future duties move with the assignment; their coverage is superseded (R4.5).
+    const w2 = await world();
+    const { o: o2 } = await publishedDuty(w2);
+    const q2 = await request(admin, o2.id, { releaseState: 'RELEASED' });
+    const c2 = await cover(admin, q2.id, {
+      substituteAssignmentId: w2.subAssignment,
+      localStartTime: '08:30',
+      localEndTime: '09:30',
+    });
+    await published(admin, w2.program, o2.localDate);
+    const newProgram = await s.program(owner, `Synthetic New ${s.letters()}`);
+    const transfer = (body: Record<string, unknown>, key?: string) =>
+      s.call(
+        admin,
+        'patch',
+        `/assignments/${w2.holderAssignment}`,
+        { programId: newProgram, reason: 'Transfer (synthetic)', ...body },
+        key,
+      );
+    const tok = s.problem(
+      await transfer({ version: await assignmentVersion(app, w2.holderAssignment) }),
+      409,
+      'SCHEDULE_IMPACT',
+    ).scheduleImpact?.impactToken as string;
+    s.ok(
+      await transfer(
+        {
+          version: await assignmentVersion(app, w2.holderAssignment),
+          scheduleResolution: { impactToken: tok, transfer: { action: 'MOVE_WITH_ASSIGNMENT' } },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    expect(await coverageRow(c2.id)).toMatchObject({
+      status: 'SUPERSEDED',
+      publishedStatus: 'SUPERSEDED',
+      successorOccurrenceId: null,
+    });
+    expect((await requirementRow(q2.id)).releaseState).toBe('SUPERSEDED');
+  });
+
+  it('board: state filters and pagination; the preview lists coverage items in their duty unit', async () => {
+    const w = await world();
+    const date = nextDay();
+    const a = await duty(w.holderAssignment, date, '08:00', '09:00');
+    const b = await duty(w.holderAssignment, date, '10:00', '11:00');
+    await published(admin, w.program, date);
+    const qa = await request(admin, a.id, { releaseState: 'RELEASED' });
+    await request(admin, b.id);
+    await cover(admin, qa.id, {
+      substituteAssignmentId: w.subAssignment,
+      localStartTime: '08:00',
+      localEndTime: '09:00',
+    });
+    const board = async (state?: string, extra = '') =>
+      coverageBoardResponseSchema.parse(
+        s.ok(
+          await s.call(
+            admin,
+            'get',
+            `/schedules/coverage?programId=${w.program}&from=${date}&to=${date}${state ? `&state=${state}` : ''}${extra}`,
+          ),
+          200,
+        ).body,
+      );
+    expect((await board()).items).toHaveLength(2);
+    expect((await board('EXPLORING')).items.map((i) => i.occurrenceId)).toEqual([b.id]);
+    expect((await board('OPEN')).items.map((i) => i.occurrenceId)).toEqual([a.id]);
+    const first = await board(undefined, '&limit=1');
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).not.toBeNull();
+    const second = await board(undefined, `&limit=1&cursor=${first.nextCursor}`);
+    expect(second.items.map((i) => i.id)).not.toEqual(first.items.map((i) => i.id));
+    const pre = publicationPreviewSchema.parse(
+      s.ok(
+        await s.call(
+          admin,
+          'get',
+          `/schedules/publications/preview?programId=${w.program}&from=${date}&to=${date}`,
+        ),
+        200,
+      ).body,
+    );
+    expect(pre.added.map((i) => i.subjectType).sort()).toEqual([
+      'COVERAGE',
+      'COVERAGE_REQUIREMENT',
+    ]);
+    expect(new Set(pre.added.map((i) => i.unit))).toEqual(new Set([`occurrence:${a.id}`]));
+    // A supervisor-like reader without schedules.manage sees nothing that is not published.
+    const reader = await customRole(
+      app,
+      'Schedule Reader',
+      ['schedules.read', 'workforce.read'],
+      ['PROGRAM'],
+    );
+    const user = await createTestUser(app, { displayName: 'Synthetic Reader' });
+    await grantRole(app, user.id, { id: reader }, 'PROGRAM', { scopeId: w.program });
+    const r: Actor = { user, session: await signIn(app, user) };
+    const seen = coverageBoardResponseSchema.parse(
+      s.ok(
+        await s.call(
+          r,
+          'get',
+          `/schedules/coverage?programId=${w.program}&from=${date}&to=${date}`,
+        ),
+        200,
+      ).body,
+    );
+    expect(seen.items).toEqual([]);
+    await published(admin, w.program, date);
+    const after = coverageBoardResponseSchema.parse(
+      s.ok(
+        await s.call(
+          r,
+          'get',
+          `/schedules/coverage?programId=${w.program}&from=${date}&to=${date}`,
+        ),
+        200,
+      ).body,
+    );
+    expect(after.items).toHaveLength(1);
+    expect(after.items[0]).toMatchObject({
+      releaseState: 'RELEASED',
+      reasonCategory: null,
+      pending: false,
+      fill: 'COVERED',
+    });
+  });
 
   // -------------------------------------------------------------------------
   // After activation (R11.4): blocking requirements refuse, advisory ones warn
