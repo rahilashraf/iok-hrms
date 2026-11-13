@@ -116,6 +116,15 @@ export async function substituteFacts(
 
 /** Facts about the covered duty. */
 export async function dutyFacts(reader: Reader, occurrenceId: string): Promise<DutyFacts | null> {
+  return (await dutyFactsMany(reader, [occurrenceId])).get(occurrenceId) ?? null;
+}
+
+/** Facts about many covered duties in one query (publication, S31). */
+export async function dutyFactsMany(
+  reader: Reader,
+  occurrenceIds: readonly string[],
+): Promise<Map<string, DutyFacts>> {
+  if (occurrenceIds.length === 0) return new Map();
   const rows = await reader.$queryRaw<
     {
       id: string;
@@ -133,10 +142,11 @@ export async function dutyFacts(reader: Reader, occurrenceId: string): Promise<D
     JOIN assignments a ON a.id = o.assignment_id
     JOIN engagements e ON e.id = a.engagement_id
     LEFT JOIN responsibility_slots s ON s.id = o.slot_id
-    WHERE o.id = ${occurrenceId}::uuid`;
-  const r = rows[0];
-  return r
-    ? {
+    WHERE o.id = ANY(${[...new Set(occurrenceIds)]}::uuid[])`;
+  return new Map(
+    rows.map((r) => [
+      r.id,
+      {
         id: r.id,
         personId: r.person_id,
         programId: r.program_id,
@@ -144,8 +154,9 @@ export async function dutyFacts(reader: Reader, occurrenceId: string): Promise<D
         localDate: r.local_date,
         holderEngagementKind: r.holder_engagement_kind,
         slotManagement: r.slot_management,
-      }
-    : null;
+      },
+    ]),
+  );
 }
 
 /** The structural refusals (pure; unit-tested). */
@@ -420,13 +431,10 @@ export async function assessCoverageItems(
     reader,
     rows.map((r) => r.substitute_assignment_id),
   );
-  const duties = new Map<string, DutyFacts>();
-  for (const r of rows) {
-    if (!duties.has(r.occurrence_id)) {
-      const d = await dutyFacts(reader, r.occurrence_id);
-      if (d) duties.set(r.occurrence_id, d);
-    }
-  }
+  const duties = await dutyFactsMany(
+    reader,
+    rows.map((r) => r.occurrence_id),
+  );
   const evaluations = await evaluateSubstitutes(
     reader,
     rows.map((r) => ({

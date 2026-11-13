@@ -1171,6 +1171,53 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       409,
       'CONFLICT',
     );
+    // I3 by direct SQL: a second live request overlapping the first is refused at commit.
+    await expect(
+      prisma.$transaction(async (tx) => {
+        const id = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO coverage_requirements (id, occurrence_id, program_id, holder_assignment_id,
+            holder_person_id, start_at, end_at, reason_category, release_state, updated_at)
+          SELECT ${id}::uuid, occurrence_id, program_id, holder_assignment_id, holder_person_id,
+                 start_at + interval '30 minutes', end_at, 'OTHER', 'EXPLORING', now()
+          FROM coverage_requirements WHERE id = ${q.id}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO coverage_requirement_revisions (requirement_id, revision, occurrence_id,
+            start_at, end_at, reason_category, release_state, self_prepared, change_reason)
+          SELECT id, 1, occurrence_id, start_at, end_at, reason_category, release_state, false, 'CREATED'
+          FROM coverage_requirements WHERE id = ${id}::uuid`;
+      }),
+    ).rejects.toThrow(/coverage_requirements_no_overlap|exclusion/);
+    // Coverage outside its request: refused by the API (400) and the database.
+    s.problem(
+      await coverCall(admin, q.id, {
+        substituteAssignmentId: w.subAssignment,
+        localStartTime: '10:30',
+        localEndTime: '11:30',
+      }),
+      400,
+      'VALIDATION_FAILED',
+    );
+    await expect(
+      prisma.$transaction(async (tx) => {
+        const id = randomUUID();
+        await tx.$executeRaw`
+          INSERT INTO coverage_assignments (id, requirement_id, occurrence_id, program_id,
+            holder_person_id, substitute_assignment_id, substitute_person_id, start_at, end_at,
+            pay_arrangement, status)
+          SELECT ${id}::uuid, q.id, q.occurrence_id, q.program_id, q.holder_person_id,
+                 ${w.subAssignment}::uuid, ${w.sub}::uuid, q.end_at, q.end_at + interval '30 minutes',
+                 'TO_BE_DETERMINED', 'PROPOSED'
+          FROM coverage_requirements q WHERE q.id = ${q.id}::uuid`;
+        await tx.$executeRaw`
+          INSERT INTO coverage_assignment_revisions (coverage_id, revision, requirement_id,
+            substitute_assignment_id, substitute_person_id, start_at, end_at, pay_arrangement,
+            status, self_prepared, change_reason)
+          SELECT id, 1, requirement_id, substitute_assignment_id, substitute_person_id, start_at,
+                 end_at, pay_arrangement, status, false, 'CREATED'
+          FROM coverage_assignments WHERE id = ${id}::uuid`;
+      }),
+    ).rejects.toThrow(/coverage_outside_duty/);
     // A DRAFT for an EXPLORING request (R12) is refused at commit.
     await expect(
       prisma.$transaction(async (tx) => {

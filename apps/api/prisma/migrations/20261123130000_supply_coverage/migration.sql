@@ -434,23 +434,53 @@ BEGIN
 END;
 $$;
 
--- I5 against the substitute assignment's own duties: its DRAFT/CONFIRMED coverage never overlaps
--- its live duties (working), and its published CONFIRMED coverage never overlaps its published
--- live duties.
-CREATE FUNCTION "coverage_substitute_free"(asg UUID) RETURNS void
+-- I5 against the substitute assignment's own duties, one row at a time (each query matches the
+-- predicate and expression of an exclusion index, so it is an index probe):
+-- * a coverage: its DRAFT/CONFIRMED interval vs the substitute assignment's live duties, and its
+--   published CONFIRMED interval vs that assignment's published live duties;
+-- * a duty: its live interval vs its assignment's DRAFT/CONFIRMED coverage, and its published
+--   live interval vs that assignment's published CONFIRMED coverage.
+-- The assignment row is locked FOR SHARE first, so a concurrent writer of the other side
+-- (which locks it too, or the Person before it) commits first and is seen here.
+CREATE FUNCTION "coverage_free_of_duties"(cov UUID) RETURNS void
 LANGUAGE plpgsql AS $$
+DECLARE
+  c RECORD;
 BEGIN
-  PERFORM 1 FROM "assignments" WHERE "id" = asg FOR SHARE;
-  IF EXISTS (
-    SELECT 1 FROM "coverage_assignments" c JOIN "shift_occurrences" o
-      ON o."assignment_id" = c."substitute_assignment_id" AND o."status" <> 'CANCELLED'
-     AND tstzrange(o."start_at", o."end_at", '[)') && tstzrange(c."start_at", c."end_at", '[)')
-    WHERE c."substitute_assignment_id" = asg AND c."status" IN ('DRAFT', 'CONFIRMED'))
-  OR EXISTS (
-    SELECT 1 FROM "coverage_assignments" c JOIN "shift_occurrences" o
-      ON o."assignment_id" = c."substitute_assignment_id" AND o."published_live"
-     AND tstzrange(o."published_start_at", o."published_end_at", '[)') && tstzrange(c."start_at", c."end_at", '[)')
-    WHERE c."substitute_assignment_id" = asg AND c."published_status" = 'CONFIRMED') THEN
+  SELECT "substitute_assignment_id", "start_at", "end_at", "status", "published_status" INTO c
+  FROM "coverage_assignments" WHERE "id" = cov;
+  PERFORM 1 FROM "assignments" WHERE "id" = c."substitute_assignment_id" FOR SHARE;
+  IF (c."status" IN ('DRAFT', 'CONFIRMED') AND EXISTS (
+        SELECT 1 FROM "shift_occurrences" o
+        WHERE o."assignment_id" = c."substitute_assignment_id" AND o."status" <> 'CANCELLED'
+          AND tstzrange(o."start_at", o."end_at", '[)') && tstzrange(c."start_at", c."end_at", '[)')))
+  OR (c."published_status" = 'CONFIRMED' AND EXISTS (
+        SELECT 1 FROM "shift_occurrences" o
+        WHERE o."assignment_id" = c."substitute_assignment_id" AND o."published_live"
+          AND tstzrange(o."published_start_at", o."published_end_at", '[)') && tstzrange(c."start_at", c."end_at", '[)'))) THEN
+    RAISE EXCEPTION 'coverage_substitute_busy: a substitute assignment cannot cover while it has its own duty at that time (I5)'
+      USING ERRCODE = 'exclusion_violation';
+  END IF;
+END;
+$$;
+
+CREATE FUNCTION "duty_free_of_coverage"(occ UUID) RETURNS void
+LANGUAGE plpgsql AS $$
+DECLARE
+  o RECORD;
+BEGIN
+  SELECT "assignment_id", "start_at", "end_at", "status", "published_live", "published_start_at",
+         "published_end_at" INTO o
+  FROM "shift_occurrences" WHERE "id" = occ;
+  PERFORM 1 FROM "assignments" WHERE "id" = o."assignment_id" FOR SHARE;
+  IF (o."status" <> 'CANCELLED' AND EXISTS (
+        SELECT 1 FROM "coverage_assignments" c
+        WHERE c."substitute_assignment_id" = o."assignment_id" AND c."status" IN ('DRAFT', 'CONFIRMED')
+          AND tstzrange(c."start_at", c."end_at", '[)') && tstzrange(o."start_at", o."end_at", '[)')))
+  OR (o."published_live" AND EXISTS (
+        SELECT 1 FROM "coverage_assignments" c
+        WHERE c."substitute_assignment_id" = o."assignment_id" AND c."published_status" = 'CONFIRMED'
+          AND tstzrange(c."start_at", c."end_at", '[)') && tstzrange(o."published_start_at", o."published_end_at", '[)'))) THEN
     RAISE EXCEPTION 'coverage_substitute_busy: a substitute assignment cannot cover while it has its own duty at that time (I5)'
       USING ERRCODE = 'exclusion_violation';
   END IF;
@@ -567,7 +597,7 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
   END IF;
-  PERFORM "coverage_substitute_free"(c."substitute_assignment_id");
+  PERFORM "coverage_free_of_duties"(c."id");
   RETURN NULL;
 END;
 $$;
@@ -605,11 +635,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM "coverage_requirements" WHERE "occurrence_id" = NEW."id") THEN
     PERFORM "coverage_requirements_fit_duty"(NEW."id");
   END IF;
-  IF EXISTS (SELECT 1 FROM "coverage_assignments" c
-             WHERE c."substitute_assignment_id" = NEW."assignment_id"
-               AND (c."status" IN ('DRAFT', 'CONFIRMED') OR c."published_status" = 'CONFIRMED')) THEN
-    PERFORM "coverage_substitute_free"(NEW."assignment_id");
-  END IF;
+  PERFORM "duty_free_of_coverage"(NEW."id");
   RETURN NULL;
 END;
 $$;

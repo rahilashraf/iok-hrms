@@ -1,6 +1,8 @@
 import type { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
+  coverageBoardResponseSchema,
+  coverageCandidatesResponseSchema,
   materializeResponseSchema,
   occurrenceListResponseSchema,
   publicationPreviewSchema,
@@ -9,6 +11,7 @@ import {
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { publishedProjection } from '../src/scheduling/coverage-projection.js';
 import { evaluateDuties } from '../src/scheduling/eligibility.js';
 import { overlapPairs, publicationOverlapCheck } from '../src/scheduling/overlap-detection.js';
 import { startApp, testConfig } from './helpers.js';
@@ -597,5 +600,150 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return 1;
     });
     expect(state.p95).toBeLessThan(5_000);
+  }, 600_000);
+
+  it('serves coverage at S31 volumes (Batch 3.4B: board, candidates, R12.3 projection, publication)', async () => {
+    // Another program's month (its seeded duties are still drafts): one RELEASED request on the
+    // first hour of 600 duties, each with one DRAFT coverage by one of 20 new supply substitutes
+    // (new Persons with no duties, so I5 and I7 hold).
+    const pick = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT a.program_id AS id FROM assignments a WHERE a.program_id <> ${program}::uuid
+      GROUP BY a.program_id ORDER BY count(*) DESC, a.program_id LIMIT 1`;
+    const p2 = pick[0]?.id ?? '';
+    const from = addDays(today, 40);
+    const to = addDays(today, 69);
+    await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`
+          WITH np AS (
+            INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+            SELECT gen_random_uuid(), 'Supply' || n, 'Cover' || n, 'supply' || n || '|cover' || n,
+                   'KNOWN_ADULT', now() FROM generate_series(1, 20) n RETURNING id),
+          pd AS (INSERT INTO person_protected_details (person_id, updated_at) SELECT id, now() FROM np RETURNING person_id),
+          ne AS (
+            INSERT INTO engagements (id, person_id, kind, start_date, updated_at)
+            SELECT gen_random_uuid(), person_id, 'VOLUNTEER', ${addDays(today, -30)}::date, now() FROM pd RETURNING id, person_id)
+          INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, kind, start_date, updated_at)
+          SELECT gen_random_uuid(), ne.id, ne.person_id, (SELECT id FROM positions ORDER BY id LIMIT 1),
+                 ${p2}::uuid, 'SUPPLY_POOL', ${addDays(today, -30)}::date, now() FROM ne`;
+        await tx.$executeRaw`
+          WITH d AS (
+            SELECT o.id, o.program_id, o.assignment_id, o.person_id, o.start_at,
+                   row_number() OVER (PARTITION BY o.local_date ORDER BY o.id) AS k
+            FROM shift_occurrences o
+            WHERE o.program_id = ${p2}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+              AND o.status <> 'CANCELLED' AND o.local_start_time = TIME '09:00'),
+          sel AS (SELECT * FROM d WHERE k <= 20),
+          q AS (
+            INSERT INTO coverage_requirements (id, occurrence_id, program_id, holder_assignment_id,
+              holder_person_id, start_at, end_at, reason_category, release_state, updated_at)
+            SELECT gen_random_uuid(), id, program_id, assignment_id, person_id, start_at,
+                   start_at + interval '1 hour', 'TRAINING', 'RELEASED', now() FROM sel
+            RETURNING *),
+          qr AS (
+            INSERT INTO coverage_requirement_revisions (requirement_id, revision, occurrence_id,
+              start_at, end_at, reason_category, release_state, self_prepared, change_reason)
+            SELECT id, 1, occurrence_id, start_at, end_at, reason_category, release_state, false, 'CREATED'
+            FROM q RETURNING requirement_id),
+          subs AS (
+            SELECT id, person_id, row_number() OVER (ORDER BY id) AS k FROM assignments
+            WHERE program_id = ${p2}::uuid AND kind = 'SUPPLY_POOL'),
+          c AS (
+            INSERT INTO coverage_assignments (id, requirement_id, occurrence_id, program_id,
+              holder_person_id, substitute_assignment_id, substitute_person_id, start_at, end_at,
+              pay_arrangement, status, updated_at)
+            SELECT gen_random_uuid(), q.id, q.occurrence_id, q.program_id, q.holder_person_id,
+                   subs.id, subs.person_id, q.start_at, q.end_at, 'TO_BE_DETERMINED', 'DRAFT', now()
+            FROM q JOIN sel ON sel.id = q.occurrence_id JOIN subs ON subs.k = sel.k
+            RETURNING *)
+          INSERT INTO coverage_assignment_revisions (coverage_id, revision, requirement_id,
+            substitute_assignment_id, substitute_person_id, start_at, end_at, pay_arrangement,
+            status, self_prepared, change_reason)
+          SELECT id, 1, requirement_id, substitute_assignment_id, substitute_person_id, start_at,
+                 end_at, pay_arrangement, status, false, 'CREATED' FROM c`;
+      },
+      { timeout: 120_000 },
+    );
+    await prisma.$executeRawUnsafe('ANALYZE coverage_requirements');
+    await prisma.$executeRawUnsafe('ANALYZE coverage_assignments');
+    const counts = await prisma.$queryRaw<{ q: number; c: number }[]>`
+      SELECT (SELECT count(*)::int FROM coverage_requirements) AS q,
+             (SELECT count(*)::int FROM coverage_assignments) AS c`;
+    expect(counts[0]).toEqual({ q: 600, c: 600 });
+    const board = await timed(
+      'coverage board, program month (600 requests, page of 200)',
+      async () => {
+        const res = s.ok(
+          await s.call(
+            owner,
+            'get',
+            `/schedules/coverage?programId=${p2}&from=${from}&to=${to}&limit=200`,
+          ),
+          200,
+        );
+        return coverageBoardResponseSchema.parse(res.body).items.length;
+      },
+    );
+    expect(results['coverage board, program month (600 requests, page of 200)']?.rows).toBe(200);
+    expect(board.p95).toBeLessThan(2_500);
+    const requirement = (
+      await prisma.$queryRaw<
+        { id: string }[]
+      >`SELECT id FROM coverage_requirements ORDER BY id LIMIT 1`
+    )[0]?.id;
+    const cands = await timed('coverage candidates, one request (page of 100)', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/coverage-requirements/${requirement}/candidates?limit=100`,
+        ),
+        200,
+      );
+      return coverageCandidatesResponseSchema.parse(res.body).items.length;
+    });
+    expect(results['coverage candidates, one request (page of 100)']?.rows).toBeGreaterThan(20);
+    expect(cands.p95).toBeLessThan(2_500);
+    const query = `programId=${p2}&from=${from}&to=${to}`;
+    const preview = await timed('publication preview with coverage (program month)', async () => {
+      const res = s.ok(await s.call(owner, 'get', `/schedules/publications/preview?${query}`), 200);
+      const body = publicationPreviewSchema.parse(res.body);
+      return body.added.length + body.changed.length + body.cancelled.length;
+    });
+    expect(preview.p95).toBeLessThan(2_500);
+    const start = performance.now();
+    const res = s.ok(
+      await s.call(
+        owner,
+        'post',
+        '/schedules/publications',
+        { programId: p2, from, to },
+        randomUUID(),
+      ),
+      201,
+    );
+    const elapsed = Math.round(performance.now() - start);
+    const pub = publicationSchema.parse(res.body);
+    results['publish program month with 1,200 coverage items (one transaction)'] = {
+      p50: elapsed,
+      p95: elapsed,
+      rows: pub.itemCount,
+    };
+    expect(pub.items.filter((i) => i.subjectType === 'COVERAGE')).toHaveLength(600);
+    expect(pub.items.filter((i) => i.subjectType === 'COVERAGE_REQUIREMENT')).toHaveLength(600);
+    expect(elapsed).toBeLessThan(5_000);
+    const ids = (
+      await prisma.$queryRaw<
+        { id: string }[]
+      >`SELECT occurrence_id AS id FROM coverage_requirements`
+    ).map((r) => r.id);
+    const proj = await timed(
+      'R12.3 published projection, 600 duties',
+      async () =>
+        (await publishedProjection(prisma, ids)).filter((x) => x.substitutes.length === 1).length,
+    );
+    expect(results['R12.3 published projection, 600 duties']?.rows).toBe(600);
+    expect(proj.p95).toBeLessThan(1_500);
+    expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
   }, 600_000);
 });
