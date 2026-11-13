@@ -449,6 +449,8 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       'schedules.manage',
       'schedules.publish',
       'schedules.read',
+      // Phase 3, Batch 3.4B (S15): the coverage pay category (no rates).
+      'schedules.read_coverage_terms',
     ]);
   });
   describe('B13-2 and B13-3 (approved 2026-11-08): verification decision order and separation of duties', () => {
