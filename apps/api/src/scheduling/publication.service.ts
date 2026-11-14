@@ -10,6 +10,7 @@ import {
   type PublicationPreview,
   type PublicationPreviewQuery,
   type PublicationProblem,
+  type PublicationWarning,
   publicationSchema,
   type PublishRequest,
   SCHEDULE_MAX_RANGE_DAYS,
@@ -39,12 +40,14 @@ import {
   reaches,
 } from '../workforce/scope-coverage.js';
 import {
+  involves,
   itemView,
   type PendingRow,
   planUnits,
   publicationWarnings,
   type Unit,
 } from './publication-plan.js';
+import { assessCoverageItems } from './coverage-substitute.js';
 import {
   eligibilityOutcome,
   enforcementActive,
@@ -227,7 +230,186 @@ export class PublicationService {
         AND o.local_date BETWEEN ${from}::date AND ${to}::date
         AND o.published_revision IS DISTINCT FROM o.revision
         AND NOT (o.published_revision IS NULL AND o.status = 'CANCELLED')`;
-    return [...slots, ...duties];
+    return [
+      ...slots,
+      ...duties,
+      ...(await this.pendingCoverage(reader, pa, programId, from, to, today)),
+    ];
+  }
+
+  /**
+   * Batch 3.4B: pending coverage requests (a never-published RELEASED one, or a published one
+   * whose working revision moved on) and coverage (DRAFT = to be confirmed; a published one with
+   * a pending release or supersession). PROPOSED and EXPLORING are never pending: they are never
+   * published (R12). Each publishes in its duty's unit; the publisher must reach the duty and,
+   * for coverage, the substitute's assignment too.
+   */
+  private async pendingCoverage(
+    reader: Reader,
+    pa: PublishAccess,
+    programId: string,
+    from: string,
+    to: string,
+    today: string,
+  ): Promise<PendingRow[]> {
+    const tz = await this.timeZone(reader);
+    const requirements = await reader.$queryRaw<PendingRow[]>`
+      SELECT 'COVERAGE_REQUIREMENT' AS subject_type, q.id, o.program_id,
+             q.holder_assignment_id AS assignment_id, q.holder_person_id AS person_id,
+             NULL::uuid AS other_person_id, q.occurrence_id AS parent_occurrence_id, o.slot_id,
+             NULL::uuid AS succeeds_id, s.series_key, o.local_date,
+             (q.start_at AT TIME ZONE ${tz})::time AS local_start_time,
+             (q.end_at AT TIME ZONE ${tz})::time AS local_end_time, o.label,
+             (CASE WHEN q.release_state = 'RELEASED' THEN 'PUBLISHED' ELSE 'CANCELLED' END) AS status,
+             q.revision, q.published_revision, q.start_at, q.published_start_at, q.self_prepared,
+             q.updated_at, ${PublicationService.publishableDutySql(pa, today)} AS publishable,
+             ARRAY[]::text[] AS changed_fields
+      FROM coverage_requirements q
+      JOIN shift_occurrences o ON o.id = q.occurrence_id
+      JOIN assignments a ON a.id = o.assignment_id
+      LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      WHERE o.program_id = ${programId}::uuid
+        AND o.local_date BETWEEN ${from}::date AND ${to}::date
+        AND q.published_revision IS DISTINCT FROM q.revision
+        AND NOT (q.published_revision IS NULL AND q.release_state <> 'RELEASED')`;
+    const coverage = await reader.$queryRaw<PendingRow[]>`
+      SELECT 'COVERAGE' AS subject_type, c.id, o.program_id,
+             c.substitute_assignment_id AS assignment_id, c.substitute_person_id AS person_id,
+             c.holder_person_id AS other_person_id, c.occurrence_id AS parent_occurrence_id,
+             o.slot_id, NULL::uuid AS succeeds_id, s.series_key, o.local_date,
+             (c.start_at AT TIME ZONE ${tz})::time AS local_start_time,
+             (c.end_at AT TIME ZONE ${tz})::time AS local_end_time, o.label,
+             (CASE c.status WHEN 'DRAFT' THEN 'DRAFT' WHEN 'CONFIRMED' THEN 'PUBLISHED'
+                            ELSE 'CANCELLED' END) AS status,
+             c.revision, c.published_revision, c.start_at,
+             (CASE WHEN c.published_revision IS NULL THEN NULL ELSE c.start_at END) AS published_start_at,
+             c.self_prepared, c.updated_at,
+             (${PublicationService.publishableDutySql(pa, today)}
+              AND ${assignmentCoveredSql(pa.publish, 'sa', today)}
+              AND ${minorOkSql(pa.acc.minors, Prisma.raw('sa.person_id'), today)}) AS publishable,
+             ARRAY[]::text[] AS changed_fields
+      FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      JOIN assignments a ON a.id = o.assignment_id
+      JOIN assignments sa ON sa.id = c.substitute_assignment_id
+      LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      WHERE o.program_id = ${programId}::uuid
+        AND o.local_date BETWEEN ${from}::date AND ${to}::date
+        AND (c.status = 'DRAFT'
+             OR (c.published_revision IS NOT NULL AND c.published_revision <> c.revision))`;
+    return [...requirements, ...coverage];
+  }
+
+  /**
+   * Batch 3.4B: the coverage checks of a publication (R12.2, S12–S14, S35 for substitutes, I5
+   * published, I7): problems that block it and warnings to acknowledge. Every check is fresh;
+   * nothing decided when coverage was drafted or staged is reused.
+   */
+  private static async coverageGate(
+    reader: Reader,
+    members: readonly PendingRow[],
+    duties: readonly string[],
+    active: boolean,
+  ): Promise<{ problems: PublicationProblem[]; warnings: Map<string, string[]> }> {
+    const problems: PublicationProblem[] = [];
+    const warnings = new Map<string, string[]>();
+    const reqIds = members
+      .filter((m) => m.subject_type === 'COVERAGE_REQUIREMENT')
+      .map((m) => m.id);
+    const covIds = members.filter((m) => m.subject_type === 'COVERAGE').map((m) => m.id);
+    const confirming = members
+      .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
+      .map((m) => m.id);
+    if (confirming.length === 0) return { problems, warnings };
+    // R12.2: confirmation needs its request RELEASED in this publication or earlier.
+    const notReleased = await reader.$queryRaw<{ id: string }[]>`
+      SELECT c.id FROM coverage_assignments c JOIN coverage_requirements q ON q.id = c.requirement_id
+      WHERE c.id = ANY(${confirming}::uuid[])
+        AND NOT (CASE WHEN q.id = ANY(${reqIds}::uuid[]) THEN q.release_state = 'RELEASED'
+                      ELSE q.published_release_state IS NOT DISTINCT FROM 'RELEASED' END)
+      ORDER BY c.id`;
+    for (const r of notReleased) {
+      problems.push({
+        code: 'COVERAGE_REQUIREMENT_NOT_RELEASED',
+        subjectType: 'COVERAGE',
+        subjectId: r.id,
+      });
+    }
+    // I5 (published): the substitute assignment's own duties and other confirmed coverage, as
+    // they would be published.
+    const busy = await reader.$queryRaw<{ id: string }[]>`
+      SELECT c.id FROM coverage_assignments c
+      WHERE c.id = ANY(${confirming}::uuid[])
+        AND (EXISTS (
+               SELECT 1 FROM shift_occurrences y WHERE y.assignment_id = c.substitute_assignment_id
+                 AND CASE WHEN y.id = ANY(${[...duties]}::uuid[])
+                          THEN y.status <> 'CANCELLED'
+                               AND tstzrange(y.start_at, y.end_at, '[)') && tstzrange(c.start_at, c.end_at, '[)')
+                          ELSE y.published_live
+                               AND tstzrange(y.published_start_at, y.published_end_at, '[)') && tstzrange(c.start_at, c.end_at, '[)') END)
+          OR EXISTS (
+               SELECT 1 FROM coverage_assignments z
+               WHERE z.substitute_assignment_id = c.substitute_assignment_id AND z.id <> c.id
+                 AND tstzrange(z.start_at, z.end_at, '[)') && tstzrange(c.start_at, c.end_at, '[)')
+                 AND CASE WHEN z.id = ANY(${covIds}::uuid[]) THEN z.status IN ('DRAFT', 'CONFIRMED')
+                          ELSE z.published_status = 'CONFIRMED' END))
+      ORDER BY c.id`;
+    for (const r of busy) {
+      problems.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'COVERAGE', subjectId: r.id });
+    }
+    // S12–S14 and S35 for substitutes: re-evaluated now, under the Person locks.
+    const assessed = await assessCoverageItems(reader, confirming, active);
+    // Review L6: fail closed — a coverage that could not be assessed is never confirmed.
+    for (const id of confirming) {
+      if (!assessed.some((a) => a.coverageId === id)) {
+        problems.push({ code: 'NOT_ELIGIBLE_SUBSTITUTE', subjectType: 'COVERAGE', subjectId: id });
+      }
+    }
+    for (const a of assessed) {
+      const structural = a.assessment.refusals.filter(
+        (r) => r !== 'SAFEGUARDING_REQUIREMENT_UNMET' && r !== 'REQUIREMENT_UNCLASSIFIED',
+      );
+      if (structural.length > 0) {
+        problems.push({
+          code: 'NOT_ELIGIBLE_SUBSTITUTE',
+          subjectType: 'COVERAGE',
+          subjectId: a.coverageId,
+        });
+      }
+      for (const req of a.assessment.evaluation?.requirements ?? []) {
+        if (!active || req.state === 'MET' || req.state === 'EXPIRING_SOON') continue;
+        if (req.enforcement === 'BLOCKING' || req.enforcement === 'UNCLASSIFIED') {
+          problems.push({
+            code:
+              req.enforcement === 'BLOCKING'
+                ? 'SAFEGUARDING_REQUIREMENT_UNMET'
+                : 'REQUIREMENT_UNCLASSIFIED',
+            subjectType: 'COVERAGE',
+            subjectId: a.coverageId,
+            requirementId: req.requirementId,
+          });
+        }
+      }
+      for (const w of a.assessment.warnings) {
+        warnings.set(w, [...(warnings.get(w) ?? []), a.coverageId]);
+      }
+    }
+    return { problems, warnings };
+  }
+
+  /** Merges coverage warnings into the publication warnings (same codes share one entry). */
+  private static mergeWarnings(into: PublicationWarning[], extra: Map<string, string[]>): void {
+    for (const [code, ids] of extra) {
+      const existing = into.find((w) => w.code === code);
+      if (existing) {
+        into.splice(into.indexOf(existing), 1, {
+          code: existing.code,
+          subjectIds: [...existing.subjectIds, ...ids].sort(),
+        });
+      } else {
+        into.push({ code: code as PublicationWarning['code'], subjectIds: [...ids].sort() });
+      }
+    }
   }
 
   /** I2 precheck: duties in `ids` whose published interval would overlap another live one. */
@@ -311,9 +493,9 @@ export class PublicationService {
           const v = itemView(m, unit.key, now);
           (v.change === 'ADDED' ? added : v.change === 'CHANGED' ? changed : cancelled).push(v);
           all.push(m);
-          if (m.subject_type === 'OCCURRENCE' && m.person_id === callerPersonId) {
+          if (m.subject_type !== 'SLOT' && involves(m, callerPersonId)) {
             selfCount += 1;
-            blocking.push({ code: 'SELF_INVOLVED', subjectType: 'OCCURRENCE', subjectId: m.id });
+            blocking.push({ code: 'SELF_INVOLVED', subjectType: m.subject_type, subjectId: m.id });
           }
         }
       }
@@ -322,9 +504,23 @@ export class PublicationService {
         blocking.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
       }
       // Batch 3.3 (S9): overlaps with the Person's other assignments after publishing everything.
-      const overlap = await publicationOverlapCheck(this.prisma, allDuties, allDuties);
+      // Batch 3.4B: coverage takes part (the substitutes' coverage is their busy time, I7).
+      const allCoverage = all.filter((m) => m.subject_type === 'COVERAGE').map((m) => m.id);
+      const confirmingCoverage = all
+        .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
+        .map((m) => m.id);
+      const overlap = await publicationOverlapCheck(
+        this.prisma,
+        [...allDuties, ...allCoverage],
+        [...allDuties, ...confirmingCoverage],
+        { includeCoverage: true },
+      );
       for (const id of overlap.unauthorized) {
-        blocking.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: id });
+        blocking.push({
+          code: 'OVERLAP_UNAUTHORIZED',
+          subjectType: allCoverage.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
+          subjectId: id,
+        });
       }
       const warnings = publicationWarnings(all, now);
       if (overlap.differentLocations.length > 0) {
@@ -344,6 +540,14 @@ export class PublicationService {
       const eligibility = eligibilityOutcome(evaluated, active);
       blocking.push(...eligibility.problems);
       warnings.push(...eligibility.warnings);
+      const coverageGate = await PublicationService.coverageGate(
+        this.prisma,
+        all,
+        allDuties,
+        active,
+      );
+      blocking.push(...coverageGate.problems);
+      PublicationService.mergeWarnings(warnings, coverageGate.warnings);
       return {
         programId: q.programId,
         from: q.from,
@@ -459,7 +663,11 @@ export class PublicationService {
     // schedule-write lock order), so approval and revocation for it serialize with us.
     for (let round = 0; round < 3; round++) {
       const extra = [
-        ...new Set(rows.map((r) => r.person_id).filter((p): p is string => p !== null)),
+        ...new Set(
+          rows
+            .flatMap((r) => [r.person_id, r.other_person_id ?? null])
+            .filter((p): p is string => p !== null),
+        ),
       ].filter((p) => !locked.has(p));
       if (extra.length === 0) break;
       await PublicationService.lockPersonIds(tx, extra, locked);
@@ -479,6 +687,21 @@ export class PublicationService {
     if (dutyIds.length > 0) {
       await tx.$queryRaw`SELECT id FROM shift_occurrences WHERE id = ANY(${dutyIds}::uuid[]) ORDER BY id FOR UPDATE`;
     }
+    // Batch 3.4B: then the requests and coverage (each ascending), the coverage lock order.
+    const reqLock = rows
+      .filter((r) => r.subject_type === 'COVERAGE_REQUIREMENT')
+      .map((r) => r.id)
+      .sort();
+    const covLock = rows
+      .filter((r) => r.subject_type === 'COVERAGE')
+      .map((r) => r.id)
+      .sort();
+    if (reqLock.length > 0) {
+      await tx.$queryRaw`SELECT id FROM coverage_requirements WHERE id = ANY(${reqLock}::uuid[]) ORDER BY id FOR UPDATE`;
+    }
+    if (covLock.length > 0) {
+      await tx.$queryRaw`SELECT id FROM coverage_assignments WHERE id = ANY(${covLock}::uuid[]) ORDER BY id FOR UPDATE`;
+    }
     // Recompute under the locks (a change that committed while we waited is included or
     // excluded exactly as its final state says).
     rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
@@ -490,7 +713,14 @@ export class PublicationService {
     if (input.occurrenceIds) {
       const unitOf = new Map<string, Unit>();
       for (const u of plan.units) {
-        for (const m of u.members) if (m.subject_type === 'OCCURRENCE') unitOf.set(m.id, u);
+        for (const m of u.members) {
+          if (m.subject_type === 'OCCURRENCE') unitOf.set(m.id, u);
+          // Batch 3.4B: naming a duty publishes its pending coverage even if the duty itself
+          // has no pending change.
+          if (m.parent_occurrence_id && !unitOf.has(m.parent_occurrence_id)) {
+            unitOf.set(m.parent_occurrence_id, u);
+          }
+        }
       }
       const chosen = new Map<string, Unit>();
       for (const id of [...new Set(input.occurrenceIds)].sort()) {
@@ -504,14 +734,21 @@ export class PublicationService {
     for (const u of units) {
       if (!plan.selfUnits.has(u.key)) continue;
       for (const m of u.members) {
-        if (m.subject_type === 'OCCURRENCE' && m.person_id === callerPersonId) {
-          problems.push({ code: 'SELF_INVOLVED', subjectType: 'OCCURRENCE', subjectId: m.id });
+        if (m.subject_type !== 'SLOT' && involves(m, callerPersonId)) {
+          problems.push({ code: 'SELF_INVOLVED', subjectType: m.subject_type, subjectId: m.id });
         }
       }
     }
     const members = units.flatMap((u) => u.members);
     // M1 backstop: every published duty's Person is locked; otherwise retry (nothing written).
-    if (members.some((m) => m.person_id !== null && !locked.has(m.person_id))) {
+    // Batch 3.4B: also both Persons of every coverage item.
+    if (
+      members.some(
+        (m) =>
+          (m.person_id !== null && !locked.has(m.person_id)) ||
+          (typeof m.other_person_id === 'string' && !locked.has(m.other_person_id)),
+      )
+    ) {
       throw new AccessRefusal(
         'CONFLICT',
         'The schedule changed while publishing. Nothing was published; publish again.',
@@ -519,16 +756,33 @@ export class PublicationService {
     }
     const duties = members.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
     const slots = members.filter((m) => m.subject_type === 'SLOT').map((m) => m.id);
+    const requirementIds = members
+      .filter((m) => m.subject_type === 'COVERAGE_REQUIREMENT')
+      .map((m) => m.id);
+    const coverageIds = members.filter((m) => m.subject_type === 'COVERAGE').map((m) => m.id);
+    const confirming = members
+      .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
+      .map((m) => m.id);
     await PublicationService.lockAsPlanned(tx, members);
     for (const id of await PublicationService.overlaps(tx, duties)) {
       problems.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
     }
     // Batch 3.3 (S9, S10): an overlap with another assignment of the same Person is published
     // only under a valid authorization, re-evaluated here under the Person locks (which also
-    // serialize approval and revocation). The other side is never disclosed.
-    const overlap = await publicationOverlapCheck(tx, duties, duties);
+    // serialize approval and revocation). The other side is never disclosed. Batch 3.4B: the
+    // substitutes' coverage takes part as their busy time (I7, Q3).
+    const overlap = await publicationOverlapCheck(
+      tx,
+      [...duties, ...coverageIds],
+      [...duties, ...confirming],
+      { includeCoverage: true },
+    );
     for (const id of overlap.unauthorized) {
-      problems.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'OCCURRENCE', subjectId: id });
+      problems.push({
+        code: 'OVERLAP_UNAUTHORIZED',
+        subjectType: coverageIds.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
+        subjectId: id,
+      });
     }
     // Batch 3.4A (R3, S35): once enforcement is active, every live duty's holder must meet the
     // BLOCKING (and unclassified) requirements on the duty's dates; no override. Evaluated here
@@ -543,6 +797,13 @@ export class PublicationService {
       await enforcementActive(tx),
     );
     problems.push(...eligibility.problems);
+    const coverageGate = await PublicationService.coverageGate(
+      tx,
+      members,
+      duties,
+      await enforcementActive(tx),
+    );
+    problems.push(...coverageGate.problems);
     if (problems.length > 0) {
       throw new AccessRefusal(
         'PUBLICATION_BLOCKED',
@@ -568,14 +829,13 @@ export class PublicationService {
       });
     }
     warnings.push(...eligibility.warnings);
+    PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+    const eligibilityWarned = eligibility.warnings.length > 0 || coverageGate.warnings.size > 0;
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
-    // Security review M1 (R3.2): acknowledging an eligibility warning needs a reason.
-    if (
-      missing.length === 0 &&
-      eligibility.warnings.length > 0 &&
-      !input.eligibilityAcknowledgementReason
-    ) {
+    // Security review M1 (R3.2): acknowledging an eligibility warning needs a reason (Batch
+    // 3.4B: also the substitutes' warnings, POSITION_DIFFERENT included, P34A-16).
+    if (missing.length === 0 && eligibilityWarned && !input.eligibilityAcknowledgementReason) {
       throw new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
         errors: [
           {
@@ -604,11 +864,13 @@ export class PublicationService {
       excludedSelfInvolved: input.excludeSelfInvolved === true,
       warningsAcknowledged: warnings.map((w) => w.code),
       eligibilityAcknowledgementReason:
-        eligibility.warnings.length > 0 && input.eligibilityAcknowledgementReason
+        eligibilityWarned && input.eligibilityAcknowledgementReason
           ? redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500)
           : null,
       occurrenceIds: duties,
       slotIds: slots,
+      requirementIds,
+      coverageIds,
       actorUserId: auth.user.id,
     });
     const count = (c: string) => written.items.filter((i) => i.change === c).length;
@@ -629,9 +891,13 @@ export class PublicationService {
           narrowed: input.occurrenceIds !== undefined,
           excludedSelfInvolved: input.excludeSelfInvolved === true,
           warningsAcknowledged: warnings.map((w) => w.code),
+          coverageRequests: requirementIds.length,
+          coverage: coverageIds.length,
+          coverageConfirmed: confirming.length,
         },
-        ...(eligibility.warnings.length > 0 && input.eligibilityAcknowledgementReason
-          ? { reason: input.eligibilityAcknowledgementReason }
+        ...(eligibilityWarned && input.eligibilityAcknowledgementReason
+          ? // Batch 3.4B review M2: redacted like the snapshot copy.
+            { reason: redactFreeText(input.eligibilityAcknowledgementReason).slice(0, 500) }
           : {}),
       },
       tx,
@@ -695,6 +961,22 @@ export class PublicationService {
            AND s.published_revision IS DISTINCT FROM s.revision
            AND NOT (s.published_revision IS NULL AND s.status = 'CANCELLED')
            AND (s.management = 'PROGRAM' OR ${acc.read.org}))
+        +
+        (SELECT count(*) FROM coverage_requirements q
+         JOIN shift_occurrences o ON o.id = q.occurrence_id JOIN assignments a ON a.id = o.assignment_id
+         WHERE o.program_id = ${programId}::uuid
+           AND o.local_date BETWEEN ${from}::date AND ${to}::date
+           AND q.published_revision IS DISTINCT FROM q.revision
+           AND NOT (q.published_revision IS NULL AND q.release_state <> 'RELEASED')
+           AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')})
+        +
+        (SELECT count(*) FROM coverage_assignments c
+         JOIN shift_occurrences o ON o.id = c.occurrence_id JOIN assignments a ON a.id = o.assignment_id
+         WHERE o.program_id = ${programId}::uuid
+           AND o.local_date BETWEEN ${from}::date AND ${to}::date
+           AND (c.status = 'DRAFT'
+                OR (c.published_revision IS NOT NULL AND c.published_revision <> c.revision))
+           AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')})
       )::int AS n`;
     return rows[0]?.n ?? 0;
   }
@@ -730,7 +1012,11 @@ export class PublicationService {
    */
   private static async lockAsPlanned(tx: Tx, members: PendingRow[]): Promise<void> {
     const check = async (
-      table: 'shift_occurrences' | 'responsibility_slots',
+      table:
+        | 'shift_occurrences'
+        | 'responsibility_slots'
+        | 'coverage_requirements'
+        | 'coverage_assignments',
       rows: PendingRow[],
     ) => {
       if (rows.length === 0) return;
@@ -740,9 +1026,17 @@ export class PublicationService {
           ? await tx.$queryRaw<{ id: string; revision: number }[]>`
               SELECT id, revision FROM shift_occurrences WHERE id = ANY(${ids}::uuid[])
               ORDER BY id FOR UPDATE`
-          : await tx.$queryRaw<{ id: string; revision: number }[]>`
-              SELECT id, revision FROM responsibility_slots WHERE id = ANY(${ids}::uuid[])
-              ORDER BY id FOR UPDATE`;
+          : table === 'responsibility_slots'
+            ? await tx.$queryRaw<{ id: string; revision: number }[]>`
+                SELECT id, revision FROM responsibility_slots WHERE id = ANY(${ids}::uuid[])
+                ORDER BY id FOR UPDATE`
+            : table === 'coverage_requirements'
+              ? await tx.$queryRaw<{ id: string; revision: number }[]>`
+                  SELECT id, revision FROM coverage_requirements WHERE id = ANY(${ids}::uuid[])
+                  ORDER BY id FOR UPDATE`
+              : await tx.$queryRaw<{ id: string; revision: number }[]>`
+                  SELECT id, revision FROM coverage_assignments WHERE id = ANY(${ids}::uuid[])
+                  ORDER BY id FOR UPDATE`;
       const now = new Map(current.map((r) => [r.id, r.revision]));
       if (rows.some((r) => now.get(r.id) !== r.revision)) {
         throw new AccessRefusal(
@@ -758,6 +1052,14 @@ export class PublicationService {
     await check(
       'shift_occurrences',
       members.filter((m) => m.subject_type === 'OCCURRENCE'),
+    );
+    await check(
+      'coverage_requirements',
+      members.filter((m) => m.subject_type === 'COVERAGE_REQUIREMENT'),
+    );
+    await check(
+      'coverage_assignments',
+      members.filter((m) => m.subject_type === 'COVERAGE'),
     );
   }
 
@@ -777,7 +1079,20 @@ export class PublicationService {
         SELECT DISTINCT o.person_id FROM shift_occurrences o
         WHERE o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
-          AND o.published_revision IS DISTINCT FROM o.revision)
+          AND o.published_revision IS DISTINCT FROM o.revision
+        UNION
+        SELECT q.holder_person_id FROM coverage_requirements q
+        JOIN shift_occurrences o ON o.id = q.occurrence_id
+        WHERE o.program_id = ${programId}::uuid
+          AND o.local_date BETWEEN ${from}::date AND ${to}::date
+          AND q.published_revision IS DISTINCT FROM q.revision
+        UNION
+        SELECT p FROM coverage_assignments c
+        JOIN shift_occurrences o ON o.id = c.occurrence_id
+        CROSS JOIN LATERAL (VALUES (c.holder_person_id), (c.substitute_person_id)) AS x(p)
+        WHERE o.program_id = ${programId}::uuid
+          AND o.local_date BETWEEN ${from}::date AND ${to}::date
+          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision))
       ORDER BY id FOR UPDATE`;
     return new Set(rows.map((r) => r.id));
   }
@@ -824,13 +1139,18 @@ export class PublicationService {
       SELECT p.id, p.kind::text AS kind, p.program_id, p.range_start, p.range_end,
              p.warnings_acknowledged, p.published_by_id, p.published_at, p.item_count,
              (SELECT count(*)::int FROM schedule_publication_items i
-              LEFT JOIN shift_occurrences o ON i.subject_type = 'OCCURRENCE' AND o.id = i.subject_id
+              LEFT JOIN coverage_requirements cq
+                ON i.subject_type = 'COVERAGE_REQUIREMENT' AND cq.id = i.subject_id
+              LEFT JOIN coverage_assignments ca ON i.subject_type = 'COVERAGE' AND ca.id = i.subject_id
+              LEFT JOIN shift_occurrences o ON o.id = (CASE i.subject_type
+                WHEN 'OCCURRENCE' THEN i.subject_id WHEN 'COVERAGE_REQUIREMENT' THEN cq.occurrence_id
+                WHEN 'COVERAGE' THEN ca.occurrence_id END)
               LEFT JOIN assignments a ON a.id = o.assignment_id
               LEFT JOIN responsibility_slots s ON i.subject_type = 'SLOT' AND s.id = i.subject_id
               WHERE i.publication_id = p.id AND i.program_id = ${q.programId}::uuid
-                AND CASE WHEN i.subject_type = 'OCCURRENCE'
-                         THEN ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')}
-                         ELSE (s.management = 'PROGRAM' OR ${acc.read.org}) END) AS visible
+                AND CASE WHEN i.subject_type = 'SLOT'
+                         THEN (s.management = 'PROGRAM' OR ${acc.read.org})
+                         ELSE ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')} END) AS visible
       FROM schedule_publications p
       WHERE p.program_id = ${q.programId}::uuid
          OR (p.program_id IS NULL AND EXISTS (
@@ -895,9 +1215,42 @@ export class PublicationService {
         AND ${PublicationService.publishableDutySql(pa, today)}
       ORDER BY o.start_at, o.id
       LIMIT 500`;
+    // Batch 3.4B (R6.4): coverage prepared by an involved person (holder or substitute) waits
+    // for a publisher who is neither; never the caller's own.
+    const tz = await this.timeZone(this.prisma);
+    const coverage = await this.prisma.$queryRaw<PendingRow[]>`
+      SELECT 'COVERAGE' AS subject_type, c.id, o.program_id,
+             c.substitute_assignment_id AS assignment_id, c.substitute_person_id AS person_id,
+             c.holder_person_id AS other_person_id, c.occurrence_id AS parent_occurrence_id,
+             o.slot_id, NULL::uuid AS succeeds_id, s.series_key, o.local_date,
+             (c.start_at AT TIME ZONE ${tz})::time AS local_start_time,
+             (c.end_at AT TIME ZONE ${tz})::time AS local_end_time, o.label,
+             'DRAFT' AS status, c.revision, c.published_revision, c.start_at,
+             NULL::timestamptz AS published_start_at, c.self_prepared, c.updated_at,
+             true AS publishable, ARRAY[]::text[] AS changed_fields
+      FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      JOIN assignments a ON a.id = o.assignment_id
+      JOIN assignments sa ON sa.id = c.substitute_assignment_id
+      LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      WHERE c.self_prepared AND c.status = 'DRAFT'
+        AND c.substitute_person_id IS DISTINCT FROM ${callerPersonId}::uuid
+        AND c.holder_person_id IS DISTINCT FROM ${callerPersonId}::uuid
+        AND (${pa.publish.org} OR o.program_id = ANY(${[...pa.publish.programs]}::uuid[])
+             OR ${pa.publish.anchor !== null})
+        AND ${PublicationService.publishableDutySql(pa, today)}
+        AND ${assignmentCoveredSql(pa.publish, 'sa', today)}
+        AND ${minorOkSql(pa.acc.minors, Prisma.raw('sa.person_id'), today)}
+      ORDER BY c.start_at, c.id
+      LIMIT 500`;
+    rows.push(...coverage);
     return awaitingResponseSchema.parse({
       items: rows.map((r) => ({
-        ...itemView(r, r.slot_id ? `slot:${r.slot_id}` : `occurrence:${r.id}`, now),
+        ...itemView(
+          r,
+          r.slot_id ? `slot:${r.slot_id}` : `occurrence:${r.parent_occurrence_id ?? r.id}`,
+          now,
+        ),
         programId: r.program_id,
         preparedAt: r.updated_at.toISOString(),
         startsWithin72h: r.start_at.getTime() - now.getTime() <= HOURS_72,
@@ -935,6 +1288,30 @@ export class PublicationService {
         throw new AccessRefusal(
           'CONFLICT',
           'This duty belongs to a responsibility slot. Change its holders through the timetable.',
+        );
+      }
+      // Batch 3.4B (re-review of L2): a pending cancellation that cascaded to published coverage
+      // (requests CANCELLED, confirmed coverage RELEASED; SA43) cannot be discarded. Restoring only
+      // the duty would leave those pending changes on a live duty, where a later publication
+      // would reinstate the holder and release the substitute without the cancellation that
+      // caused it. A cancelled request is permanent history, so the cascade cannot be undone
+      // either. The cancellation must be published (or the coverage re-requested afterwards).
+      const cascaded = await ctx.tx.$queryRaw<{ n: bigint }[]>`
+        SELECT (SELECT count(*) FROM coverage_requirements q
+                JOIN coverage_requirement_revisions r
+                  ON r.requirement_id = q.id AND r.revision = q.revision
+                WHERE q.occurrence_id = ${o.id}::uuid AND q.published_revision IS NOT NULL
+                  AND q.published_revision <> q.revision AND r.change_reason = 'DUTY_CANCELLED')
+             + (SELECT count(*) FROM coverage_assignments c
+                JOIN coverage_assignment_revisions r
+                  ON r.coverage_id = c.id AND r.revision = c.revision
+                WHERE c.occurrence_id = ${o.id}::uuid AND c.published_revision IS NOT NULL
+                  AND c.published_revision <> c.revision AND r.change_reason = 'DUTY_CANCELLED')
+               AS n`;
+      if (Number(cascaded[0]?.n ?? 0) > 0) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This cancellation also cancelled published coverage for the duty. It cannot be discarded; publish it, then request coverage again if the duty is restored.',
         );
       }
       const published = await ctx.tx.shiftOccurrenceRevision.findUnique({

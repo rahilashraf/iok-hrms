@@ -137,6 +137,24 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
     return await work;
   } catch (error) {
     const cause = databaseCause(error);
+    // Batch 3.4B: coverage invariants (R2 I3–I6, R12). Checked first: a duty edit that would
+    // leave coverage outside it is `409 COVERAGE_OUTSIDE_DUTY` whatever the path (§9.6).
+    if (cause.message?.includes('coverage_outside_duty')) {
+      throw new AppException('COVERAGE_OUTSIDE_DUTY', {
+        detail:
+          'This change would leave a coverage request or coverage outside its duty. Withdraw or release the coverage first.',
+      });
+    }
+    if (
+      (cause.code === '23P01' || cause.code === '23514') &&
+      /coverage_(requirements|assignments)_|coverage_substitute_busy|coverage_not_released|coverage_substitute_assignment|coverage_volunteer|coverage_assignments_not_holder/.test(
+        cause.message ?? '',
+      )
+    ) {
+      throw new AppException('CONFLICT', {
+        detail: 'The coverage changed at the same time. Reload and try again.',
+      });
+    }
     if (cause.code === '23P01' && cause.message?.includes('responsibility_slots_key')) {
       throw new AppException('CONFLICT', {
         detail: 'This responsibility slot was created at the same time. Reload and try again.',
@@ -194,6 +212,102 @@ export async function mapScheduleDatabaseErrors<T>(work: Promise<T>): Promise<T>
     }
     throw error;
   }
+}
+
+/**
+ * Batch 3.4B (R2 I3, §9.6): a duty may not move or shrink so that a live coverage request or
+ * its coverage falls outside it (`409 COVERAGE_OUTSIDE_DUTY`); the database refuses it at commit
+ * whatever the path.
+ */
+export async function assertCoverageFits(
+  tx: Tx,
+  occurrenceId: string,
+  startAt: Date,
+  endAt: Date,
+): Promise<void> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM coverage_requirements
+    WHERE occurrence_id = ${occurrenceId}::uuid AND release_state IN ('EXPLORING', 'RELEASED')
+      AND (start_at < ${startAt}::timestamptz OR end_at > ${endAt}::timestamptz)
+    LIMIT 1`;
+  if (rows.length > 0) {
+    throw new AccessRefusal(
+      'COVERAGE_OUTSIDE_DUTY',
+      'This change would leave a coverage request or coverage outside the duty. Withdraw or release the coverage first.',
+    );
+  }
+}
+
+/**
+ * Batch 3.4B (SA43, R12.2): when duties are cancelled, their live requests become CANCELLED,
+ * their PROPOSED and DRAFT coverage CANCELLED and their CONFIRMED coverage RELEASED, all as
+ * working changes that publish with the duties' cancellations. The callers hold the duties'
+ * Person locks (the holders'); the substitutes only lose commitments, so they need none.
+ */
+export async function cancelDutyCoverage(
+  tx: Tx,
+  actorUserId: string,
+  occurrenceIds: readonly string[],
+  reason: 'DUTY_CANCELLED' | 'SUPERSEDED',
+): Promise<{ requirements: number; released: number; cancelled: number }> {
+  if (occurrenceIds.length === 0) return { requirements: 0, released: 0, cancelled: 0 };
+  const ids = [...occurrenceIds];
+  const correlationId = getRequestContext()?.correlationId ?? null;
+  const reqs = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM coverage_requirements
+    WHERE occurrence_id = ANY(${ids}::uuid[]) AND release_state IN ('EXPLORING', 'RELEASED')
+    ORDER BY id FOR UPDATE`;
+  const covs = await tx.$queryRaw<{ id: string; status: string }[]>`
+    SELECT id, status::text AS status FROM coverage_assignments
+    WHERE occurrence_id = ANY(${ids}::uuid[]) AND status IN ('PROPOSED', 'DRAFT', 'CONFIRMED')
+    ORDER BY id FOR UPDATE`;
+  const target = reason === 'SUPERSEDED' ? 'SUPERSEDED' : 'CANCELLED';
+  const toCancel = covs.filter((c) => c.status !== 'CONFIRMED').map((c) => c.id);
+  const toRelease = covs.filter((c) => c.status === 'CONFIRMED').map((c) => c.id);
+  if (toCancel.length > 0) {
+    await tx.$executeRaw`
+      UPDATE coverage_assignments SET status = ${target}::coverage_assignment_status,
+        revision = revision + 1, version = version + 1, updated_by_id = ${actorUserId}::uuid,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ANY(${toCancel}::uuid[])`;
+  }
+  if (toRelease.length > 0) {
+    await tx.$executeRaw`
+      UPDATE coverage_assignments SET
+        status = ${reason === 'SUPERSEDED' ? 'SUPERSEDED' : 'RELEASED'}::coverage_assignment_status,
+        revision = revision + 1, version = version + 1, updated_by_id = ${actorUserId}::uuid,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ANY(${toRelease}::uuid[])`;
+  }
+  const changed = [...toCancel, ...toRelease];
+  if (changed.length > 0) {
+    await tx.$executeRaw`
+      INSERT INTO coverage_assignment_revisions (coverage_id, revision, requirement_id,
+        substitute_assignment_id, substitute_person_id, start_at, end_at, pay_arrangement,
+        status, self_prepared, released_reason_category, change_reason, actor_user_id,
+        correlation_id)
+      SELECT id, revision, requirement_id, substitute_assignment_id, substitute_person_id,
+             start_at, end_at, pay_arrangement, status, self_prepared, released_reason_category,
+             ${reason}::coverage_change_reason, ${actorUserId}::uuid, ${correlationId}
+      FROM coverage_assignments WHERE id = ANY(${changed}::uuid[])`;
+  }
+  const reqIds = reqs.map((r) => r.id);
+  if (reqIds.length > 0) {
+    await tx.$executeRaw`
+      UPDATE coverage_requirements SET release_state = ${target}::coverage_release_state,
+        revision = revision + 1, version = version + 1, updated_by_id = ${actorUserId}::uuid,
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ANY(${reqIds}::uuid[])`;
+    await tx.$executeRaw`
+      INSERT INTO coverage_requirement_revisions (requirement_id, revision, occurrence_id,
+        start_at, end_at, reason_category, reason_note, release_state, self_prepared,
+        change_reason, actor_user_id, correlation_id)
+      SELECT id, revision, occurrence_id, start_at, end_at, reason_category, reason_note,
+             release_state, self_prepared, ${reason}::coverage_change_reason,
+             ${actorUserId}::uuid, ${correlationId}
+      FROM coverage_requirements WHERE id = ANY(${reqIds}::uuid[])`;
+  }
+  return { requirements: reqIds.length, released: toRelease.length, cancelled: toCancel.length };
 }
 
 interface AssignmentContext {
@@ -1897,6 +2011,7 @@ export class SchedulingService {
         [{ startAt: r.startAt, endAt: r.endAt, localDate: next.localDate }],
         [o.id],
       );
+      await assertCoverageFits(ctx.tx, o.id, r.startAt, r.endAt);
       const isTemplateDuty = o.templateId !== null;
       const asException = o.startAt <= ctx.now || r.startAt <= ctx.now;
       const reason: ScheduleChangeReason = asException || isTemplateDuty ? 'EXCEPTION' : 'EDITED';
@@ -2033,6 +2148,9 @@ export class SchedulingService {
         input.reason,
         input.reasonCategory,
       );
+      // Batch 3.4B (SA43): its requests are cancelled and its coverage released or cancelled,
+      // pending with the duty's cancellation (they publish together).
+      const cascade = await cancelDutyCoverage(ctx.tx, ctx.auth.user.id, [o.id], 'DUTY_CANCELLED');
       if (isTemplateDuty && o.templateId) {
         await ctx.tx.scheduleException.create({
           data: {
@@ -2070,6 +2188,9 @@ export class SchedulingService {
           origin: o.origin,
           cancellationCategory: input.reasonCategory,
           exception: effectiveStart <= ctx.now,
+          coverageRequestsCancelled: cascade.requirements,
+          coverageReleased: cascade.released,
+          coverageCancelled: cascade.cancelled,
         },
       );
       return this.toOccurrence(updated, 'working', ctx.now);

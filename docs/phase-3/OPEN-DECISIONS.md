@@ -621,3 +621,44 @@ Details: [`BATCH-3.4A-SECURITY-REVIEW.md`](BATCH-3.4A-SECURITY-REVIEW.md).
 
 **Carried forward unchanged:** F3, F8, P33-14 (accepted with conditions), SM5, and the narrow
 P32-10/F1 exception (narrowed further by P34A-7). None of them is marked fixed by 3.4A.
+
+## 14. Batch 3.4B: supply coverage (2026-11-13)
+
+Details: [`BATCH-3.4B-NOTES.md`](BATCH-3.4B-NOTES.md). This batch implemented Q2–Q4 as approved. The choices below were made where the approved documents left a gap or conflicted. None widens an approved rule.
+
+**✅ Owner-approved 2026-11-14:** P34B-1 to P34B-20, as recorded below, with the two clarifications that follow the table. This approval does not change any earlier approved Phase 3 architecture, and it does not extend these decisions beyond their documented scope.
+
+| ID      | Choice (summary)                                                                                                                                                                   | Status                 |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| P34B-1  | Request and coverage intervals are immutable; a change is a withdrawal or release plus a new row                                                                                   | ✅ Approved 2026-11-14 |
+| P34B-2  | §4 `…/coverage-requirements/:id/cancel` kept as an alias of `withdraw` (`WITHDRAWN`); R12 reserves `CANCELLED` for a cancelled duty                                                | ✅ Approved 2026-11-14 |
+| P34B-3  | A never-published `RELEASED` request is withdrawn immediately; R12's "discard → EXPLORING" has no route                                                                            | ✅ Approved 2026-11-14 |
+| P34B-4  | Coverage `status` defaults to `PROPOSED` while exploring and `DRAFT` while released                                                                                                | ✅ Approved 2026-11-14 |
+| P34B-5  | R6 for coverage: the holder and the substitute may prepare; releasing, reinstating and publishing need another person (PERMISSIONS §5/§7 supersede §4's "substitute not oneself")  | ✅ Approved 2026-11-14 |
+| P34B-6  | `POSITION_DIFFERENT` warns even before activation (S13 tier 3 is not an R11 classification)                                                                                        | ✅ Approved 2026-11-14 |
+| P34B-7  | The holder's overlap detection is unchanged: full duty interval (conservative)                                                                                                     | ✅ Approved 2026-11-14 |
+| P34B-8  | `move-future-duties` is refused while moved duties have coverage requests                                                                                                          | ✅ Approved 2026-11-14 |
+| P34B-9  | S1 `REASSIGN_COVERAGE`: the replacement is confirmed in the impact publication only when nothing blocks or warns and the actor may publish it; otherwise `DRAFT` (the P34A-7 rule) | ✅ Approved 2026-11-14 |
+| P34B-10 | The board is paginated (≤ 200); notes and pay are withheld as in PERMISSIONS §4                                                                                                    | ✅ Approved 2026-11-14 |
+| P34B-11 | The pay category is required at creation even for a manager without `read_coverage_terms`                                                                                          | ✅ Approved 2026-11-14 |
+| P34B-12 | The successor link is stored on the coverage (`successor_occurrence_id`), not on the duty (a DATA-MODEL §5.3 deviation)                                                            | ✅ Approved 2026-11-14 |
+| P34B-13 | The 3.3 overlap list, busy view and revocation "affected" list stay duty-only; coverage overlaps are reported on coverage and blocked at publication                               | ✅ Approved 2026-11-14 |
+| P34B-14 | Requests and coverage whose interval has started are frozen (`409 OCCURRENCE_STARTED`); there is no exception path in 3.4B                                                         | ✅ Approved 2026-11-14 |
+| P34B-15 | Only single-duty cancellation and impact resolutions cascade to coverage; template, timetable and slot changes that would strand coverage are refused (`COVERAGE_OUTSIDE_DUTY`)    | ✅ Approved 2026-11-14 |
+| P34B-16 | Single-holder slot duties cannot take two impact successors (I9)                                                                                                                   | ✅ Approved 2026-11-14 |
+| P34B-17 | Started or published S1 coverage blocks END, START_LATER and CANCEL like started or published duties                                                                               | ✅ Approved 2026-11-14 |
+| P34B-18 | The board shows the working state to working readers and the published state to others; no eligibility on the board                                                                | ✅ Approved 2026-11-14 |
+| P34B-19 | Impact-resolution involvement also covers attributed substitutes, S1-covered holders and `REASSIGN_COVERAGE` targets                                                               | ✅ Approved 2026-11-14 |
+| P34B-20 | `discard-change` refuses a duty whose pending cancellation cascaded to published coverage (security re-review of L2)                                                               | ✅ Approved 2026-11-14 |
+
+**Owner clarifications (2026-11-14):**
+
+- **P34B-11 (pay-term privacy).** Requiring the creator to choose a pay-arrangement category is approved. **Authority to create coverage does not authorize reading existing confidential coverage terms.** The acceptance review verified the following in code (details in `BATCH-3.4B-SECURITY-REVIEW.md`, "Final acceptance review"):
+  - `payArrangement` leaves the API only through `CoverageService.views()`, gated per program on `schedules.read_coverage_terms`. This applies to coverage reads, the board, and every create, stage, release, cancel and withdraw response.
+  - Candidates, publication payloads, the impact preview, error bodies and audit details carry no pay field. Eligibility snapshots are never returned.
+  - A creator without the permission gets `null`, even for the category they chose themselves.
+- **P34B-13 (coverage overlap visibility).** The Batch 3.3 overlap list, busy view and revocation "affected" list **remain duty-only** in 3.4B. This is approved because coverage overlaps (I7) are enforced separately:
+  - at coverage assessment, as flags;
+  - at publication, as `OVERLAP_UNAUTHORIZED` with `subjectType: COVERAGE`.
+
+  Conflicts are returned only to callers with working access to the substitute's assignment, and only as time ranges (S29). The 3.3 API is **not** expanded for display. The revocation "affected" count therefore leaves out coverage overlaps. That is a known limitation, and publication still blocks them.

@@ -31,6 +31,9 @@ export interface OverlapRow {
   person_id: string;
   x_id: string;
   y_id: string;
+  /** Batch 3.4B: `OCCURRENCE`, or `COVERAGE` (a substitute's coverage; only with includeCoverage). */
+  x_kind: 'OCCURRENCE' | 'COVERAGE';
+  y_kind: 'OCCURRENCE' | 'COVERAGE';
   x_assignment: string;
   y_assignment: string;
   x_program: string;
@@ -60,13 +63,21 @@ export interface OverlapFilter {
   /** Overlaps intersecting `[from, to)`. */
   readonly from?: Date;
   readonly to?: Date;
+  /**
+   * Batch 3.4B (I7 for coverage): also compare the substitutes' coverage as items of their
+   * substitute assignments (working: DRAFT/CONFIRMED; published: published CONFIRMED;
+   * post-publication: named coverage at its working status, the rest as published). Off by
+   * default, so the Batch 3.3 overlap list and revocation paths stay duty-only (P34B-13).
+   */
+  readonly includeCoverage?: boolean;
 }
 
 /** The duty intervals of a state (one row per live duty). */
 function stateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Prisma.Sql {
   if (state.kind === 'WORKING') {
     return Prisma.sql`
-      SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+      SELECT o.id, 'OCCURRENCE' AS kind, o.person_id, o.assignment_id, o.program_id,
+             o.local_date, o.slot_id,
              o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
       FROM shift_occurrences o
       WHERE o.status <> 'CANCELLED' AND ${persons}
@@ -74,7 +85,8 @@ function stateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Pr
   }
   if (state.kind === 'PUBLISHED') {
     return Prisma.sql`
-      SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+      SELECT o.id, 'OCCURRENCE' AS kind, o.person_id, o.assignment_id, o.program_id,
+             o.local_date, o.slot_id,
              o.published_start_at AS s, o.published_end_at AS e, r.work_location_id AS loc,
              r.label AS label
       FROM shift_occurrences o
@@ -85,19 +97,40 @@ function stateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Pr
   }
   const ids = [...state.ids];
   return Prisma.sql`
-    SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
+    SELECT o.id, 'OCCURRENCE' AS kind, o.person_id, o.assignment_id, o.program_id,
+           o.local_date, o.slot_id,
            o.start_at AS s, o.end_at AS e, o.work_location_id AS loc, o.label AS label
     FROM shift_occurrences o
     WHERE o.id = ANY(${ids}::uuid[]) AND o.status <> 'CANCELLED' AND ${persons}
       AND tstzrange(o.start_at, o.end_at, '[)') && ${win}
     UNION ALL
-    SELECT o.id, o.person_id, o.assignment_id, o.program_id, o.local_date, o.slot_id,
-           o.published_start_at, o.published_end_at, r.work_location_id, r.label
+    SELECT o.id, 'OCCURRENCE', o.person_id, o.assignment_id, o.program_id, o.local_date,
+           o.slot_id, o.published_start_at, o.published_end_at, r.work_location_id, r.label
     FROM shift_occurrences o
     JOIN shift_occurrence_revisions r
       ON r.occurrence_id = o.id AND r.revision = o.published_revision
     WHERE o.published_live AND NOT (o.id = ANY(${ids}::uuid[])) AND ${persons}
       AND tstzrange(o.published_start_at, o.published_end_at, '[)') && ${win}`;
+}
+
+/**
+ * Batch 3.4B: the substitutes' coverage of a state, as items of their substitute assignments
+ * (program = the covered duty's, S12; date = the duty's attribution date; location and label
+ * = the covered duty's working values). Intervals are immutable (P34B-1).
+ */
+function coverageStateSql(state: OverlapState, persons: Prisma.Sql, win: Prisma.Sql): Prisma.Sql {
+  const base = (where: Prisma.Sql) => Prisma.sql`
+    SELECT c.id, 'COVERAGE' AS kind, c.substitute_person_id AS person_id,
+           c.substitute_assignment_id AS assignment_id, c.program_id, o.local_date, o.slot_id,
+           c.start_at AS s, c.end_at AS e, o.work_location_id AS loc, o.label AS label
+    FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
+    WHERE ${where} AND ${persons} AND tstzrange(c.start_at, c.end_at, '[)') && ${win}`;
+  if (state.kind === 'WORKING') return base(Prisma.sql`c.status IN ('DRAFT', 'CONFIRMED')`);
+  if (state.kind === 'PUBLISHED') return base(Prisma.sql`c.published_status = 'CONFIRMED'`);
+  const ids = [...state.ids];
+  return base(Prisma.sql`CASE WHEN c.id = ANY(${ids}::uuid[])
+                              THEN c.status IN ('DRAFT', 'CONFIRMED')
+                              ELSE c.published_status = 'CONFIRMED' END`);
 }
 
 /**
@@ -111,11 +144,17 @@ export async function overlapPairs(
 ): Promise<OverlapRow[]> {
   const onlyIds = filter.onlyIds ? [...filter.onlyIds] : null;
   const personIds = filter.personIds ? [...filter.personIds] : null;
-  const persons =
+  const personsOf = (column: Prisma.Sql) =>
     personIds !== null
-      ? Prisma.sql`o.person_id = ANY(${personIds}::uuid[])`
-      : Prisma.sql`o.person_id IN (SELECT person_id FROM shift_occurrences
+      ? Prisma.sql`${column} = ANY(${personIds}::uuid[])`
+      : filter.includeCoverage
+        ? Prisma.sql`${column} IN (SELECT person_id FROM shift_occurrences
+                                   WHERE id = ANY(${onlyIds ?? []}::uuid[])
+                                   UNION SELECT substitute_person_id FROM coverage_assignments
+                                   WHERE id = ANY(${onlyIds ?? []}::uuid[]))`
+        : Prisma.sql`${column} IN (SELECT person_id FROM shift_occurrences
                                    WHERE id = ANY(${onlyIds ?? []}::uuid[]))`;
+  const persons = personsOf(Prisma.raw('o.person_id'));
   // Only the predicates in use are emitted (no `param IS NULL OR …`): Prisma reuses prepared
   // statements, and a generic plan over optional predicates scans far more than needed.
   const and = (parts: Prisma.Sql[]) =>
@@ -129,10 +168,15 @@ export async function overlapPairs(
   if (onlyIds !== null) {
     pairWindow.push(Prisma.sql`(x.id = ANY(${onlyIds}::uuid[]) OR y.id = ANY(${onlyIds}::uuid[]))`);
   }
+  const items = filter.includeCoverage
+    ? Prisma.sql`${stateSql(state, persons, win)}
+      UNION ALL ${coverageStateSql(state, personsOf(Prisma.raw('c.substitute_person_id')), win)}`
+    : stateSql(state, persons, win);
   return reader.$queryRaw<OverlapRow[]>`
-    WITH d AS MATERIALIZED (${stateSql(state, persons, win)}),
+    WITH d AS MATERIALIZED (${items}),
     pairs AS (
-      SELECT x.person_id, x.id AS x_id, y.id AS y_id, x.assignment_id AS x_assignment,
+      SELECT x.person_id, x.id AS x_id, y.id AS y_id, x.kind AS x_kind, y.kind AS y_kind,
+             x.assignment_id AS x_assignment,
              y.assignment_id AS y_assignment, x.program_id AS x_program,
              y.program_id AS y_program, x.local_date AS x_date, y.local_date AS y_date,
              x.s AS x_start, x.e AS x_end, y.s AS y_start, y.e AS y_end, x.loc AS x_location,
@@ -157,12 +201,22 @@ export async function overlapPairs(
                  OR (p.x_date >= a.valid_from AND p.y_date >= a.valid_from)
                WHEN 'TEMPORARY' THEN p.x_date BETWEEN a.valid_from AND a.valid_to
                  AND p.y_date BETWEEN a.valid_from AND a.valid_to
-               ELSE EXISTS (SELECT 1 FROM overlap_authorization_occurrences ox
+               ELSE (CASE WHEN p.x_kind = 'OCCURRENCE'
+                     THEN EXISTS (SELECT 1 FROM overlap_authorization_occurrences ox
                             WHERE ox.authorization_id = a.id AND ox.occurrence_id = p.x_id
                               AND p.x_start >= ox.approved_start_at AND p.x_end <= ox.approved_end_at)
-                AND EXISTS (SELECT 1 FROM overlap_authorization_occurrences oy
+                     ELSE EXISTS (SELECT 1 FROM overlap_authorization_coverages cx
+                            WHERE cx.authorization_id = a.id AND cx.coverage_id = p.x_id
+                              AND p.x_start >= cx.approved_start_at AND p.x_end <= cx.approved_end_at)
+                     END)
+                AND (CASE WHEN p.y_kind = 'OCCURRENCE'
+                     THEN EXISTS (SELECT 1 FROM overlap_authorization_occurrences oy
                             WHERE oy.authorization_id = a.id AND oy.occurrence_id = p.y_id
                               AND p.y_start >= oy.approved_start_at AND p.y_end <= oy.approved_end_at)
+                     ELSE EXISTS (SELECT 1 FROM overlap_authorization_coverages cy
+                            WHERE cy.authorization_id = a.id AND cy.coverage_id = p.y_id
+                              AND p.y_start >= cy.approved_start_at AND p.y_end <= cy.approved_end_at)
+                     END)
              END
        ORDER BY a.kind, a.id LIMIT 1) AS authorization_id
     FROM pairs p
@@ -192,20 +246,29 @@ export async function publicationOverlapCheck(
   reader: Reader,
   publishing: readonly string[],
   subjects: readonly string[],
+  options: { readonly includeCoverage?: boolean } = {},
 ): Promise<PublicationOverlapCheck> {
   if (subjects.length === 0) return { unauthorized: [], differentLocations: [] };
   // Lossless window: every pair includes a subject, so both sides intersect the span of the
   // subjects' working intervals (the subjects are published at their working values).
-  const span = await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
-    SELECT min(start_at) AS f, max(end_at) AS t FROM shift_occurrences
-    WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'`;
+  const span = options.includeCoverage
+    ? await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
+        SELECT min(f) AS f, max(t) AS t FROM (
+          SELECT start_at AS f, end_at AS t FROM shift_occurrences
+          WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'
+          UNION ALL
+          SELECT start_at, end_at FROM coverage_assignments
+          WHERE id = ANY(${[...subjects]}::uuid[]) AND status IN ('DRAFT', 'CONFIRMED')) x`
+    : await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
+        SELECT min(start_at) AS f, max(end_at) AS t FROM shift_occurrences
+        WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'`;
   const from = span[0]?.f ?? null;
   const to = span[0]?.t ?? null;
   if (from === null || to === null) return { unauthorized: [], differentLocations: [] };
   const rows = await overlapPairs(
     reader,
     { kind: 'POST_PUBLICATION', ids: publishing },
-    { onlyIds: subjects, from, to },
+    { onlyIds: subjects, from, to, includeCoverage: options.includeCoverage === true },
   );
   const wanted = new Set(subjects);
   const unauthorized = new Set<string>();

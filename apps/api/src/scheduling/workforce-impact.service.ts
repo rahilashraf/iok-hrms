@@ -34,9 +34,17 @@ import {
   findingsOf,
 } from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
+import { type Interval, localTimeOf, subtract } from './coverage-intervals.js';
+import {
+  assessCoverageItems,
+  assessSubstitutes,
+  dutyFacts,
+  substituteFacts,
+} from './coverage-substitute.js';
+import { CoverageService } from './coverage.service.js';
 import { writePublication } from './publication-writer.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
-import { mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
+import { cancelDutyCoverage, mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
 import { uuid7 } from './uuid7.js';
 import { addDays } from './wall-time.js';
 
@@ -64,8 +72,10 @@ interface DutyRow {
   local_start_time: Date;
   local_end_time: Date;
   start_at: Date;
+  end_at: Date;
   /** Published start, if published (a change has started if either start has passed). */
   published_start_at: Date | null;
+  published_end_at: Date | null;
   /** The slot's management, for slot duties (organization-managed slots: SM1). */
   slot_management: 'PROGRAM' | 'ORGANIZATION' | null;
   status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED';
@@ -75,6 +85,43 @@ interface DutyRow {
   version: number;
   /** Outside the new dates (END, START_LATER, CANCEL), as opposed to a transfer only. */
   dates: boolean;
+}
+
+/** Batch 3.4B: a confirmed coverage of an affected duty (H2/H3), or coverage provided (S1). */
+interface CoverageItem {
+  id: string;
+  occurrence_id: string;
+  requirement_id: string;
+  substitute_assignment_id: string;
+  substitute_person_id: string;
+  program_id: string;
+  start_at: Date;
+  end_at: Date;
+  status: string;
+  published_status: string | null;
+  published_revision: number | null;
+  revision: number;
+  pay_arrangement: string;
+  version: number;
+  local_date: Date;
+  local_start_time: Date;
+  local_end_time: Date;
+  /** The covered duty's assignment (S1: whose duty it is). */
+  holder_assignment_id: string;
+  slot_id: string | null;
+}
+
+/** R4.2 category of an affected duty. */
+type DutyCategory = 'H1' | 'H2' | 'H3';
+
+/** Batch 3.4B: a part of a duty that becomes a successor on another assignment. */
+interface Part {
+  duty: DutyRow;
+  toAssignmentId: string;
+  start: Date;
+  end: Date;
+  /** The confirmed coverage it replaces (ATTRIBUTE_TO_SUBSTITUTE), or null (an uncovered piece). */
+  coverageId: string | null;
 }
 
 type TemplateAction = 'END' | 'CANCEL' | 'END_AND_COPY' | 'CANCEL_AND_COPY';
@@ -101,9 +148,15 @@ interface ImpactState {
   readonly duties: DutyRow[];
   /** Affected duties that have started (END, START_LATER, CANCEL: refused, owner decision ST). */
   readonly started: DutyRow[];
+  readonly startedCoverage: number;
   /** S37: a CANCEL with a published (or started) duty is refused; END it instead. */
   readonly cancelBlocked: boolean;
   readonly templates: TemplateRow[];
+  /** Batch 3.4B: each affected duty's category and its confirmed coverage (H2, H3). */
+  readonly categories: ReadonlyMap<string, DutyCategory>;
+  readonly confirmed: readonly CoverageItem[];
+  /** Batch 3.4B (S1): live coverage the changed assignments provide after the cut-off. */
+  readonly provided: readonly CoverageItem[];
   /** START_LATER with an ACTIVE template that began before: no automatic resolution. */
   readonly unresolvableTemplates: number;
   readonly token: string;
@@ -209,7 +262,37 @@ export class WorkforceImpactService {
     >();
     let cancelBlocked = false;
     let unresolvableTemplates = 0;
+    const provided = new Map<string, CoverageItem>();
+    const providedStarted: CoverageItem[] = [];
     for (const c of changes) {
+      // Batch 3.4B (S1): coverage the assignment provides. Dates as for duties; a transfer
+      // strands coverage that has not started (the 3.2 transfer rule, owner decision TR).
+      const coverCut =
+        c.change === 'END'
+          ? Prisma.sql`o.local_date > ${c.date}::date`
+          : c.change === 'START_LATER'
+            ? Prisma.sql`o.local_date < ${c.date}::date`
+            : c.change === 'TRANSFER'
+              ? Prisma.sql`c.start_at > ${now}::timestamptz`
+              : Prisma.sql`TRUE`;
+      for (const r of await WorkforceImpactService.coverageItems(
+        reader,
+        Prisma.sql`c.substitute_assignment_id = ${c.assignmentId}::uuid
+          AND (c.status IN ('PROPOSED', 'DRAFT', 'CONFIRMED') OR c.published_status = 'CONFIRMED')
+          AND ${coverCut}`,
+      )) {
+        provided.set(r.id, r);
+        if (c.change !== 'TRANSFER' && r.start_at <= now) providedStarted.push(r);
+      }
+      if (c.change === 'CANCEL') {
+        const blocked = await reader.$queryRaw<{ n: bigint }[]>`
+          SELECT count(*) AS n FROM coverage_assignments c
+          WHERE c.substitute_assignment_id = ${c.assignmentId}::uuid
+            AND (c.published_revision IS NOT NULL
+                 OR (c.status IN ('PROPOSED', 'DRAFT', 'CONFIRMED')
+                     AND c.start_at <= ${now}::timestamptz))`;
+        if (Number(blocked[0]?.n ?? 0n) > 0) cancelBlocked = true;
+      }
       const cut =
         c.change === 'END'
           ? Prisma.sql`o.local_date > ${c.date}::date`
@@ -220,8 +303,8 @@ export class WorkforceImpactService {
               : Prisma.sql`TRUE`;
       const rows = await reader.$queryRaw<Omit<DutyRow, 'dates'>[]>`
         SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
-               o.local_date, o.local_start_time, o.local_end_time, o.start_at,
-               o.published_start_at, s.management::text AS slot_management,
+               o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
+               o.published_start_at, o.published_end_at, s.management::text AS slot_management,
                o.status::text AS status, o.revision, o.published_revision, o.published_live,
                o.version
         FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
@@ -309,15 +392,82 @@ export class WorkforceImpactService {
     // cancellation of a started duty counts too (publishing it would change a started duty).
     const started = all.filter((d) => d.dates && dutyStarted(d, now));
     const tList = [...templates.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+    // Batch 3.4B (R4.2): categories from CONFIRMED coverage (a pending release does not cover).
+    const ids = all.filter((d) => d.status !== 'CANCELLED').map((d) => d.id);
+    const confirmed =
+      ids.length === 0
+        ? []
+        : await WorkforceImpactService.coverageItems(
+            reader,
+            Prisma.sql`c.occurrence_id = ANY(${ids}::uuid[]) AND c.status = 'CONFIRMED'`,
+          );
+    const categories = new Map<string, DutyCategory>();
+    for (const d of all) {
+      if (d.status === 'CANCELLED') continue;
+      const mine = confirmed.filter((c) => c.occurrence_id === d.id);
+      if (mine.length === 0) {
+        categories.set(d.id, 'H1');
+        continue;
+      }
+      const rest = subtract(
+        [WorkforceImpactService.basis(d)],
+        mine.map((c) => WorkforceImpactService.iv(c)),
+      );
+      categories.set(d.id, rest.length === 0 ? 'H3' : 'H2');
+    }
+    const versions =
+      ids.length === 0
+        ? []
+        : await reader.$queryRaw<{ k: string }[]>`
+            SELECT 'q' || id || ':' || version AS k FROM coverage_requirements
+            WHERE occurrence_id = ANY(${ids}::uuid[])
+            UNION ALL
+            SELECT 'c' || id || ':' || version FROM coverage_assignments
+            WHERE occurrence_id = ANY(${ids}::uuid[])
+            ORDER BY 1`;
+    const providedList = [...provided.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
     return {
       changes,
       duties: all,
       started,
+      // Batch 3.4B: started coverage after the cut-off is refused like a started duty.
+      startedCoverage: providedStarted.length,
       cancelBlocked,
       templates: tList,
+      categories,
+      confirmed,
+      provided: providedList,
       unresolvableTemplates,
-      token: this.token(changes, all, tList),
+      token: this.token(changes, all, tList, [
+        ...versions.map((v) => v.k),
+        ...providedList.map((c) => `p${c.id}:${c.version}`),
+      ]),
     };
+  }
+
+  /** Batch 3.4B: coverage rows with their duty's date and times. */
+  private static coverageItems(reader: Reader, where: Prisma.Sql): Promise<CoverageItem[]> {
+    return reader.$queryRaw<CoverageItem[]>`
+      SELECT c.id, c.occurrence_id, c.requirement_id, c.substitute_assignment_id,
+             c.substitute_person_id, c.program_id, c.start_at, c.end_at, c.status::text AS status,
+             c.published_status::text AS published_status, c.published_revision, c.revision,
+             c.pay_arrangement::text AS pay_arrangement, c.version, o.local_date,
+             o.local_start_time, o.local_end_time, o.assignment_id AS holder_assignment_id,
+             o.slot_id
+      FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
+      WHERE ${where}
+      ORDER BY c.id`;
+  }
+
+  private static iv(c: { start_at: Date; end_at: Date }): Interval {
+    return { start: c.start_at.getTime(), end: c.end_at.getTime() };
+  }
+
+  /** The interval successors copy: the published one of a published duty, else the working. */
+  private static basis(d: DutyRow): Interval {
+    return d.published_live && d.published_start_at && d.published_end_at
+      ? { start: d.published_start_at.getTime(), end: d.published_end_at.getTime() }
+      : { start: d.start_at.getTime(), end: d.end_at.getTime() };
   }
 
   private async timeZone(reader: Reader): Promise<string> {
@@ -327,13 +477,20 @@ export class WorkforceImpactService {
   }
 
   /** HMAC of the change and every affected item's id and version (R4.2): stale = mismatch. */
-  private token(changes: readonly ImpactChange[], duties: DutyRow[], templates: TemplateRow[]) {
+  private token(
+    changes: readonly ImpactChange[],
+    duties: DutyRow[],
+    templates: TemplateRow[],
+    coverage: readonly string[],
+  ) {
     const payload = JSON.stringify({
       c: [...changes]
         .map((c) => [c.assignmentId, c.change, c.date ?? null, c.toProgramId ?? null])
         .sort(),
       d: duties.map((d) => `${d.id}:${d.version}`),
       t: templates.map((t) => `${t.id}:${t.version}`),
+      // Batch 3.4B (SA73): coverage assigned or changed between preview and submit is stale.
+      v: coverage,
     });
     return createHmac('sha256', this.key).update(payload).digest('base64url');
   }
@@ -345,14 +502,20 @@ export class WorkforceImpactService {
   }
 
   private static empty(s: ImpactState): boolean {
-    return s.duties.length === 0 && s.templates.length === 0 && s.unresolvableTemplates === 0;
+    return (
+      s.duties.length === 0 &&
+      s.templates.length === 0 &&
+      s.unresolvableTemplates === 0 &&
+      s.provided.length === 0
+    );
   }
 
   private static summary(s: ImpactState): ScheduleImpact {
-    const dates = s.duties.map((d) => fromDbDate(d.local_date)).sort();
+    const dates = [...s.duties, ...s.provided].map((d) => fromDbDate(d.local_date)).sort();
     return {
       change: s.changes[0]?.change ?? 'END',
-      occurrences: s.duties.length,
+      // Batch 3.4B: coverage the assignment provides (S1) counts as a scheduled commitment.
+      occurrences: s.duties.length + s.provided.length,
       templates: s.templates.length + s.unresolvableTemplates,
       earliestDate: dates[0] ?? null,
     };
@@ -406,6 +569,27 @@ export class WorkforceImpactService {
         if (!(acc.manage.org || acc.manage.programs.includes(c.toProgramId))) return false;
       }
     }
+    // Batch 3.4B: the duties S1 coverage covers, and the substitutes' assignments that H2/H3
+    // attribution would give duties to, are managed by the caller too.
+    const covered = [...new Set(s.provided.map((c) => c.occurrence_id))];
+    if (covered.length > 0) {
+      const n = await reader.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
+        LEFT JOIN responsibility_slots sl ON sl.id = o.slot_id
+        WHERE o.id = ANY(${covered}::uuid[])
+          AND ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')}
+          AND (sl.id IS NULL OR sl.management = 'PROGRAM' OR ${acc.manage.org && acc.workforceRead.org})`;
+      if (Number(n[0]?.n ?? 0n) !== covered.length) return false;
+    }
+    const subs = [
+      ...new Set([...s.confirmed, ...s.provided].map((c) => c.substitute_assignment_id)),
+    ];
+    if (subs.length > 0) {
+      const n = await reader.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM assignments a
+        WHERE a.id = ANY(${subs}::uuid[]) AND ${scheduleWorkingSql(acc, 'a', today)}`;
+      if (Number(n[0]?.n ?? 0n) !== subs.length) return false;
+    }
     return true;
   }
 
@@ -432,13 +616,13 @@ export class WorkforceImpactService {
     const s = await this.compute(ctx.tx, changes);
     if (WorkforceImpactService.empty(s)) return null;
     const detailed = await this.detailed(ctx, s);
-    if (s.started.length > 0 || s.cancelBlocked) {
+    if (s.started.length > 0 || s.startedCoverage > 0 || s.cancelBlocked) {
       throw new AccessRefusal(
         'ASSIGNMENT_HAS_STARTED_DUTIES',
         s.cancelBlocked
           ? 'This assignment has published or started duties, so it was not entered in error. End it instead.'
           : detailed
-            ? `${s.started.length} duty(ies) after the cut-off have already started and cannot be changed. Choose a later date.`
+            ? `${s.started.length + s.startedCoverage} duty(ies) or coverage after the cut-off have already started and cannot be changed. Choose a later date.`
             : 'Duties after the cut-off have already started and cannot be changed. Choose a later date.',
         undefined,
         detailed
@@ -446,7 +630,7 @@ export class WorkforceImpactService {
               schedule: {
                 scheduleImpact: {
                   ...WorkforceImpactService.summary(s),
-                  startedOccurrences: s.started.length,
+                  startedOccurrences: s.started.length + s.startedCoverage,
                 },
               },
             }
@@ -518,10 +702,21 @@ export class WorkforceImpactService {
     s: ImpactState,
     r: ScheduleResolution,
   ): Promise<void> {
-    const targets = [r.uncovered, r.slotDuties]
+    const targets = [r.uncovered, r.slotDuties, r.partlyCovered?.uncovered]
       .filter((a): a is Extract<ImpactAction, { action: 'REASSIGN' }> => a?.action === 'REASSIGN')
       .map((a) => a.toAssignmentId);
-    const ids = [...new Set([...s.changes.map((c) => c.assignmentId), ...targets])];
+    // Batch 3.4B (R6.1): the substitutes of affected coverage and a REASSIGN_COVERAGE target are
+    // involved too; so are the holders of the duties S1 coverage covers.
+    const coverageTargets = [
+      ...s.confirmed.map((c) => c.substitute_assignment_id),
+      ...s.provided.map((c) => c.holder_assignment_id),
+      ...(r.providedCoverage?.action === 'REASSIGN_COVERAGE'
+        ? [r.providedCoverage.toAssignmentId]
+        : []),
+    ];
+    const ids = [
+      ...new Set([...s.changes.map((c) => c.assignmentId), ...targets, ...coverageTargets]),
+    ];
     const rows = await ctx.tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM assignments a JOIN users u ON u.person_id = a.person_id
       WHERE a.id = ANY(${ids}::uuid[]) AND u.id = ${ctx.auth.user.id}::uuid`;
@@ -543,10 +738,28 @@ export class WorkforceImpactService {
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
         errors: [{ location: 'body', path: `scheduleResolution.${path}`, code: 'custom', message }],
       });
-    const datesDuties = live.filter((d) => d.dates);
+    const cat = (d: DutyRow) => s.categories.get(d.id) ?? 'H1';
+    const byCategory = (d: DutyRow) => d.dates || !r.transfer;
+    const datesDuties = live.filter((d) => d.dates && cat(d) === 'H1');
     const transferDuties = live.filter((d) => !d.dates);
     if (datesDuties.length > 0 && !r.uncovered) {
       throw missing('uncovered', 'required: choose CANCEL or REASSIGN for the affected duties');
+    }
+    // Batch 3.4B (R4.3): partly and fully covered duties, and coverage the assignment provides.
+    if (live.some((d) => byCategory(d) && cat(d) === 'H2') && !r.partlyCovered) {
+      throw missing(
+        'partlyCovered',
+        'required: the covered parts go to their substitutes (ATTRIBUTE_TO_SUBSTITUTE); choose CANCEL or REASSIGN for the rest',
+      );
+    }
+    if (live.some((d) => byCategory(d) && cat(d) === 'H3') && !r.fullyCovered) {
+      throw missing('fullyCovered', 'required: choose ATTRIBUTE_TO_SUBSTITUTE or CANCEL');
+    }
+    if (s.provided.length > 0 && !r.providedCoverage) {
+      throw missing(
+        'providedCoverage',
+        'required: coverage this assignment provides must be released or reassigned (RELEASE or REASSIGN_COVERAGE)',
+      );
     }
     if (transferDuties.length > 0 && !r.uncovered && !r.transfer) {
       throw missing('transfer', 'required: choose MOVE_WITH_ASSIGNMENT, or uncovered');
@@ -578,6 +791,7 @@ export class WorkforceImpactService {
     for (const [path, action] of [
       ['uncovered', r.uncovered],
       ['slotDuties', r.slotDuties],
+      ['partlyCovered.uncovered', r.partlyCovered?.uncovered],
     ] as const) {
       if (action?.action !== 'REASSIGN') continue;
       const rows = await ctx.tx.$queryRaw<
@@ -610,6 +824,45 @@ export class WorkforceImpactService {
         throw invalid('a reassigned duty stays in its program: choose an assignment there');
       }
     }
+    // Batch 3.4B (R4.3 S1, P34B-9): REASSIGN_COVERAGE goes to another eligible substitute
+    // assignment in each coverage's program (S12–S14 and blocking requirements: refused).
+    if (r.providedCoverage?.action === 'REASSIGN_COVERAGE') {
+      const target = r.providedCoverage.toAssignmentId;
+      const invalid = (message: string) =>
+        new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
+          errors: [
+            {
+              location: 'body',
+              path: 'scheduleResolution.providedCoverage.toAssignmentId',
+              code: 'custom',
+              message,
+            },
+          ],
+        });
+      const rows = await ctx.tx.$queryRaw<{ working: boolean }[]>`
+        SELECT ${scheduleWorkingSql(acc, 'a', ctx.today)} AS working
+        FROM assignments a WHERE a.id = ${target}::uuid FOR SHARE`;
+      if (rows[0]?.working !== true) throw invalid('no assignment you can schedule with this ID');
+      if (s.changes.some((c) => c.assignmentId === target)) {
+        throw invalid('the target is one of the changed assignments');
+      }
+      const sub = (await substituteFacts(ctx.tx, [target])).get(target);
+      if (!sub) throw invalid('no assignment you can schedule with this ID');
+      const active = await enforcementActive(ctx.tx);
+      for (const c of s.provided) {
+        const duty = await dutyFacts(ctx.tx, c.occurrence_id);
+        if (!duty) continue;
+        const a = (await assessSubstitutes(ctx.tx, duty, [sub], active)).get(target);
+        if (a && a.refusals.length > 0) {
+          throw new AccessRefusal(
+            'NOT_ELIGIBLE',
+            'The coverage target cannot cover one of the duties. Nothing was changed.',
+            undefined,
+            { schedule: { coverageRefusals: a.refusals, eligibilityFindings: a.findings } },
+          );
+        }
+      }
+    }
   }
 
   /**
@@ -637,15 +890,53 @@ export class WorkforceImpactService {
       (d) => d.status === 'CANCELLED' && d.published_live,
     );
     const successors: { duty: DutyRow; toAssignmentId: string; keepSlot: boolean }[] = [];
+    // Batch 3.4B (R4.3 H2/H3): parts of duties that become duties of their substitutes
+    // (ATTRIBUTE_TO_SUBSTITUTE) or of a REASSIGN target (H2's uncovered pieces).
+    const parts: Part[] = [];
     for (const d of s.duties) {
       if (d.status === 'CANCELLED') continue; // a pending cancellation: rewritten below
+      cancelled.push(d);
+      const category = s.categories.get(d.id) ?? 'H1';
+      if ((d.dates || !r.transfer) && category !== 'H1') {
+        const mine = s.confirmed.filter((c) => c.occurrence_id === d.id);
+        const attribute =
+          category === 'H3'
+            ? r.fullyCovered?.action === 'ATTRIBUTE_TO_SUBSTITUTE'
+            : r.partlyCovered?.covered === 'ATTRIBUTE_TO_SUBSTITUTE';
+        if (attribute) {
+          for (const c of mine) {
+            parts.push({
+              duty: d,
+              toAssignmentId: c.substitute_assignment_id,
+              start: c.start_at,
+              end: c.end_at,
+              coverageId: c.id,
+            });
+          }
+        }
+        if (category === 'H2' && r.partlyCovered?.uncovered.action === 'REASSIGN') {
+          const target = r.partlyCovered.uncovered.toAssignmentId;
+          for (const piece of subtract(
+            [WorkforceImpactService.basis(d)],
+            mine.map((c) => WorkforceImpactService.iv(c)),
+          )) {
+            parts.push({
+              duty: d,
+              toAssignmentId: target,
+              start: new Date(piece.start),
+              end: new Date(piece.end),
+              coverageId: null,
+            });
+          }
+        }
+        continue;
+      }
       const action: ImpactAction | 'MOVE' =
         d.dates || r.uncovered
           ? (r.uncovered as ImpactAction)
           : d.slot_id !== null
             ? (r.slotDuties as ImpactAction)
             : 'MOVE';
-      cancelled.push(d);
       if (action === 'MOVE') {
         successors.push({ duty: d, toAssignmentId: d.assignment_id, keepSlot: false });
       } else if (action.action === 'REASSIGN') {
@@ -688,8 +979,35 @@ export class WorkforceImpactService {
                ${actor}::uuid, ${correlationId}
         FROM u`;
     }
+    // Batch 3.4B: the cancelled duties' requests and coverage are SUPERSEDED (R4.3; their
+    // eligibility snapshots kept), before the successors that replace the covered parts.
+    const superseded = await cancelDutyCoverage(
+      ctx.tx,
+      actor,
+      cancelled.map((d) => d.id),
+      'SUPERSEDED',
+    );
     const created = await this.insertSuccessors(ctx.tx, successors, actor, note, correlationId);
     await WorkforceImpactService.assertReassignEligible(ctx.tx, successors, created);
+    const createdParts = await this.insertPartSuccessors(ctx.tx, parts, actor, note, correlationId);
+    await WorkforceImpactService.assertReassignEligible(
+      ctx.tx,
+      parts
+        .filter((x) => x.coverageId === null)
+        .map((x) => ({ duty: x.duty, toAssignmentId: x.toAssignmentId })),
+      createdParts.filter((_, i) => parts[i]?.coverageId === null),
+    );
+    for (const [i, part] of parts.entries()) {
+      const id = createdParts[i]?.id;
+      if (part.coverageId && id) {
+        await ctx.tx.$executeRaw`
+          UPDATE coverage_assignments SET successor_occurrence_id = ${id}::uuid,
+            version = version + 1, updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ${part.coverageId}::uuid`;
+      }
+    }
+    // Batch 3.4B (S1): coverage the changed assignments provide.
+    const provided = await this.applyProvided(ctx, s, r, note);
     await this.applyTemplates(ctx, s.templates, actor, note);
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
@@ -698,10 +1016,22 @@ export class WorkforceImpactService {
     // must (the cancellations of published duties, which I6 requires). A successor is a new
     // duty, published here only when the actor also holds schedules.publish covering it;
     // otherwise it stays a pending draft for a publisher.
-    const publishSuccessors = await this.publishableSuccessors(ctx, created, publishOriginals);
+    const publishSuccessors = await this.publishableSuccessors(
+      ctx,
+      [...created, ...createdParts],
+      publishOriginals,
+    );
     const toPublish = [...publishOriginals, ...publishSuccessors];
+    // Batch 3.4B: the published originals' superseded requests and coverage, and the S1
+    // coverage changes, publish with them (the database requires it: a published request
+    // lies within a live published duty, published coverage within a released request).
+    const coverageItems =
+      publishOriginals.length === 0
+        ? { requirementIds: [], coverageIds: [] }
+        : await WorkforceImpactService.pendingCoverageOf(ctx.tx, publishOriginals);
+    const coverageIds = [...new Set([...coverageItems.coverageIds, ...provided.publish])];
     let publicationId: string | null = null;
-    if (toPublish.length > 0) {
+    if (toPublish.length > 0 || coverageIds.length > 0 || coverageItems.requirementIds.length > 0) {
       const written = await writePublication(ctx.tx, {
         kind: 'IMPACT_RESOLUTION',
         programId: null,
@@ -709,6 +1039,8 @@ export class WorkforceImpactService {
         to: null,
         occurrenceIds: toPublish,
         slotIds: [],
+        requirementIds: coverageItems.requirementIds,
+        coverageIds,
         actorUserId: actor,
       });
       publicationId = written.id;
@@ -729,6 +1061,14 @@ export class WorkforceImpactService {
         (t) => t.action === 'END_AND_COPY' || t.action === 'CANCEL_AND_COPY',
       ).length,
       published: toPublish.length,
+      // Batch 3.4B (R4.3).
+      attributedToSubstitutes: parts.filter((x) => x.coverageId !== null).length,
+      uncoveredPartsReassigned: parts.filter((x) => x.coverageId === null).length,
+      coverageRequestsSuperseded: superseded.requirements,
+      coverageSuperseded: superseded.released + superseded.cancelled,
+      providedCoverageReleased: provided.released,
+      providedCoverageReassigned: provided.reassigned,
+      providedCoverageConfirmed: provided.confirmed,
     };
     const first = s.changes[0];
     const resolutionId = uuid7();
@@ -749,11 +1089,15 @@ export class WorkforceImpactService {
                   toProgramId: c.toProgramId ?? null,
                 })),
                 cancelled: rewritten.map((d) => d.id),
-                successors: created.map((c) => ({
+                successors: [...created, ...createdParts].map((c) => ({
                   from: c.from,
                   to: c.id,
                   published: publishSuccessors.includes(c.id),
                 })),
+                attributed: parts
+                  .map((x, i) => ({ coverage: x.coverageId, to: createdParts[i]?.id ?? null }))
+                  .filter((x) => x.coverage !== null),
+                providedCoverage: provided.records,
                 templates: s.templates.map((t) => ({ id: t.id, action: t.action })),
                 idempotencyKey: ctx.key ?? null,
               })}::jsonb,
@@ -770,6 +1114,9 @@ export class WorkforceImpactService {
           changes: s.changes.map((c) => c.change),
           assignmentIds: [...new Set(s.changes.map((c) => c.assignmentId))],
           uncovered: r.uncovered?.action ?? null,
+          partlyCovered: r.partlyCovered ? r.partlyCovered.uncovered.action : null,
+          fullyCovered: r.fullyCovered?.action ?? null,
+          providedCoverage: r.providedCoverage?.action ?? null,
           transfer: r.transfer?.action ?? null,
           slotDuties: r.slotDuties?.action ?? null,
           publicationId,
@@ -779,6 +1126,231 @@ export class WorkforceImpactService {
       ctx.tx,
     );
     return { publicationId };
+  }
+
+  /** Batch 3.4B: published duties' requests and coverage whose change is pending. */
+  private static async pendingCoverageOf(
+    tx: Tx,
+    occurrenceIds: readonly string[],
+  ): Promise<{ requirementIds: string[]; coverageIds: string[] }> {
+    const ids = [...occurrenceIds];
+    const reqs = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM coverage_requirements
+      WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_revision IS NOT NULL
+        AND published_revision <> revision
+      ORDER BY id FOR UPDATE`;
+    const covs = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM coverage_assignments
+      WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_revision IS NOT NULL
+        AND published_revision <> revision
+      ORDER BY id FOR UPDATE`;
+    return { requirementIds: reqs.map((r) => r.id), coverageIds: covs.map((c) => c.id) };
+  }
+
+  /**
+   * Batch 3.4B (R4.3 S1): the coverage the changed assignments provide. `RELEASE`: CONFIRMED
+   * coverage becomes RELEASED (published here, so the covered interval reopens as uncovered;
+   * its holder stays released), PROPOSED and DRAFT coverage is cancelled. `REASSIGN_COVERAGE`:
+   * the same, plus a new coverage of the same request and interval on the target (PROPOSED for
+   * a proposed one, otherwise DRAFT); a replacement of CONFIRMED coverage is confirmed in this
+   * publication only when nothing would block or warn and the actor may publish it (P34B-9).
+   */
+  private async applyProvided(
+    ctx: ImpactContext,
+    s: ImpactState,
+    r: ScheduleResolution,
+    note: string,
+  ): Promise<{
+    publish: string[];
+    released: number;
+    reassigned: number;
+    confirmed: number;
+    records: { from: string; to: string | null }[];
+  }> {
+    const empty = { publish: [], released: 0, reassigned: 0, confirmed: 0, records: [] };
+    if (s.provided.length === 0 || !r.providedCoverage) return empty;
+    const actor = ctx.auth.user.id;
+    const ids = s.provided.map((c) => c.id);
+    await ctx.tx
+      .$queryRaw`SELECT id FROM coverage_assignments WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
+    const confirmedIds = s.provided.filter((c) => c.status === 'CONFIRMED').map((c) => c.id);
+    const openIds = s.provided
+      .filter((c) => c.status === 'PROPOSED' || c.status === 'DRAFT')
+      .map((c) => c.id);
+    if (confirmedIds.length > 0) {
+      await ctx.tx.$executeRaw`
+        UPDATE coverage_assignments SET status = 'RELEASED', released_reason_category = 'UNAVAILABLE',
+          revision = revision + 1, version = version + 1, updated_by_id = ${actor}::uuid,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ANY(${confirmedIds}::uuid[])`;
+      await CoverageService.coverageRevision(ctx.tx, actor, confirmedIds, 'RELEASED', note);
+    }
+    if (openIds.length > 0) {
+      await ctx.tx.$executeRaw`
+        UPDATE coverage_assignments SET status = 'CANCELLED', revision = revision + 1,
+          version = version + 1, updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ANY(${openIds}::uuid[])`;
+      await CoverageService.coverageRevision(ctx.tx, actor, openIds, 'CANCELLED', note);
+    }
+    // Everything provided that was published (now released, or already a pending release).
+    const publish = s.provided.filter((c) => c.published_revision !== null).map((c) => c.id);
+    const records: { from: string; to: string | null }[] = [];
+    let confirmed = 0;
+    if (r.providedCoverage.action === 'REASSIGN_COVERAGE') {
+      const target = r.providedCoverage.toAssignmentId;
+      const sub = (await substituteFacts(ctx.tx, [target])).get(target);
+      if (!sub) throw new AccessRefusal('NOT_FOUND', 'No assignment with this ID.');
+      await ctx.tx.$queryRaw`SELECT id FROM persons WHERE id = ${sub.personId}::uuid FOR UPDATE`;
+      const toConfirm: string[] = [];
+      for (const c of s.provided) {
+        if (c.status !== 'PROPOSED' && c.status !== 'DRAFT' && c.status !== 'CONFIRMED') {
+          records.push({ from: c.id, to: null });
+          continue;
+        }
+        const status = c.status === 'PROPOSED' ? 'PROPOSED' : 'DRAFT';
+        if (status === 'DRAFT') {
+          const busy = await ctx.tx.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM (
+              SELECT 1 FROM coverage_assignments z
+              WHERE z.substitute_assignment_id = ${target}::uuid AND z.status IN ('DRAFT', 'CONFIRMED')
+                AND tstzrange(z.start_at, z.end_at, '[)') && tstzrange(${c.start_at}::timestamptz, ${c.end_at}::timestamptz, '[)')
+              UNION ALL
+              SELECT 1 FROM shift_occurrences y
+              WHERE y.assignment_id = ${target}::uuid AND y.status <> 'CANCELLED'
+                AND tstzrange(y.start_at, y.end_at, '[)') && tstzrange(${c.start_at}::timestamptz, ${c.end_at}::timestamptz, '[)')) x`;
+          if (Number(busy[0]?.n ?? 0n) > 0) {
+            throw new AccessRefusal(
+              'CONFLICT',
+              'The coverage target is already busy at one of the covered times. Nothing was changed.',
+            );
+          }
+        }
+        const id = uuid7();
+        await ctx.tx.$executeRaw`
+          INSERT INTO coverage_assignments (id, requirement_id, occurrence_id, program_id,
+            holder_person_id, substitute_assignment_id, substitute_person_id, start_at, end_at,
+            pay_arrangement, status, created_by_id, updated_by_id)
+          SELECT ${id}::uuid, c.requirement_id, c.occurrence_id, c.program_id, c.holder_person_id,
+                 ${target}::uuid, ${sub.personId}::uuid, c.start_at, c.end_at, c.pay_arrangement,
+                 ${status}::coverage_assignment_status, ${actor}::uuid, ${actor}::uuid
+          FROM coverage_assignments c WHERE c.id = ${c.id}::uuid`;
+        await CoverageService.coverageRevision(ctx.tx, actor, [id], 'CREATED', note);
+        records.push({ from: c.id, to: id });
+        if (c.status === 'CONFIRMED') toConfirm.push(id);
+      }
+      // P34B-9: confirm the replacements now only if nothing would block or warn.
+      if (toConfirm.length > 0) {
+        const cov = await coverageFor(ctx.tx, actor, nonSelf(ctx.grants), [
+          'schedules.publish',
+        ] as const);
+        const pub = cov['schedules.publish'];
+        // Review L1: as for successors, an organization-managed slot duty needs an
+        // organization-wide publisher.
+        const progs = await ctx.tx.$queryRaw<
+          { id: string; program_id: string; org_slot: boolean }[]
+        >`
+          SELECT c.id, c.program_id, coalesce(s.management = 'ORGANIZATION', false) AS org_slot
+          FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
+          LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+          WHERE c.id = ANY(${toConfirm}::uuid[])`;
+        const allowed = progs
+          .filter(
+            (p) => (pub.org || pub.programs.includes(p.program_id)) && (!p.org_slot || pub.org),
+          )
+          .map((p) => p.id);
+        if (allowed.length > 0) {
+          const active = await enforcementActive(ctx.tx);
+          const held = new Set<string>();
+          for (const a of await assessCoverageItems(ctx.tx, allowed, active)) {
+            if (a.assessment.refusals.length > 0 || a.assessment.warnings.length > 0) {
+              held.add(a.coverageId);
+            }
+          }
+          const overlap = await publicationOverlapCheck(ctx.tx, allowed, allowed, {
+            includeCoverage: true,
+          });
+          for (const id of [...overlap.unauthorized, ...overlap.differentLocations]) held.add(id);
+          for (const id of allowed) {
+            if (!held.has(id)) {
+              publish.push(id);
+              confirmed += 1;
+            }
+          }
+        }
+      }
+    }
+    return {
+      publish,
+      released: confirmedIds.length,
+      reassigned: records.filter((x) => x.to !== null).length,
+      confirmed,
+      records,
+    };
+  }
+
+  /**
+   * Batch 3.4B (R4.3): successor duties for PARTS of duties (a confirmed coverage's interval on
+   * the substitute's assignment, or an uncovered piece on a REASSIGN target). Origin
+   * `SUCCESSION`, `succeeds_occurrence_id` → original; the local date and times are those of the
+   * part's instants; slot duties keep their slot (the succession stays in the slot). A published
+   * original's part copies its published location and label.
+   */
+  private async insertPartSuccessors(
+    tx: Tx,
+    parts: readonly Part[],
+    actor: string,
+    note: string,
+    correlationId: string | null,
+  ): Promise<{ id: string; from: string; publish: boolean }[]> {
+    if (parts.length === 0) return [];
+    const tz = await this.timeZone(tx);
+    const out = parts.map((x) => ({
+      id: uuid7(),
+      from: x.duty.id,
+      to: x.toAssignmentId,
+      start: x.start,
+      end: x.end,
+      publish: x.duty.published_revision !== null && x.duty.published_live,
+    }));
+    await tx.$executeRaw`
+      WITH input AS (
+        SELECT * FROM unnest(${out.map((o) => o.id)}::uuid[], ${out.map((o) => o.from)}::uuid[],
+                             ${out.map((o) => o.to)}::uuid[], ${out.map((o) => o.start)}::timestamptz[],
+                             ${out.map((o) => o.end)}::timestamptz[], ${out.map((o) => o.publish)}::boolean[])
+          AS i(id, from_id, to_id, s, e, from_published)
+      ), src AS (
+        SELECT i.id, i.to_id, i.s, i.e, o.id AS original, o.slot_id, o.program_id AS from_program,
+               (CASE WHEN i.from_published THEN p.work_location_id ELSE o.work_location_id END) AS work_location_id,
+               (CASE WHEN i.from_published THEN p.label ELSE o.label END) AS label,
+               (i.s AT TIME ZONE ${tz}) AS ls, (i.e AT TIME ZONE ${tz}) AS le
+        FROM input i JOIN shift_occurrences o ON o.id = i.from_id
+        LEFT JOIN shift_occurrence_revisions p
+          ON i.from_published AND p.occurrence_id = o.id AND p.revision = o.published_revision
+      ), inserted AS (
+        INSERT INTO shift_occurrences (id, assignment_id, person_id, program_id, position_id,
+          work_location_id, slot_id, succeeds_occurrence_id, origin, local_date, local_start_time,
+          local_end_time, end_day_offset, start_at, end_at, dst_flags, label, self_prepared,
+          created_by_id, updated_by_id, updated_at)
+        SELECT s.id, a.id, a.person_id, a.program_id, a.position_id,
+               CASE WHEN a.program_id = s.from_program THEN s.work_location_id END,
+               s.slot_id, s.original, 'SUCCESSION', s.ls::date, s.ls::time, s.le::time,
+               (s.le::date - s.ls::date)::smallint, s.s, s.e, ARRAY[]::text[], s.label, false,
+               ${actor}::uuid, ${actor}::uuid, CURRENT_TIMESTAMP
+        FROM src s JOIN assignments a ON a.id = s.to_id
+        RETURNING *
+      )
+      INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id, person_id,
+        program_id, position_id, work_location_id, template_id, slot_id, succeeds_occurrence_id,
+        origin, local_date, local_start_time, local_end_time, end_day_offset, start_at, end_at,
+        dst_flags, label, detached, status, self_prepared, change_reason, reason_note,
+        actor_user_id, correlation_id)
+      SELECT n.id, n.revision, n.assignment_id, n.person_id, n.program_id, n.position_id,
+             n.work_location_id, n.template_id, n.slot_id, n.succeeds_occurrence_id, n.origin,
+             n.local_date, n.local_start_time, n.local_end_time, n.end_day_offset, n.start_at,
+             n.end_at, n.dst_flags, n.label, n.detached, n.status, n.self_prepared,
+             'ASSIGNMENT_IMPACT', ${note}, ${actor}::uuid, ${correlationId}
+      FROM inserted n`;
+    return out.map((o) => ({ id: o.id, from: o.from, publish: o.publish }));
   }
 
   /**
@@ -883,7 +1455,9 @@ export class WorkforceImpactService {
       SELECT id FROM persons WHERE id IN (
         SELECT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[]))
       ORDER BY id FOR UPDATE`;
-    const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed);
+    const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed, {
+      includeCoverage: true,
+    });
     const held = new Set([...overlap.unauthorized, ...overlap.differentLocations]);
     // Batch 3.4A (R3, S35): a successor whose holder fails a blocking requirement, or has an
     // eligibility warning nobody can acknowledge here, stays a draft for a publisher.
@@ -1098,6 +1672,36 @@ export class WorkforceImpactService {
       pendingChange: d.published_revision !== null && d.published_revision !== d.revision,
       started: dutyStarted(d, now),
     });
+    const tz = await this.timeZone(this.prisma);
+    // Batch 3.4B (S1): coverage the assignment provides, listed only where the caller sees the
+    // covered duty (its holder's side is another person's schedule).
+    const coveredIds = [...new Set(s.provided.map((c) => c.occurrence_id))];
+    const seenCovered = new Set(
+      coveredIds.length === 0
+        ? []
+        : (
+            await this.prisma.$queryRaw<{ id: string }[]>`
+              SELECT o.id FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
+              WHERE o.id = ANY(${coveredIds}::uuid[])
+                AND ${scheduleVisibleSql(acc, 'a', today, 'o.program_id')}`
+          ).map((r) => r.id),
+    );
+    const providedItem = (c: CoverageItem) => ({
+      occurrenceId: c.occurrence_id,
+      assignmentId: c.substitute_assignment_id,
+      programId: c.program_id,
+      slotId: c.slot_id,
+      localDate: fromDbDate(c.local_date),
+      localStartTime: localTimeOf(c.start_at, tz),
+      localEndTime: localTimeOf(c.end_at, tz),
+      status: c.published_status === 'CONFIRMED' ? ('PUBLISHED' as const) : ('DRAFT' as const),
+      published: c.published_status === 'CONFIRMED',
+      pendingChange: c.published_revision !== null && c.published_revision !== c.revision,
+      started: c.start_at <= now,
+      coverageId: c.id,
+    });
+    const inCategory = (k: DutyCategory) => (d: DutyRow) =>
+      working.has(d.id) && (s.categories.get(d.id) ?? 'H1') === k;
     return {
       assignmentId,
       change: q.change,
@@ -1106,16 +1710,25 @@ export class WorkforceImpactService {
       impactToken: resolvable ? s.token : null,
       detailed,
       counts: {
-        uncovered: detailed ? s.duties.length : 0,
-        started: detailed ? s.started.length : 0,
+        uncovered: detailed
+          ? s.duties.filter((d) => (s.categories.get(d.id) ?? 'H1') === 'H1').length
+          : 0,
+        started: detailed ? s.started.length + s.startedCoverage : 0,
         slotDuties: detailed ? s.duties.filter((d) => d.slot_id !== null).length : 0,
         templates: detailed ? s.templates.length + s.unresolvableTemplates : 0,
+        partlyCovered: detailed
+          ? s.duties.filter((d) => s.categories.get(d.id) === 'H2').length
+          : 0,
+        fullyCovered: detailed ? s.duties.filter((d) => s.categories.get(d.id) === 'H3').length : 0,
+        providedCoverage: detailed ? s.provided.length : 0,
       },
       categories: {
-        H1: detailed ? s.duties.filter((d) => working.has(d.id)).map(duty) : [],
-        H2: [],
-        H3: [],
-        S1: [],
+        H1: detailed ? s.duties.filter(inCategory('H1')).map(duty) : [],
+        H2: detailed ? s.duties.filter(inCategory('H2')).map(duty) : [],
+        H3: detailed ? s.duties.filter(inCategory('H3')).map(duty) : [],
+        S1: detailed
+          ? s.provided.filter((c) => seenCovered.has(c.occurrence_id)).map(providedItem)
+          : [],
         T: detailed
           ? s.templates.map((t) => ({
               templateId: t.id,
@@ -1127,7 +1740,8 @@ export class WorkforceImpactService {
             }))
           : [],
       },
-      blockedByStartedDuties: detailed && (s.started.length > 0 || s.cancelBlocked),
+      blockedByStartedDuties:
+        detailed && (s.started.length > 0 || s.startedCoverage > 0 || s.cancelBlocked),
     };
   }
 
@@ -1244,8 +1858,8 @@ export class WorkforceImpactService {
               }
               const duties = await tx.$queryRaw<(DutyRow & { started: boolean })[]>`
                 SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
-                       o.local_date, o.local_start_time, o.local_end_time, o.start_at,
-                       o.published_start_at, NULL::text AS slot_management,
+                       o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
+                       o.published_start_at, o.published_end_at, NULL::text AS slot_management,
                        o.status::text AS status, o.revision, o.published_revision,
                        o.published_live, o.version, true AS dates
                 FROM shift_occurrences o
@@ -1257,6 +1871,19 @@ export class WorkforceImpactService {
                 throw new AccessRefusal(
                   'CONFLICT',
                   'Some duties belong to responsibility slots. Change their holders through the timetable.',
+                );
+              }
+              // Batch 3.4B (P34B-8): duties with live coverage requests are not moved (that would
+              // silently drop their coverage); withdraw or release the coverage first.
+              const withCoverage = await tx.$queryRaw<{ n: bigint }[]>`
+                SELECT count(*) AS n FROM coverage_requirements
+                WHERE occurrence_id = ANY(${duties.map((d) => d.id)}::uuid[])
+                  AND (release_state IN ('EXPLORING', 'RELEASED')
+                       OR published_release_state = 'RELEASED')`;
+              if (Number(withCoverage[0]?.n ?? 0n) > 0) {
+                throw new AccessRefusal(
+                  'CONFLICT',
+                  'Some duties have coverage requests. Withdraw or release that coverage before moving them.',
                 );
               }
               const ids = duties.map((d) => d.id);

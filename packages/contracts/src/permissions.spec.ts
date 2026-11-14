@@ -68,6 +68,7 @@ describe('permission catalogue', () => {
       'schedules.manage', // Phase 3 Batch 3.1A: /schedules writes (ORGANIZATION, PROGRAM)
       'schedules.publish', // Phase 3 Batch 3.2: publication (ORGANIZATION, PROGRAM; ADMIN, S27)
       'schedules.read', // Phase 3 Batch 3.1A: /schedules reads (SELF: /me/schedule, Batch 3.5)
+      'schedules.read_coverage_terms', // Phase 3 Batch 3.4B: coverage pay category (ADMIN, S15)
       'users.manage',
       'users.read',
       'workforce.manage', // Phase 2 Batch 2.3: /people (organization-wide only, P32)

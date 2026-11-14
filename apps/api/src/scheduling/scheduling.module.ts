@@ -3,6 +3,8 @@ import { AccessModule } from '../access/access.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { IdempotencyModule } from '../common/idempotency/idempotency.module.js';
 import { SchedulesController } from './schedules.controller.js';
+import { CoverageController } from './coverage.controller.js';
+import { CoverageService } from './coverage.service.js';
 import { EligibilityEnforcementController } from './eligibility-enforcement.controller.js';
 import { EligibilityEnforcementService } from './eligibility-enforcement.service.js';
 import { OverlapService } from './overlap.service.js';
@@ -13,10 +15,15 @@ import { ScheduleImpactController } from './schedule-impact.controller.js';
 import { WorkforceImpactService } from './workforce-impact.service.js';
 
 /** Scheduling: core templates and duties (Batch 3.1A); Salah responsibility slots (3.1B);
- * publication and workforce impact (3.2). */
+ * publication and workforce impact (3.2); overlaps (3.3); eligibility (3.4A); coverage (3.4B). */
 @Module({
   imports: [AccessModule, AuthModule, IdempotencyModule],
-  controllers: [SchedulesController, ScheduleImpactController, EligibilityEnforcementController],
+  controllers: [
+    SchedulesController,
+    ScheduleImpactController,
+    EligibilityEnforcementController,
+    CoverageController,
+  ],
   providers: [
     SchedulingService,
     TimetableService,
@@ -24,6 +31,7 @@ import { WorkforceImpactService } from './workforce-impact.service.js';
     WorkforceImpactService,
     OverlapService,
     EligibilityEnforcementService,
+    CoverageService,
   ],
   exports: [SchedulingService, PublicationService, WorkforceImpactService],
 })

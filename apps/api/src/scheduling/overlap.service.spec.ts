@@ -12,6 +12,8 @@ function row(over: Partial<OverlapRow> = {}): OverlapRow {
     person_id: '0196f1a0-0000-7000-8000-0000000000f1',
     x_id: X,
     y_id: Y,
+    x_kind: 'OCCURRENCE',
+    y_kind: 'OCCURRENCE',
     x_assignment: '0196f1a0-0000-7000-8000-0000000000b1',
     y_assignment: '0196f1a0-0000-7000-8000-0000000000b2',
     x_program: '0196f1a0-0000-7000-8000-0000000000c1',

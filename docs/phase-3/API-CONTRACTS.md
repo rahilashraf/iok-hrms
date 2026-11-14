@@ -346,3 +346,32 @@ See [`BATCH-3.4A-NOTES.md`](BATCH-3.4A-NOTES.md). §10.1 is implemented, with th
 - Publications record `eligibilityEnforcement`, and the preview lists `eligibility` findings.
 - `POST /schedules/occurrences`, `/bulk` and publish accept `eligibilityAcknowledgementReason`, which is required when an eligibility warning is acknowledged (P34A-16).
 - `POST /schedules/occurrences` and `/bulk` accept `acknowledgeWarnings`. `422 NOT_ELIGIBLE` carries `eligibilityFindings`, which hold the requirement, the type name, the classification and an outcome, and never qualification ids.
+
+## Batch 3.4B as implemented (supply coverage; R12, Q2–Q4)
+
+The full reconciliation of §4 with §10.2 and Q2–Q4 is in [`BATCH-3.4B-NOTES.md`](BATCH-3.4B-NOTES.md) §2. In summary:
+
+| Route                                                                               | Access (route / in transaction)                                         | Notes                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /schedules/coverage?programId&from&to&state&limit&cursor`                      | `schedules.read` / the duty is visible                                  | Working readers see the working state; other readers see the published state only (P34B-18). `state` is `EXPLORING`, `RELEASED`, `OPEN`, `PARTIALLY_COVERED` or `COVERED`. At most 200 per page. |
+| `POST /schedules/occurrences/:id/coverage-requirements`                             | `schedules.manage` / working access to the duty                         | `releaseState` defaults to `EXPLORING`; `RELEASED` is never by the holder. Accepts `Idempotency-Key`.                                                                                            |
+| `POST /schedules/coverage-requirements/:id/release`                                 | same; never by the holder                                               | `EXPLORING` → `RELEASED`, pending.                                                                                                                                                               |
+| `POST /schedules/coverage-requirements/:id/withdraw` and `…/cancel` (alias, P34B-2) | same                                                                    | Immediate, or a pending reinstatement. Refused while `DRAFT` or `CONFIRMED` coverage remains.                                                                                                    |
+| `GET /schedules/coverage-requirements/:id/candidates`                               | `schedules.manage` / working access to the duty and to each candidate   | Eligibility, availability (I5) and busy times (S29).                                                                                                                                             |
+| `POST /schedules/coverage-requirements/:id/assignments`                             | `schedules.manage` / also working access to the substitute's assignment | `PROPOSED` or `DRAFT`. Returns `201` with the coverage. Accepts `Idempotency-Key`.                                                                                                               |
+| `POST /schedules/coverage-assignments/:id/stage`                                    | same                                                                    | Q2: `PROPOSED` → `DRAFT`, re-checked now.                                                                                                                                                        |
+| `POST /schedules/coverage-assignments/:id/release`                                  | same; never by the holder or the substitute                             | Q4: pending until published.                                                                                                                                                                     |
+| `POST /schedules/coverage-assignments/:id/cancel`                                   | same                                                                    | `PROPOSED` or `DRAFT` only.                                                                                                                                                                      |
+
+**Changed endpoints:**
+
+- **Publication** (preview and publish) has new subject types `COVERAGE_REQUIREMENT` and `COVERAGE`, which publish in their duty's unit.
+  - New problems: `COVERAGE_REQUIREMENT_NOT_RELEASED` and `NOT_ELIGIBLE_SUBSTITUTE`. The existing `SELF_INVOLVED`, `PUBLISHED_OVERLAP`, `OVERLAP_UNAUTHORIZED`, `SAFEGUARDING_REQUIREMENT_UNMET` and `REQUIREMENT_UNCLASSIFIED` can now carry `subjectType: COVERAGE`.
+  - New warning: `POSITION_DIFFERENT`. Acknowledging it needs `eligibilityAcknowledgementReason`.
+- **`POST /schedules/overlap-authorizations`** accepts `coverageIds` (Q3). Responses list `coverage`.
+- **`scheduleResolution`** accepts `partlyCovered`, `fullyCovered` and `providedCoverage` (R4.3). The impact preview lists H2, H3 and S1 with their counts; S1 items carry `coverageId`.
+- **New error:** `409 COVERAGE_OUTSIDE_DUTY`.
+- **New problem extensions:** `coverageRefusals` and `coverageWarnings`.
+- **New permission:** `schedules.read_coverage_terms`, granted to OWNER and ADMIN.
+- **`POST /schedules/occurrences/:id/discard-change`** (3.2) now returns `409 CONFLICT` for a duty whose pending cancellation cascaded to published coverage (P34B-20).
+- **Pagination cursors** on `GET /schedules/coverage` and `…/candidates` are opaque. A cursor the API did not issue (an impossible date, a malformed UUID, a NUL character or an over-long name) is `400 VALIDATION_FAILED` on `cursor`.

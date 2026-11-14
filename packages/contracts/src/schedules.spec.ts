@@ -291,7 +291,7 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
     expect(publicationSchema.safeParse(base).success).toBe(false);
   });
 
-  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3 and 3.4A (W, P33-3, P33-4, R3, R11)', () => {
+  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3, 3.4A and 3.4B (W, P33-3, P33-4, R3, R11, R12, S13)', () => {
     expect(PUBLICATION_PROBLEM_CODES).toEqual([
       'SELF_INVOLVED',
       'PUBLISHED_OVERLAP',
@@ -299,6 +299,8 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       'OVERLAP_UNAUTHORIZED',
       'SAFEGUARDING_REQUIREMENT_UNMET',
       'REQUIREMENT_UNCLASSIFIED',
+      'COVERAGE_REQUIREMENT_NOT_RELEASED',
+      'NOT_ELIGIBLE_SUBSTITUTE',
     ]);
     expect(PUBLICATION_WARNING_CODES).toEqual([
       'SELF_PREPARED',
@@ -306,6 +308,7 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       'OVERLAP_DIFFERENT_LOCATIONS',
       'ELIGIBILITY_ADVISORY_UNMET',
       'QUALIFICATION_EXPIRING',
+      'POSITION_DIFFERENT',
     ]);
   });
 
@@ -320,7 +323,7 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
     ).toBe(true);
   });
 
-  it('scheduleResolution: a token and 3.2 actions only; coverage options are not accepted yet', () => {
+  it('scheduleResolution: a token, the 3.2 actions and (Batch 3.4B, R4.3) the coverage options', () => {
     expect(
       scheduleResolutionSchema.safeParse({ impactToken: 't', uncovered: { action: 'CANCEL' } })
         .success,
@@ -333,12 +336,31 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
         slotDuties: { action: 'CANCEL' },
       }).success,
     ).toBe(true);
+    for (const good of [
+      { impactToken: 't', fullyCovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' } },
+      { impactToken: 't', fullyCovered: { action: 'CANCEL' } },
+      { impactToken: 't', providedCoverage: { action: 'RELEASE' } },
+      {
+        impactToken: 't',
+        providedCoverage: { action: 'REASSIGN_COVERAGE', toAssignmentId: assignmentId },
+      },
+      {
+        impactToken: 't',
+        partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE', uncovered: { action: 'CANCEL' } },
+      },
+    ]) {
+      expect(scheduleResolutionSchema.safeParse(good).success).toBe(true);
+    }
     for (const bad of [
       { uncovered: { action: 'CANCEL' } },
       { impactToken: 't', uncovered: { action: 'REASSIGN' } },
-      { impactToken: 't', fullyCovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' } },
-      { impactToken: 't', providedCoverage: { action: 'RELEASE' } },
       { impactToken: 't', uncovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' } },
+      { impactToken: 't', fullyCovered: { action: 'REASSIGN', toAssignmentId: assignmentId } },
+      { impactToken: 't', providedCoverage: { action: 'REASSIGN_COVERAGE' } },
+      { impactToken: 't', partlyCovered: { covered: 'CANCEL', uncovered: { action: 'CANCEL' } } },
+      { impactToken: 't', partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE' } },
+      // Notifications are Batch 3.5: acknowledging UNDELIVERABLE_RECIPIENTS stays refused.
+      { impactToken: 't', acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] },
     ]) {
       expect(scheduleResolutionSchema.safeParse(bad).success).toBe(false);
     }
