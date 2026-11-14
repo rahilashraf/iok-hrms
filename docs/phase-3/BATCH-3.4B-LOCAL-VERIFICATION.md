@@ -164,7 +164,7 @@ Mutants were applied one at a time to a scratch copy, the targeted suites were r
      - **(b)** A request and its coverage share the unit key `occurrence:<duty>` (`publication-plan.ts:76–86`). A unit publishes all-or-nothing: units with any withheld member are dropped (`publication-plan.ts:96`).
      - So the request of a confirming coverage is either in the same publication (working `RELEASED` by (a)), or not pending. A request that is not pending is not in the pending query (`publication.service.ts:273`), which means its published revision equals its working revision. The CREV/CPUB invariants make the published state equal that revision, so it is published `RELEASED`.
      - In both cases the `NOT (…)` predicate is false and the loop body never runs.
-  3. **Direct database writes cannot reach it either.** A direct SQL write that confirms or publishes coverage without a `RELEASED` request (working or published) is refused at commit by the same trigger: `(published_status = 'CONFIRMED' AND published_release_state IS DISTINCT FROM 'RELEASED')`, error `coverage_not_released`. It is also listed in the invariant view (CPUB row). The database-invariant test covers the **working** branch by direct SQL (`DRAFT` on an `EXPLORING` request). The **published** branch was not tested on its own: D4 removed both branches together and was killed through the working one. **SA35 now tests the published branch directly:** the request's published state is moved off `RELEASED` while its coverage is published `CONFIRMED`, with only that constraint trigger made immediate, and the database refuses it with `coverage_not_released`. **Mutant D7** (the published branch removed from both checks) is killed by it.
+  3. **Direct database writes cannot reach it either.** A direct SQL write that confirms or publishes coverage without a `RELEASED` request (working or published) is refused at commit by the same trigger: `(published_status = 'CONFIRMED' AND published_release_state IS DISTINCT FROM 'RELEASED')`, error `coverage_not_released`. It is also listed in the invariant view (CPUB row). The database-invariant test covers the **working** branch by direct SQL (`DRAFT` on an `EXPLORING` request). The **published** branch was not tested on its own: D4 removed both branches together and was killed through the working one. **SA35 now tests the request-side published branch directly** (the final acceptance review confirmed the assertion is genuine; the coverage-side published branch of `coverage_assignment_commit_check` has no direct test, Low): the request's published state is moved off `RELEASED` while its coverage is published `CONFIRMED`, with only that constraint trigger made immediate, and the database refuses it with `coverage_not_released`. **Mutant D7** (the published branch removed from both checks) is killed by it.
   4. **The database enforces the invariant independently:** D4 (that check removed) is killed by 15 tests.
   5. **Conclusion: C16 is an equivalent mutant through the API, guarding a defensive layer.** If the gate's branch ever fired, it would turn a database `check_violation` at commit into a clean, itemized `409` problem. Removing it changes no observable behaviour today. The security invariant it fronts, that published confirmation needs a published release, is **independently enforced and now tested** (SA35, D7). No test reaches the gate branch itself, because that would need a crafted publication plan that bypasses (a) and (b).
 - C3, C10 and C11 first failed to compile (unused variables) and were rewritten as behavioural mutants; the kills above are the rewritten forms.
@@ -198,3 +198,15 @@ See [`BATCH-3.4B-SECURITY-REVIEW.md`](BATCH-3.4B-SECURITY-REVIEW.md): no Critica
 - Two new additive migrations: `20261123120000_coverage_enums` and `20261123130000_supply_coverage`.
 - **No already-applied migration was modified.** The 3.4B migration was edited locally before it was ever shared or pushed; the local test databases were recreated so their checksums match.
 - Check 8 (drift) passed: the Prisma schema matches the migrations exactly.
+
+## Final acceptance round (2026-11-14): previous verification still valid
+
+The final acceptance review was **read-only**. This round changed **documentation only**: the Owner approvals of P34B-1 to P34B-20, the P34B-11 and P34B-13 clarifications, the review findings and wording corrections.
+
+**No product code, migration, test code or test configuration changed**, so run 5 (**15/15 on code `f052b95`**, verified at `c4b6430`) remains the final verification. It was not repeated.
+
+Low test gaps were recorded, not filled, because filling them would require a fresh full verification:
+
+- the coverage-side published branch;
+- SA43 variants (partial or multiple substitutes, pre-staged release or withdrawal);
+- pay withheld for another creator's coverage.

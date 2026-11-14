@@ -211,7 +211,7 @@ No existing migration is modified. Functions and triggers created by earlier mig
   - The substitute's coverage is compared with their other assignments' live duties and live coverage.
   - An unauthorized overlap is a **flag** on `PROPOSED`/`DRAFT`, never a refusal. At publication it blocks (`OVERLAP_UNAUTHORIZED`).
   - Same-assignment collisions are I5: `409 CONFLICT` from the service pre-check, or at commit.
-- **Busy details:** another program's busy time is shown as `BUSY` with a time range only (S29).
+- **Busy details:** a substitute's other commitments are returned only as time ranges (`startAt`, `endAt`, `authorized`), with no program, duty or location detail. This applies to every other assignment, not only other programs, which is stricter than S29. There is no separate `BUSY` marker in the coverage contract, although a contract comment still uses that word.
 
 **At publication** (the 3.2 path, extended):
 
@@ -257,7 +257,7 @@ No existing migration is modified. Functions and triggers created by earlier mig
 - **The token** includes every affected requirement's and coverage's id and version (SA73).
 - **Successors** follow P34A-7: they are published only if no blocking problem and no unacknowledgeable warning applies; otherwise they stay drafts.
 
-## 8. Design choices (owner confirmation requested)
+## 8. Design choices (✅ Owner-approved 2026-11-14, with the P34B-11 and P34B-13 clarifications in `OPEN-DECISIONS.md` §14)
 
 | ID      | Choice                                                                                                                                                                                                                                                                                                                  | Why                                                                                                                                                                                                                                                                                                                            |
 | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -285,12 +285,15 @@ No existing migration is modified. Functions and triggers created by earlier mig
 ## 9. Changes to earlier behaviour
 
 - **Duty edits or timetable/template changes** that would leave a live requirement or coverage outside the duty: `409 COVERAGE_OUTSIDE_DUTY` (R2, §9.6). The service pre-checks the single-duty path; the database is the backstop for every path, and its error is mapped to the same code.
-- **Cancelling a duty** (`POST /schedules/occurrences/:id/cancel`, impact `CANCEL`, slot cancellation) also:
+- **Cancelling a single duty** (`POST /schedules/occurrences/:id/cancel`, including a started slot duty under the exception) also:
   - cancels its live requirements;
   - cancels its `PROPOSED`/`DRAFT` coverage;
   - releases its `CONFIRMED` coverage.
 
-  These changes are pending and published with the duty (SA43).
+  These changes are pending and published with the duty (SA43). Such a cancellation cannot be discarded once it has cascaded to published coverage (P34B-20). A published cancelled duty cannot be restored; it is re-created instead.
+
+- **Workforce-impact cancellations** (H1/H2/H3) mark the duty's requirements and coverage `SUPERSEDED` and publish them **at once** in the impact publication. Nothing is left pending (R4.3).
+- **Template, timetable and slot changes** do not cascade. They are refused while live coverage would be stranded (`409 COVERAGE_OUTSIDE_DUTY`, P34B-15).
 
 - **Publication** has new subject types, problems and warnings (§6).
 - **Overlap detection** includes coverage items (the substitute's side).
@@ -355,3 +358,32 @@ The following are carried forward unchanged:
 - **Random-id assertion false positives.** The 3.4A `eligibility.spec.ts` case is **fixed** (`c2728cb`, a deterministic id with the assertion unchanged). The other specs were searched for the same pattern (random hex plus a negative regex); none remain.
 - **The S31 preview p95 outlier under high database I/O** after the million-row seed, recorded in 3.4A and 3.4B. The threshold is unchanged. **Not fixed.**
 - **Vacuous-assertion risk with `s.ok`/`s.problem`:** they return the response, not its body. One 3.4B test was vacuous until mutant E4 exposed it (fixed). Recommended: a typed helper that returns the body.
+
+## 14. Final acceptance review (2026-11-14, read-only)
+
+An independent, **read-only** reviewer assessed the committed code, migrations, contracts and tests at `ed1d402` (code `f052b95`). It made no edits and ran no tests. **No acceptance defect and no Critical, High or Medium finding.**
+
+| Area                      | Verdict                                               | Notes                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P34B-11 pay privacy       | **Pass**                                              | `payArrangement` leaves the API only through `views()`, gated per program on `schedules.read_coverage_terms`. Candidates, publication, the impact preview, errors, audit details and snapshots carry no pay field. Idempotent replays are bound to the actor and request hash and re-check the duty.                                                        |
+| P34B-20 discard safeguard | **Pass; no bypass**                                   | Discard locks the holder's Person and the duty, like every coverage writer and publication. A terminal request's or coverage's revision is frozen, so the `DUTY_CANCELLED` reason cannot be masked. Live published coverage implies a live published `RELEASED` request, so the request-side check is sufficient. No other route restores a cancelled duty. |
+| C16                       | **Equivalent and unreachable; not counted as killed** | See `BATCH-3.4B-LOCAL-VERIFICATION.md`. The SA35 assertion genuinely tests the **request-side** published branch (D7). The **coverage-side** published branch has no direct test (Low).                                                                                                                                                                     |
+| P34B-13 overlap           | **Pass**                                              | I7 is enforced at publication. Conflicts are shown only with working access, as time ranges. No doc claims the 3.3 views include coverage.                                                                                                                                                                                                                  |
+| Integrity                 | **Pass**                                              | Only docs changed after `f052b95`. Migrations are new files only. The PR contains only 3.4B work, plus the test-only fix to a 3.4A flaky unit test.                                                                                                                                                                                                         |
+
+**Low and Info items, recorded and not changed in this round** (test-only or wording; none affects behaviour or security):
+
+- **Low (test gap):**
+  - no direct-SQL test of the **coverage-side** published branch of `coverage_assignment_commit_check`;
+  - SA43 covers only full coverage by one substitute; partial and multiple substitutes, an uncovered published request, and pre-staged release or withdrawal are verified in code, not by tests;
+  - no test that a creator without `read_coverage_terms` sees **another** coverage's pay withheld (the check is per program, so the code is equivalent).
+- **Low/Info (UX):** cancel then discard on a duty whose request was **never published** is allowed. The cascade has already cancelled that unpublished request and its draft coverage permanently. History and audit keep them, but the user gets no warning.
+- **Info (wording):** the discard refusal message says "request coverage again if the duty is restored", but a published cancelled duty cannot be restored. The coverage contract comment still says `BUSY`. Both are left unchanged to avoid a code change after verification.
+- **Info (policy, Owner decision; not invented here):**
+  - no check ties the pay category to the substitute's engagement kind (for example, an employee recorded as `UNPAID_VOLUNTEER`);
+  - S1 `REASSIGN_COVERAGE` copies the old coverage's pay category onto the replacement.
+- **Info (migration):** the migration adds new objects and also replaces two existing database objects:
+  - `overlap_authorization_commit_check` is widened for Q3;
+  - `schedule_invariant_violations` gets the new rows.
+
+  It adds enum values, the permission and its OWNER/ADMIN grants, and deferred constraint triggers on the existing tables `shift_occurrences` and `assignments`. Those triggers intentionally refuse writes that would strand coverage. Nothing is dropped and no existing data is rewritten.

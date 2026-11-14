@@ -146,3 +146,29 @@ The first review covered `aa186fb`, before the fixes. A second independent, **re
    - The residual (cancel your own duty → a pending reinstatement that needs another publisher, with a warning) is unchanged and matches the R6 "prepare" model.
 4. **Acceptable as a residual Low:** yes, with the discard path closed. R6 still holds: the holder can never publish it, and the other publisher sees `SELF_PREPARED`.
 5. **Production readiness:** **not a blocker.** Recommended later hardening, outside this batch: mark the cascaded items `self_prepared` when the actor is the holder (the trigger allows it in the transitioning update), so the warning survives even if the unit is split by a future feature.
+
+## Final acceptance review (2026-11-14)
+
+A third independent reviewer ran a **read-only** review of the final code (`f052b95`, PR head `ed1d402`). It made no edits and ran no tests. It found **no new Critical, High or Medium issue** and no acceptance defect. Details and the Low and Info items: `BATCH-3.4B-NOTES.md` §14.
+
+| Finding                                    | Final status                                                                                                               |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| **M1:** substitute eligibility disclosure  | **Fixed** (`24c1ee1`); confirmed by both later reviews                                                                     |
+| **M2:** audit-reason redaction             | **Fixed** (`24c1ee1`). Central audit redaction already covered `audit_events.reason`; stored copies are redacted too       |
+| **L1:** S1 confirmation scope              | **Fixed** (`24c1ee1`)                                                                                                      |
+| **L3:** existence oracle (404)             | **Fixed** (`24c1ee1`). One Info item remains: 403 vs 404 on a visible but unmanageable duty, which needs an unguessable id |
+| **L4:** board/candidate cursors            | **Fixed** (`24c1ee1`, completed in `f052b95`)                                                                              |
+| **L5:** self-coverage                      | **Already enforced** (database `CHECK`)                                                                                    |
+| **L6:** fail-closed gate                   | **Fixed** (`24c1ee1`)                                                                                                      |
+| **L2:** self-prepared cancellation cascade | **Partly fixed; the residual stays OPEN.** See below                                                                       |
+
+**L2: what is fixed and what remains:**
+
+- **Fixed (`f052b95`, P34B-20):** the discard bypass. Discarding a cancellation that cascaded to published coverage is refused.
+  - That refusal no longer depends on SA43 alone. The final review traced it in code and found it cannot be bypassed: terminal revisions are frozen, the Person and duty locks serialize the discard, and live published coverage implies a live published `RELEASED` request.
+- **Residual (Low, accepted, not resolved):** a holder with `schedules.manage` over their own assignment can cancel their own duty. That creates a **pending** cancellation of their requests and release of their confirmed coverage, which amounts to a reinstatement.
+  - **Exploitability:** low. It needs non-SELF manage scope over one's own assignment. It discloses nothing, and the revisions record the holder as the actor.
+  - **Impact:** nothing takes effect until a **different, authorized publisher** publishes it. That publisher sees the duty's `SELF_PREPARED` warning in the same unit. The holder can never publish it (R6, `involves()`).
+  - **Mitigation in place:** R6 publication separation, the warning, and the discard refusal.
+  - **Recommended hardening (later batch):** mark cascaded items `self_prepared` when the actor is the holder.
+  - **Can it remain open?** Yes, as a Low residual. It is not a merge blocker, and it is listed among the pre-production residuals.
