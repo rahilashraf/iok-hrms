@@ -59,14 +59,17 @@ export class NotificationsService {
     const cursor = q.cursor ? decodeCursor(q.cursor) : null;
     return this.own(auth, async (tx, personId, details) => {
       const unread = q.unread === 'true';
+      // S26: read notifications created more than 180 days ago are hidden (never deleted).
+      const cutoff = new Date(
+        this.clock.now().getTime() - NOTIFICATION_READ_RETENTION_DAYS * 86_400_000,
+      );
       const rows = await tx.$queryRaw<Row[]>`
         SELECT id, kind::text AS kind, subject_type::text AS subject_type, subject_id,
                occurrence_id, local_date, created_at, read_at
         FROM notifications
         WHERE recipient_person_id = ${personId}::uuid
           ${unread ? Prisma.sql`AND read_at IS NULL` : Prisma.empty}
-          AND NOT (read_at IS NOT NULL
-                   AND created_at < now() - make_interval(days => ${NOTIFICATION_READ_RETENTION_DAYS}::int))
+          AND NOT (read_at IS NOT NULL AND created_at < ${cutoff}::timestamptz)
           ${cursor ? Prisma.sql`AND (created_at, id) < (${cursor.t}::timestamptz, ${cursor.id}::uuid)` : Prisma.empty}
         ORDER BY created_at DESC, id DESC
         LIMIT ${q.limit + 1}`;

@@ -375,3 +375,25 @@ The full reconciliation of §4 with §10.2 and Q2–Q4 is in [`BATCH-3.4B-NOTES.
 - **New permission:** `schedules.read_coverage_terms`, granted to OWNER and ADMIN.
 - **`POST /schedules/occurrences/:id/discard-change`** (3.2) now returns `409 CONFLICT` for a duty whose pending cancellation cascaded to published coverage (P34B-20).
 - **Pagination cursors** on `GET /schedules/coverage` and `…/candidates` are opaque. A cursor the API did not issue (an impossible date, a malformed UUID, a NUL character or an over-long name) is `400 VALIDATION_FAILED` on `cursor`.
+
+## Batch 3.5 as implemented (notifications and expected work; S20, S21, S26, S38, R5, R12.3)
+
+Reconciliation and choices: [`BATCH-3.5-NOTES.md`](BATCH-3.5-NOTES.md) (P35-1 to P35-17).
+
+**New endpoints:**
+
+| Method and path                                     | Requirement                                                | Notes                                                                                                                                                                                                             |
+| --------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /me/schedule?from&to`                          | SELF `schedules.read` covering the currently linked Person | Published state only; ≤ 93 days; ORIGINAL items with `expected`, `coveredBy` (display names) and `released`; COVERAGE items with `coveringFor`. Age-protected colleagues' names withheld (P35-7). Unlinked: `404` |
+| `GET /me/notifications?unread&limit&cursor`         | Signed in (self-service); the currently linked Person      | Newest first, `(created_at, id)` cursor, `unreadCount`. Read notifications older than 180 days are hidden, never deleted (S26). Details only with SELF `schedules.read` (`detailsWithheld`)                       |
+| `POST /me/notifications/:id/read`                   | Same                                                       | Idempotent (the first read time is kept); another Person's id or a missing one: the same `404`                                                                                                                    |
+| `POST /me/notifications/read-all`                   | Same                                                       | `{ marked, unreadCount }`                                                                                                                                                                                         |
+| `GET /schedules/expected-segments?personId&from&to` | `schedules.read` covering the Person                       | `ExpectedWorkSegment[]` (ARCHITECTURE §14.1), ≤ 31 days by attribution date; filtered per assignment; `UNCOVERED` only for the requested Person's duties; `coverSoughtDisclosed`; hidden Person `404` (P35-14)    |
+
+**Changed endpoints:**
+
+- **Publication preview and result** gain `undeliverable: {count, people: [{personId, displayName, reason?}]}`.
+- **New warning:** `UNDELIVERABLE_RECIPIENTS`. It is acknowledged in `acknowledgeWarnings` and re-checked after writing (P35-10). The `409 WARNINGS_UNACKNOWLEDGED` problem carries `undeliverable`.
+- **Coverage request and coverage views** gain `undeliverable`. It is filled for working readers and `null` for everyone else (P35-12).
+- **`scheduleResolution` and `move-future-duties`** accept `acknowledgeWarnings: ["UNDELIVERABLE_RECIPIENTS"]` and refuse without it when people the caller covers would not see the notice (P35-11). The impact preview gains `undeliverable`.
+- **No new permission.**
