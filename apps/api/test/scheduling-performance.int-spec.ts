@@ -716,16 +716,18 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     });
     expect(preview.p95).toBeLessThan(2_500);
     const start = performance.now();
-    const res = s.ok(
-      await s.call(
-        owner,
-        'post',
-        '/schedules/publications',
-        ackUndeliverable({ programId: p2, from, to }),
-        randomUUID(),
-      ),
-      201,
+    const raw = await s.call(
+      owner,
+      'post',
+      '/schedules/publications',
+      ackUndeliverable({ programId: p2, from, to }),
+      randomUUID(),
     );
+    // Diagnostic (Batch 3.5): an intermittent 409 was seen twice in five runs and could not be
+    // reproduced; the body is printed if it ever happens again.
+    if (raw.status !== 201)
+      process.stdout.write(`coverage publish ${raw.status}: ${raw.text.slice(0, 3000)}\n`);
+    const res = s.ok(raw, 201);
     const elapsed = Math.round(performance.now() - start);
     const pub = publicationSchema.parse(res.body);
     results['publish program month with 1,200 coverage items (one transaction)'] = {
