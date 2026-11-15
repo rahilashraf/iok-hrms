@@ -9,7 +9,7 @@
   - a notification history of 104 notices for that Person (every program-month publication now writes notices in its transaction).
 - **Publication cost now includes notices:** the 3.2 program-month publication (3,000 duties) and the 3.4B coverage publication (2,430 items) write one notice per recipient and subject, plus the undeliverable check before and after writing.
 
-## Results (15-check run 1, `checks-35`, on `12e9c89`)
+## Results (15-check run 1, `checks-35`, on `12e9c89`; runs 2 and 3 below)
 
 | Operation                                                         | Target                    | Result                    |
 | ----------------------------------------------------------------- | ------------------------- | ------------------------- |
@@ -25,12 +25,28 @@
 | Publication preview with coverage (program month)                 | ≤ 2.5 s p95               | p50 419 / p95 475 ms      |
 | Coverage board, program month (now with `undeliverable`)          | ≤ 2.5 s p95               | p50 27 / p95 51 ms        |
 
-Thresholds were not changed. The notice write adds about 0.3 s to a 3,000-duty publication (one `unnest` insert plus the guard trigger per row).
+### Runs 2 and 3 (`checks-35r2` on `c476912`, `checks-35r3` on `e687315`)
+
+| Operation                                           | Run 2 (p50 / p95) | Run 3 (p50 / p95) |
+| --------------------------------------------------- | ----------------- | ----------------- |
+| Expected segments, one Person, one day (internal)   | 7 / 12 ms         | 3 / 5 ms          |
+| Expected-segments endpoint, 31 days                 | 13 / 27 ms        | 11 / 16 ms        |
+| `/me/schedule`, 4 weeks                             | 14 / 19 ms        | 15 / 26 ms        |
+| `/me/notifications`, page of 50                     | 9 / 22 ms         | 9 / 12 ms         |
+| `/me/notifications/:id/read`                        | 9 / 15 ms         | 8 / 11 ms         |
+| `/me/notifications/read-all` (104)                  | 9 ms              | 8 ms              |
+| Publish a program month, 3,000 duties, with notices | 1.96 s            | 1.97 s            |
+| Publication preview, program month                  | 653 / 708 ms      | 676 / 713 ms      |
+| Publish with 1,200 coverage items, with notices     | 1.60 s            | 1.56 s            |
+| Publication preview with coverage                   | 437 / 475 ms      | 420 / 439 ms      |
+| Coverage board, program month                       | 27 / 53 ms        | 24 / 35 ms        |
+
+Thresholds were not changed. Against the 3.4B figure (1.52 s), the notice write and undeliverable checks add about 0.3–0.45 s to a 3,000-duty publication (one `unnest` insert plus the guard trigger per row).
 
 ## Development runs (recorded, not hidden)
 
 - **Program-month preview p95 3,439 ms** in one development run: the known single-sample outlier recorded in 3.4A and 3.4B (checkpoint I/O after the million-row seed). A `PERF_SAMPLES` rerun gave 638–817 ms. Run 1 above: 745 ms.
-- **Coverage publication `409`** in the S31 measurement in 2 of 5 development runs. It was not reproduced afterwards, and it did not occur in the 15-check runs. A permanent diagnostic prints the body if it recurs. **It is not explained and remains open** (BATCH-3.5-NOTES §9).
+- **Coverage publication `409`** in the S31 measurement in 2 of 5 development runs. It was not reproduced afterwards, and it did not occur in any of the three 15-check runs. A permanent diagnostic prints the body if it recurs. **It is not explained and remains open** (BATCH-3.5-NOTES §9).
 
 ## Not measured
 

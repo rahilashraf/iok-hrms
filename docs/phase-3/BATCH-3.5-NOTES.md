@@ -245,7 +245,7 @@
 - PP-L4, F3, F8, P33-14 and SM5;
 - the narrow P32-10/F1 exception;
 - the 3.4B residual L2 and the 3.4A/3.4B residuals;
-- the test-infrastructure follow-ups. Short random name suffixes still collide in the shared test database: in one development run, 6 tests failed on a database holding about 3,800 accumulated Persons, and all passed on a fresh one.
+- the test-infrastructure follow-ups. Short random name suffixes still collide in the shared test database: in one development run, 6 tests failed on a database holding about 3,800 accumulated Persons, and all passed on a fresh one. In 15-check run 2, `scoped-review` Q3 failed in its setup on the same mechanism (`BATCH-3.5-LOCAL-VERIFICATION.md`).
 
 **New in 3.5:**
 
