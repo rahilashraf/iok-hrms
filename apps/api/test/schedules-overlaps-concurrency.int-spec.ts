@@ -17,6 +17,7 @@ import {
   scopedActor,
 } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.3: overlap-authorization races through the real API on PostgreSQL 17
@@ -74,7 +75,7 @@ describe('overlap authorization concurrency (PostgreSQL)', () => {
       owner,
       'post',
       '/schedules/publications',
-      { programId, from: date, to: date },
+      ackUndeliverable({ programId, from: date, to: date }),
       randomUUID(),
     );
 

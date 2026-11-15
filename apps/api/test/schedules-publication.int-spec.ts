@@ -22,6 +22,7 @@ import {
 } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.2: schedule publication against the real API and PostgreSQL 17 (synthetic
@@ -83,7 +84,7 @@ describe('schedule publication (PostgreSQL)', () => {
     actor: Actor,
     body: Record<string, unknown>,
     key: string | null = randomUUID(),
-  ) => s.call(actor, 'post', '/schedules/publications', body, key ?? undefined);
+  ) => s.call(actor, 'post', '/schedules/publications', ackUndeliverable(body), key ?? undefined);
 
   const published = async (actor: Actor, body: Record<string, unknown>) =>
     publicationSchema.parse(s.ok(await publish(actor, body), 201).body);
@@ -556,7 +557,9 @@ describe('schedule publication (PostgreSQL)', () => {
         to: d(16),
         acknowledgeWarnings: ['SELF_PREPARED'],
       });
-      expect(pub.warningsAcknowledged).toEqual(['SELF_PREPARED']);
+      // Batch 3.5: the holder has no account, so the publication also records
+      // UNDELIVERABLE_RECIPIENTS (the publish helper acknowledges it, R5.2).
+      expect(pub.warningsAcknowledged).toEqual(['SELF_PREPARED', 'UNDELIVERABLE_RECIPIENTS']);
     });
   });
 

@@ -19,6 +19,7 @@ import { type Actor, actorWith } from './support/access.js';
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 const PERSONS = 400;
 const PROGRAMS = 20;
@@ -433,7 +434,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         owner,
         'post',
         '/schedules/publications',
-        { programId: program, from, to },
+        ackUndeliverable({ programId: program, from, to }),
         randomUUID(),
       ),
       201,
@@ -478,6 +479,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         {
           ...body,
           scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
             impactToken: refusal.scheduleImpact?.impactToken,
             uncovered: { action: 'CANCEL' },
           },
@@ -717,7 +719,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         owner,
         'post',
         '/schedules/publications',
-        { programId: p2, from, to },
+        ackUndeliverable({ programId: p2, from, to }),
         randomUUID(),
       ),
       201,

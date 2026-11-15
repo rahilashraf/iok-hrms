@@ -130,6 +130,14 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
           })),
         }
       : {}),
+    ...(error.schedule?.undeliverable
+      ? {
+          undeliverable: {
+            count: error.schedule.undeliverable.count,
+            people: error.schedule.undeliverable.people.map((p) => ({ ...p })),
+          },
+        }
+      : {}),
     ...(error.schedule?.eligibilityFindings
       ? { eligibilityFindings: error.schedule.eligibilityFindings.map((f) => ({ ...f })) }
       : {}),

@@ -24,6 +24,7 @@ import {
 } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.4A: eligibility enforcement for scheduling (refinements R3, R11; Decisions
@@ -155,7 +156,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       owner,
       'post',
       '/schedules/publications',
-      {
+      ackUndeliverable({
         programId,
         from: date,
         to: date,
@@ -163,7 +164,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         ...(acknowledgeWarnings && eligibilityAcknowledgementReason
           ? { eligibilityAcknowledgementReason }
           : {}),
-      },
+      }),
       randomUUID(),
     );
 
@@ -994,6 +995,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       const res = await end({
         version: await version(),
         scheduleResolution: {
+          acknowledgeWarnings: [UNDELIVERABLE],
           impactToken: refusal.scheduleImpact?.impactToken,
           uncovered: { action: 'REASSIGN', toAssignmentId: targetAssignment },
         },
@@ -1035,6 +1037,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
             'post',
             `/schedules/assignments/${assignment}/move-future-duties`,
             {
+              acknowledgeWarnings: [UNDELIVERABLE],
               version: (await prisma.assignment.findUniqueOrThrow({ where: { id: assignment } }))
                 .version,
               toAssignmentId: target,

@@ -13,6 +13,7 @@ import {
   scopedActor,
 } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.2: publication and workforce-impact races through the real API on
@@ -48,7 +49,13 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
     s.duty(owner, { assignmentId, localDate: date, localStartTime: from, localEndTime: to });
 
   const publish = (actor: Actor, programId: string, from: string, to: string) =>
-    s.call(actor, 'post', '/schedules/publications', { programId, from, to }, randomUUID());
+    s.call(
+      actor,
+      'post',
+      '/schedules/publications',
+      ackUndeliverable({ programId, from, to }),
+      randomUUID(),
+    );
 
   /** Milliseconds encoded in a UUIDv7. */
   const uuidTime = (id: string) => Number.parseInt(id.replace(/-/g, '').slice(0, 12), 16);
@@ -168,6 +175,7 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
             endReasonCategory: 'COMPLETED',
             reason: 'Synthetic race end',
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               uncovered: { action: 'CANCEL' },
             },
@@ -229,6 +237,7 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
             endReasonCategory: 'COMPLETED',
             reason: 'Synthetic race end',
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               uncovered: { action: 'CANCEL' },
             },
@@ -288,6 +297,7 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
             programId: otherProgram,
             reason: 'Synthetic race transfer',
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
             },

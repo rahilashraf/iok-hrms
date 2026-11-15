@@ -24,6 +24,7 @@ import { connectForRaces } from './support/schedule-sql.js';
 import { customRole } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.4B: supply coverage (R12, S12–S15, S20, S22, S28, S42; Q2–Q4) against the
@@ -92,7 +93,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       actor,
       'post',
       '/schedules/publications',
-      { programId, from: date, to: date, ...extra },
+      ackUndeliverable({ programId, from: date, to: date, ...extra }),
       randomUUID(),
     );
 
@@ -1466,7 +1467,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         {
           version: await assignmentVersion(app, w.holderAssignment),
           endDate,
-          scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: token,
+            uncovered: { action: 'CANCEL' },
+          },
         },
         randomUUID(),
       ),
@@ -1481,6 +1486,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           version: await assignmentVersion(app, w.holderAssignment),
           endDate,
           scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
             impactToken: token,
             fullyCovered: { action: 'ATTRIBUTE_TO_SUBSTITUTE' },
             partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE', uncovered: { action: 'CANCEL' } },
@@ -1545,7 +1551,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         {
           version: await assignmentVersion(app, w.subAssignment),
           endDate,
-          scheduleResolution: { impactToken: token, providedCoverage: { action: 'RELEASE' } },
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: token,
+            providedCoverage: { action: 'RELEASE' },
+          },
         },
         randomUUID(),
       ),
@@ -1567,7 +1577,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         {
           version: await assignmentVersion(app, w.subAssignment),
           endDate,
-          scheduleResolution: { impactToken: fresh, providedCoverage: { action: 'RELEASE' } },
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: fresh,
+            providedCoverage: { action: 'RELEASE' },
+          },
         },
         randomUUID(),
       ),
@@ -1602,6 +1616,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         'post',
         `/schedules/assignments/${w.holderAssignment}/move-future-duties`,
         {
+          acknowledgeWarnings: [UNDELIVERABLE],
           version: await assignmentVersion(app, w.holderAssignment),
           toAssignmentId: target,
           fromDate: d(1),
@@ -1803,7 +1818,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           {
             version,
             endDate,
-            scheduleResolution: { impactToken: token, providedCoverage: { action: 'RELEASE' } },
+            scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
+              impactToken: token,
+              providedCoverage: { action: 'RELEASE' },
+            },
           },
           randomUUID(),
         );
@@ -1880,6 +1899,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           version: await assignmentVersion(app, w.subAssignment),
           endDate,
           scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
             impactToken: token,
             providedCoverage: { action: 'REASSIGN_COVERAGE', toAssignmentId: target },
           },
@@ -1948,6 +1968,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           version: await assignmentVersion(app, w.holderAssignment),
           endDate,
           scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
             impactToken: token,
             partlyCovered: {
               covered: 'ATTRIBUTE_TO_SUBSTITUTE',
@@ -1999,7 +2020,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       await transfer(
         {
           version: await assignmentVersion(app, w2.holderAssignment),
-          scheduleResolution: { impactToken: tok, transfer: { action: 'MOVE_WITH_ASSIGNMENT' } },
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: tok,
+            transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+          },
         },
         randomUUID(),
       ),

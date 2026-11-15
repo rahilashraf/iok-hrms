@@ -6,6 +6,7 @@ import {
   publicationWarningSchema,
   scheduleImpactSchema,
   scheduleOverlapSchema,
+  undeliverableSchema,
 } from './schedules.js';
 import { coverageRefusalCodeSchema, coverageWarningCodeSchema } from './coverage.js';
 import { duplicateCandidateSchema } from './people.js';
@@ -119,6 +120,8 @@ export const problemDetailsSchema = z
     /** `PUBLICATION_BLOCKED` / `WARNINGS_UNACKNOWLEDGED` extensions (Batch 3.2). */
     publicationProblems: z.array(publicationProblemSchema).optional(),
     publicationWarnings: z.array(publicationWarningSchema).optional(),
+    /** Batch 3.5 (R5.2): with `UNDELIVERABLE_RECIPIENTS`, the people concerned (caller-covered only). */
+    undeliverable: undeliverableSchema.optional(),
     /** `NOT_ELIGIBLE` and one-off `WARNINGS_UNACKNOWLEDGED` extension (Batch 3.4A). */
     eligibilityFindings: z.array(eligibilityFindingSchema).optional(),
     /** `ACTIVATION_COUNTS_CHANGED` / `CLASSIFICATION_INCOMPLETE` extension (Batch 3.4A). */

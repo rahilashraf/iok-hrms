@@ -11,6 +11,7 @@ import type {
   EngagementCandidate,
   ErrorCode,
   FieldError,
+  Undeliverable,
 } from '@iok/contracts';
 
 interface ErrorDefinition {
@@ -87,6 +88,8 @@ export interface ScheduleExtension {
   /** Batch 3.2: `PUBLICATION_BLOCKED` problems and `WARNINGS_UNACKNOWLEDGED` warnings. */
   readonly publicationProblems?: readonly PublicationProblem[];
   readonly publicationWarnings?: readonly PublicationWarning[];
+  /** Batch 3.5 (R5.2): the undeliverable recipients the caller may see. */
+  readonly undeliverable?: Undeliverable;
   /** Batch 3.4A: `NOT_ELIGIBLE` findings and `ACTIVATION_COUNTS_CHANGED` counts. */
   readonly eligibilityFindings?: readonly EligibilityFinding[];
   readonly activationCounts?: ActivationCounts;

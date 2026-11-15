@@ -3,6 +3,7 @@ import { calendarDateSchema } from './organization.js';
 import {
   eligibilityEnforcementStateSchema,
   eligibilityFindingSchema,
+  undeliverableSchema,
   wallTimeSchema,
 } from './schedules.js';
 
@@ -265,6 +266,11 @@ export const coverageAssignmentSchema = z
     /** Managers only (working access): the current evaluation and conflicts (never snapshots). */
     eligibility: coverageEligibilitySchema.nullable(),
     conflicts: z.array(coverageConflictSchema).nullable(),
+    /**
+     * Batch 3.5 (R5.2; P35-12): the holder and this substitute, if either could not see the
+     * in-app notice when this coverage is published (working readers only; null otherwise).
+     */
+    undeliverable: undeliverableSchema.nullable(),
     version,
   })
   .strict();
@@ -301,6 +307,12 @@ export const coverageRequirementSchema = z
     revision: z.number().int().min(1),
     publishedRevision: z.number().int().min(1).nullable(),
     coverage: z.array(coverageAssignmentSchema),
+    /**
+     * Batch 3.5 (R5.2; P35-12): the holder and live substitutes who could not see the in-app
+     * notice when this is published (working readers only; null otherwise). Acknowledged at
+     * publication, not here.
+     */
+    undeliverable: undeliverableSchema.nullable(),
     version,
   })
   .strict();
