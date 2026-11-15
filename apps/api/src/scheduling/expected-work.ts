@@ -26,6 +26,18 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 export interface DerivedSegment extends ExpectedWorkSegment {
   /** Internal: whose assignment decides visibility (the holder's for UNCOVERED). */
   readonly accessAssignmentId: string;
+  /**
+   * Internal: the other side of each authorized overlap behind `overlapAuthorizationIds`, so a
+   * reader can keep an id only when that side is visible to it too (3.3: an overlap is disclosed
+   * only when both sides are visible). Phase 4 ignores it.
+   */
+  readonly overlapSides: readonly OverlapSide[];
+}
+
+export interface OverlapSide {
+  readonly authorizationId: string;
+  readonly assignmentId: string;
+  readonly programId: string;
 }
 
 interface DutyRow {
@@ -117,6 +129,7 @@ export async function forPerson(
         ),
         overlapAuthorizationIds: [],
         accessAssignmentId: d.assignment_id,
+        overlapSides: [],
       });
     }
     for (const i of p.uncovered) {
@@ -131,6 +144,7 @@ export async function forPerson(
         coverSought: false,
         overlapAuthorizationIds: [],
         accessAssignmentId: d.assignment_id,
+        overlapSides: [],
       });
     }
   }
@@ -149,6 +163,7 @@ export async function forPerson(
       coverSought: false,
       overlapAuthorizationIds: [],
       accessAssignmentId: c.substitute_assignment_id,
+      overlapSides: [],
     });
   }
   // §14.1: the authorizations that make an overlap of this segment legitimate (3.3 classifier on
@@ -168,14 +183,26 @@ export async function forPerson(
       const s = Date.parse(seg.startAt);
       const e = Date.parse(seg.endAt);
       const ids = new Set<string>();
+      const sides: OverlapSide[] = [];
       for (const pr of pairs) {
         if (pr.authorization_id === null) continue;
         if (pr.x_id !== item && pr.y_id !== item) continue;
         if (pr.overlap_start.getTime() < e && pr.overlap_end.getTime() > s) {
           ids.add(pr.authorization_id);
+          const other = pr.x_id === item ? 'y' : 'x';
+          sides.push({
+            authorizationId: pr.authorization_id,
+            assignmentId: other === 'x' ? pr.x_assignment : pr.y_assignment,
+            programId: other === 'x' ? pr.x_program : pr.y_program,
+          });
         }
       }
-      (seg as { overlapAuthorizationIds: string[] }).overlapAuthorizationIds = [...ids].sort();
+      const mut = seg as unknown as {
+        overlapAuthorizationIds: string[];
+        overlapSides: OverlapSide[];
+      };
+      mut.overlapAuthorizationIds = [...ids].sort();
+      mut.overlapSides = sides;
     }
   }
   const roleOrder = { ORIGINAL: 0, COVERAGE: 1, UNCOVERED: 2 } as const;
@@ -187,8 +214,8 @@ export async function forPerson(
   );
 }
 
-/** The public shape (drops the internal access field). */
+/** The public shape (drops the internal access fields). */
 export function publicSegment(s: DerivedSegment): ExpectedWorkSegment {
-  const { accessAssignmentId: _hidden, ...rest } = s;
+  const { accessAssignmentId: _hidden, overlapSides: _sides, ...rest } = s;
   return rest;
 }

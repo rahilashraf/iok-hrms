@@ -66,7 +66,16 @@ export class ExpectedWorkService {
     const all = await forPerson(this.prisma, q.personId, q.from, q.to);
     // One query decides visibility (and working access, for coverSought) per assignment and
     // record program, with the same predicates as every other schedule read.
-    const keys = [...new Set(all.map((s) => `${s.accessAssignmentId}|${s.programId}`))];
+    // Security review M1: the other side of each authorized overlap goes through the same check,
+    // and an authorization id is kept only when that side is visible too (3.3 both-sides rule).
+    const keys = [
+      ...new Set(
+        all.flatMap((s) => [
+          `${s.accessAssignmentId}|${s.programId}`,
+          ...s.overlapSides.map((o) => `${o.assignmentId}|${o.programId}`),
+        ]),
+      ),
+    ];
     const access = new Map<string, { visible: boolean; working: boolean }>();
     if (keys.length > 0) {
       const rows = await this.prisma.$queryRaw<
@@ -93,7 +102,18 @@ export class ExpectedWorkService {
     const items = shown.map((s) => {
       const working = access.get(`${s.accessAssignmentId}|${s.programId}`)?.working === true;
       if (s.role === 'ORIGINAL' && !working) disclosed = false;
-      return publicSegment(working ? s : { ...s, coverSought: false });
+      const overlapAuthorizationIds = [
+        ...new Set(
+          s.overlapSides
+            .filter((o) => access.get(`${o.assignmentId}|${o.programId}`)?.visible === true)
+            .map((o) => o.authorizationId),
+        ),
+      ].sort();
+      return publicSegment({
+        ...s,
+        coverSought: working ? s.coverSought : false,
+        overlapAuthorizationIds,
+      });
     });
     return {
       personId: q.personId,

@@ -20,7 +20,7 @@ import {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
-import type { EffectiveGrant } from '../access/authorization.types.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -44,6 +44,7 @@ import {
 import {
   planNotices,
   type UndeliverableReason,
+  refilterUndeliverable,
   undeliverableOf,
   undeliverableView,
 } from '../notifications/notices.js';
@@ -679,7 +680,28 @@ export class PublicationService {
               return { status: 201, body: { ...full, items: [] } };
             },
           );
-          return { ...result, body: await PublicationService.withItems(tx, result.body) };
+          // Security review L2: a replayed list is re-filtered for the caller's current access.
+          const body = result.replayed
+            ? {
+                ...result.body,
+                undeliverable: await refilterUndeliverable(
+                  tx,
+                  {
+                    userId: auth.user.id,
+                    grants,
+                    today: localDate(this.clock.now(), await this.timeZone(tx)),
+                    withReason: await this.authz.grantsCover(
+                      grants,
+                      auth,
+                      'users.read',
+                      ORGANIZATION_TARGET,
+                    ),
+                  },
+                  result.body.undeliverable,
+                ),
+              }
+            : result.body;
+          return { ...result, body: await PublicationService.withItems(tx, body) };
         },
         { lock: 'shared', transaction: { maxWait: 10_000, timeout: 60_000 } },
       ),

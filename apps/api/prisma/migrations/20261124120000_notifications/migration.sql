@@ -6,8 +6,10 @@
 --   time from ids (DATA-MODEL §2.9).
 -- * Integrity (direct SQL included): a notification belongs to a publication that published its
 --   subject (the duty, or a request/coverage of it), and its recipient is the subject's Person
---   (the duty's holder, or the coverage's substitute or holder). Only `read_at` may change,
---   once, from null; nothing is deleted (S26).
+--   (a duty notice: the duty's holder; a coverage notice: the coverage's substitute). A coverage
+--   notice's kind follows the published change (`ADDED` -> COVERAGE_ASSIGNED, otherwise
+--   COVERAGE_RELEASED); `created_at` is the insert time; `read_at` starts null. Only `read_at`
+--   may change, once, from null; nothing is deleted (S26).
 -- * `schedule_publications.undeliverable_count` (DATA-MODEL §5.6): recipients without a usable
 --   account at publication. Names are never stored.
 
@@ -73,6 +75,7 @@ LANGUAGE plpgsql AS $$
 DECLARE
   o RECORD;
   c RECORD;
+  ch "schedule_publication_change";
 BEGIN
   SELECT "person_id", "local_date" INTO o FROM "shift_occurrences" WHERE "id" = NEW."occurrence_id";
   IF NOT FOUND THEN
@@ -109,14 +112,20 @@ BEGIN
       RAISE EXCEPTION 'notification: a coverage notice goes to its substitute (S38)'
         USING ERRCODE = 'check_violation';
     END IF;
-    IF NOT EXISTS (
-         SELECT 1 FROM "schedule_publication_items" i
-         WHERE i."publication_id" = NEW."publication_id" AND i."subject_type" = 'COVERAGE'
-           AND i."subject_id" = NEW."subject_id") THEN
+    SELECT i."change" INTO ch
+    FROM "schedule_publication_items" i
+    WHERE i."publication_id" = NEW."publication_id" AND i."subject_type" = 'COVERAGE'
+      AND i."subject_id" = NEW."subject_id";
+    IF NOT FOUND THEN
       RAISE EXCEPTION 'notification: the publication did not publish this coverage'
         USING ERRCODE = 'check_violation';
     END IF;
+    IF (NEW."kind" = 'COVERAGE_ASSIGNED') <> (ch = 'ADDED') THEN
+      RAISE EXCEPTION 'notification: a coverage notice''s kind follows the published change'
+        USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
+  NEW."created_at" := CURRENT_TIMESTAMP;
   NEW."read_at" := NULL;
   RETURN NEW;
 END;

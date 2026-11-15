@@ -270,3 +270,41 @@ export async function undeliverableView(
   const withReason = await authz.grantsCover(grants, auth, 'users.read', ORGANIZATION_TARGET);
   return undeliverableFor(reader, { userId: auth.user.id, grants, today, withReason }, reasons);
 }
+
+/**
+ * Security review L2: a stored undeliverable list (an idempotent replay) re-filtered for the
+ * CURRENT caller: only Persons their `workforce.read` still covers (age protection included),
+ * with current display names, and the stored reason only while they hold organization-wide
+ * `users.read`. Never adds a Person or a reason that was not stored.
+ */
+export async function refilterUndeliverable(
+  reader: Parameters<typeof coverageFor>[0],
+  viewer: { userId: string; grants: readonly EffectiveGrant[]; today: string; withReason: boolean },
+  stored: Undeliverable,
+): Promise<Undeliverable> {
+  if (stored.people.length === 0) return { count: 0, people: [] };
+  const { userId, grants, today, withReason } = viewer;
+  const c = await coverageFor(reader, userId, nonSelf(grants), [
+    'workforce.read',
+    'workforce.read_minors',
+  ] as const);
+  const visible = await visiblePeople(
+    reader,
+    { read: c['workforce.read'], minors: c['workforce.read_minors'] },
+    today,
+    stored.people.map((p) => p.personId),
+  );
+  const people = stored.people
+    .filter((p) => visible.has(p.personId))
+    .map((p) => ({
+      personId: p.personId,
+      displayName: visible.get(p.personId) as string,
+      ...(withReason && p.reason ? { reason: p.reason } : {}),
+    }))
+    .sort((a, b) =>
+      a.displayName === b.displayName
+        ? a.personId.localeCompare(b.personId)
+        : a.displayName.localeCompare(b.displayName),
+    );
+  return { count: people.length, people };
+}

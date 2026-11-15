@@ -17,7 +17,7 @@ import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { ManualClock } from '../src/common/clock.js';
-import { undeliverableFor } from '../src/notifications/notices.js';
+import { refilterUndeliverable, undeliverableFor } from '../src/notifications/notices.js';
 import { AuthorizationService } from '../src/access/authorization.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { writePublication } from '../src/scheduling/publication-writer.js';
@@ -464,13 +464,13 @@ describe('notifications and expected work (PostgreSQL)', () => {
       localStartTime: '08:30',
       localEndTime: '10:00',
     });
-    expect(c.undeliverable).toMatchObject({
-      count: 2,
-      people: expect.arrayContaining([
-        expect.objectContaining({ personId: w.sub, reason: 'ACCOUNT_UNAVAILABLE' }),
-        expect.objectContaining({ personId: w.holder, reason: 'NO_ACCOUNT' }),
-      ]),
-    });
+    expect(c.undeliverable?.count).toBe(2);
+    expect((c.undeliverable?.people ?? []).map((p) => [p.personId, p.reason]).sort()).toEqual(
+      [
+        [w.sub, 'ACCOUNT_UNAVAILABLE'],
+        [w.holder, 'NO_ACCOUNT'],
+      ].sort(),
+    );
     // A program scheduler without users.read: the same people, no reasons (P35-9).
     const role = await customRole(
       app,
@@ -520,10 +520,61 @@ describe('notifications and expected work (PostgreSQL)', () => {
     // Another program covers neither Person: nothing, not even a count.
     expect(await as(outsider)).toEqual({ count: 0, people: [] });
     // The program reader covers both, but the holder is age-protected (no read_minors).
-    expect(await as(insider)).toEqual({
-      count: 1,
-      people: [{ personId: w.sub, displayName: expect.stringMatching(/^Synthetic Notice/) }],
-    });
+    const seen = await as(insider);
+    expect([seen.count, seen.people.map((p) => p.personId)]).toEqual([1, [w.sub]]);
+    expect(seen.people[0]?.displayName).toMatch(/^Synthetic Notice/);
+    expect(seen.people[0]).not.toHaveProperty('reason');
+    // Security review L2: a stored (replayed) list is re-filtered the same way for the current
+    // caller, and a stored reason survives only with users.read.
+    const stored = {
+      count: 2,
+      people: [
+        { personId: w.holder, displayName: 'Stored A', reason: 'NO_ACCOUNT' as const },
+        { personId: w.sub, displayName: 'Stored B', reason: 'NO_ACCOUNT' as const },
+      ],
+    };
+    const replay = async (a: Actor, withReason: boolean) =>
+      refilterUndeliverable(
+        prisma,
+        { userId: a.user.id, grants: await authz.loadGrants(a.user.id), today, withReason },
+        stored,
+      );
+    expect(await replay(outsider, true)).toEqual({ count: 0, people: [] });
+    const replayed = await replay(insider, false);
+    expect([replayed.count, replayed.people.map((p) => p.personId)]).toEqual([1, [w.sub]]);
+    // The current name, not the stored one; no reason without users.read.
+    expect(replayed.people[0]?.displayName).toMatch(/^Synthetic Notice/);
+    expect(replayed.people[0]).not.toHaveProperty('reason');
+    expect((await replay(owner, true)).people.map((p) => p.reason)).toEqual([
+      'NO_ACCOUNT',
+      'NO_ACCOUNT',
+    ]);
+  });
+
+  it('security review L2: an idempotent replay re-filters the stored undeliverable list for the caller', async () => {
+    const w = await world();
+    const date = nextDay();
+    await duty(w.holderAssignment, date);
+    const key = randomUUID();
+    const first = publicationSchema.parse(
+      s.ok(await publish(admin, w.program, date, ackUndeliverable({}), key), 201).body,
+    );
+    expect(first.undeliverable.people.map((p) => p.personId)).toEqual([w.holder]);
+    // The holder becomes age-protected; the admin has no read_minors.
+    const version = (await prisma.person.findUniqueOrThrow({ where: { id: w.holder } })).version;
+    s.ok(
+      await s.call(owner, 'post', `/people/${w.holder}/age-classification`, {
+        version,
+        ageCategory: 'KNOWN_MINOR',
+        reason: 'Synthetic: reclassified',
+      }),
+      200,
+    );
+    const again = s.ok(await publish(admin, w.program, date, ackUndeliverable({}), key), 201);
+    const replayed = publicationSchema.parse(again.body);
+    expect(replayed.id).toBe(first.id);
+    expect(replayed.undeliverable).toEqual({ count: 0, people: [] });
+    expect(JSON.stringify(again.body)).not.toContain(w.holder);
   });
 
   it('impact resolutions and move-future-duties require the acknowledgement; the impact preview lists the people', async () => {
@@ -909,6 +960,24 @@ describe('notifications and expected work (PostgreSQL)', () => {
       ['11:00-13:00', [auth.id]],
       ['16:00-17:00', []],
     ]);
+    // Security review M1: a reader of the school program only (the masjid side hidden) sees the
+    // school segment, without the authorization id that would reveal the hidden concurrent duty.
+    const readerRole = await customRole(app, 'Overlap reader', ['schedules.read'], ['PROGRAM']);
+    const reader = await scopedActor(app, 'Synthetic Reader', readerRole, 'PROGRAM', w.program);
+    const scoped = await seg(reader, w.holder, date);
+    expect(
+      scoped.items.map((i) => [`${local(i.startAt)}-${local(i.endAt)}`, i.overlapAuthorizationIds]),
+    ).toEqual([['08:30-15:30', []]]);
+    // Control: the same reader also granted the masjid program sees the id on both sides.
+    await grantRole(app, reader.user.id, { id: readerRole }, 'PROGRAM', { scopeId: masjid });
+    const both = await seg(reader, w.holder, date);
+    expect(
+      both.items.map((i) => [`${local(i.startAt)}-${local(i.endAt)}`, i.overlapAuthorizationIds]),
+    ).toEqual([
+      ['08:30-15:30', [auth.id]],
+      ['11:00-13:00', [auth.id]],
+      ['16:00-17:00', []],
+    ]);
   });
 
   it('25: overnight and DST: half-open instants, attribution to the start date', async () => {
@@ -1067,6 +1136,66 @@ describe('notifications and expected work (PostgreSQL)', () => {
     );
     // Control: a second notice of the same publication and subject is a duplicate.
     await expect(insert(w.holder, 'OCCURRENCE', o.id, pub.id)).rejects.toThrow(/unique|duplicate/i);
+  });
+
+  it('security review L3: a coverage notice kind follows the published change; created_at and read_at are set by the database', async () => {
+    const w = await world();
+    const date = nextDay();
+    const o = await duty(w.holderAssignment, date);
+    await published(admin, w.program, date);
+    const q = await request(o.id, {
+      releaseState: 'RELEASED',
+      localStartTime: '08:30',
+      localEndTime: '15:30',
+    });
+    const c = await cover(q.id, {
+      substituteAssignmentId: w.subAssignment,
+      localStartTime: '08:30',
+      localEndTime: '15:30',
+    });
+    await published(admin, w.program, date);
+    // A publication with no notice for this coverage: another day's, given (inside a transaction
+    // that is rolled back) an ADDED item for the coverage.
+    const otherDate = nextDay();
+    await duty(w.holderAssignment, otherDate);
+    const otherPub = await published(admin, w.program, otherDate);
+    const cov = await prisma.coverageAssignment.findUniqueOrThrow({ where: { id: c.id } });
+    const ROLLBACK = new Error('rollback');
+    const attempt = (kind: string, forged: boolean) =>
+      prisma
+        .$transaction(async (tx) => {
+          await tx.$executeRaw`
+            INSERT INTO schedule_publication_items (publication_id, subject_type, subject_id,
+              subject_revision, program_id, change)
+            VALUES (${otherPub.id}::uuid, 'COVERAGE', ${c.id}::uuid,
+              ${cov.publishedRevision}::int, ${w.program}::uuid, 'ADDED')`;
+          const id = randomUUID();
+          await tx.$executeRaw`
+            INSERT INTO notifications (id, recipient_person_id, delivery_state, kind, subject_type,
+              subject_id, occurrence_id, local_date, publication_id, created_at, read_at)
+            VALUES (${id}::uuid, ${w.sub}::uuid, 'DELIVERABLE', ${kind}::notification_kind,
+              'COVERAGE', ${c.id}::uuid, ${o.id}::uuid, ${date}::date, ${otherPub.id}::uuid,
+              '2000-01-01T00:00:00Z'::timestamptz,
+              ${forged ? '2000-01-02T00:00:00Z' : null}::timestamptz)`;
+          const [row] = await tx.$queryRaw<{ created_at: Date; read_at: Date | null }[]>`
+            SELECT created_at, read_at FROM notifications WHERE id = ${id}::uuid`;
+          throw Object.assign(ROLLBACK, { row });
+        })
+        .catch((e: unknown) => {
+          if (e === ROLLBACK) return (ROLLBACK as Error & { row: unknown }).row;
+          throw e;
+        });
+    // An ADDED coverage announced as released: refused.
+    await expect(attempt('COVERAGE_RELEASED', false)).rejects.toThrow(
+      /follows the published change/,
+    );
+    // Control: the matching kind is accepted; the forged times are replaced.
+    const row = (await attempt('COVERAGE_ASSIGNED', true)) as {
+      created_at: Date;
+      read_at: Date | null;
+    };
+    expect(row.read_at).toBeNull();
+    expect(row.created_at.getUTCFullYear()).toBeGreaterThan(2000);
   });
 
   it('details are withheld once the reader no longer holds schedules.read on their own Person', async () => {
