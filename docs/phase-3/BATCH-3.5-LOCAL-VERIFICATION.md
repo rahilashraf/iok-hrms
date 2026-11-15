@@ -70,7 +70,8 @@ Checks 1–9 and 11–15 passed (unit: contracts 155/155, web 102/102, API 518/5
 - **Mutation testing:** 24 of 24 mutants killed against `test/notifications.int-spec.ts` (20 source mutants N1–N20, 4 database-guard mutants D1–D4), including 7 for the security-review fixes (N13 rerun, N17–N20, D3, D4).
 - **Security review:** `BATCH-3.5-SECURITY-REVIEW.md` (no Critical or High; M1, L2 and part of L3 fixed in `12e9c89`).
 - **Performance:** `docs/perf/phase-3-3.5.md` (all S31 targets met in all three runs; no threshold changed).
-- **Development-run observations** (not 15-check runs): an unexplained intermittent `409` in the S31 coverage-publication measurement (2 of 5 development runs); it did not occur in the three 15-check runs. Recorded as open in BATCH-3.5-NOTES §9.
+- **Development-run observations** (not 15-check runs): an intermittent `409` in the S31 coverage-publication measurement (2 of 5 development runs), absent from the three 15-check runs. **Explained in the final acceptance review** (BATCH-3.5-NOTES §10.2): a 3.4B test-fixture defect (`POSITION_DIFFERENT` unacknowledged in about 1 run in 20), reproduced deterministically; no product change.
+- **Final acceptance review (2026-11-15):** documentation only. The executable code is still `c476912` (`git diff c476912 HEAD -- apps packages` is empty), so **run 3 remains the applicable verification**; no new 15-check run was needed.
 
 ## Not verified here
 

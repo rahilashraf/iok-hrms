@@ -66,3 +66,17 @@
 - **L1** (above), to be addressed with a shared read-transaction pattern across all read endpoints.
 - **L3, not changed parts** (above): duty-kind precision, `delivery_state` and late inserts by a direct SQL writer.
 - **Stored names in idempotency rows:** a publication's stored response holds the undeliverable display names until the idempotency key expires (the existing 3.2 retention). The API re-filters them on replay (L2).
+
+## Final acceptance review (2026-11-15)
+
+Re-checked against the final executable code `c476912`. Nothing security-relevant changed after the fixes in `12e9c89`; `c476912` changed only contract pins.
+
+| Finding    | Final status                                                                                                                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M1         | **Fixed.** Overlap ids pass the other side's visibility; test 24 with its two-program control; mutant N17 killed.                                                                                                    |
+| L2         | **Fixed.** Publication replays re-filter the stored list through current `workforce.read`, age protection and `users.read`; mutants N18–N20 killed. Impact and move-future-duties success bodies hold no recipients. |
+| L3         | **Partly fixed.** Fixed: `created_at` forced; coverage notice kind tied to the published change (mutants D3, D4). **Open:** duty-kind precision, `delivery_state` and late inserts by a direct SQL writer.           |
+| L1         | **Open (documented).** Same read pattern as every existing read endpoint.                                                                                                                                            |
+| I1, I2, I3 | **Open (informational, by design).**                                                                                                                                                                                 |
+
+**No Critical, High or Medium finding is unresolved.** Notification details still require current SELF `schedules.read`; age-protected names are withheld without `read_minors`; cross-program segment and undeliverable restrictions are unchanged. The P35-11 acknowledgement is not a bypass (`OPEN-DECISIONS.md` §15).

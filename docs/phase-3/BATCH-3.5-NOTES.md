@@ -1,6 +1,6 @@
 # Phase 3, Batch 3.5 — Notifications and Expected Work (Backend)
 
-**Status:** the design reconciliation below was written **before coding**. Choices that the approved documents do not settle are listed as P35-n for owner confirmation.
+**Status:** the design reconciliation below was written **before coding**. Choices that the approved documents do not settle are listed as P35-n. **P35-1 to P35-17 were Owner-approved on 2026-11-15**, with the P35-5 and P35-11 clarifications (`OPEN-DECISIONS.md` §15). The final acceptance review is §10.
 
 **Authorization and baseline:**
 
@@ -173,7 +173,7 @@
 - **`dutyGroupId`:** always `null` (§1).
 - **COVERAGE segments** (P35-15): `positionId` is the substitute assignment's position; location and label come from the duty's published revision.
 
-## 6. Design choices (owner confirmation requested)
+## 6. Design choices (✅ Owner-approved 2026-11-15, with the P35-5 and P35-11 clarifications in `OPEN-DECISIONS.md` §15)
 
 | ID     | Choice                                                                                                                                                                                                                                       | Why                                                                                         |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -252,6 +252,65 @@
 - **Duty groups** (S33) do not exist, so `dutyGroupId` is always `null`.
 - **`OVERLAP_REVOKED`** is not emitted (P35-5).
 - **Impact preview:** it lists only the certain recipients. A `REASSIGN` target is checked when the resolution is sent (P35-11).
-- **Unexplained intermittent `409`:** the S31 coverage-publication measurement got one in 2 of 5 development runs. It could not be reproduced, and a diagnostic now prints the body if it recurs. **It is not explained and not closed.**
+- **Intermittent `409` in the S31 coverage-publication measurement (2 of 5 development runs): now explained** (§10.2). It is a **test-fixture defect introduced in 3.4B**, not a product defect: in about 1 run in 20 the fixture builds coverage whose substitutes hold a different position from the covered duties, and the product correctly refuses with `409 WARNINGS_UNACKNOWLEDGED` (`POSITION_DIFFERENT`, approved P34B-6). Reproduced deterministically. **The fixture fix is a recommended follow-up** (test only); until then the measurement can fail in about 5% of S31 runs.
 - **No external delivery:** a Person without an account has no other channel (no email or SMS; B13-7).
 - **Security review residuals** (`BATCH-3.5-SECURITY-REVIEW.md`): L1 (expected segments read grants and data like the existing read endpoints, outside one transaction); the unchanged parts of L3 (a direct SQL writer can still choose a duty kind, `delivery_state`, or reference an older publication); undeliverable display names stay in the idempotency row until the key expires (re-filtered on replay).
+
+## 10. Final acceptance review (2026-11-15)
+
+### 10.1 Repository state
+
+- `main` at `8adb7592a881ba7a27906f9d8ce92c908ff98dc9`; Draft PR rahilashraf/iok-hrms#33 open, head `f824db3` before this review.
+- **Final executable code: `c476912`.** The commits after it (`e687315`, `f824db3` and this review's commits) change documentation only; `git diff c476912 HEAD -- apps packages` is empty. **15-check run 3 (`e687315`, 15/15) therefore still applies.**
+
+### 10.2 The intermittent coverage-publication `409`
+
+**Evidence.**
+
+- The two genuine failures (`int-35dev`, `perf35-1`) were `409` from `POST /schedules/publications` in "serves coverage at S31 volumes", before the body diagnostic existed, so the code was not captured then.
+- `perf35-2` and `perf35-3` are **not** further occurrences: in those runs a temporary probe (never committed) published the month first and succeeded (`201`); the measured publish then had nothing left to confirm, so "0 COVERAGE items" was a probe artifact.
+- On this path, a `409` can only be `CONFLICT` (a Person not locked, or a database guard) or `WARNINGS_UNACKNOWLEDGED` (an unacknowledged warning other than `UNDELIVERABLE_RECIPIENTS`); `PUBLICATION_BLOCKED` is `422`.
+
+**Cause (fixture, from 3.4B).**
+
+- The S31 seed gives each assignment program index `(2n + s) mod 20` and position index `(n + s) mod 10`, so **every assignment of a program has one position**; only program ranks 0 and 19 (by id) map to position rank 0.
+- The coverage fixture (added in 3.4B, rahilashraf/iok-hrms#32) gives all 20 substitutes `(SELECT id FROM positions ORDER BY id LIMIT 1)`, position rank 0, and covers duties of `p2`: the program with the most assignments, ties broken by id, excluding the main `program`. All programs have 40 assignments, so `p2` is the lowest-id program other than `program`.
+- `program` is the program of the lowest-id adult assignment: random, rank 0 in about 1 run in 20. Then `p2` is rank 1 (position 1), every coverage has `POSITION_DIFFERENT`, and the publication is refused because the test does not acknowledge it.
+- **The product behaves as approved:** P34B-6 (`POSITION_DIFFERENT` warns even before activation) and P34A-16 (acknowledging it needs a reason).
+
+**Reproduction (disposable scratch databases; the fixture forced by a temporary, uncommitted patch; `SCHEDULE_PERF_HISTORY_DAYS=30`; S31 thresholds unchanged).**
+
+| Main program rank | `p2` rank | `p2` positions | Substitute position | Result                                                                                                                     |
+| ----------------- | --------- | -------------- | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 0                 | 1         | rank 1         | rank 0              | **`409 WARNINGS_UNACKNOWLEDGED`**, `publicationWarnings: [{ code: "POSITION_DIFFERENT", subjectIds: [600 coverage ids] }]` |
+| 1 (control)       | 0         | rank 0         | rank 0              | `201`; the test passes                                                                                                     |
+
+**Batch 3.5's role.** None in the cause: `coverage-substitute.ts` and the gate's warning logic are unchanged since 3.4B, and so is the fixture's program and position selection. 3.5 only added the `UNDELIVERABLE_RECIPIENTS` acknowledgement to that request, which cannot satisfy `POSITION_DIFFERENT`. The 3.4B test sent no acknowledgement at all, so the same `409` was latent there.
+
+**Disposition: resolved (test-fixture issue, with evidence); the refusal itself is expected behaviour.** No product change. **Not a merge blocker** (no product, data or security effect). **Recommended follow-up (test only, outside this authorization):** give the fixture's substitutes the position of `p2`'s assignments (or choose `p2` deterministically), and keep the diagnostic. Until then the S31 measurement can fail in about 5% of runs, and a failure prints the problem body.
+
+### 10.3 Migration ordering (`20261124120000_notifications`)
+
+- **Order:** Prisma applies migration directories in lexicographic order of their names. The directory names are unique (no duplicated timestamp) and already sorted; `20261124120000_notifications` is the last, after `20261123130000_supply_coverage`.
+- **Future-dated names are the established convention**, not an error: the timestamps are sequential batch identifiers (3.3 merged 2026-11-11 as `20261121…`, 3.4A on 11-12 as `20261122…`, 3.4B on 11-13 as `20261123…`).
+- **Dependencies:** every object it references exists earlier (`persons` 20261106120000; `shift_occurrences` 20261116130000; `schedule_publications`, `schedule_publication_items` and the `schedule_publication_change` enum 20261120130000; `coverage_requirements` and `coverage_assignments` 20261123130000). Applied to fresh databases in all three 15-check runs (check 7), with no drift (check 8) and status up to date (check 9).
+- **Additive and forward-only:** three new enums, one new table with its constraints, indexes, functions and triggers, and one `ADD COLUMN … NOT NULL DEFAULT 0` with a `CHECK`. No drop, rename or type change. No earlier migration changed (`git diff 8adb759 -- apps/api/prisma/migrations` adds only this directory). Its own text changed during the batch (security review L3) before it was applied anywhere outside disposable test databases.
+- **Future risk:** a migration generated with the wall-clock timestamp (for example `prisma migrate dev` on 2026-11-16 would produce `20261116…`) would sort **before** existing migrations. `migrate deploy` would apply it out of order on existing databases and before its dependencies on a fresh one (which checks 6–9 would catch). **Rule for later batches:** name the next migration after the last one (`20261125120000_…` or later). No rename of this verified migration is needed.
+- **Verdict: ordering is safe.** No production migration was run.
+
+### 10.4 Security findings (final)
+
+- **No unresolved Critical, High or Medium finding.** M1 (Medium) is fixed: the expected-segments overlap ids pass the other side's visibility (test 24 with its control; mutant N17 killed).
+- **L2 fixed** (publication replays re-filter the stored list; mutants N18–N20 killed). **L3 partly fixed:** `created_at` forced and the coverage notice kind tied to the published change (mutants D3, D4); duty-kind precision, `delivery_state` and late inserts by a direct SQL writer remain open (documented, not marked fixed).
+- **L1** (expected segments read grants and data outside one transaction, like every existing read endpoint) and **I1–I3** remain open as documented.
+- Notification details still require current SELF `schedules.read`; age-protected names stay withheld without `read_minors`; cross-program segments and undeliverable lists stay filtered. Nothing changed since the review fixes (`12e9c89`); `c476912` changed only contract pins.
+
+### 10.5 Test reliability
+
+- Run 2's failure (`scoped-review` Q3, `409 POSSIBLE_DUPLICATE` in `w.person`) is the pre-existing short-suffix name collision in `test/support/work.ts`; Batch 3.5 does not touch that helper, that test or the people service. No assertion was weakened.
+- Run 3 used the same executable code (`e687315` vs `c476912`: no difference under `apps` and `packages`), on freshly recreated `*_test` databases (checks 6 and 12) and per-suite scratch databases.
+- **Recommended follow-up (test only):** give `w.person` names full entropy (a UUID-derived suffix, as `notifications.int-spec.ts` does), so the Phase 2 duplicate rule never matches two fixtures.
+
+### 10.6 What this review changed
+
+Documentation only: this section, the approvals (§6, `OPEN-DECISIONS.md` §15), the §9 residual, and the matching lines of the security, verification and performance reports. No product code, migration, contract, test or test configuration changed; the reproduction patch was temporary and reverted.

@@ -46,7 +46,7 @@ Thresholds were not changed. Against the 3.4B figure (1.52 s), the notice write 
 ## Development runs (recorded, not hidden)
 
 - **Program-month preview p95 3,439 ms** in one development run: the known single-sample outlier recorded in 3.4A and 3.4B (checkpoint I/O after the million-row seed). A `PERF_SAMPLES` rerun gave 638–817 ms. Run 1 above: 745 ms.
-- **Coverage publication `409`** in the S31 measurement in 2 of 5 development runs. It was not reproduced afterwards, and it did not occur in any of the three 15-check runs. A permanent diagnostic prints the body if it recurs. **It is not explained and remains open** (BATCH-3.5-NOTES §9).
+- **Coverage publication `409`** in the S31 measurement in 2 of 5 development runs, absent from all three 15-check runs. **Explained in the final acceptance review** (BATCH-3.5-NOTES §10.2): a 3.4B fixture defect. In about 1 run in 20 the fixture's substitutes hold a different position from the covered duties, and the product correctly answers `409 WARNINGS_UNACKNOWLEDGED` (`POSITION_DIFFERENT`). Reproduced deterministically, with a passing control. Not a product or performance issue. The fixture fix is a recommended test-only follow-up; the diagnostic stays.
 
 ## Not measured
 
