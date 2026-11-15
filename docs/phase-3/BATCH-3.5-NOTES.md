@@ -168,6 +168,7 @@
   - **Visibility:** each segment is returned only when the caller's `schedules.read` reaches its assignment, with the 3.1A visibility predicate and age protection.
   - **`UNCOVERED`** segments are returned only for duties held by the requested Person.
   - **Hidden Person:** `404` when no assignment of the Person is visible.
+  - **`overlapAuthorizationIds`** (security review M1): an id is returned only when the **other side** of that overlap is also visible to the caller (the 3.3 both-sides rule). The internal service keeps every id.
   - **`coverSought`** derives from working-state `EXPLORING` requests, which P34B-18 shows only to working readers. The endpoint computes it only for duties where the caller has working access; for the rest it is `false`, and the response says `coverSoughtDisclosed: false`. The internal service always computes it.
 - **`dutyGroupId`:** always `null` (§1).
 - **COVERAGE segments** (P35-15): `positionId` is the substitute assignment's position; location and label come from the duty's published revision.
@@ -207,7 +208,7 @@
 
 ## 8. Tests (scenario map)
 
-`test/notifications.int-spec.ts` has 22 tests on the shared test database, with full-entropy fixture names.
+`test/notifications.int-spec.ts` has 24 tests on the shared test database, with full-entropy fixture names.
 
 | Brief scenario            | Test                                                                                                                                                                                     |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -221,12 +222,13 @@
 | 16 (concurrent reads)     | "16: concurrent read and read-all…" (first read time kept; direct-SQL guards)                                                                                                            |
 | 17 (retention)            | "17: read notices older than 180 days are hidden…" (an app clock 181 days later; the row still exists)                                                                                   |
 | 18–23 (segments)          | "18–23: holder minus published releases…" (EXPLORING keeps the holder, `coverSought`; two substitutes; UNCOVERED; pending change ignored)                                                |
-| 24 (overlaps)             | "24: authorized overlaps carry the authorization id…"                                                                                                                                    |
+| 24 (overlaps)             | "24: authorized overlaps carry the authorization id…" (also M1: a one-program reader gets no id for a hidden other side, with a two-program control)                                     |
 | 25 (overnight, DST)       | "25: overnight and DST…" (2027-03-13 22:00 → 06:00 across spring-forward: 7 h, attributed to the 13th)                                                                                   |
 | 26, 27 (privacy, range)   | "26–27: per-assignment visibility, age protection, 404…, the 31-day limit" and "/me/schedule: … minors withheld"                                                                         |
 | 28 (termination)          | "28: ending the holder with ATTRIBUTE_TO_SUBSTITUTE…"                                                                                                                                    |
 | 29 (races)                | "29: publication racing an account unlink" (barrier on the access-control lock, both orders, 3 laps each)                                                                                |
 | 30 (audit, fields)        | "30: the publication audit holds counts only…" and "notification inserts are bound to their publication and subject (direct SQL)"                                                        |
+| Security review           | "security review L2: an idempotent replay re-filters…"; "security review L3: a coverage notice kind follows the published change…"; test 11 also covers the replay re-filter helper      |
 | Others                    | details withheld without SELF `schedules.read`; move-future-duties and impact acknowledgement                                                                                            |
 
 **Also added:**
@@ -252,3 +254,4 @@
 - **Impact preview:** it lists only the certain recipients. A `REASSIGN` target is checked when the resolution is sent (P35-11).
 - **Unexplained intermittent `409`:** the S31 coverage-publication measurement got one in 2 of 5 development runs. It could not be reproduced, and a diagnostic now prints the body if it recurs. **It is not explained and not closed.**
 - **No external delivery:** a Person without an account has no other channel (no email or SMS; B13-7).
+- **Security review residuals** (`BATCH-3.5-SECURITY-REVIEW.md`): L1 (expected segments read grants and data like the existing read endpoints, outside one transaction); the unchanged parts of L3 (a direct SQL writer can still choose a duty kind, `delivery_state`, or reference an older publication); undeliverable display names stay in the idempotency row until the key expires (re-filtered on replay).
