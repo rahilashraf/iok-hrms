@@ -193,3 +193,62 @@
 | P35-15 | `COVERAGE` segment `positionId` is the substitute assignment's position                                                                                                                                                                      | Phase 4 resolves policy per assignment                                                      |
 | P35-16 | Read notifications older than 180 days are hidden from the list; never deleted                                                                                                                                                               | S26                                                                                         |
 | P35-17 | Notification routes are self-service (signed in); the linked Person is resolved in the transaction                                                                                                                                           | API-CONTRACTS §6 "Signed in, linked Person"                                                 |
+
+## 7. Changes to earlier behaviour
+
+- **Publishing now warns on undeliverable recipients.** Any publication (manual, impact resolution, move-future-duties) that notifies a Person the caller covers who has no usable account needs `UNDELIVERABLE_RECIPIENTS` acknowledged (R5.2). It is not a block.
+  - Most synthetic test Persons have no account, so the existing Phase 3 suites acknowledge it through one test helper (`test/support/notifications.ts`). That is an input change, not a weakened assertion.
+  - One assertion now also expects `UNDELIVERABLE_RECIPIENTS` in a publication's `warningsAcknowledged`.
+- **Response additions:**
+  - publication preview and result: `undeliverable`;
+  - coverage request and coverage views: `undeliverable`, `null` for non-working readers;
+  - impact preview: `undeliverable`.
+- **Unchanged:** no existing route, permission, invariant or lock order changed. The notification rows are written after the publication items, inside the same transaction.
+
+## 8. Tests (scenario map)
+
+`test/notifications.int-spec.ts` has 22 tests on the shared test database, with full-entropy fixture names.
+
+| Brief scenario            | Test                                                                                                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1, 2 (published vs draft) | "1–2: a draft notifies nobody; publishing notifies…" (also change and cancellation, and stored columns only)                                                                             |
+| 3 (rollback)              | "3: a rolled-back publication writes no notification" (writer inside a rolled-back transaction, with a control; a refused publication)                                                   |
+| 4 (replay)                | "4: an idempotent replay…"                                                                                                                                                               |
+| 5–7 (coverage)            | "5–7: EXPLORING/PROPOSED/DRAFT coverage notifies nobody…" (staged release only once published; no reason, note or pay)                                                                   |
+| 8–10, 12 (undeliverable)  | "8–10, 12: no account and an unusable account…" (preview, 409 with the list, acknowledgement, `UNDELIVERABLE_AT_CREATION`, stored count, coverage view, no reasons without `users.read`) |
+| 11 (hidden recipients)    | "11: hidden recipients are neither listed nor counted" (another program; age protection)                                                                                                 |
+| 13–15 (link, IDOR)        | "13–15: reads follow the current link…" (same 404 for another Person's id and a random id; unlink, new link, relink)                                                                     |
+| 16 (concurrent reads)     | "16: concurrent read and read-all…" (first read time kept; direct-SQL guards)                                                                                                            |
+| 17 (retention)            | "17: read notices older than 180 days are hidden…" (an app clock 181 days later; the row still exists)                                                                                   |
+| 18–23 (segments)          | "18–23: holder minus published releases…" (EXPLORING keeps the holder, `coverSought`; two substitutes; UNCOVERED; pending change ignored)                                                |
+| 24 (overlaps)             | "24: authorized overlaps carry the authorization id…"                                                                                                                                    |
+| 25 (overnight, DST)       | "25: overnight and DST…" (2027-03-13 22:00 → 06:00 across spring-forward: 7 h, attributed to the 13th)                                                                                   |
+| 26, 27 (privacy, range)   | "26–27: per-assignment visibility, age protection, 404…, the 31-day limit" and "/me/schedule: … minors withheld"                                                                         |
+| 28 (termination)          | "28: ending the holder with ATTRIBUTE_TO_SUBSTITUTE…"                                                                                                                                    |
+| 29 (races)                | "29: publication racing an account unlink" (barrier on the access-control lock, both orders, 3 laps each)                                                                                |
+| 30 (audit, fields)        | "30: the publication audit holds counts only…" and "notification inserts are bound to their publication and subject (direct SQL)"                                                        |
+| Others                    | details withheld without SELF `schedules.read`; move-future-duties and impact acknowledgement                                                                                            |
+
+**Also added:**
+
+- the unit test `src/notifications/notices.spec.ts`;
+- the contract test `packages/contracts/src/notifications.spec.ts`;
+- the route-protection pins;
+- an S31 test in `scheduling-performance.int-spec.ts`.
+
+## 9. Residuals (not resolved by this batch)
+
+**Carried forward unchanged:**
+
+- PP-L4, F3, F8, P33-14 and SM5;
+- the narrow P32-10/F1 exception;
+- the 3.4B residual L2 and the 3.4A/3.4B residuals;
+- the test-infrastructure follow-ups. Short random name suffixes still collide in the shared test database: in one development run, 6 tests failed on a database holding about 3,800 accumulated Persons, and all passed on a fresh one.
+
+**New in 3.5:**
+
+- **Duty groups** (S33) do not exist, so `dutyGroupId` is always `null`.
+- **`OVERLAP_REVOKED`** is not emitted (P35-5).
+- **Impact preview:** it lists only the certain recipients. A `REASSIGN` target is checked when the resolution is sent (P35-11).
+- **Unexplained intermittent `409`:** the S31 coverage-publication measurement got one in 2 of 5 development runs. It could not be reproduced, and a diagnostic now prints the body if it recurs. **It is not explained and not closed.**
+- **No external delivery:** a Person without an account has no other channel (no email or SMS; B13-7).
