@@ -12,7 +12,7 @@
   - eligibility and safeguarding classification (not activated);
   - workforce-impact resolution, notifications, My Schedule, the Phase 4 expected-work contract, the Salah responsibility slots and timetable;
   - the full management and employee UI.
-- **Acceptance matrix (SA1–SA96).** 75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED (duty groups, SA61–SA62), **0 FAIL**. Every PARTIAL names its residual gap ([`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md)).
+- **Acceptance matrix (SA1–SA96).** 74 PASS, 20 PARTIAL, 2 NOT IMPLEMENTED (duty groups, SA61–SA62), **0 FAIL**. Every PARTIAL names its residual gap ([`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md)).
 - **Batch 3.8 product corrections (approved designs, small, tested):**
   - **PP-L4:** the qualification issue-date rule;
   - **F3 (2):** the withheld `unstaffed` value;
@@ -22,7 +22,7 @@
   - Every ARCHITECTURE §16 target is met.
   - One finding has no target: the organization-wide published overlaps page takes 2.0–2.2 s at worst-case density (F-P1).
 - **Security.** The independent review found no Critical or High issues. The Medium (M1) and one Low (L1) are fixed; one Low needs an Owner decision.
-- **Test reliability.** The unexplained Batch 3.6 accessibility failure was diagnosed and fixed in the harness: scans could run during a CSS colour transition. The intermittent preview-timing failures were investigated: they correlate with host IO stalls in the test container, not with checkpoints or query plans. No threshold was changed.
+- **Test reliability.** The unexplained Batch 3.6 accessibility failure was diagnosed and fixed in the harness: scans could run during a CSS colour transition. The intermittent preview-timing failures were investigated: they correlate with host IO stalls in the test container, not with query plans. The IO source (a spread checkpoint or kernel writeback) is not proven. No threshold was changed.
 - **Recommendation.** **Batch 3.8 code: accept with the noted decisions.** **Phase 3 functional acceptance: accept with conditions** (decisions D-G13, D-1 to D-3). **Production readiness: not ready** until the pre-production items in §12 are closed.
 
 ## 2. Baseline and branch
@@ -47,14 +47,14 @@ The full table is in [`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.
 | SA31–SA34 multi-program | 2      | 2 (SA32, SA34)                                     | —               |
 | SA35–SA42 coverage      | 6      | 2 (SA40, SA42)                                     | —               |
 | SA43–SA48 changes       | 5      | 1 (SA47)                                           | —               |
-| SA49–SA53 permissions   | 4      | 1 (SA52)                                           | —               |
+| SA49–SA53 permissions   | 3      | 2 (SA51, SA52)                                     | —               |
 | SA54–SA57 concurrency   | 4      | —                                                  | —               |
 | SA58–SA60 Phase 4       | 3      | —                                                  | —               |
 | SA61–SA80 Revision 2    | 15     | 3 (SA67, SA76, SA79)                               | 2 (SA61, SA62)  |
 | SA81–SA96 Revision 3    | 8      | 8 (SA81, SA84, SA85, SA86, SA88, SA90, SA93, SA94) | —               |
-| **Total**               | **75** | **19**                                             | **2**           |
+| **Total**               | **74** | **20**                                             | **2**           |
 
-No scenario FAILED: no test contradicts an approved requirement. The 21 scenarios that are not PASS fall into three groups.
+No scenario FAILED: no test contradicts an approved requirement. The 22 scenarios that are not PASS fall into three groups.
 
 **A. They prevent Phase 3 functional acceptance unless the Owner decides. An approved behaviour is not built.**
 
@@ -74,21 +74,22 @@ No scenario FAILED: no test contradicts an approved requirement. The 21 scenario
 
 **C. Documented deferrals: the behaviour is implemented, and the evidence is thinner than the scenario's full wording.** None shows a defect. Each is listed for follow-up tests and is non-blocking.
 
-| Scenario   | Missing evidence                                                   |
-| ---------- | ------------------------------------------------------------------ |
-| SA2        | An API test of an anchor change                                    |
-| SA32       | The candidate busy-time check, run as a program-scoped scheduler   |
-| SA34       | Random-world parity                                                |
-| SA40       | The 30/31-day expiring boundary at API level                       |
-| SA42       | The one-off overlap rule and the ONE_OFF audit details             |
-| SA52       | A grant revoked during a publish                                   |
-| SA67       | T8 stress with coverage operations                                 |
-| SA76       | Concurrent resolutions sharing a substitute                        |
-| SA81       | I9 SINGLE race at 200 laps (100 today), and a JOINT duplicate race |
-| SA84       | Two cross-table races, tested sequentially                         |
-| SA85       | Stress without coverage operations; restore is verified            |
-| SA90       | A multi-person report world                                        |
-| SA93, SA94 | Every independence claim for congregations and joint holders       |
+| Scenario   | Missing evidence                                                                                              |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| SA2        | An API test of an anchor change                                                                               |
+| SA32       | The candidate busy-time check, run as a program-scoped scheduler                                              |
+| SA34       | Random-world parity                                                                                           |
+| SA40       | The 30/31-day expiring boundary at API level                                                                  |
+| SA42       | The one-off overlap rule and the ONE_OFF audit details                                                        |
+| SA51       | A substitute releasing their own confirmed cover (the other self-involvement refusals are audited and tested) |
+| SA52       | A grant revoked during a publish                                                                              |
+| SA67       | T8 stress with coverage operations                                                                            |
+| SA76       | Concurrent resolutions sharing a substitute                                                                   |
+| SA81       | I9 SINGLE race at 200 laps (100 today), and a JOINT duplicate race                                            |
+| SA84       | Two cross-table races, tested sequentially                                                                    |
+| SA85       | Stress without coverage operations; restore is verified                                                       |
+| SA90       | A multi-person report world                                                                                   |
+| SA93, SA94 | Every independence claim for congregations and joint holders                                                  |
 
 Nothing in groups B or C is marked PASS without the evidence the matrix cites.
 
@@ -165,7 +166,7 @@ See [`docs/perf/phase-3-3.8.md`](../perf/phase-3-3.8.md). The clean run r5, at S
 **The preview-timing outlier:**
 
 - It is investigated in the perf report.
-- It correlates with host IO stalls (PSI IO 18–21 % in all three failed runs, including Batch 3.8 run 2; ≤ 1 % in passing runs). No PostgreSQL checkpoint occurred during the window. It is amplified by the p95-of-20-equals-max method.
+- It correlates with host IO stalls (PSI IO peaks of 18.6–21.5 % in all three failed runs, including Batch 3.8 run 2; ≤ 1 % in passing runs). A spread checkpoint was in progress during run 2's stall, but wrote few buffers; the cause is not proven. It is amplified by the p95-of-20-equals-max method.
 - It is not a product regression.
 - Decision D-6. Thresholds unchanged.
 
@@ -272,11 +273,11 @@ Separate approvals are also needed for:
 
 See [`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md) for every run, with failures and retries preserved.
 
-| Run   | Code                         | Result                                                                                                                                                                                                                                                                                                                                                                 |
-| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | `7edfbb9`                    | Check 1 failed (an unformatted docs file). Checks 2–9 passed. The run was interrupted by a container restart during check 10.                                                                                                                                                                                                                                          |
-| 2     | `8697a3d` (= `7edfbb9` code) | Check 10: 1,166/1,167 (the preview outlier, p95 3,647 ms, with an IO spike and no checkpoint). Check 12: 155/156 (a vacuous `admin.e2e.ts` assertion, fixed). Checks 11 and 12b: the Next.js build gate. Everything else passed.                                                                                                                                       |
-| **3** | **`6930edb`**                | **Checks 1–10 and 13–15 pass**: unit 803/803; integration 1,167/1,167; browser 156/156; audit with no high or critical findings (1 moderate, D-10); 321 commits with no leaks; backup 11/11. **Checks 11 and 12b** were refused by the Next.js build gate before any work. On the same commit, **build retry 1: pass**, and **second browser pass, retry 2: 156/156**. |
+| Run   | Code                         | Result                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `7edfbb9`                    | Check 1 failed (an unformatted docs file). Checks 2–9 passed. The run was interrupted by a container restart during check 10.                                                                                                                                                                                                                                                                                                |
+| 2     | `8697a3d` (= `7edfbb9` code) | Check 10: 1,166/1,167 (the preview outlier, p95 3,647 ms, during an IO spike). Check 12: 155/156 (a vacuous `admin.e2e.ts` assertion, fixed). Checks 11 and 12b: the Next.js build gate. Everything else passed.                                                                                                                                                                                                             |
+| **3** | **`6930edb`**                | **Checks 1–10, 12 and 13–15 pass**: unit 803/803; integration 1,167/1,167; browser 156/156; audit with no high or critical findings (1 moderate, D-10); 321 commits with no leaks; backup 11/11. **Checks 11 and 12b** were refused by the Next.js build gate at the end of `next build` (after compiling), before any test ran. On the same commit, **build retry 1: pass**, and **second browser pass, retry 2: 156/156**. |
 
 S31 full volume: r5 10/10 (clean). Targeted tests: gap tests 28/28; PP-L4, F3 and CLI suites 60/60; 3 of 3 mutants killed.
 
@@ -293,5 +294,5 @@ Recorded in the Draft PR description, which is the PR head at the time it was op
 | Outcome                                 | Recommendation                                                                                                                                                                                                                                                                 |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Batch 3.8 code acceptance**           | **Accept** (merge after review). The corrections are small, tested and mutation-checked. No Critical or High findings.                                                                                                                                                         |
-| **Final Phase 3 functional acceptance** | **Accept with conditions.** The Owner decides D-G13, D-1 (SA24 totals), D-2 (SA47 templates) and D-3 (SA61–SA62 duty groups), and accepts the 19 PARTIAL residuals as documented.                                                                                              |
+| **Final Phase 3 functional acceptance** | **Accept with conditions.** The Owner decides D-G13, D-1 (SA24 totals), D-2 (SA47 templates) and D-3 (SA61–SA62 duty groups), and accepts the 20 PARTIAL residuals as documented.                                                                                              |
 | **Production deployment readiness**     | **Not ready.** Required first: F8 role split and privilege verification, F3 (4) sign-off, D-4, D-5, D-7, D-8, D-10, the operator procedures (DEPLOYMENT and SECURITY-OPERATIONS) and the deployment gate. Safeguarding enforcement stays inactive until the Owner's procedure. |
