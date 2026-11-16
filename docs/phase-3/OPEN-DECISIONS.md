@@ -714,3 +714,18 @@ Reconciliation, gaps and design choices: [`BATCH-3.6-NOTES.md`](BATCH-3.6-NOTES.
 **G7 as implemented (summary).** `GET /schedules/publications/preview` returns `previewToken`; `POST /schedules/publications` requires it and recomputes it inside its transaction, under its locks, refusing any difference with `409 PUBLICATION_PREVIEW_STALE` (nothing written). It applies to manual publication only. Discard, impact-resolution and move-future-duties publications do not use it: they publish only what their own authorized operation changes in its own transaction, bound by their own concurrency checks (the impact token, versions). There is no client-controlled exemption. Authorization, eligibility and safeguarding gates, overlap rules, warning acknowledgements and self-involvement are unchanged, and are still evaluated after the token check.
 
 **Carried forward unchanged:** PP-L4, F3, F8, P33-14, SM5, the narrow P32-10/F1 exception, the Batch 3.4 and 3.5 security residuals, and the two known test-fixture reliability issues.
+
+## 17. Batch 3.7: coverage, overlaps, My Schedule, notifications and workforce-impact UI (2026-11-16)
+
+Frontend only; no API or schema change. Reconciliation and design choices: [`BATCH-3.7-NOTES.md`](BATCH-3.7-NOTES.md). The batch was built within the existing contracts. The gaps below did not block it and **await owner decisions** (each would be a backend enhancement in a later batch):
+
+| ID  | Gap                                                                                       | Handling in 3.7                                                                     | Status                |
+| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------- |
+| G8  | No holder, substitute or coverage-status filter on `GET /schedules/coverage`.             | Not offered; coverage grouped per request.                                          | Awaiting owner review |
+| G9  | No single coverage-request read.                                                          | The board reloads; the drawer filters one day of one program.                       | Awaiting owner review |
+| G10 | No pre-revocation (dry-run) preview for an overlap authorization.                         | The dialog lists published overlaps citing it; the result shows the API's list.     | Awaiting owner review |
+| G11 | Candidates carry `positionId` only.                                                       | Titles from the scoped assignment read, never guessed.                              | Awaiting owner review |
+| G12 | No engagement-level schedule-impact preview.                                              | The 409's counts and token, plus per-assignment previews where the caller may read. | Awaiting owner review |
+| G13 | The roadmap lists classification report and activation pages for 3.7; the brief does not. | Not built; safeguarding enforcement not activated.                                  | Awaiting owner review |
+
+**Carried forward unchanged:** PP-L4, F3, F8, P33-14, SM5, the narrow P32-10/F1 exception, the Batch 3.4–3.6 security residuals, the known test-fixture reliability issues, and the deferred enhancements G1, G2, G4 (G5 and G6 also not implemented).

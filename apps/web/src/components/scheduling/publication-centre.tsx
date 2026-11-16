@@ -13,7 +13,8 @@ import {
 } from '@iok/contracts';
 import { CheckCircle2, Send } from 'lucide-react';
 import Link from 'next/link';
-import { useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -72,10 +73,21 @@ export function PublicationCentre() {
   const { csrfToken } = useSession();
   const { programs } = useProgramOptions();
   const today = todayInToronto();
-  const [programId, setProgramId] = useState('');
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(addDays(today, 27));
-  const [query, setQuery] = useState<{ programId: string; from: string; to: string } | null>(null);
+  // Batch 3.7: links from the Coverage Board and the awaiting queue open a program and dates
+  // (the preview still has to be reviewed; nothing is published from a link).
+  const params = useSearchParams();
+  const linked = (() => {
+    const p = params.get('program') ?? '';
+    const f = params.get('from') ?? '';
+    const t = params.get('to') ?? '';
+    return p && isDate(f) && isDate(t) && t >= f ? { programId: p, from: f, to: t } : null;
+  })();
+  const [programId, setProgramId] = useState(linked?.programId ?? '');
+  const [from, setFrom] = useState(linked?.from ?? today);
+  const [to, setTo] = useState(linked?.to ?? addDays(today, 27));
+  const [query, setQuery] = useState<{ programId: string; from: string; to: string } | null>(
+    linked,
+  );
   const [rangeError, setRangeError] = useState<string | null>(null);
   const preview = useApiQuery(
     query ? `/schedules/publications/preview${queryString(query)}` : null,
@@ -98,6 +110,15 @@ export function PublicationCentre() {
   const [result, setResult] = useState<Publication | null>(null);
   const [status, setStatus] = useState('');
   const resultRef = useRef<HTMLDivElement>(null);
+  // UX review #5: after "Review and publish" in the queue, focus moves to the loaded preview.
+  const previewRef = useRef<HTMLDivElement>(null);
+  const focusPreview = useRef(false);
+  useEffect(() => {
+    if (!focusPreview.current || preview.loading || !preview.data) return;
+    focusPreview.current = false;
+    previewRef.current?.focus();
+    previewRef.current?.scrollIntoView({ block: 'start' });
+  }, [preview.loading, preview.data]);
 
   const load = () => {
     setResult(null);
@@ -176,51 +197,104 @@ export function PublicationCentre() {
 
       {preview.error ? (
         <ErrorWithReload error={preview.error} onReload={preview.reload} />
-      ) : query && !p ? (
+      ) : query &&
+        (!p ||
+          preview.loading ||
+          p.programId !== query.programId ||
+          p.from !== query.from ||
+          p.to !== query.to) ? (
+        // Review fix (security L1): never show or publish an earlier preview while the requested
+        // one loads; the panel always belongs to the program and dates asked for.
         <Spinner label="Preparing the preview" />
       ) : p && query ? (
-        <PreviewPanel
-          key={JSON.stringify(query) + String(preview.loadedAt)}
-          preview={p}
-          scopeChanged={programId !== query.programId || from !== query.from || to !== query.to}
-          names={names}
-          csrfToken={csrfToken}
-          onPublished={(publication) => {
-            setResult(publication);
-            setStatus(
-              `Published ${publication.itemCount} change${publication.itemCount === 1 ? '' : 's'}.`,
-            );
-            requestAnimationFrame(() => resultRef.current?.focus());
-            preview.reload();
-            history.reload();
-            awaiting.reload();
-          }}
-          onStale={(message) => {
-            setStatus(message);
-            preview.reload();
-          }}
-        />
+        <div ref={previewRef} tabIndex={-1} className="focus:outline-none">
+          <PreviewPanel
+            key={JSON.stringify(query) + String(preview.loadedAt)}
+            preview={p}
+            scopeChanged={programId !== query.programId || from !== query.from || to !== query.to}
+            names={names}
+            csrfToken={csrfToken}
+            onPublished={(publication) => {
+              setResult(publication);
+              setStatus(
+                `Published ${publication.itemCount} change${publication.itemCount === 1 ? '' : 's'}.`,
+              );
+              requestAnimationFrame(() => resultRef.current?.focus());
+              preview.reload();
+              history.reload();
+              awaiting.reload();
+            }}
+            onStale={(message) => {
+              setStatus(message);
+              preview.reload();
+            }}
+          />
+        </div>
       ) : null}
 
       {awaiting.data && awaiting.data.items.length > 0 ? (
         <Card>
           <CardHeader
-            title="Waiting for a different publisher"
-            description="Changes prepared by the person they concern. You may publish them if they are not about you."
+            title={`Waiting for a different publisher (${awaiting.data.items.length})`}
+            description="Changes prepared by the person they concern (or, for cover, by the holder or substitute). They cannot publish their own changes, so someone else must. Your own changes are never listed here."
           />
           <ul className="divide-y divide-line">
             {awaiting.data.items.slice(0, 50).map((i) => (
               <li
                 key={`${i.subjectType}-${i.subjectId}`}
-                className="flex flex-wrap items-center gap-2 px-5 py-3 text-sm"
+                className="flex flex-col gap-2 px-5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
               >
-                <span className="text-ink">
-                  {formatLongDate(i.localDate)} · {timeRange(i.localStartTime, i.localEndTime, 0)}
-                </span>
-                {i.label ? <span className="text-ink-muted">{i.label}</span> : null}
-                {i.startsWithin72h ? (
-                  <StatusBadge tone="warning">Starts within 72 hours</StatusBadge>
-                ) : null}
+                <div className="min-w-0 space-y-1">
+                  <p className="text-ink">
+                    <span className="font-medium">
+                      {programs.find((x) => x.id === i.programId)?.name ?? 'Program'}
+                    </span>{' '}
+                    · {formatLongDate(i.localDate)} ·{' '}
+                    {timeRange(i.localStartTime, i.localEndTime, 0)}
+                    {i.label ? <span className="text-ink-muted"> · {i.label}</span> : null}
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    <StatusBadge tone="info">
+                      {i.subjectType === 'COVERAGE'
+                        ? 'Cover to confirm'
+                        : i.change === 'ADDED'
+                          ? 'New duty'
+                          : i.change === 'CANCELLED'
+                            ? 'Cancellation'
+                            : 'Changed duty'}
+                    </StatusBadge>
+                    <StatusBadge tone="neutral">Prepared by the person involved</StatusBadge>
+                    {i.startsWithin72h ? (
+                      <StatusBadge tone="warning">Starts within 72 hours</StatusBadge>
+                    ) : null}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  className="min-h-9 px-3"
+                  aria-label={`Review and publish: ${programs.find((x) => x.id === i.programId)?.name ?? 'program'}, ${formatLongDate(i.localDate)} ${timeRange(i.localStartTime, i.localEndTime, 0)}`}
+                  onClick={() => {
+                    setResult(null);
+                    setProgramId(i.programId);
+                    setFrom(i.localDate);
+                    setTo(i.localDate);
+                    const same =
+                      query?.programId === i.programId &&
+                      query.from === i.localDate &&
+                      query.to === i.localDate;
+                    setQuery({ programId: i.programId, from: i.localDate, to: i.localDate });
+                    if (same && !preview.loading) {
+                      // Re-review L1: the query is unchanged, so nothing reloads; focus now.
+                      previewRef.current?.focus();
+                      previewRef.current?.scrollIntoView({ block: 'start' });
+                    } else {
+                      focusPreview.current = true;
+                      setStatus('Loading the preview for that day.');
+                    }
+                  }}
+                >
+                  Review and publish
+                </Button>
               </li>
             ))}
           </ul>

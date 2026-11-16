@@ -10,6 +10,9 @@ import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Spinner, StatusBadge } from '@/components/ui/feedback';
+import Link from 'next/link';
+import { queryString } from '@/lib/workforce';
+import { DutyCoverage } from './duty-coverage';
 import { useOrganizationReference } from '@/components/workforce/reference';
 import { Detail, ErrorWithReload } from '@/components/workforce/ui';
 import { formatDateTime } from '@/lib/format';
@@ -283,6 +286,21 @@ export function DutyDrawer({
                 </Button>
               ) : null}
             </div>
+          ) : null}
+
+          {d.status !== 'CANCELLED' || d.publishedRevision !== null ? (
+            <DutyCoverage duty={d} canManage={working} onChanged={changed} />
+          ) : null}
+
+          {overlap && name?.personId ? (
+            <p className="text-sm">
+              <Link
+                className="inline-flex min-h-6 items-center text-brand-700 underline-offset-2 hover:underline"
+                href={`/scheduling/overlaps${queryString({ person: name.personId, from: d.localDate, to: d.localDate })}`}
+              >
+                See this overlap in Overlaps
+              </Link>
+            </p>
           ) : null}
 
           <section aria-labelledby="duty-history">

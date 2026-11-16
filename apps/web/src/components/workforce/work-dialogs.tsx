@@ -16,7 +16,7 @@ import {
   type EngagementKind,
   PAID_ENGAGEMENT_KINDS,
 } from '@iok/contracts';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Field } from '@/components/ui/field';
 import { Select } from '@/components/ui/select';
@@ -32,6 +32,11 @@ import {
 } from '@/lib/labels';
 import { useSession } from '@/lib/session-context';
 import { fieldErrorsOf, formatPeriod, isCalendarDate } from '@/lib/workforce';
+import {
+  type ImpactTarget,
+  ScheduleImpactPanel,
+  useScheduleImpact,
+} from '@/components/scheduling/schedule-impact';
 import { optionsOf, useOrganizationReference } from './reference';
 import { DateNote, FormDialog, PhaseBadge, useAction } from './ui';
 
@@ -326,10 +331,27 @@ export function EndDialog({
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
+  const operation = useIdempotentOperation();
   const [endDate, setEndDate] = useState(record.endDate ?? todayInToronto());
   const [category, setCategory] = useState('');
   const [reason, setReason] = useState('');
   const [local, setLocal] = useState<Record<string, string>>({});
+  // Batch 3.7 (brief §7): the assignments this end shortens, for the impact preview.
+  const targets = useMemo<ImpactTarget[]>(() => {
+    const ending =
+      subject === 'assignment'
+        ? [record as Assignment]
+        : (record as Engagement).assignments.filter(
+            (a) => a.status !== 'CANCELLED' && (a.endDate === null || a.endDate > endDate),
+          );
+    return ending.map((a) => ({
+      assignmentId: a.id,
+      label: `${a.program.name} · ${a.position.title}`,
+      change: 'END' as const,
+      date: endDate,
+    }));
+  }, [record, subject, endDate]);
+  const impact = useScheduleImpact(targets);
 
   function submit() {
     const found: Record<string, string> = {};
@@ -338,6 +360,8 @@ export function EndDialog({
       found.endDate = 'The last day must not be before the start.';
     if (!category) found.endReasonCategory = 'Choose why it ends.';
     if (!reason.trim()) found.reason = 'Enter a reason.';
+    const built = impact.build();
+    if (built && 'missing' in built) found.impact = built.missing;
     setLocal(found);
     if (Object.keys(found).length > 0) return;
     const body = {
@@ -345,14 +369,25 @@ export function EndDialog({
       endDate,
       endReasonCategory: category,
       reason: reason.trim(),
+      ...(built && 'resolution' in built ? { scheduleResolution: built.resolution } : {}),
     };
+    const idempotencyKey = built ? operation.keyFor(body) : undefined;
     void run(async () => {
+      try {
+        await sendEnd();
+      } catch (e) {
+        if (impact.handle(e)) return;
+        throw e;
+      }
+    });
+    async function sendEnd() {
       if (subject === 'engagement') {
         const res = await apiRequest(`/engagements/${record.id}/end`, {
           method: 'POST',
           csrfToken,
           schema: engagementEndResponseSchema,
           body,
+          idempotencyKey,
         });
         const n = res.data.endedAssignmentIds.length;
         onEnded(
@@ -366,10 +401,15 @@ export function EndDialog({
           csrfToken,
           schema: assignmentEndResponseSchema,
           body,
+          idempotencyKey,
         });
-        onEnded('Assignment ended.');
+        onEnded(
+          built
+            ? 'Assignment ended. Affected duties were resolved and published; see the Publication Centre history.'
+            : 'Assignment ended.',
+        );
       }
-    });
+    }
   }
 
   const errors = { ...fieldErrorsOf(error, ['endDate', 'endReasonCategory', 'reason']), ...local };
@@ -382,10 +422,12 @@ export function EndDialog({
           ? 'Ending is for work that finished. Assignments still running on the last day end with it. An assignment that starts later must be corrected or cancelled first; nothing is cancelled automatically.'
           : 'Ending is for work that finished. The assignment stays in the history.'
       }
-      submitLabel="End"
+      submitLabel={impact.active ? 'End and resolve duties' : 'End'}
       tone="danger"
       busy={busy}
       error={error}
+      size={impact.active || impact.blocked ? 'lg' : undefined}
+      cancelLabel={impact.active ? 'Back' : 'Cancel'}
       onClose={onClose}
       onSubmit={submit}
       onReload={onReload}
@@ -416,6 +458,11 @@ export function EndDialog({
         error={errors.reason ?? null}
         onChange={(e) => setReason(e.target.value)}
       />
+      <ScheduleImpactPanel
+        impact={impact}
+        exclude={targets.map((t) => t.assignmentId)}
+        error={errors.impact ?? null}
+      />
     </FormDialog>
   );
 }
@@ -436,8 +483,23 @@ export function CancelDialog({
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
+  const operation = useIdempotentOperation();
   const [reason, setReason] = useState('');
   const [local, setLocal] = useState<string | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
+  const targets = useMemo<ImpactTarget[]>(
+    () =>
+      (subject === 'assignment'
+        ? [record as Assignment]
+        : (record as Engagement).assignments.filter((a) => a.status !== 'CANCELLED')
+      ).map((a) => ({
+        assignmentId: a.id,
+        label: `${a.program.name} · ${a.position.title}`,
+        change: 'CANCEL' as const,
+      })),
+    [record, subject],
+  );
+  const impact = useScheduleImpact(targets);
 
   function submit() {
     if (!reason.trim()) {
@@ -445,16 +507,33 @@ export function CancelDialog({
       return;
     }
     setLocal(null);
+    const built = impact.build();
+    if (built && 'missing' in built) {
+      setImpactError(built.missing);
+      return;
+    }
+    setImpactError(null);
+    const body = {
+      version: record.version,
+      reason: reason.trim(),
+      ...(built && 'resolution' in built ? { scheduleResolution: built.resolution } : {}),
+    };
     void run(async () => {
-      await apiRequest(
-        `/${subject === 'engagement' ? 'engagements' : 'assignments'}/${record.id}/cancel`,
-        {
-          method: 'POST',
-          csrfToken,
-          schema: subject === 'engagement' ? engagementSchema : assignmentSchema,
-          body: { version: record.version, reason: reason.trim() },
-        },
-      );
+      try {
+        await apiRequest(
+          `/${subject === 'engagement' ? 'engagements' : 'assignments'}/${record.id}/cancel`,
+          {
+            method: 'POST',
+            csrfToken,
+            schema: subject === 'engagement' ? engagementSchema : assignmentSchema,
+            body,
+            idempotencyKey: built ? operation.keyFor(body) : undefined,
+          },
+        );
+      } catch (e) {
+        if (impact.handle(e)) return;
+        throw e;
+      }
       onCancelled(subject === 'engagement' ? 'Engagement cancelled.' : 'Assignment cancelled.');
     });
   }
@@ -468,10 +547,12 @@ export function CancelDialog({
           ? 'Cancel only a record entered in error. It is kept, marked cancelled, and its upcoming assignments are cancelled too. An engagement with an assignment that has already started cannot be cancelled: end it instead.'
           : 'Cancel only a record entered in error. It is kept, marked cancelled. To record work that finished, end it instead.'
       }
-      submitLabel="Cancel record"
+      submitLabel={impact.active ? 'Cancel record and resolve duties' : 'Cancel record'}
       tone="danger"
       busy={busy}
       error={error}
+      size={impact.active || impact.blocked ? 'lg' : undefined}
+      cancelLabel={impact.active ? 'Back' : 'Cancel'}
       onClose={onClose}
       onSubmit={submit}
       onReload={onReload}
@@ -482,6 +563,11 @@ export function CancelDialog({
         maxLength={1000}
         error={local ?? fieldErrorsOf(error, ['reason']).reason ?? null}
         onChange={(e) => setReason(e.target.value)}
+      />
+      <ScheduleImpactPanel
+        impact={impact}
+        exclude={targets.map((t) => t.assignmentId)}
+        error={impactError}
       />
     </FormDialog>
   );
@@ -532,6 +618,24 @@ export function AssignmentDialog({
     setJustification('');
   };
   const transfer = editing && programId !== assignment.program.id;
+  // Batch 3.7 (brief §7): the schedule changes a correction can cause (start later, end earlier,
+  // a program transfer), previewed when the API reports `409 SCHEDULE_IMPACT`.
+  const targets = useMemo<ImpactTarget[]>(() => {
+    if (!editing) return [];
+    const out: ImpactTarget[] = [];
+    const label = `${assignment.program.name} · ${assignment.position.title}`;
+    if (programId && programId !== assignment.program.id) {
+      out.push({ assignmentId: assignment.id, label, change: 'TRANSFER', toProgramId: programId });
+    }
+    if (isCalendarDate(startDate) && startDate > assignment.startDate) {
+      out.push({ assignmentId: assignment.id, label, change: 'START_LATER', date: startDate });
+    }
+    if (isCalendarDate(endDate) && (assignment.endDate === null || endDate < assignment.endDate)) {
+      out.push({ assignmentId: assignment.id, label, change: 'END', date: endDate });
+    }
+    return out;
+  }, [editing, assignment, programId, startDate, endDate]);
+  const impact = useScheduleImpact(targets);
 
   // Keep a current (possibly now inactive) value selectable when correcting.
   const withCurrent = (
@@ -548,9 +652,13 @@ export function AssignmentDialog({
     if (!positionId) found.positionId = 'Choose a position.';
     if (editing && !reason.trim()) found.reason = 'Enter a reason.';
     if (duplicate && !justification.trim()) found.justification = 'Enter a justification.';
+    const built = editing ? impact.build() : null;
+    if (built && 'missing' in built) found.impact = built.missing;
     setLocal(found);
     if (Object.keys(found).length > 0) return;
     const withJustification = duplicate ? { duplicateJustification: justification.trim() } : {};
+    const withResolution =
+      built && 'resolution' in built ? { scheduleResolution: built.resolution } : {};
     void run(async () => {
       try {
         if (editing) {
@@ -570,11 +678,13 @@ export function AssignmentDialog({
             setLocal({ positionId: 'Change at least one value.' });
             return;
           }
+          const patch = { ...body, ...withJustification, ...withResolution };
           await apiRequest(`/assignments/${assignment.id}`, {
             method: 'PATCH',
             csrfToken,
             schema: assignmentSchema,
-            body: { ...body, ...withJustification },
+            body: patch,
+            idempotencyKey: built ? operation.keyFor(patch) : undefined,
           });
           onSaved(transfer ? 'Assignment transferred.' : 'Assignment corrected.');
         } else {
@@ -598,6 +708,7 @@ export function AssignmentDialog({
           onSaved('Assignment added.');
         }
       } catch (err) {
+        if (editing && impact.handle(err)) return;
         const dup = (err as { duplicate?: DuplicateProblem | null }).duplicate;
         if (dup) {
           setDuplicate(dup);
@@ -740,6 +851,13 @@ export function AssignmentDialog({
           maxLength={1000}
           error={errors.reason ?? null}
           onChange={(e) => setReason(e.target.value)}
+        />
+      ) : null}
+      {editing ? (
+        <ScheduleImpactPanel
+          impact={impact}
+          exclude={[assignment.id]}
+          error={errors.impact ?? null}
         />
       ) : null}
     </FormDialog>

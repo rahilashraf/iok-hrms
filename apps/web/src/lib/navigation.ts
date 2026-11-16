@@ -2,7 +2,11 @@ import type { EffectiveAccessResponse } from '@iok/contracts';
 import {
   BarChart3,
   Award,
+  Bell,
   Briefcase,
+  CalendarCheck,
+  GitMerge,
+  LifeBuoy,
   CalendarClock,
   Building2,
   CalendarDays,
@@ -133,6 +137,25 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'workforce',
     visible: (p) => p.has('workforce.read'),
   },
+  // Batch 3.7 (P37-1): the employee's own published schedule (/me/schedule, SELF included) and
+  // in-app notifications. Visibility is usability only; the API decides.
+  {
+    key: 'my-schedule',
+    label: 'My Schedule',
+    icon: CalendarCheck,
+    href: '/my-schedule',
+    section: 'workforce',
+    visible: (p) => p.has('schedules.read'),
+  },
+  {
+    key: 'notifications',
+    label: 'Notifications',
+    icon: Bell,
+    href: '/notifications',
+    section: 'workforce',
+    // Schedule notifications; the header bell is shown to any account with a linked Person.
+    visible: (p) => p.has('schedules.read'),
+  },
   // Batch 2.11: documents. My Documents reads /me/documents (own records in self-visible
   // categories); the expiring report lists what the caller's document access covers.
   {
@@ -174,6 +197,22 @@ export const NAV_ITEMS: readonly NavItem[] = [
     label: 'Timetables',
     icon: Table2,
     href: '/scheduling/timetables',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.read'),
+  },
+  {
+    key: 'schedule-coverage',
+    label: 'Coverage Board',
+    icon: LifeBuoy,
+    href: '/scheduling/coverage',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.read'),
+  },
+  {
+    key: 'schedule-overlaps',
+    label: 'Overlaps',
+    icon: GitMerge,
+    href: '/scheduling/overlaps',
     section: 'scheduling',
     visible: (p) => p.hasUnit('schedules.read'),
   },
@@ -349,6 +388,8 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
       '/scheduling/templates': 'Schedule templates',
       '/scheduling/timetables': 'Timetables',
       '/scheduling/publication': 'Publication Centre',
+      '/scheduling/coverage': 'Coverage Board',
+      '/scheduling/overlaps': 'Overlaps',
     };
     return [{ label: 'Scheduling' }, { label: page[pathname] ?? 'Scheduling' }];
   }
@@ -362,6 +403,8 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
   if (pathname === '/workforce/assignments') return [{ label: 'Engagements & assignments' }];
   if (pathname === '/my-record') return [{ label: 'My record' }];
   if (pathname === '/my-documents') return [{ label: 'My documents' }];
+  if (pathname === '/my-schedule') return [{ label: 'My schedule' }];
+  if (pathname === '/notifications') return [{ label: 'Notifications' }];
   if (pathname === '/documents/expiring') return [{ label: 'Expiring documents' }];
   if (pathname === '/organization/document-categories') {
     return [{ label: 'Organization', href: '/organization' }, { label: 'Document categories' }];
