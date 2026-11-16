@@ -25,6 +25,11 @@ import {
 import { fromDbDate, localDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
+import {
+  type UndeliverableReason,
+  undeliverableOf,
+  undeliverableView,
+} from '../notifications/notices.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assignmentVisibleSql, coverageFor, nonSelf } from '../workforce/scope-coverage.js';
 import {
@@ -870,6 +875,44 @@ export class WorkforceImpactService {
    * access lock held): duty cancellations and successors, template ends and copies, one
    * `IMPACT_RESOLUTION` publication, the resolution record and its audit event.
    */
+  /**
+   * Batch 3.5 (R5.2, P35-11): a publication made by a resolution or a move notifies people; any
+   * the caller covers who cannot see the notice must be acknowledged (`409
+   * WARNINGS_UNACKNOWLEDGED` with the list; the transaction rolls back).
+   */
+  private async requireUndeliverableAcknowledged(
+    ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[]; today: string },
+    reasons: ReadonlyMap<string, UndeliverableReason>,
+    acknowledged: readonly string[],
+  ): Promise<void> {
+    if (reasons.size === 0 || acknowledged.includes('UNDELIVERABLE_RECIPIENTS')) return;
+    const undeliverable = await undeliverableView(
+      this.authz,
+      ctx.tx,
+      ctx.auth,
+      ctx.grants,
+      ctx.today,
+      reasons,
+    );
+    if (undeliverable.count === 0) return;
+    throw new AccessRefusal(
+      'WARNINGS_UNACKNOWLEDGED',
+      'Some people affected cannot see in-app notices. Acknowledge UNDELIVERABLE_RECIPIENTS (acknowledgeWarnings) and try again. Nothing was changed.',
+      undefined,
+      {
+        schedule: {
+          publicationWarnings: [
+            {
+              code: 'UNDELIVERABLE_RECIPIENTS',
+              subjectIds: undeliverable.people.map((p) => p.personId),
+            },
+          ],
+          undeliverable,
+        },
+      },
+    );
+  }
+
   async apply(ctx: ImpactContext, plan: ImpactPlan): Promise<{ publicationId: string | null }> {
     const { state: s, resolution: r } = plan;
     const actor = ctx.auth.user.id;
@@ -1044,6 +1087,13 @@ export class WorkforceImpactService {
         actorUserId: actor,
       });
       publicationId = written.id;
+      // Batch 3.5 (R5.2, P35-11): the resolution publishes, so notifying people without a
+      // usable account needs the acknowledgement; otherwise everything rolls back.
+      await this.requireUndeliverableAcknowledged(
+        ctx,
+        written.undeliverable,
+        r.acknowledgeWarnings ?? [],
+      );
     }
     const counts = {
       cancelled: cancelled.length,
@@ -1702,6 +1752,36 @@ export class WorkforceImpactService {
     });
     const inCategory = (k: DutyCategory) => (d: DutyRow) =>
       working.has(d.id) && (s.categories.get(d.id) ?? 'H1') === k;
+    // Batch 3.5 (R5.2, P35-11): the people the resolution will certainly notify (the affected
+    // published duties' Person, the substitutes of their published coverage, and the
+    // assignment's Person for coverage it provides) who cannot see the notice. A REASSIGN
+    // target is only known when the resolution is sent, which checks again exactly.
+    let undeliverable: ScheduleImpactPreview['undeliverable'] = { count: 0, people: [] };
+    if (detailed) {
+      const publishedDuties = s.duties.filter((d) => d.published_live).map((d) => d.id);
+      const substitutes =
+        publishedDuties.length === 0
+          ? []
+          : await this.prisma.$queryRaw<{ person_id: string }[]>`
+              SELECT DISTINCT substitute_person_id AS person_id FROM coverage_assignments
+              WHERE occurrence_id = ANY(${publishedDuties}::uuid[])
+                AND published_status = 'CONFIRMED'`;
+      const recipients = [
+        ...s.duties.filter((d) => d.published_live).map((d) => d.person_id),
+        ...substitutes.map((r) => r.person_id),
+        ...s.provided
+          .filter((c) => c.published_status === 'CONFIRMED')
+          .map((c) => c.substitute_person_id),
+      ];
+      undeliverable = await undeliverableView(
+        this.authz,
+        this.prisma,
+        auth,
+        grants,
+        today,
+        await undeliverableOf(this.prisma, recipients),
+      );
+    }
     return {
       assignmentId,
       change: q.change,
@@ -1742,6 +1822,7 @@ export class WorkforceImpactService {
       },
       blockedByStartedDuties:
         detailed && (s.started.length > 0 || s.startedCoverage > 0 || s.cancelBlocked),
+      undeliverable,
     };
   }
 
@@ -1943,17 +2024,22 @@ export class WorkforceImpactService {
               ];
               let publicationId: string | null = null;
               if (toPublish.length > 0) {
-                publicationId = (
-                  await writePublication(tx, {
-                    kind: 'IMPACT_RESOLUTION',
-                    programId: null,
-                    from: null,
-                    to: null,
-                    occurrenceIds: toPublish,
-                    slotIds: [],
-                    actorUserId: auth.user.id,
-                  })
-                ).id;
+                const written = await writePublication(tx, {
+                  kind: 'IMPACT_RESOLUTION',
+                  programId: null,
+                  from: null,
+                  to: null,
+                  occurrenceIds: toPublish,
+                  slotIds: [],
+                  actorUserId: auth.user.id,
+                });
+                publicationId = written.id;
+                // Batch 3.5 (R5.2, P35-11): see requireUndeliverableAcknowledged.
+                await this.requireUndeliverableAcknowledged(
+                  { tx, auth, grants, today },
+                  written.undeliverable,
+                  input.acknowledgeWarnings ?? [],
+                );
               }
               const moved = duties.map((d, i) => ({ from: d.id, to: created[i]?.id as string }));
               await this.audit.record(

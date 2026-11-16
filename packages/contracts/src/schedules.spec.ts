@@ -246,9 +246,18 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
         excludeSelfInvolved: true,
       }).success,
     ).toBe(true);
+    // Batch 3.5 (R5.2): UNDELIVERABLE_RECIPIENTS is now an acknowledgeable warning.
+    expect(
+      publishRequestSchema.safeParse({
+        programId,
+        from: '2026-12-01',
+        to: '2026-12-01',
+        acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'],
+      }).success,
+    ).toBe(true);
     // Unknown warnings, empty narrowing and extra fields are refused.
     for (const extra of [
-      { acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] },
+      { acknowledgeWarnings: ['NOT_A_WARNING'] },
       { occurrenceIds: [] },
       { publishedRevision: 3 },
     ]) {
@@ -283,15 +292,22 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       publishedById: assignmentId,
       publishedAt: '2026-12-01T12:00:00.000Z',
       remainingPending: 0,
+      // Batch 3.5 (R5.2): every publication states its undeliverable recipients.
+      undeliverable: { count: 0, people: [] },
     };
     expect(
       publicationSchema.safeParse({ ...base, coverage: 'AUTHORIZED_ITEMS_ONLY' }).success,
     ).toBe(true);
+    const { undeliverable: _u, ...withoutUndeliverable } = base;
+    expect(
+      publicationSchema.safeParse({ ...withoutUndeliverable, coverage: 'AUTHORIZED_ITEMS_ONLY' })
+        .success,
+    ).toBe(false);
     expect(publicationSchema.safeParse({ ...base, coverage: 'COMPLETE' }).success).toBe(false);
     expect(publicationSchema.safeParse(base).success).toBe(false);
   });
 
-  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3, 3.4A and 3.4B (W, P33-3, P33-4, R3, R11, R12, S13)', () => {
+  it('blocking codes and warning codes are the approved 3.2 sets plus Batch 3.3, 3.4A, 3.4B and 3.5 (W, P33-3, P33-4, R3, R11, R12, S13, R5.2)', () => {
     expect(PUBLICATION_PROBLEM_CODES).toEqual([
       'SELF_INVOLVED',
       'PUBLISHED_OVERLAP',
@@ -309,6 +325,8 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       'ELIGIBILITY_ADVISORY_UNMET',
       'QUALIFICATION_EXPIRING',
       'POSITION_DIFFERENT',
+      // Batch 3.5 (R5.2).
+      'UNDELIVERABLE_RECIPIENTS',
     ]);
   });
 
@@ -359,11 +377,17 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       { impactToken: 't', providedCoverage: { action: 'REASSIGN_COVERAGE' } },
       { impactToken: 't', partlyCovered: { covered: 'CANCEL', uncovered: { action: 'CANCEL' } } },
       { impactToken: 't', partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE' } },
-      // Notifications are Batch 3.5: acknowledging UNDELIVERABLE_RECIPIENTS stays refused.
-      { impactToken: 't', acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] },
+      // Batch 3.5 (P35-11): only UNDELIVERABLE_RECIPIENTS may be acknowledged here.
+      { impactToken: 't', acknowledgeWarnings: ['SELF_PREPARED'] },
     ]) {
       expect(scheduleResolutionSchema.safeParse(bad).success).toBe(false);
     }
+    expect(
+      scheduleResolutionSchema.safeParse({
+        impactToken: 't',
+        acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'],
+      }).success,
+    ).toBe(true);
   });
 
   it('impact preview query: END and START_LATER need a date, TRANSFER a program', () => {

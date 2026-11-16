@@ -13,12 +13,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { publishedProjection } from '../src/scheduling/coverage-projection.js';
 import { evaluateDuties } from '../src/scheduling/eligibility.js';
+import { forPerson } from '../src/scheduling/expected-work.js';
 import { overlapPairs, publicationOverlapCheck } from '../src/scheduling/overlap-detection.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
+import { createTestUser, signIn } from './support/identity.js';
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 const PERSONS = 400;
 const PROGRAMS = 20;
@@ -433,7 +436,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         owner,
         'post',
         '/schedules/publications',
-        { programId: program, from, to },
+        ackUndeliverable({ programId: program, from, to }),
         randomUUID(),
       ),
       201,
@@ -478,6 +481,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         {
           ...body,
           scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
             impactToken: refusal.scheduleImpact?.impactToken,
             uncovered: { action: 'CANCEL' },
           },
@@ -712,16 +716,18 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     });
     expect(preview.p95).toBeLessThan(2_500);
     const start = performance.now();
-    const res = s.ok(
-      await s.call(
-        owner,
-        'post',
-        '/schedules/publications',
-        { programId: p2, from, to },
-        randomUUID(),
-      ),
-      201,
+    const raw = await s.call(
+      owner,
+      'post',
+      '/schedules/publications',
+      ackUndeliverable({ programId: p2, from, to }),
+      randomUUID(),
     );
+    // Diagnostic (Batch 3.5): an intermittent 409 was seen twice in five runs and could not be
+    // reproduced; the body is printed if it ever happens again.
+    if (raw.status !== 201)
+      process.stdout.write(`coverage publish ${raw.status}: ${raw.text.slice(0, 3000)}\n`);
+    const res = s.ok(raw, 201);
     const elapsed = Math.round(performance.now() - start);
     const pub = publicationSchema.parse(res.body);
     results['publish program month with 1,200 coverage items (one transaction)'] = {
@@ -744,6 +750,93 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     );
     expect(results['R12.3 published projection, 600 duties']?.rows).toBe(600);
     expect(proj.p95).toBeLessThan(1_500);
+    expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
+  }, 600_000);
+
+  it('serves Batch 3.5 self-service and expected work at S31 volumes', async () => {
+    // Uses the state the earlier tests left: the published program month (3,000 duties, each
+    // notified) and the other program's month with 600 published one-hour coverages.
+    const busiest = await prisma.$queryRaw<{ id: string; n: number }[]>`
+      SELECT recipient_person_id AS id, count(*)::int AS n FROM notifications
+      GROUP BY recipient_person_id ORDER BY count(*) DESC, recipient_person_id LIMIT 1`;
+    const reader = busiest[0];
+    if (!reader) throw new Error('no notifications');
+    const substitute = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT substitute_person_id AS id FROM coverage_assignments
+        WHERE published_status = 'CONFIRMED'
+        GROUP BY substitute_person_id ORDER BY count(*) DESC, substitute_person_id LIMIT 1`
+    )[0]?.id as string;
+    const holder = (
+      await prisma.$queryRaw<{ id: string; d: Date }[]>`
+        SELECT c.holder_person_id AS id, o.local_date AS d FROM coverage_assignments c
+        JOIN shift_occurrences o ON o.id = c.occurrence_id
+        WHERE c.published_status = 'CONFIRMED' ORDER BY c.id LIMIT 1`
+    )[0];
+    if (!holder) throw new Error('no covered holder');
+    const holderDay = holder.d.toISOString().slice(0, 10);
+    // A linked Employee for the notification reader (fixture link, trusted credential).
+    const user = await createTestUser(app, { displayName: 'Synthetic Perf Employee' });
+    await grantRole(app, user.id, 'EMPLOYEE');
+    await prisma.$executeRaw`UPDATE users SET person_id = ${reader.id}::uuid, version = version + 1
+                             WHERE id = ${user.id}::uuid`;
+    const employee = { user, session: await signIn(app, user) };
+
+    // ARCHITECTURE §16: expected segments, one Person, one day ≤ 30 ms / 80 ms (the internal
+    // Phase 4 service, no HTTP).
+    const oneDay = await timed(
+      'expected segments, one Person, one day (internal)',
+      async () => (await forPerson(prisma, holder.id, holderDay, holderDay)).length,
+    );
+    expect(results['expected segments, one Person, one day (internal)']?.rows).toBeGreaterThan(0);
+    expect(oneDay.p95).toBeLessThan(80);
+    const month = await timed('expected segments endpoint, substitute, 31 days', async () => {
+      const res = s.ok(
+        await s.call(
+          owner,
+          'get',
+          `/schedules/expected-segments?personId=${substitute}&from=${addDays(today, 40)}&to=${addDays(today, 70)}`,
+        ),
+        200,
+      );
+      return (res.body as { items: unknown[] }).items.length;
+    });
+    expect(results['expected segments endpoint, substitute, 31 days']?.rows).toBeGreaterThan(10);
+    expect(month.p95).toBeLessThan(2_500);
+    // ARCHITECTURE §16: a Person's 4-week schedule ≤ 100 ms / 250 ms.
+    const mine = await timed('/me/schedule, 4 weeks', async () => {
+      const res = s.ok(
+        await s.call(employee, 'get', `/me/schedule?from=${today}&to=${addDays(today, 27)}`),
+        200,
+      );
+      return (res.body as { items: unknown[] }).items.length;
+    });
+    expect(mine.p95).toBeLessThan(250);
+    const page = await timed(
+      `/me/notifications, first page of 50 (history ${reader.n})`,
+      async () => {
+        const res = s.ok(await s.call(employee, 'get', '/me/notifications?limit=50'), 200);
+        return (res.body as { items: unknown[] }).items.length;
+      },
+    );
+    expect(page.p95).toBeLessThan(2_500);
+    const first = (
+      await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM notifications WHERE recipient_person_id = ${reader.id}::uuid
+        ORDER BY created_at DESC, id DESC LIMIT 1`
+    )[0]?.id;
+    const read = await timed('/me/notifications/:id/read (idempotent)', async () => {
+      s.ok(await s.call(employee, 'post', `/me/notifications/${first}/read`, {}), 200);
+      return 1;
+    });
+    expect(read.p95).toBeLessThan(2_500);
+    const start = performance.now();
+    s.ok(await s.call(employee, 'post', '/me/notifications/read-all', {}), 200);
+    results[`/me/notifications/read-all (${reader.n} notices)`] = {
+      p50: Math.round(performance.now() - start),
+      p95: Math.round(performance.now() - start),
+      rows: reader.n,
+    };
     expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
   }, 600_000);
 });

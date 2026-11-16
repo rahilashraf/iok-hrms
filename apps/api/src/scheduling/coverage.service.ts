@@ -21,7 +21,7 @@ import {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
-import type { EffectiveGrant } from '../access/authorization.types.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -34,6 +34,12 @@ import {
 import { fromDbDate, localDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { Prisma } from '../generated/prisma/client.js';
+import {
+  type UndeliverableReason,
+  undeliverableList,
+  undeliverableOf,
+  visiblePeople,
+} from '../notifications/notices.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assertReaches, type Coverage, coverageFor, nonSelf } from '../workforce/scope-coverage.js';
 import {
@@ -139,6 +145,8 @@ interface Ctx {
   readonly auth: AuthContext;
   readonly acc: ScheduleAccess;
   readonly terms: Coverage;
+  /** Batch 3.5 (P35-9): organization-wide `users.read` (undeliverable reasons). */
+  readonly usersRead: boolean;
   readonly now: Date;
   readonly today: string;
   readonly timeZone: string;
@@ -288,6 +296,12 @@ export class CoverageService {
             auth,
             acc,
             terms: termsCov['schedules.read_coverage_terms'],
+            usersRead: await this.authz.grantsCover(
+              grants,
+              auth,
+              'users.read',
+              ORGANIZATION_TARGET,
+            ),
             now,
             today,
             timeZone,
@@ -1105,7 +1119,13 @@ export class CoverageService {
    */
   private async views(
     reader: Reader,
-    a: { acc: ScheduleAccess; terms: Coverage; today: string; timeZone: string },
+    a: {
+      acc: ScheduleAccess;
+      terms: Coverage;
+      today: string;
+      timeZone: string;
+      usersRead: boolean;
+    },
     ids: readonly string[],
     detailed: boolean,
   ): Promise<CoverageRequirement[]> {
@@ -1155,6 +1175,34 @@ export class CoverageService {
     });
     const fromIv = (i: Interval) => toIv(new Date(i.start), new Date(i.end));
     const termsOk = (programId: string) => a.terms.org || a.terms.programs.includes(programId);
+    // Batch 3.5 (R5.2, P35-12): for working readers, the holder and live substitutes who could
+    // not see the in-app notice once this is published. One query for all requests; only
+    // Persons the caller covers (workforce.read, age protection) are listed or counted.
+    const LIVE = ['PROPOSED', 'DRAFT', 'CONFIRMED'];
+    const notifiable = (q: (typeof reqs)[number]) => [
+      q.holder_person_id,
+      ...covs
+        .filter((c) => c.requirement_id === q.id && c.visible && LIVE.includes(c.status))
+        .map((c) => c.substitute_person_id),
+    ];
+    const workingReqs = reqs.filter((q) => q.working);
+    let reasons: Map<string, UndeliverableReason> = new Map();
+    let visibleUndeliverable: Map<string, string> = new Map();
+    if (workingReqs.length > 0) {
+      const workingIds = new Set(workingReqs.map((q) => q.id));
+      reasons = await undeliverableOf(reader, [
+        ...workingReqs.map((q) => q.holder_person_id),
+        ...covs
+          .filter((c) => workingIds.has(c.requirement_id) && c.visible)
+          .map((c) => c.substitute_person_id),
+      ]);
+      visibleUndeliverable = await visiblePeople(
+        reader,
+        { read: a.acc.workforceRead, minors: a.acc.minors },
+        a.today,
+        [...reasons.keys()],
+      );
+    }
     const out: CoverageRequirement[] = [];
     for (const q of [...reqs].sort(
       (x, y) => x.start_at.getTime() - y.start_at.getTime() || (x.id < y.id ? -1 : 1),
@@ -1251,6 +1299,14 @@ export class CoverageService {
           selfPrepared: c.self_prepared,
           eligibility,
           conflicts,
+          undeliverable: working
+            ? undeliverableList(
+                c.visible ? [q.holder_person_id, c.substitute_person_id] : [q.holder_person_id],
+                reasons,
+                visibleUndeliverable,
+                a.usersRead,
+              )
+            : null,
           version: c.version,
         });
       }
@@ -1288,6 +1344,9 @@ export class CoverageService {
         revision: q.revision,
         publishedRevision: q.published_revision,
         coverage,
+        undeliverable: working
+          ? undeliverableList(notifiable(q), reasons, visibleUndeliverable, a.usersRead)
+          : null,
         version: q.version,
       });
     }
@@ -1351,7 +1410,13 @@ export class CoverageService {
     const page = rows.slice(0, q.limit);
     let items = await this.views(
       this.prisma,
-      { acc, terms, today, timeZone },
+      {
+        acc,
+        terms,
+        today,
+        timeZone,
+        usersRead: await this.authz.grantsCover(grants, auth, 'users.read', ORGANIZATION_TARGET),
+      },
       page.map((r) => r.id),
       false,
     );

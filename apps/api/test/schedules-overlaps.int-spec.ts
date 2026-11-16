@@ -22,6 +22,7 @@ import {
 } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.3: overlap detection and authorization against the real API and
@@ -120,7 +121,7 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
       actor,
       'post',
       '/schedules/publications',
-      { programId, from, to, ...extra },
+      ackUndeliverable({ programId, from, to, ...extra }),
       randomUUID(),
     );
 
@@ -643,6 +644,7 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
         await patch(
           {
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
             },
@@ -1293,6 +1295,7 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
           'post',
           `/schedules/assignments/${p.school}/move-future-duties`,
           {
+            acknowledgeWarnings: [UNDELIVERABLE],
             version: (await prisma.assignment.findUniqueOrThrow({ where: { id: p.school } }))
               .version,
             toAssignmentId: second,

@@ -17,3 +17,5 @@ export * from './enforcement.js';
 export * from './documents.js';
 export * from './schedules.js';
 export * from './coverage.js';
+export * from './my-schedule.js';
+export * from './notifications.js';

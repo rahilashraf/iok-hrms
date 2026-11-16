@@ -800,6 +800,7 @@ model Person {
   overlapAuthorizations OverlapAuthorization[]
 
   coverageAsHolder CoverageAssignment[]
+  notifications    Notification[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -1608,6 +1609,7 @@ model ShiftOccurrence {
   coverageRequirements  CoverageRequirement[]
   coverage              CoverageAssignment[]             @relation("CoverageOccurrence")
   coverageSuccessors    CoverageAssignment[]             @relation("CoverageSuccessor")
+  notifications         Notification[]
 
   @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
   @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
@@ -1801,14 +1803,18 @@ model SchedulePublication {
   warningsAcknowledged   String[]                    @default([]) @map("warnings_acknowledged")
   eligibilityEnforcement EligibilityEnforcementState @default(NOT_ACTIVE) @map("eligibility_enforcement")
   itemCount              Int                         @map("item_count")
+  /// Batch 3.5 (DATA-MODEL §5.6): recipients without a usable account at publication. Internal;
+  /// never returned (callers see only the Persons they cover). Names are never stored.
+  undeliverableCount     Int                         @default(0) @map("undeliverable_count")
   publishedById          String                      @map("published_by_id") @db.Uuid
   publishedAt            DateTime                    @default(now()) @map("published_at") @db.Timestamptz(3)
   correlationId          String?                     @map("correlation_id") @db.VarChar(128)
 
-  program     Program?                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_program_id_fkey")
-  publishedBy User                       @relation(fields: [publishedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_published_by_id_fkey")
-  items       SchedulePublicationItem[]
-  resolutions ScheduleImpactResolution[]
+  program       Program?                   @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_program_id_fkey")
+  publishedBy   User                       @relation(fields: [publishedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "schedule_publications_published_by_id_fkey")
+  items         SchedulePublicationItem[]
+  resolutions   ScheduleImpactResolution[]
+  notifications Notification[]
 
   @@index([programId, publishedAt], map: "schedule_publications_program_idx")
   @@map("schedule_publications")
@@ -2164,4 +2170,63 @@ model OverlapAuthorizationCoverage {
   @@id([authorizationId, coverageId], map: "overlap_authorization_coverages_pkey")
   @@index([coverageId], map: "overlap_authorization_coverages_coverage_idx")
   @@map("overlap_authorization_coverages")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3, Batch 3.5: in-app notifications (S21, S38, R5; DATA-MODEL §2.9)
+// ---------------------------------------------------------------------------
+
+enum NotificationKind {
+  DUTY_PUBLISHED
+  DUTY_CHANGED
+  DUTY_CANCELLED
+  COVERAGE_ASSIGNED
+  COVERAGE_RELEASED
+  DUTY_COVERED
+  /// Defined by DATA-MODEL; not emitted in Batch 3.5 (P35-5).
+  OVERLAP_REVOKED
+
+  @@map("notification_kind")
+}
+
+enum NotificationDeliveryState {
+  DELIVERABLE
+  UNDELIVERABLE_AT_CREATION
+
+  @@map("notification_delivery_state")
+}
+
+enum NotificationSubjectType {
+  OCCURRENCE
+  COVERAGE
+
+  @@map("notification_subject_type")
+}
+
+/// Addressed to the Person (S38) and read by the account linked at read time. Written only by a
+/// publication, in its transaction. No names, times or free text: the content is built at read
+/// time. Only `readAt` changes, once; never deleted (S26). Guards, the CHECK and the partial
+/// unread index live in the migration.
+model Notification {
+  id                String                    @id @db.Uuid
+  recipientPersonId String                    @map("recipient_person_id") @db.Uuid
+  deliveryState     NotificationDeliveryState @map("delivery_state")
+  kind              NotificationKind
+  subjectType       NotificationSubjectType   @map("subject_type")
+  subjectId         String                    @map("subject_id") @db.Uuid
+  occurrenceId      String                    @map("occurrence_id") @db.Uuid
+  localDate         DateTime                  @map("local_date") @db.Date
+  publicationId     String                    @map("publication_id") @db.Uuid
+  createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  readAt            DateTime?                 @map("read_at") @db.Timestamptz(3)
+
+  recipient   Person              @relation(fields: [recipientPersonId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_recipient_person_id_fkey")
+  occurrence  ShiftOccurrence     @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_occurrence_id_fkey")
+  publication SchedulePublication @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_publication_id_fkey")
+
+  @@unique([publicationId, recipientPersonId, subjectType, subjectId], map: "notifications_publication_recipient_subject_key")
+  @@index([recipientPersonId, createdAt(sort: Desc), id(sort: Desc)], map: "notifications_recipient_created_idx")
+  @@index([subjectType, subjectId], map: "notifications_subject_idx")
+  @@index([occurrenceId], map: "notifications_occurrence_idx")
+  @@map("notifications")
 }

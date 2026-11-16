@@ -105,6 +105,12 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/schedules/overlap-authorizations': 'resource:schedules.read',
   'POST /api/v1/schedules/overlap-authorizations': 'resource:schedules.approve_overlap',
   'POST /api/v1/schedules/overlap-authorizations/:id/revoke': 'resource:schedules.approve_overlap',
+  // Phase 3, Batch 3.5: own schedule, notifications (S21, S38, R5) and the Phase 4 contract.
+  'GET /api/v1/me/schedule': 'resource:schedules.read',
+  'GET /api/v1/me/notifications': 'self-service',
+  'POST /api/v1/me/notifications/:id/read': 'self-service',
+  'POST /api/v1/me/notifications/read-all': 'self-service',
+  'GET /api/v1/schedules/expected-segments': 'resource:schedules.read',
   // Phase 3, Batch 3.4B: supply coverage (R12, Q2–Q4; API-CONTRACTS §4, §10.2 reconciled).
   'GET /api/v1/schedules/coverage': 'resource:schedules.read',
   'POST /api/v1/schedules/occurrences/:id/coverage-requirements': 'resource:schedules.manage',
@@ -318,6 +324,9 @@ describe('route protection', () => {
     // Batch 3.4B (authorized): supply coverage.
     const coverage =
       /^[A-Z]+ \/api\/v1\/schedules\/(coverage|coverage-requirements|coverage-assignments)(\/|$)/;
+    // Batch 3.5 (authorized): the employee's own published schedule and the Phase 4 read contract
+    // (exactly these two read routes; notifications match no later-phase word).
+    const selfSchedule = /^GET \/api\/v1\/(me\/schedule|schedules\/expected-segments)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -327,7 +336,18 @@ describe('route protection', () => {
             !coreScheduling.test(r) &&
             !publication.test(r) &&
             !overlap.test(r) &&
-            !coverage.test(r),
+            !coverage.test(r) &&
+            !selfSchedule.test(r),
+        ),
+    ).toEqual([]);
+    // The Batch 3.5 routes mention nothing of a later batch (attendance, payroll, swaps, leave).
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) =>
+            (selfSchedule.test(r) || r.includes('/me/notifications')) &&
+            /(attendance|payroll|swap|leave|rate|clock|timesheet)/i.test(r),
         ),
     ).toEqual([]);
     // The Batch 3.4B routes mention nothing of a later batch (swaps, attendance, payroll).

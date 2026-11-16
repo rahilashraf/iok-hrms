@@ -13,12 +13,14 @@ import {
   type PublicationWarning,
   publicationSchema,
   type PublishRequest,
+  NO_UNDELIVERABLE,
   SCHEDULE_MAX_RANGE_DAYS,
   type ShiftOccurrence,
+  type Undeliverable,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
-import type { EffectiveGrant } from '../access/authorization.types.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -40,6 +42,14 @@ import {
   reaches,
 } from '../workforce/scope-coverage.js';
 import {
+  planNotices,
+  type UndeliverableReason,
+  refilterUndeliverable,
+  undeliverableOf,
+  undeliverableView,
+} from '../notifications/notices.js';
+import {
+  changeOf,
   involves,
   itemView,
   type PendingRow,
@@ -471,6 +481,35 @@ export class PublicationService {
   // GET /schedules/publications/preview
   // -------------------------------------------------------------------------
 
+  /** Batch 3.5 (R5.2, P35-9): see `undeliverableView`. */
+  private undeliverableView(
+    reader: Reader,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    today: string,
+    reasons: ReadonlyMap<string, UndeliverableReason>,
+  ): Promise<Undeliverable> {
+    return undeliverableView(this.authz, reader, auth, grants, today, reasons);
+  }
+
+  /**
+   * Batch 3.5 (P35-10): the recipients a set of pending items WILL notify, with the writer's
+   * own change rule (`changeOf` equals what `writePublication` records for each subject).
+   */
+  private static async plannedReasons(
+    reader: Reader,
+    members: readonly PendingRow[],
+  ): Promise<Map<string, UndeliverableReason>> {
+    const notices = await planNotices(
+      reader,
+      members.map((m) => ({ subjectType: m.subject_type, subjectId: m.id, change: changeOf(m) })),
+    );
+    return undeliverableOf(
+      reader,
+      notices.map((n) => n.recipientPersonId),
+    );
+  }
+
   async preview(auth: AuthContext, q: PublicationPreviewQuery): Promise<PublicationPreview> {
     return this.read(async () => {
       PublicationService.assertRange(q.from, q.to);
@@ -548,6 +587,20 @@ export class PublicationService {
       );
       blocking.push(...coverageGate.problems);
       PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+      // Batch 3.5 (R5.2): who would not see the in-app notice (warning, not a block).
+      const undeliverable = await this.undeliverableView(
+        this.prisma,
+        auth,
+        grants,
+        today,
+        await PublicationService.plannedReasons(this.prisma, all),
+      );
+      if (undeliverable.count > 0) {
+        warnings.push({
+          code: 'UNDELIVERABLE_RECIPIENTS',
+          subjectIds: undeliverable.people.map((p) => p.personId),
+        });
+      }
       return {
         programId: q.programId,
         from: q.from,
@@ -566,6 +619,7 @@ export class PublicationService {
         },
         eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
         eligibility: evaluated.flatMap((d) => findingsOf(d)),
+        undeliverable,
       };
     });
   }
@@ -613,18 +667,41 @@ export class PublicationService {
               scope: 'POST /schedules/publications',
               body: input,
             },
-            // Bodies stored before Batch 3.4A carry no enforcement state (it was NOT_ACTIVE).
+            // Bodies stored before Batch 3.4A carry no enforcement state (it was NOT_ACTIVE);
+            // before Batch 3.5, no undeliverable list (no notifications existed).
             (stored) =>
               publicationSchema.parse({
                 eligibilityEnforcement: 'NOT_ACTIVE',
+                undeliverable: NO_UNDELIVERABLE,
                 ...(stored as Record<string, unknown>),
               }),
             async () => {
-              const full = await this.publishLocked(tx, auth, pa, input);
+              const full = await this.publishLocked(tx, auth, pa, input, grants);
               return { status: 201, body: { ...full, items: [] } };
             },
           );
-          return { ...result, body: await PublicationService.withItems(tx, result.body) };
+          // Security review L2: a replayed list is re-filtered for the caller's current access.
+          const body = result.replayed
+            ? {
+                ...result.body,
+                undeliverable: await refilterUndeliverable(
+                  tx,
+                  {
+                    userId: auth.user.id,
+                    grants,
+                    today: localDate(this.clock.now(), await this.timeZone(tx)),
+                    withReason: await this.authz.grantsCover(
+                      grants,
+                      auth,
+                      'users.read',
+                      ORGANIZATION_TARGET,
+                    ),
+                  },
+                  result.body.undeliverable,
+                ),
+              }
+            : result.body;
+          return { ...result, body: await PublicationService.withItems(tx, body) };
         },
         { lock: 'shared', transaction: { maxWait: 10_000, timeout: 60_000 } },
       ),
@@ -647,6 +724,7 @@ export class PublicationService {
     auth: AuthContext,
     pa: PublishAccess,
     input: PublishRequest,
+    grants: readonly EffectiveGrant[],
   ): Promise<Publication> {
     const now = this.clock.now();
     const today = localDate(now, await this.timeZone(tx));
@@ -830,6 +908,21 @@ export class PublicationService {
     }
     warnings.push(...eligibility.warnings);
     PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+    // Batch 3.5 (R5.2, P35-10): recipients without a usable account, re-derived here under the
+    // locks (a stale preview cannot bypass it) and checked again on the written items below.
+    const plannedUndeliverable = await this.undeliverableView(
+      tx,
+      auth,
+      grants,
+      today,
+      await PublicationService.plannedReasons(tx, members),
+    );
+    if (plannedUndeliverable.count > 0) {
+      warnings.push({
+        code: 'UNDELIVERABLE_RECIPIENTS',
+        subjectIds: plannedUndeliverable.people.map((p) => p.personId),
+      });
+    }
     const eligibilityWarned = eligibility.warnings.length > 0 || coverageGate.warnings.size > 0;
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
@@ -852,7 +945,12 @@ export class PublicationService {
         'WARNINGS_UNACKNOWLEDGED',
         'Acknowledge the listed warnings (acknowledgeWarnings) and publish again. Nothing was published.',
         undefined,
-        { schedule: { publicationWarnings: missing } },
+        {
+          schedule: {
+            publicationWarnings: missing,
+            ...(plannedUndeliverable.count > 0 ? { undeliverable: plannedUndeliverable } : {}),
+          },
+        },
       );
     }
     const written = await writePublication(tx, {
@@ -873,6 +971,33 @@ export class PublicationService {
       coverageIds,
       actorUserId: auth.user.id,
     });
+    // Batch 3.5 (P35-10): the notices actually written decide; an unacknowledged undeliverable
+    // recipient rolls the whole publication back (nothing published, nothing notified).
+    const undeliverable = await this.undeliverableView(
+      tx,
+      auth,
+      grants,
+      today,
+      written.undeliverable,
+    );
+    if (undeliverable.count > 0 && !acknowledged.has('UNDELIVERABLE_RECIPIENTS')) {
+      throw new AccessRefusal(
+        'WARNINGS_UNACKNOWLEDGED',
+        'Acknowledge the listed warnings (acknowledgeWarnings) and publish again. Nothing was published.',
+        undefined,
+        {
+          schedule: {
+            publicationWarnings: [
+              {
+                code: 'UNDELIVERABLE_RECIPIENTS',
+                subjectIds: undeliverable.people.map((p) => p.personId),
+              },
+            ],
+            undeliverable,
+          },
+        },
+      );
+    }
     const count = (c: string) => written.items.filter((i) => i.change === c).length;
     await this.audit.record(
       {
@@ -894,6 +1019,9 @@ export class PublicationService {
           coverageRequests: requirementIds.length,
           coverage: coverageIds.length,
           coverageConfirmed: confirming.length,
+          // Batch 3.5: counts only (never names or account states).
+          notifications: written.notices.length,
+          undeliverableRecipients: written.undeliverable.size,
         },
         ...(eligibilityWarned && input.eligibilityAcknowledgementReason
           ? // Batch 3.4B review M2: redacted like the snapshot copy.
@@ -930,6 +1058,7 @@ export class PublicationService {
         input.to,
         today,
       ),
+      undeliverable,
     };
   }
 

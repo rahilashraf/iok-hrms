@@ -13,9 +13,12 @@ import { SchedulingService } from './scheduling.service.js';
 import { TimetableService } from './timetable.service.js';
 import { ScheduleImpactController } from './schedule-impact.controller.js';
 import { WorkforceImpactService } from './workforce-impact.service.js';
+import { ExpectedWorkService } from './expected-work.service.js';
+import { MyScheduleService } from './my-schedule.service.js';
+import { ExpectedWorkController, MyScheduleController } from './self-schedule.controller.js';
 
 /** Scheduling: core templates and duties (Batch 3.1A); Salah responsibility slots (3.1B);
- * publication and workforce impact (3.2); overlaps (3.3); eligibility (3.4A); coverage (3.4B). */
+ * publication and workforce impact (3.2); overlaps (3.3); eligibility (3.4A); coverage (3.4B); my schedule and expected work (3.5). */
 @Module({
   imports: [AccessModule, AuthModule, IdempotencyModule],
   controllers: [
@@ -23,6 +26,8 @@ import { WorkforceImpactService } from './workforce-impact.service.js';
     ScheduleImpactController,
     EligibilityEnforcementController,
     CoverageController,
+    MyScheduleController,
+    ExpectedWorkController,
   ],
   providers: [
     SchedulingService,
@@ -32,7 +37,9 @@ import { WorkforceImpactService } from './workforce-impact.service.js';
     OverlapService,
     EligibilityEnforcementService,
     CoverageService,
+    MyScheduleService,
+    ExpectedWorkService,
   ],
-  exports: [SchedulingService, PublicationService, WorkforceImpactService],
+  exports: [SchedulingService, PublicationService, WorkforceImpactService, ExpectedWorkService],
 })
 export class SchedulingModule {}

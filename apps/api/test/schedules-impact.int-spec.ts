@@ -15,6 +15,7 @@ import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 
 /**
  * Phase 3, Batch 3.2: workforce impact (R4, S16, S17, S36, S37, S41) against the real API and
@@ -65,7 +66,12 @@ describe('workforce impact (PostgreSQL)', () => {
         owner,
         'post',
         '/schedules/publications',
-        { programId, from, to, ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}) },
+        ackUndeliverable({
+          programId,
+          from,
+          to,
+          ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}),
+        }),
         randomUUID(),
       ),
       201,
@@ -144,7 +150,11 @@ describe('workforce impact (PostgreSQL)', () => {
         await end(owner, a.assignment, {
           version: await assignmentVersion(app, a.assignment),
           endDate: d(5),
-          scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: token,
+            uncovered: { action: 'CANCEL' },
+          },
         }),
         400,
         'VALIDATION_FAILED',
@@ -153,7 +163,11 @@ describe('workforce impact (PostgreSQL)', () => {
       const body = {
         version: await assignmentVersion(app, a.assignment),
         endDate: d(5),
-        scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+        scheduleResolution: {
+          acknowledgeWarnings: [UNDELIVERABLE],
+          impactToken: token,
+          uncovered: { action: 'CANCEL' },
+        },
       };
       const ok = s.ok(await end(owner, a.assignment, body, key), 200);
       expect(assignmentEndResponseSchema.parse(ok.body).assignment.endDate).toBe(d(5));
@@ -206,7 +220,11 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(5),
-            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+            scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
+              impactToken: token,
+              uncovered: { action: 'CANCEL' },
+            },
           },
           randomUUID(),
         ),
@@ -235,6 +253,7 @@ describe('workforce impact (PostgreSQL)', () => {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(9),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: token,
               uncovered: { action: 'REASSIGN', toAssignmentId: b.assignment },
             },
@@ -275,6 +294,7 @@ describe('workforce impact (PostgreSQL)', () => {
               version: await assignmentVersion(app, a.assignment),
               endDate: d(9),
               scheduleResolution: {
+                acknowledgeWarnings: [UNDELIVERABLE],
                 impactToken: token,
                 uncovered: { action: 'REASSIGN', toAssignmentId: target },
               },
@@ -321,7 +341,11 @@ describe('workforce impact (PostgreSQL)', () => {
             {
               version: await assignmentVersion(app, a.assignment),
               endDate: d(9),
-              scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+              scheduleResolution: {
+                acknowledgeWarnings: [UNDELIVERABLE],
+                impactToken: token,
+                uncovered: { action: 'CANCEL' },
+              },
             },
             randomUUID(),
           ),
@@ -425,7 +449,11 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(9),
-            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+            scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
+              impactToken: token,
+              uncovered: { action: 'CANCEL' },
+            },
           },
           randomUUID(),
         ),
@@ -490,7 +518,11 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(9),
-            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+            scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
+              impactToken: token,
+              uncovered: { action: 'CANCEL' },
+            },
           },
           randomUUID(),
         ),
@@ -538,6 +570,7 @@ describe('workforce impact (PostgreSQL)', () => {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(39),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               uncovered: { action: 'REASSIGN', toAssignmentId: b.assignment },
             },
@@ -598,6 +631,7 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
             },
@@ -643,7 +677,11 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(39),
-            scheduleResolution: { impactToken: token, uncovered: { action: 'CANCEL' } },
+            scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
+              impactToken: token,
+              uncovered: { action: 'CANCEL' },
+            },
           },
           randomUUID(),
         ),
@@ -694,6 +732,7 @@ describe('workforce impact (PostgreSQL)', () => {
             version: await assignmentVersion(app, a.assignment),
             endDate: d(39),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: token,
               uncovered: { action: 'REASSIGN', toAssignmentId: b.assignment },
             },
@@ -738,6 +777,7 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: refusal.scheduleImpact?.impactToken,
               transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
             },
@@ -790,6 +830,7 @@ describe('workforce impact (PostgreSQL)', () => {
             version: await assignmentVersion(app, b.assignment),
             reason: 'Synthetic cancellation',
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: problem.scheduleImpact?.impactToken,
               uncovered: { action: 'CANCEL' },
             },
@@ -840,6 +881,7 @@ describe('workforce impact (PostgreSQL)', () => {
           {
             version: await assignmentVersion(app, a.assignment),
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: problem.scheduleImpact?.impactToken,
               transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
             },
@@ -900,6 +942,7 @@ describe('workforce impact (PostgreSQL)', () => {
         'SCHEDULE_IMPACT',
       );
       const resolution = {
+        acknowledgeWarnings: [UNDELIVERABLE],
         impactToken: problem.scheduleImpact?.impactToken,
         transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
       };
@@ -915,7 +958,10 @@ describe('workforce impact (PostgreSQL)', () => {
         await patch(
           {
             version: await assignmentVersion(app, a.assignment),
-            scheduleResolution: { ...resolution, slotDuties: { action: 'CANCEL' } },
+            scheduleResolution: {
+              ...resolution,
+              slotDuties: { action: 'CANCEL' },
+            },
           },
           randomUUID(),
         ),
@@ -969,6 +1015,7 @@ describe('workforce impact (PostgreSQL)', () => {
         await call(
           {
             scheduleResolution: {
+              acknowledgeWarnings: [UNDELIVERABLE],
               impactToken: problem.scheduleImpact?.impactToken,
               uncovered: { action: 'CANCEL' },
             },
@@ -999,6 +1046,7 @@ describe('workforce impact (PostgreSQL)', () => {
             'post',
             `/schedules/assignments/${a.assignment}/move-future-duties`,
             {
+              acknowledgeWarnings: [UNDELIVERABLE],
               version: await assignmentVersion(app, a.assignment),
               toAssignmentId: second.id,
               fromDate: d(1),
@@ -1024,6 +1072,7 @@ describe('workforce impact (PostgreSQL)', () => {
           'post',
           `/schedules/assignments/${second.id}/move-future-duties`,
           {
+            acknowledgeWarnings: [UNDELIVERABLE],
             version: await assignmentVersion(app, second.id),
             toAssignmentId: other.assignment,
             fromDate: d(1),

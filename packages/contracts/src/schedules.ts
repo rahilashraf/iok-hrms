@@ -46,6 +46,8 @@ export const SCHEDULE_ROUTES = {
   overlaps: '/schedules/overlaps',
   overlapAuthorizations: '/schedules/overlap-authorizations',
   revokeOverlapAuthorization: (id: string) => `/schedules/overlap-authorizations/${id}/revoke`,
+  /** Batch 3.5: the Phase 4 contract (ARCHITECTURE §14.1, R12.3). */
+  expectedSegments: '/schedules/expected-segments',
 } as const;
 
 /** S3: materialization horizon (26 weeks). */
@@ -917,8 +919,33 @@ export const PUBLICATION_WARNING_CODES = [
   'QUALIFICATION_EXPIRING',
   /** Batch 3.4B (S13 tier 3): a substitute whose position differs from the duty's. */
   'POSITION_DIFFERENT',
+  /**
+   * Batch 3.5 (R5.2, S38): people this publication notifies who have no usable account. Not a
+   * block: acknowledging it publishes (the in-app notice waits for them).
+   */
+  'UNDELIVERABLE_RECIPIENTS',
 ] as const;
 export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
+
+/**
+ * Batch 3.5 (R5.2, API-CONTRACTS §9.5): people notified by a change who cannot see the in-app
+ * notice (no linked account, or one that cannot sign in). Only Persons the caller covers are
+ * listed or counted; `reason` needs organization-wide `users.read` (P35-9).
+ */
+export const UNDELIVERABLE_REASONS = ['NO_ACCOUNT', 'ACCOUNT_UNAVAILABLE'] as const;
+export const undeliverableReasonSchema = z.enum(UNDELIVERABLE_REASONS);
+export const undeliverablePersonSchema = z
+  .object({
+    personId: z.uuid(),
+    displayName: z.string(),
+    reason: undeliverableReasonSchema.optional(),
+  })
+  .strict();
+export const undeliverableSchema = z
+  .object({ count: z.number().int().min(0), people: z.array(undeliverablePersonSchema) })
+  .strict();
+export type Undeliverable = z.infer<typeof undeliverableSchema>;
+export const NO_UNDELIVERABLE: Undeliverable = { count: 0, people: [] };
 
 export const publicationProblemSchema = z
   .object({
@@ -990,6 +1017,8 @@ export const publicationPreviewSchema = z
      */
     eligibilityEnforcement: eligibilityEnforcementStateSchema,
     eligibility: z.array(eligibilityFindingSchema),
+    /** Batch 3.5 (R5.2): recipients who cannot see the in-app notice (`UNDELIVERABLE_RECIPIENTS`). */
+    undeliverable: undeliverableSchema,
   })
   .strict();
 export type PublicationPreview = z.infer<typeof publicationPreviewSchema>;
@@ -1053,6 +1082,11 @@ export const publicationSchema = z
      * the caller are never counted, so this discloses nothing restricted.
      */
     remainingPending: z.number().int().min(0),
+    /**
+     * Batch 3.5 (R5.2): recipients of this publication who cannot see the in-app notice, among
+     * the Persons the caller covers. A replayed publication returns the stored value.
+     */
+    undeliverable: undeliverableSchema,
   })
   .strict();
 export type Publication = z.infer<typeof publicationSchema>;
@@ -1151,6 +1185,14 @@ export const scheduleResolutionSchema = z.strictObject({
     .optional(),
   transfer: z.strictObject({ action: z.literal('MOVE_WITH_ASSIGNMENT') }).optional(),
   slotDuties: impactActionSchema.optional(),
+  /**
+   * Batch 3.5 (R5.2, API-CONTRACTS §8; P35-11): the resolution publishes; notifying people
+   * without a usable account needs this acknowledgement.
+   */
+  acknowledgeWarnings: z
+    .array(z.enum(['UNDELIVERABLE_RECIPIENTS']))
+    .max(1)
+    .optional(),
 });
 export type ScheduleResolution = z.infer<typeof scheduleResolutionSchema>;
 
@@ -1236,6 +1278,12 @@ export const scheduleImpactPreviewSchema = z
       .strict(),
     /** Started duties would be stranded: the change is refused (S37, owner decision ST). */
     blockedByStartedDuties: z.boolean(),
+    /**
+     * Batch 3.5 (R5.2; P35-11): people the resolution will certainly notify who cannot see the
+     * notice (the assignment's Person and the substitutes of its published coverage); a
+     * REASSIGN target is checked when the resolution is sent.
+     */
+    undeliverable: undeliverableSchema,
   })
   .strict();
 export type ScheduleImpactPreview = z.infer<typeof scheduleImpactPreviewSchema>;
@@ -1246,6 +1294,11 @@ export const moveFutureDutiesRequestSchema = z.strictObject({
   toAssignmentId: z.uuid(),
   fromDate: calendarDateSchema,
   reason,
+  /** Batch 3.5 (R5.2; P35-11): the move publishes; see `scheduleResolution.acknowledgeWarnings`. */
+  acknowledgeWarnings: z
+    .array(z.enum(['UNDELIVERABLE_RECIPIENTS']))
+    .max(1)
+    .optional(),
 });
 export type MoveFutureDutiesRequest = z.infer<typeof moveFutureDutiesRequestSchema>;
 
@@ -1483,3 +1536,63 @@ export const revokeOverlapAuthorizationResponseSchema = z
 export type RevokeOverlapAuthorizationResponse = z.infer<
   typeof revokeOverlapAuthorizationResponseSchema
 >;
+
+// ---------------------------------------------------------------------------
+// Batch 3.5: the Phase 4 contract (ARCHITECTURE §14.1; R12.3; API-CONTRACTS §7)
+// ---------------------------------------------------------------------------
+
+/** At most this many days (attribution dates, inclusive) per expected-segments request. */
+export const EXPECTED_SEGMENT_MAX_DAYS = 31;
+
+export const expectedSegmentsQuerySchema = z
+  .strictObject({ personId: z.uuid(), from: calendarDateSchema, to: calendarDateSchema })
+  .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
+export type ExpectedSegmentsQuery = z.infer<typeof expectedSegmentsQuerySchema>;
+
+export const EXPECTED_SEGMENT_ROLES = ['ORIGINAL', 'COVERAGE', 'UNCOVERED'] as const;
+export const expectedSegmentRoleSchema = z.enum(EXPECTED_SEGMENT_ROLES);
+
+/**
+ * One expected interval, derived from PUBLISHED state only (never stored, never edited). Half
+ * open `[startAt, endAt)`. `UNCOVERED`: `personId` and `assignmentId` are null (R12.3).
+ * "Scheduled" never implies "present" (§14.1); `coverSought` is informational only.
+ */
+export const expectedWorkSegmentSchema = z
+  .object({
+    personId: z.uuid().nullable(),
+    assignmentId: z.uuid().nullable(),
+    programId: z.uuid(),
+    positionId: z.uuid(),
+    workLocationId: z.uuid().nullable(),
+    occurrenceId: z.uuid(),
+    /** The occurrence's published revision. */
+    occurrenceRevision: z.number().int().min(1),
+    role: expectedSegmentRoleSchema,
+    coverageAssignmentId: z.uuid().nullable(),
+    /** Duty groups (S33) are not implemented yet: always null. */
+    dutyGroupId: z.uuid().nullable(),
+    slotId: z.uuid().nullable(),
+    coverSought: z.boolean(),
+    startAt: z.iso.datetime({ offset: true }),
+    endAt: z.iso.datetime({ offset: true }),
+    localDate: calendarDateSchema,
+    label: z.string().nullable(),
+    overlapAuthorizationIds: z.array(z.uuid()),
+  })
+  .strict();
+export type ExpectedWorkSegment = z.infer<typeof expectedWorkSegmentSchema>;
+
+export const expectedSegmentsResponseSchema = z
+  .object({
+    personId: z.uuid(),
+    from: calendarDateSchema,
+    to: calendarDateSchema,
+    /**
+     * `coverSought` comes from working-state `EXPLORING` requests, shown only to readers with
+     * working access (P34B-18). False here means it was computed only for those duties (P35-14).
+     */
+    coverSoughtDisclosed: z.boolean(),
+    items: z.array(expectedWorkSegmentSchema),
+  })
+  .strict();
+export type ExpectedSegmentsResponse = z.infer<typeof expectedSegmentsResponseSchema>;

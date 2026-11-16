@@ -1,5 +1,14 @@
 import { getRequestContext } from '../common/context/request-context.js';
 import type { Prisma } from '../generated/prisma/client.js';
+import {
+  type DeliverableNotice,
+  NOTIFICATION_CHANNELS,
+} from '../notifications/notification-channel.js';
+import {
+  planNotices,
+  type UndeliverableReason,
+  undeliverableOf,
+} from '../notifications/notices.js';
 import { assessCoverageItems, coverageSnapshot } from './coverage-substitute.js';
 import { enforcementActive, evaluateDuties, snapshotOf } from './eligibility.js';
 import { uuid7 } from './uuid7.js';
@@ -44,6 +53,10 @@ export interface WrittenPublication {
   readonly publishedAt: Date;
   readonly eligibilityEnforcement: 'ACTIVE' | 'NOT_ACTIVE';
   readonly items: PublishedItem[];
+  /** Batch 3.5: the notices written with this publication (none for a discard, P35-4). */
+  readonly notices: DeliverableNotice[];
+  /** Batch 3.5 (R5.2): recipients without a usable account, and why. */
+  readonly undeliverable: ReadonlyMap<string, UndeliverableReason>;
 }
 
 /**
@@ -277,16 +290,39 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
       ),
     ]),
   );
+  // Batch 3.5 (S21, S38, P35-1): the notices follow from the items just written, in this
+  // transaction (a rollback removes them too). A discard restores the published values, so
+  // employees see no change and nobody is notified (P35-4).
+  const planned =
+    w.kind === 'DISCARD'
+      ? []
+      : await planNotices(
+          tx,
+          items.map((i) => ({
+            subjectType: i.subjectType,
+            subjectId: i.subjectId,
+            change: i.change,
+          })),
+        );
+  const undeliverable = await undeliverableOf(
+    tx,
+    planned.map((n) => n.recipientPersonId),
+  );
+  const notices: DeliverableNotice[] = planned.map((n) => ({
+    ...n,
+    deliverable: !undeliverable.has(n.recipientPersonId),
+  }));
   const id = uuid7();
   const published = await tx.$queryRaw<{ published_at: Date }[]>`
     INSERT INTO schedule_publications (id, kind, program_id, range_start, range_end, narrowed,
       excluded_self_involved, warnings_acknowledged, item_count, published_by_id, correlation_id,
-      eligibility_enforcement)
+      eligibility_enforcement, undeliverable_count)
     VALUES (${id}::uuid, ${w.kind}::schedule_publication_kind, ${w.programId}::uuid,
             ${w.from}::date, ${w.to}::date, ${w.narrowed ?? false},
             ${w.excludedSelfInvolved ?? false}, ${[...(w.warningsAcknowledged ?? [])]}::text[],
             ${items.length}, ${actor}::uuid, ${correlationId},
-            ${active ? 'ACTIVE' : 'NOT_ACTIVE'}::eligibility_enforcement_state)
+            ${active ? 'ACTIVE' : 'NOT_ACTIVE'}::eligibility_enforcement_state,
+            ${undeliverable.size})
     RETURNING published_at`;
   if (items.length > 0) {
     await tx.$executeRaw`
@@ -308,10 +344,14 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
                   )}::text[])
         AS x(t, s, r, p, c, e)`;
   }
+  // After the items: the database checks that each notice's subject was published here.
+  for (const channel of NOTIFICATION_CHANNELS) await channel.deliver(tx, id, notices);
   return {
     id,
     publishedAt: published[0]?.published_at ?? new Date(),
     eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
     items,
+    notices,
+    undeliverable,
   };
 }
