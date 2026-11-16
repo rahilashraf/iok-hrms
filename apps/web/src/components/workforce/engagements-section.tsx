@@ -15,6 +15,7 @@ import {
 import { useSession } from '@/lib/session-context';
 import { formatPeriod } from '@/lib/workforce';
 import { PhaseBadge } from './ui';
+import { MoveDutiesDialog } from '@/components/scheduling/move-duties-dialog';
 import { AssignmentDialog, CancelDialog, EndDialog, EngagementDialog } from './work-dialogs';
 
 type Open =
@@ -25,7 +26,8 @@ type Open =
   | { kind: 'add-assignment'; engagement: Engagement }
   | { kind: 'correct-assignment'; engagement: Engagement; assignment: Assignment }
   | { kind: 'end-assignment'; assignment: Assignment }
-  | { kind: 'cancel-assignment'; assignment: Assignment };
+  | { kind: 'cancel-assignment'; assignment: Assignment }
+  | { kind: 'move-duties'; assignment: Assignment };
 
 /**
  * Relationships (engagements) and program assignments (ARCHITECTURE §11.2, sections 2 and 3).
@@ -47,6 +49,8 @@ export function EngagementsSection({
   const [open, setOpen] = useState<Open | null>(null);
   const canEngage = perms.hasOrg('workforce.manage') && person.status === 'ACTIVE';
   const canAssign = perms.hasOrg('assignments.manage');
+  // Batch 3.7: moving future duties needs schedule management (the API checks every duty).
+  const canMoveDuties = perms.hasUnit('schedules.manage');
   const close = () => setOpen(null);
   const done = (message: string) => {
     setOpen(null);
@@ -99,6 +103,7 @@ export function EngagementsSection({
                 engagement={e}
                 canEngage={canEngage}
                 canAssign={canAssign}
+                canMoveDuties={canMoveDuties}
                 onOpen={setOpen}
               />
             ))}
@@ -201,6 +206,18 @@ export function EngagementsSection({
           onReload={reload}
         />
       ) : null}
+      {open?.kind === 'move-duties' ? (
+        <MoveDutiesDialog
+          from={open.assignment}
+          targets={person.engagements
+            .flatMap((e) => e.assignments)
+            .filter(
+              (a) => a.id !== open.assignment.id && a.status === 'ACTIVE' && a.phase !== 'ENDED',
+            )}
+          onClose={close}
+          onDone={done}
+        />
+      ) : null}
       {open?.kind === 'cancel-assignment' ? (
         <CancelDialog
           record={open.assignment}
@@ -218,11 +235,13 @@ function EngagementCard({
   engagement: e,
   canEngage,
   canAssign,
+  canMoveDuties,
   onOpen,
 }: {
   engagement: Engagement;
   canEngage: boolean;
   canAssign: boolean;
+  canMoveDuties: boolean;
   onOpen: (open: Open) => void;
 }) {
   const live = e.status === 'ACTIVE' && e.phase !== 'ENDED';
@@ -318,36 +337,49 @@ function EngagementCard({
                     {a.endReasonCategory ? ` · ${END_REASON_CATEGORY[a.endReasonCategory]}` : ''}
                   </p>
                 </div>
-                {canAssign && a.status === 'ACTIVE' ? (
+                {(canAssign || canMoveDuties) && a.status === 'ACTIVE' ? (
                   <div className="flex flex-wrap gap-1">
-                    <Button
-                      variant="ghost"
-                      icon={<Pencil aria-hidden className="size-4" />}
-                      aria-label={`Correct or transfer ${a.program.name} ${a.position.title}`}
-                      onClick={() =>
-                        onOpen({ kind: 'correct-assignment', engagement: e, assignment: a })
-                      }
-                    >
-                      Correct
-                    </Button>
-                    {a.phase !== 'ENDED' ? (
+                    {canMoveDuties && a.phase !== 'ENDED' ? (
                       <Button
                         variant="ghost"
-                        icon={<CalendarX aria-hidden className="size-4" />}
-                        aria-label={`End ${a.program.name} ${a.position.title}`}
-                        onClick={() => onOpen({ kind: 'end-assignment', assignment: a })}
+                        aria-label={`Move future duties of ${a.program.name} ${a.position.title}`}
+                        onClick={() => onOpen({ kind: 'move-duties', assignment: a })}
                       >
-                        End
+                        Move duties
                       </Button>
                     ) : null}
-                    <Button
-                      variant="ghost"
-                      icon={<Ban aria-hidden className="size-4" />}
-                      aria-label={`Cancel ${a.program.name} ${a.position.title}`}
-                      onClick={() => onOpen({ kind: 'cancel-assignment', assignment: a })}
-                    >
-                      Cancel
-                    </Button>
+                    {canAssign ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          icon={<Pencil aria-hidden className="size-4" />}
+                          aria-label={`Correct or transfer ${a.program.name} ${a.position.title}`}
+                          onClick={() =>
+                            onOpen({ kind: 'correct-assignment', engagement: e, assignment: a })
+                          }
+                        >
+                          Correct
+                        </Button>
+                        {a.phase !== 'ENDED' ? (
+                          <Button
+                            variant="ghost"
+                            icon={<CalendarX aria-hidden className="size-4" />}
+                            aria-label={`End ${a.program.name} ${a.position.title}`}
+                            onClick={() => onOpen({ kind: 'end-assignment', assignment: a })}
+                          >
+                            End
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          icon={<Ban aria-hidden className="size-4" />}
+                          aria-label={`Cancel ${a.program.name} ${a.position.title}`}
+                          onClick={() => onOpen({ kind: 'cancel-assignment', assignment: a })}
+                        >
+                          Cancel
+                        </Button>
+                      </>
+                    ) : null}
                   </div>
                 ) : null}
               </li>

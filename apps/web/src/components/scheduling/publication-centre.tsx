@@ -13,6 +13,7 @@ import {
 } from '@iok/contracts';
 import { CheckCircle2, Send } from 'lucide-react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useMemo, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -72,10 +73,21 @@ export function PublicationCentre() {
   const { csrfToken } = useSession();
   const { programs } = useProgramOptions();
   const today = todayInToronto();
-  const [programId, setProgramId] = useState('');
-  const [from, setFrom] = useState(today);
-  const [to, setTo] = useState(addDays(today, 27));
-  const [query, setQuery] = useState<{ programId: string; from: string; to: string } | null>(null);
+  // Batch 3.7: links from the Coverage Board and the awaiting queue open a program and dates
+  // (the preview still has to be reviewed; nothing is published from a link).
+  const params = useSearchParams();
+  const linked = (() => {
+    const p = params.get('program') ?? '';
+    const f = params.get('from') ?? '';
+    const t = params.get('to') ?? '';
+    return p && isDate(f) && isDate(t) && t >= f ? { programId: p, from: f, to: t } : null;
+  })();
+  const [programId, setProgramId] = useState(linked?.programId ?? '');
+  const [from, setFrom] = useState(linked?.from ?? today);
+  const [to, setTo] = useState(linked?.to ?? addDays(today, 27));
+  const [query, setQuery] = useState<{ programId: string; from: string; to: string } | null>(
+    linked,
+  );
   const [rangeError, setRangeError] = useState<string | null>(null);
   const preview = useApiQuery(
     query ? `/schedules/publications/preview${queryString(query)}` : null,
@@ -205,22 +217,55 @@ export function PublicationCentre() {
       {awaiting.data && awaiting.data.items.length > 0 ? (
         <Card>
           <CardHeader
-            title="Waiting for a different publisher"
-            description="Changes prepared by the person they concern. You may publish them if they are not about you."
+            title={`Waiting for a different publisher (${awaiting.data.items.length})`}
+            description="Changes prepared by the person they concern (or, for cover, by the holder or substitute). They cannot publish their own changes, so someone else must. Your own changes are never listed here."
           />
           <ul className="divide-y divide-line">
             {awaiting.data.items.slice(0, 50).map((i) => (
               <li
                 key={`${i.subjectType}-${i.subjectId}`}
-                className="flex flex-wrap items-center gap-2 px-5 py-3 text-sm"
+                className="flex flex-col gap-2 px-5 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
               >
-                <span className="text-ink">
-                  {formatLongDate(i.localDate)} · {timeRange(i.localStartTime, i.localEndTime, 0)}
-                </span>
-                {i.label ? <span className="text-ink-muted">{i.label}</span> : null}
-                {i.startsWithin72h ? (
-                  <StatusBadge tone="warning">Starts within 72 hours</StatusBadge>
-                ) : null}
+                <div className="min-w-0 space-y-1">
+                  <p className="text-ink">
+                    <span className="font-medium">
+                      {programs.find((x) => x.id === i.programId)?.name ?? 'Program'}
+                    </span>{' '}
+                    · {formatLongDate(i.localDate)} ·{' '}
+                    {timeRange(i.localStartTime, i.localEndTime, 0)}
+                    {i.label ? <span className="text-ink-muted"> · {i.label}</span> : null}
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    <StatusBadge tone="info">
+                      {i.subjectType === 'COVERAGE'
+                        ? 'Cover to confirm'
+                        : i.change === 'ADDED'
+                          ? 'New duty'
+                          : i.change === 'CANCELLED'
+                            ? 'Cancellation'
+                            : 'Changed duty'}
+                    </StatusBadge>
+                    <StatusBadge tone="neutral">Prepared by the person involved</StatusBadge>
+                    {i.startsWithin72h ? (
+                      <StatusBadge tone="warning">Starts within 72 hours</StatusBadge>
+                    ) : null}
+                  </div>
+                </div>
+                <Button
+                  variant="secondary"
+                  className="min-h-9 px-3"
+                  aria-label={`Review and publish: ${formatLongDate(i.localDate)}`}
+                  onClick={() => {
+                    setResult(null);
+                    setProgramId(i.programId);
+                    setFrom(i.localDate);
+                    setTo(i.localDate);
+                    setQuery({ programId: i.programId, from: i.localDate, to: i.localDate });
+                    setStatus('Preview loaded. Review it, acknowledge warnings, then publish.');
+                  }}
+                >
+                  Review and publish
+                </Button>
               </li>
             ))}
           </ul>
