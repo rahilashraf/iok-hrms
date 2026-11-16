@@ -141,36 +141,66 @@ export function liveCoverage(q: CoverageRequirement): CoverageAssignment[] {
   return q.coverage.filter((c) => c.status !== 'CANCELLED' && c.status !== 'SUPERSEDED');
 }
 
-/** Whether the holder's release is already published (otherwise the holder is still responsible). */
+/**
+ * Whether a release is in force (published), whatever the working copy now says; otherwise the
+ * holder is still responsible.
+ */
 export function releasePublished(q: CoverageRequirement): boolean {
-  return q.releaseState === 'RELEASED' && q.published?.releaseState === 'RELEASED';
+  return q.published?.releaseState === 'RELEASED';
 }
 
+const FILL_TEXT = {
+  OPEN: 'Uncovered',
+  PARTIALLY_COVERED: 'Partly covered',
+  COVERED: 'Covered',
+} as const;
+
+/**
+ * The published fill (what is in force now). Only a published release can leave time uncovered,
+ * so only this label uses the danger tone (re-review L3: the working fill never raises the alarm).
+ */
 export function fillLabel(q: CoverageRequirement): StateMeta | null {
-  if (q.releaseState !== 'RELEASED' || q.fill === null) return null;
-  // UX review #6: before the release is published the holder is still responsible, so a gap is
-  // only a future gap, never shown as an alarm.
-  if (!releasePublished(q)) {
-    return q.fill === 'COVERED'
-      ? {
-          label: 'Covered once published',
-          tone: 'info',
-          help: 'Nothing is open after publication.',
-        }
-      : {
-          label: 'Uncovered once published',
-          tone: 'warning',
-          help: 'The holder is still responsible until the release is published.',
-        };
-  }
-  switch (q.fill) {
+  if (!releasePublished(q) || !q.published?.fill) return null;
+  switch (q.published.fill) {
     case 'OPEN':
-      return { label: 'Uncovered', tone: 'danger', help: 'Nobody covers this time.' };
+      return { label: FILL_TEXT.OPEN, tone: 'danger', help: 'Nobody covers this time.' };
     case 'PARTIALLY_COVERED':
-      return { label: 'Partly covered', tone: 'warning', help: 'Some of the time is uncovered.' };
+      return {
+        label: FILL_TEXT.PARTIALLY_COVERED,
+        tone: 'warning',
+        help: 'Some of the time is uncovered.',
+      };
     case 'COVERED':
-      return { label: 'Covered', tone: 'success', help: 'The whole time is covered.' };
+      return { label: FILL_TEXT.COVERED, tone: 'success', help: 'The whole time is covered.' };
   }
+}
+
+/**
+ * The working fill, shown only when it differs from what is published (UX review #6): before
+ * publication the holder or the current cover stays responsible, so it is never an alarm.
+ */
+export function pendingFillLabel(q: CoverageRequirement): StateMeta | null {
+  if (q.releaseState !== 'RELEASED' || q.fill === null) return null;
+  if (!workingDiffers(q)) return null;
+  return {
+    label: `${FILL_TEXT[q.fill]} once published`,
+    tone: q.fill === 'COVERED' ? 'info' : 'warning',
+    help: 'Takes effect when the changes are published.',
+  };
+}
+
+/** Whether the working fill or gaps differ from the published ones. */
+export function workingDiffers(q: CoverageRequirement): boolean {
+  if (!releasePublished(q)) return q.releaseState === 'RELEASED';
+  if (q.releaseState !== 'RELEASED') return true;
+  const gaps = (l: readonly { startAt: string; endAt: string }[]) =>
+    l.map((i) => `${i.startAt}/${i.endAt}`).join(',');
+  return q.published?.fill !== q.fill || gaps(q.published?.uncovered ?? []) !== gaps(q.uncovered);
+}
+
+/** Requests whose published release leaves time uncovered (the board's alarm count). */
+export function publishedGap(q: CoverageRequirement): boolean {
+  return releasePublished(q) && (q.published?.fill ?? 'COVERED') !== 'COVERED';
 }
 
 export type CandidateClass = 'eligible' | 'warnings' | 'blocked' | 'unavailable' | 'overlap';

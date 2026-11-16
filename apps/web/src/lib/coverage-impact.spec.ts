@@ -10,6 +10,9 @@ import {
   candidateClass,
   coverageState,
   fillLabel,
+  pendingFillLabel,
+  publishedGap,
+  workingDiffers,
   intervalText,
   liveCoverage,
   requirementState,
@@ -131,18 +134,45 @@ describe('coverage states (P37-2: never conflated)', () => {
 
   it('fill labels apply to released requests only; history rows are hidden', () => {
     expect(fillLabel(request({ releaseState: 'EXPLORING', fill: null }))).toBeNull();
-    // Before the release is published the holder is still responsible: a future gap only.
-    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN' }))?.label).toBe(
-      'Uncovered once published',
-    );
-    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN' }))?.tone).toBe('warning');
-    const published = { releaseState: 'RELEASED' as const, fill: 'OPEN' as const, uncovered: [] };
-    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN', published }))?.label).toBe(
-      'Uncovered',
-    );
-    expect(
-      fillLabel(request({ releaseState: 'RELEASED', fill: 'PARTIALLY_COVERED', published }))?.label,
-    ).toBe('Partly covered');
+    // Before the release is published the holder is still responsible: no alarm, a future gap.
+    const unpublished = request({ releaseState: 'RELEASED', fill: 'PARTIALLY_COVERED' });
+    expect(fillLabel(unpublished)).toBeNull();
+    expect(pendingFillLabel(unpublished)).toMatchObject({
+      label: 'Partly covered once published',
+      tone: 'warning',
+    });
+    expect(publishedGap(unpublished)).toBe(false);
+    // Published: the alarm follows the published fill, never the working one (re-review L3).
+    const gap = {
+      startAt: '2026-12-10T15:00:00Z',
+      endAt: '2026-12-10T16:00:00Z',
+      localStartTime: '10:00',
+      localEndTime: '11:00',
+    };
+    const published = {
+      releaseState: 'RELEASED' as const,
+      fill: 'COVERED' as const,
+      uncovered: [],
+    };
+    const staged = request({ releaseState: 'RELEASED', fill: 'OPEN', uncovered: [gap], published });
+    expect(fillLabel(staged)).toMatchObject({ label: 'Covered', tone: 'success' });
+    expect(pendingFillLabel(staged)?.label).toBe('Uncovered once published');
+    expect(publishedGap(staged)).toBe(false);
+    const open = { ...published, fill: 'OPEN' as const, uncovered: [gap] };
+    const live = request({
+      releaseState: 'RELEASED',
+      fill: 'OPEN',
+      uncovered: [gap],
+      published: open,
+    });
+    expect(fillLabel(live)).toMatchObject({ label: 'Uncovered', tone: 'danger' });
+    expect(pendingFillLabel(live)).toBeNull();
+    expect(workingDiffers(live)).toBe(false);
+    expect(publishedGap(live)).toBe(true);
+    // A published release withdrawn in the working copy still shows the gap in force.
+    const withdrawn = request({ releaseState: 'WITHDRAWN', fill: null, published: open });
+    expect(fillLabel(withdrawn)?.label).toBe('Uncovered');
+    expect(workingDiffers(withdrawn)).toBe(true);
     const q = request({
       coverage: [
         cover({ status: 'CANCELLED' }),

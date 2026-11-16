@@ -22,6 +22,9 @@ import { apiRequest, type ApiError, authRedirectFor } from '@/lib/api-client';
 import {
   coverageState,
   fillLabel,
+  pendingFillLabel,
+  publishedGap,
+  workingDiffers,
   intervalText,
   liveCoverage,
   PAY_ARRANGEMENT_LABEL,
@@ -255,16 +258,19 @@ export function RequirementCard({
 }) {
   const state = requirementState(q);
   const fill = fillLabel(q);
+  const pendingFill = pendingFillLabel(q);
   const coverage = liveCoverage(q);
   const active = q.releaseState === 'EXPLORING' || q.releaseState === 'RELEASED';
   const edge =
     q.releaseState === 'EXPLORING'
       ? 'border-l-info-700'
-      : q.releaseState === 'RELEASED'
-        ? q.fill === 'COVERED'
-          ? 'border-l-success-700'
-          : 'border-l-warning-700'
-        : 'border-l-line';
+      : publishedGap(q)
+        ? 'border-l-danger-700'
+        : q.releaseState === 'RELEASED'
+          ? q.fill === 'COVERED' && !workingDiffers(q)
+            ? 'border-l-success-700'
+            : 'border-l-warning-700'
+          : 'border-l-line';
   return (
     <li className={`rounded-card border border-line border-l-4 bg-surface p-4 ${edge}`}>
       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
@@ -285,6 +291,11 @@ export function RequirementCard({
               {state.label}
             </StatusBadge>
             {fill ? <StatusBadge tone={fill.tone}>{fill.label}</StatusBadge> : null}
+            {pendingFill ? (
+              <StatusBadge tone={pendingFill.tone} wrap>
+                {pendingFill.label}
+              </StatusBadge>
+            ) : null}
             {q.pending ? <StatusBadge tone="info">Changes not yet published</StatusBadge> : null}
             {q.selfPrepared ? (
               <StatusBadge tone="neutral">Prepared by someone involved</StatusBadge>
@@ -321,32 +332,31 @@ export function RequirementCard({
         ) : null}
       </div>
 
-      {q.releaseState === 'RELEASED' && q.uncovered.length > 0 ? (
+      {releasePublished(q) && (q.published?.uncovered.length ?? 0) > 0 ? (
         <div className="mt-3 flex flex-wrap items-center gap-1 text-sm">
-          <span
-            className={`font-medium ${releasePublished(q) ? 'text-danger-700' : 'text-warning-700'}`}
-          >
-            {releasePublished(q) ? 'Uncovered:' : 'Uncovered once published:'}
+          <span className="font-medium text-danger-700">Uncovered:</span>
+          {q.published?.uncovered.map((u) => (
+            <Interval
+              key={u.startAt}
+              i={u}
+              tone="border-danger-700/30 bg-danger-50 text-danger-700"
+            />
+          ))}
+        </div>
+      ) : null}
+      {q.releaseState === 'RELEASED' && workingDiffers(q) ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1 text-sm">
+          <span className="font-medium text-warning-700">
+            {q.uncovered.length > 0 ? 'Uncovered once published:' : 'Fully covered once published.'}
           </span>
           {q.uncovered.map((u) => (
             <Interval
               key={u.startAt}
               i={u}
-              tone={
-                releasePublished(q)
-                  ? 'border-danger-700/30 bg-danger-50 text-danger-700'
-                  : 'border-warning-700/30 bg-warning-50 text-warning-700'
-              }
+              tone="border-warning-700/30 bg-warning-50 text-warning-700"
             />
           ))}
         </div>
-      ) : null}
-      {q.published &&
-      q.published.releaseState === 'RELEASED' &&
-      q.published.uncovered.length > 0 ? (
-        <p className="mt-1 text-xs text-ink-muted">
-          Published now: uncovered {q.published.uncovered.map((u) => intervalText(u)).join(', ')}.
-        </p>
       ) : null}
 
       {coverage.length > 0 ? (
@@ -477,7 +487,7 @@ export function CoverageBoard() {
     const items = board.items ?? [];
     return {
       exploring: items.filter((q) => q.releaseState === 'EXPLORING').length,
-      uncovered: items.filter((q) => releasePublished(q) && q.fill !== 'COVERED').length,
+      uncovered: items.filter(publishedGap).length,
       pending: items.filter((q) => q.pending || q.coverage.some((c) => c.pending)).length,
     };
   }, [board.items]);
@@ -571,6 +581,7 @@ export function CoverageBoard() {
                   ['danger', 'Uncovered', 'released time nobody covers'],
                   ['warning', 'Partly covered', 'some time still uncovered'],
                   ['success', 'Covered', 'all released time covered'],
+                  ['warning', '… once published', 'what an unpublished change will lead to'],
                   ['info', 'Proposed', 'a possible substitute'],
                   ['info', 'Draft — not confirmed', 'prepared, not published'],
                   ['success', 'Confirmed', 'published substitute'],

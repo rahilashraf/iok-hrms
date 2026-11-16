@@ -289,14 +289,26 @@ export function ScheduleImpactPanel({
   error?: string | null;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const wasShown = useRef(false);
   const shown = impact.active || impact.blocked !== null;
   // UX review #3: when the panel appears (or a choice is missing), move focus to it and scroll it
   // into view; its heading and status line are read out.
+  // Re-review L2: only when the panel appears or a new error arrives, not when an error clears.
   useEffect(() => {
     if (!shown) return;
-    ref.current?.focus();
-    ref.current?.scrollIntoView({ block: 'nearest' });
+    if (error === null || error === undefined) {
+      if (!wasShown.current) {
+        ref.current?.focus();
+        ref.current?.scrollIntoView({ block: 'nearest' });
+      }
+    } else {
+      ref.current?.focus();
+      ref.current?.scrollIntoView({ block: 'nearest' });
+    }
   }, [shown, error]);
+  useEffect(() => {
+    wasShown.current = shown;
+  }, [shown]);
   if (impact.blocked) {
     return (
       <section

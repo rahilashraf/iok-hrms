@@ -112,6 +112,7 @@ export function FormDialog({
   children,
   notice,
   cancelLabel = 'Cancel',
+  submitDisabled = false,
 }: {
   open: boolean;
   title: string;
@@ -133,6 +134,8 @@ export function FormDialog({
    * two "Cancel" buttons never sit side by side.
    */
   cancelLabel?: string;
+  /** Disables the submit button when there is nothing to submit (e.g. no target). */
+  submitDisabled?: boolean;
 }) {
   const formId = useId();
   return (
@@ -153,6 +156,7 @@ export function FormDialog({
             type="submit"
             form={formId}
             loading={busy}
+            disabled={submitDisabled}
             variant={tone === 'danger' ? 'danger' : 'primary'}
           >
             {submitLabel}

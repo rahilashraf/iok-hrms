@@ -278,9 +278,19 @@ export function PublicationCentre() {
                     setProgramId(i.programId);
                     setFrom(i.localDate);
                     setTo(i.localDate);
+                    const same =
+                      query?.programId === i.programId &&
+                      query.from === i.localDate &&
+                      query.to === i.localDate;
                     setQuery({ programId: i.programId, from: i.localDate, to: i.localDate });
-                    focusPreview.current = true;
-                    setStatus('Loading the preview for that day.');
+                    if (same && !preview.loading) {
+                      // Re-review L1: the query is unchanged, so nothing reloads; focus now.
+                      previewRef.current?.focus();
+                      previewRef.current?.scrollIntoView({ block: 'start' });
+                    } else {
+                      focusPreview.current = true;
+                      setStatus('Loading the preview for that day.');
+                    }
                   }}
                 >
                   Review and publish

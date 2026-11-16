@@ -106,6 +106,7 @@ export function MoveDutiesDialog({
       onClose={onClose}
       onSubmit={submit}
       onReload={onReload}
+      submitDisabled={targets.length === 0}
     >
       {targets.length === 0 ? (
         <Alert tone="info">This person has no other active assignment to move duties to.</Alert>
