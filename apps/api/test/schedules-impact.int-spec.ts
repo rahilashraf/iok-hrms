@@ -16,6 +16,7 @@ import { customRole, scopedActor } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.2: workforce impact (R4, S16, S17, S36, S37, S41) against the real API and
@@ -62,18 +63,16 @@ describe('workforce impact (PostgreSQL)', () => {
     acknowledgeWarnings?: string[],
   ) =>
     s.ok(
-      await s.call(
+      await withPreviewToken(
+        s,
         owner,
-        'post',
-        '/schedules/publications',
         ackUndeliverable({
           programId,
           from,
           to,
           ...(acknowledgeWarnings ? { acknowledgeWarnings } : {}),
         }),
-        randomUUID(),
-      ),
+      ).then((body) => s.call(owner, 'post', '/schedules/publications', body, randomUUID())),
       201,
     );
 

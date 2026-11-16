@@ -229,18 +229,31 @@ describe('scheduling contracts (Batch 3.1A)', () => {
 describe('publication and workforce impact contracts (Batch 3.2)', () => {
   const programId = '0196f1a0-0000-7000-8000-000000000002';
 
-  it('publish: program and an ordered range; narrowing, acknowledgements and exclusion are optional', () => {
+  const previewToken = `pp1.${'A'.repeat(43)}`;
+
+  it('publish: program, an ordered range and the preview token; narrowing, acknowledgements and exclusion are optional', () => {
     expect(
-      publishRequestSchema.safeParse({ programId, from: '2026-12-01', to: '2026-12-07' }).success,
+      publishRequestSchema.safeParse({
+        programId,
+        from: '2026-12-01',
+        to: '2026-12-07',
+        previewToken,
+      }).success,
     ).toBe(true);
     expect(
-      publishRequestSchema.safeParse({ programId, from: '2026-12-07', to: '2026-12-01' }).success,
+      publishRequestSchema.safeParse({
+        programId,
+        from: '2026-12-07',
+        to: '2026-12-01',
+        previewToken,
+      }).success,
     ).toBe(false);
     expect(
       publishRequestSchema.safeParse({
         programId,
         from: '2026-12-01',
         to: '2026-12-01',
+        previewToken,
         occurrenceIds: [assignmentId],
         acknowledgeWarnings: ['SELF_PREPARED', 'STARTED_DUTY_CHANGE'],
         excludeSelfInvolved: true,
@@ -252,9 +265,27 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
         programId,
         from: '2026-12-01',
         to: '2026-12-01',
+        previewToken,
         acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'],
       }).success,
     ).toBe(true);
+    // Batch 3.6 (G7): the preview token is required and has one exact shape.
+    for (const token of [
+      undefined,
+      '',
+      'pp1.short',
+      `pp2.${'A'.repeat(43)}`,
+      `pp1.${'A'.repeat(42)}+`,
+    ]) {
+      expect(
+        publishRequestSchema.safeParse({
+          programId,
+          from: '2026-12-01',
+          to: '2026-12-01',
+          ...(token === undefined ? {} : { previewToken: token }),
+        }).success,
+      ).toBe(false);
+    }
     // Unknown warnings, empty narrowing and extra fields are refused.
     for (const extra of [
       { acknowledgeWarnings: ['NOT_A_WARNING'] },
@@ -266,6 +297,7 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
           programId,
           from: '2026-12-01',
           to: '2026-12-01',
+          previewToken,
           ...extra,
         }).success,
       ).toBe(false);

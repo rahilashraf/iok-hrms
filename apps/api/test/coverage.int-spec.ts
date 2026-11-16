@@ -25,6 +25,7 @@ import { customRole } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.4B: supply coverage (R12, S12–S15, S20, S22, S28, S42; Q2–Q4) against the
@@ -89,13 +90,11 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
     date: string,
     extra: Record<string, unknown> = {},
   ) =>
-    s.call(
+    withPreviewToken(
+      s,
       actor,
-      'post',
-      '/schedules/publications',
       ackUndeliverable({ programId, from: date, to: date, ...extra }),
-      randomUUID(),
-    );
+    ).then((body) => s.call(actor, 'post', '/schedules/publications', body, randomUUID()));
 
   const published = async (actor: Actor, programId: string, date: string, extra = {}) =>
     publicationSchema.parse(s.ok(await publish(actor, programId, date, extra), 201).body);
@@ -1681,24 +1680,39 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
       const v = (await coverageRow(c.id)).version;
       // A second pending change in the program to publish concurrently.
       const other = await duty(w.holderAssignment, date, '16:00', '17:00');
+      // Batch 3.6 (G7): the publisher reviewed the preview before the race.
+      const reviewed = await withPreviewToken(
+        s,
+        owner,
+        ackUndeliverable({ programId: w.program, from: date, to: date }),
+      );
       const [rel, pub] = await Promise.all([
         s.call(admin, 'post', `/schedules/coverage-assignments/${c.id}/release`, {
           version: v,
           reasonCategory: 'UNAVAILABLE',
         }),
-        publish(owner, w.program, date),
+        s.call(owner, 'post', '/schedules/publications', reviewed, randomUUID()),
       ]);
       expect(rel.status).toBe(200);
-      expect(pub.status).toBe(201);
-      const items = publicationSchema.parse(pub.body).items;
       const row = await coverageRow(c.id);
-      // Either the release was published with it, or it is still pending.
-      if (items.some((i) => i.subjectId === c.id)) {
-        expect(row).toMatchObject({ status: 'RELEASED', publishedStatus: 'RELEASED' });
+      // The release is never published unreviewed: either the publication went first (the
+      // release stays pending), or the release went first and the reviewed preview is stale
+      // (nothing published at all).
+      expect(row).toMatchObject({ status: 'RELEASED', publishedStatus: 'CONFIRMED' });
+      if (pub.status === 201) {
+        const items = publicationSchema.parse(pub.body).items;
+        expect(items.some((i) => i.subjectId === c.id)).toBe(false);
+        expect(items.some((i) => i.subjectId === other.id)).toBe(true);
       } else {
-        expect(row).toMatchObject({ status: 'RELEASED', publishedStatus: 'CONFIRMED' });
+        s.problem(pub, 409, 'PUBLICATION_PREVIEW_STALE');
+        expect(
+          (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: other.id } }))
+            .publishedRevision,
+        ).toBeNull();
       }
-      expect(items.some((i) => i.subjectId === other.id)).toBe(true);
+      // Reviewed again, everything left publishes.
+      const rest = await published(owner, w.program, date);
+      expect(rest.items.some((i) => i.subjectId === c.id)).toBe(true);
     }
   }, 120_000);
 
@@ -1781,12 +1795,30 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
         );
         const [rel, p] = order === 'release-first' ? [first, second] : [second, first];
         expect(rel?.status).toBe(200);
-        expect(p?.status).toBe(201);
         const row = await coverageRow(c.id);
         expect(row.status).toBe('RELEASED');
-        // Release first: the publication publishes it. Publish first: the release stays pending.
-        expect(row.publishedStatus).toBe(order === 'release-first' ? 'RELEASED' : 'CONFIRMED');
-        expect(publicationSchema.parse(p?.body).items.map((i) => i.subjectId)).toContain(other.id);
+        // Both serial orders leave the release unpublished. Publish first: it stays pending.
+        // Release first (Batch 3.6, G7): the publication was reviewed before the release, so it
+        // is refused as stale and publishes nothing; the holder's other duty stays pending.
+        expect(row.publishedStatus).toBe('CONFIRMED');
+        if (order === 'release-first') {
+          s.problem(p as request.Response, 409, 'PUBLICATION_PREVIEW_STALE');
+          expect(
+            (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: other.id } }))
+              .publishedRevision,
+          ).toBeNull();
+          // Reviewed again, the release and the other duty publish together.
+          const again = await published(owner, w.program, date);
+          expect(again.items.map((i) => i.subjectId)).toEqual(
+            expect.arrayContaining([c.id, other.id]),
+          );
+          expect((await coverageRow(c.id)).publishedStatus).toBe('RELEASED');
+        } else {
+          expect(p?.status).toBe(201);
+          expect(publicationSchema.parse(p?.body).items.map((i) => i.subjectId)).toContain(
+            other.id,
+          );
+        }
       }
     }
   }, 120_000);
@@ -1847,8 +1879,13 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           publishedStatus: 'CONFIRMED',
         });
       } else {
-        expect(res.map((r) => r.status)).toEqual([200, 201]);
-        // The end cancelled the draft coverage first; the publication then published the request only.
+        // The end cancelled the draft coverage first; the publication, reviewed before the end,
+        // is refused as stale (Batch 3.6, G7) and publishes nothing.
+        expect(res.map((r) => r.status)).toEqual([200, 409]);
+        s.problem(res[1] as request.Response, 409, 'PUBLICATION_PREVIEW_STALE');
+        expect((await requirementRow(q.id)).publishedRevision).toBeNull();
+        // Reviewed again, it publishes the request only.
+        await published(owner, w.program, date);
         expect(await coverageRow(c.id)).toMatchObject({
           status: 'CANCELLED',
           publishedStatus: null,

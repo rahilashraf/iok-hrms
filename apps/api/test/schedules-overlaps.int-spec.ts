@@ -23,6 +23,7 @@ import {
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.3: overlap detection and authorization against the real API and
@@ -117,12 +118,8 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
     });
 
   const publish = (actor: Actor, programId: string, from: string, to: string, extra = {}) =>
-    s.call(
-      actor,
-      'post',
-      '/schedules/publications',
-      ackUndeliverable({ programId, from, to, ...extra }),
-      randomUUID(),
+    withPreviewToken(s, actor, ackUndeliverable({ programId, from, to, ...extra })).then((body) =>
+      s.call(actor, 'post', '/schedules/publications', body, randomUUID()),
     );
 
   const preview = async (actor: Actor, programId: string, from: string, to: string) =>

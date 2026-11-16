@@ -22,6 +22,9 @@ import {
   UsersRound,
   type LucideIcon,
   Palmtree,
+  Repeat,
+  Send,
+  Table2,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -80,7 +83,7 @@ export interface NavItem {
   /** For modules not built yet: when they arrive. Shown disabled, never as a link. */
   readonly arrives?: string;
   /** `admin`: listed under "Administration"; `workforce`: under "Workforce". */
-  readonly section?: 'admin' | 'workforce';
+  readonly section?: 'admin' | 'workforce' | 'scheduling';
   /** Active only on exactly `href` (an overview whose sub-pages have their own items). */
   readonly exact?: boolean;
   /** Shown only to people whose permissions cover the module (the API still decides). */
@@ -148,12 +151,39 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'workforce',
     visible: (p) => p.hasUnit('documents.read'),
   },
+  // Phase 3, Batch 3.6 (ARCHITECTURE §11.1, P36-1): administrative scheduling. SELF-only
+  // schedule readers see none of these (their own schedule is My schedule, Batch 3.7).
   {
-    key: 'scheduling',
-    label: 'Scheduling',
+    key: 'schedule-calendar',
+    label: 'Calendar',
     icon: CalendarDays,
-    arrives: 'Phase 3',
-    visible: (p) => p.has('schedules.read'),
+    href: '/scheduling/calendar',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.read'),
+  },
+  {
+    key: 'schedule-templates',
+    label: 'Schedule Templates',
+    icon: Repeat,
+    href: '/scheduling/templates',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.manage'),
+  },
+  {
+    key: 'schedule-timetables',
+    label: 'Timetables',
+    icon: Table2,
+    href: '/scheduling/timetables',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.read'),
+  },
+  {
+    key: 'schedule-publication',
+    label: 'Publication Centre',
+    icon: Send,
+    href: '/scheduling/publication',
+    section: 'scheduling',
+    visible: (p) => p.hasUnit('schedules.publish'),
   },
   {
     key: 'attendance',
@@ -313,6 +343,15 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
     return [{ label: 'My team', href: '/team' }, { label: 'Person' }];
   }
   if (pathname === '/') return [{ label: 'Dashboard' }];
+  if (pathname.startsWith('/scheduling/')) {
+    const page: Record<string, string> = {
+      '/scheduling/calendar': 'Calendar',
+      '/scheduling/templates': 'Schedule templates',
+      '/scheduling/timetables': 'Timetables',
+      '/scheduling/publication': 'Publication Centre',
+    };
+    return [{ label: 'Scheduling' }, { label: page[pathname] ?? 'Scheduling' }];
+  }
   if (pathname === '/workforce') return [{ label: 'Workforce directory' }];
   if (pathname === '/workforce/new') {
     return [{ label: 'Workforce directory', href: '/workforce' }, { label: 'Add person' }];

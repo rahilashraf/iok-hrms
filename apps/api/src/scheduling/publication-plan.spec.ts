@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasUnseenWarningSubject,
   changeOf,
   itemView,
   type PendingRow,
@@ -193,5 +194,30 @@ describe('publication units with coverage (Batch 3.4B)', () => {
     expect(
       planUnits([...rows.slice(0, 2), { ...rows[2]!, publishable: false }], null).units,
     ).toEqual([]);
+  });
+
+  it('G7 L1: a warning subject not listed under the same code in the review is unseen', () => {
+    const reviewed = [
+      { code: 'OVERLAP_DIFFERENT_LOCATIONS' as const, subjectIds: ['a', 'b'] },
+      { code: 'UNDELIVERABLE_RECIPIENTS' as const, subjectIds: ['p'] },
+    ];
+    expect(hasUnseenWarningSubject([], reviewed)).toBe(false);
+    expect(
+      hasUnseenWarningSubject(
+        [{ code: 'OVERLAP_DIFFERENT_LOCATIONS', subjectIds: ['b'] }],
+        reviewed,
+      ),
+    ).toBe(false);
+    // A new subject under an acknowledged code, or a known subject under another code.
+    expect(
+      hasUnseenWarningSubject(
+        [{ code: 'OVERLAP_DIFFERENT_LOCATIONS', subjectIds: ['b', 'c'] }],
+        reviewed,
+      ),
+    ).toBe(true);
+    expect(
+      hasUnseenWarningSubject([{ code: 'UNDELIVERABLE_RECIPIENTS', subjectIds: ['a'] }], reviewed),
+    ).toBe(true);
+    expect(hasUnseenWarningSubject([{ code: 'SELF_PREPARED', subjectIds: ['p'] }], [])).toBe(true);
   });
 });

@@ -111,6 +111,7 @@ export function FormDialog({
   size,
   children,
   notice,
+  cancelLabel = 'Cancel',
 }: {
   open: boolean;
   title: string;
@@ -127,6 +128,11 @@ export function FormDialog({
   children: ReactNode;
   /** Shown above the form (e.g. a duplicate confirmation step). */
   notice?: ReactNode;
+  /**
+   * The dismiss button's text (Batch 3.6): e.g. "Keep duty" beside a "Cancel duty" action, so
+   * two "Cancel" buttons never sit side by side.
+   */
+  cancelLabel?: string;
 }) {
   const formId = useId();
   return (
@@ -141,7 +147,7 @@ export function FormDialog({
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy}>
-            Cancel
+            {cancelLabel}
           </Button>
           <Button
             type="submit"

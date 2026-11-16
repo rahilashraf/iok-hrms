@@ -30,6 +30,7 @@ import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import { connectForRaces } from './support/schedule-sql.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
+import { previewTokenFor, withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.5: in-app notifications, undeliverable recipients, `/me/schedule` and the
@@ -106,12 +107,8 @@ describe('notifications and expected work (PostgreSQL)', () => {
     s.duty(owner, { assignmentId, localDate: date, localStartTime: from, localEndTime: to });
 
   const publish = (actor: Actor, programId: string, date: string, extra = {}, key = randomUUID()) =>
-    s.call(
-      actor,
-      'post',
-      '/schedules/publications',
-      { programId, from: date, to: date, ...extra },
-      key,
+    withPreviewToken(s, actor, { programId, from: date, to: date, ...extra }).then((body) =>
+      s.call(actor, 'post', '/schedules/publications', body, key),
     );
   const published = async (actor: Actor, programId: string, date: string, extra = {}) =>
     publicationSchema.parse(
@@ -337,7 +334,10 @@ describe('notifications and expected work (PostgreSQL)', () => {
     const date = nextDay();
     await duty(w.holderAssignment, date);
     const key = randomUUID();
-    const body = ackUndeliverable({});
+    // A replay resends the identical body, preview token included (Batch 3.6, G7).
+    const body = ackUndeliverable({
+      previewToken: await previewTokenFor(s, admin, { programId: w.program, from: date, to: date }),
+    });
     const first = publicationSchema.parse(
       s.ok(await publish(admin, w.program, date, body, key), 201).body,
     );
@@ -555,9 +555,13 @@ describe('notifications and expected work (PostgreSQL)', () => {
     const w = await world();
     const date = nextDay();
     await duty(w.holderAssignment, date);
+    // A replay resends the identical body, preview token included (Batch 3.6, G7).
+    const reviewed = ackUndeliverable({
+      previewToken: await previewTokenFor(s, admin, { programId: w.program, from: date, to: date }),
+    });
     const key = randomUUID();
     const first = publicationSchema.parse(
-      s.ok(await publish(admin, w.program, date, ackUndeliverable({}), key), 201).body,
+      s.ok(await publish(admin, w.program, date, reviewed, key), 201).body,
     );
     expect(first.undeliverable.people.map((p) => p.personId)).toEqual([w.holder]);
     // The holder becomes age-protected; the admin has no read_minors.
@@ -570,7 +574,7 @@ describe('notifications and expected work (PostgreSQL)', () => {
       }),
       200,
     );
-    const again = s.ok(await publish(admin, w.program, date, ackUndeliverable({}), key), 201);
+    const again = s.ok(await publish(admin, w.program, date, reviewed, key), 201);
     const replayed = publicationSchema.parse(again.body);
     expect(replayed.id).toBe(first.id);
     expect(replayed.undeliverable).toEqual({ count: 0, people: [] });
@@ -1302,13 +1306,11 @@ describe('notifications and expected work (PostgreSQL)', () => {
           await duty(w.holderAssignment, date);
           const v = await links.versions(holder.user.id, w.holder);
           const publishCall = () =>
-            s.call(
+            withPreviewToken(
+              s,
               admin,
-              'post',
-              '/schedules/publications',
               ackUndeliverable({ programId: w.program, from: date, to: date }),
-              randomUUID(),
-            );
+            ).then((body) => s.call(admin, 'post', '/schedules/publications', body, randomUUID()));
           const unlinkCall = () =>
             s.call(owner, 'post', `/people/${w.holder}/account-link/remove`, {
               personVersion: v.person,
@@ -1319,8 +1321,17 @@ describe('notifications and expected work (PostgreSQL)', () => {
             order === 'publish-first' ? [publishCall, unlinkCall] : [unlinkCall, publishCall],
           );
           const [pub, unlink] = order === 'publish-first' ? [first, second] : [second, first];
-          expect(pub?.status).toBe(201);
           expect(unlink?.status).toBe(200);
+          if (order === 'unlink-first') {
+            // Batch 3.6 (G7): the publication was reviewed while the holder still had an account;
+            // the unlink made a recipient undeliverable, so the reviewed preview is stale and
+            // nothing is published or notified. Reviewed again, it publishes.
+            s.problem(pub as request.Response, 409, 'PUBLICATION_PREVIEW_STALE');
+            expect(await notices(w.holder)).toHaveLength(0);
+            await published(admin, w.program, date);
+          } else {
+            expect(pub?.status).toBe(201);
+          }
           const rows = await notices(w.holder);
           expect(rows).toHaveLength(1);
           expect(rows[0]?.deliveryState).toBe(

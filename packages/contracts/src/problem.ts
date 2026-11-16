@@ -54,6 +54,11 @@ export const ERROR_CODES = [
   'WARNINGS_UNACKNOWLEDGED',
   /** Batch 3.2 (R4): the impact token is stale; a fresh preview is returned. */
   'SCHEDULE_IMPACT_CHANGED',
+  /**
+   * Batch 3.6 (G7): the pending publication changed since the preview whose `previewToken` was
+   * sent (items, revisions, problems or warnings). Nothing was published; preview again.
+   */
+  'PUBLICATION_PREVIEW_STALE',
   /** Batch 3.2 (S37; owner decision ST): duties that already started would be stranded. */
   'ASSIGNMENT_HAS_STARTED_DUTIES',
   /** Batch 3.4A (R3, R11): a duty's holder does not meet a blocking (or unclassified) requirement. */
