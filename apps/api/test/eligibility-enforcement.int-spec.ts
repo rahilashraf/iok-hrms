@@ -575,7 +575,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       const needsDates = await activate(owner, (await state(owner)).pendingCounts as object);
       s.problem(needsDates, 409, 'ISSUE_DATES_REQUIRED');
       const unknown = (
-        body(needsDates) as {
+        needsDates.body as {
           unknownIssueDates: {
             count: number;
             qualifications: {
@@ -590,7 +590,9 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       expect(unknown.qualifications).toContainEqual(
         expect.objectContaining({ qualificationId: undatedQ, personId: undated.person }),
       );
-      expect(String(body(needsDates).detail)).toMatch(/Record the issue date/);
+      expect(String((needsDates.body as { detail?: string }).detail)).toMatch(
+        /Record the issue date/,
+      );
       // Read-only: the record, the settings and the state are unchanged.
       expect(
         await prisma.personQualification.findUniqueOrThrow({ where: { id: undatedQ } }),
