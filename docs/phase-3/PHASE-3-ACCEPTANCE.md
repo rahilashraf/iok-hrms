@@ -1,0 +1,249 @@
+# Phase 3 — Scheduling and Supply Coverage: Final Acceptance Report
+
+**Status: evidence for the Owner's decision. This report does not accept Phase 3.** Phase 3 is accepted only by the Owner (TEST-AND-ACCEPTANCE-PLAN §7). Merge, deployment, production migrations, safeguarding activation and Phase 4 all need separate authorization.
+
+## 1. Executive summary
+
+- **Built and verified.** Phase 3 delivers the following:
+  - recurring templates and one-off duties, DST-safe wall time;
+  - revisions and all-or-nothing publication with the G7 preview token;
+  - overlap detection and authorizations;
+  - the supply-coverage lifecycle (EXPLORING / RELEASED, PROPOSED / DRAFT / CONFIRMED);
+  - eligibility and safeguarding classification (not activated);
+  - workforce-impact resolution, notifications, My Schedule, the Phase 4 expected-work contract, the Salah responsibility slots and timetable;
+  - the full management and employee UI.
+- **Acceptance matrix (SA1–SA96).** 75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED (duty groups, SA61–SA62), **0 FAIL**. Every PARTIAL names its residual gap ([`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md)).
+- **Batch 3.8 product corrections (approved designs, small, tested):**
+  - **PP-L4:** the qualification issue-date rule;
+  - **F3 (2):** the withheld `unstaffed` value;
+  - **F8 (3):** the weekly invariant-check command;
+  - **security review fixes:** M1 (the command's timeout and exit code) and L1 (timetable wording).
+- **Performance at S31 full volume.** About 1 M duties, 10,000 coverage requests, 12,000 coverage assignments and 2,000 overlap authorizations, on a separate disposable database.
+  - Every ARCHITECTURE §16 target is met.
+  - One finding has no target: the organization-wide published overlaps page takes 2.0–2.2 s at worst-case density (F-P1).
+- **Security.** The independent review found no Critical or High issues. The Medium (M1) and one Low (L1) are fixed; one Low needs an Owner decision.
+- **Test reliability.** The unexplained Batch 3.6 accessibility failure was diagnosed and fixed in the harness: scans could run during a CSS colour transition. The intermittent preview-timing failures were investigated: they correlate with IO stalls in the test container. No threshold was changed.
+- **Recommendation.** **Batch 3.8 code: accept with the noted decisions.** **Phase 3 functional acceptance: accept with conditions** (decisions D-G13, D-1 to D-3). **Production readiness: not ready** until the pre-production items in §12 are closed.
+
+## 2. Baseline and branch
+
+| Item               | Value                                                                                                                                                                                                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Baseline           | `main` at `f4d2db4250085bb1d15a55d156f10345b44639c3` (Batch 3.7, rahilashraf/iok-hrms#35, squash-merged)                                                                                                                                                                                  |
+| Branch             | `feature/phase-3-batch-3.8-acceptance`                                                                                                                                                                                                                                                    |
+| Authorization      | "Execute Batch 3.8" (Owner, 2026-11-16), with the four instructions in BATCH-3.8-NOTES                                                                                                                                                                                                    |
+| Documents reviewed | IMPLEMENTATION-PLAN; ROADMAP; TEST-AND-ACCEPTANCE-PLAN; ARCHITECTURE, REFINEMENTS and CLARIFICATIONS; API-CONTRACTS; PERMISSIONS-AND-SCOPES (the brief's "PERMISSIONS.md" does not exist); DATA-MODEL; OPEN-DECISIONS; every Batch 3.1A–3.7 note, security review and verification report |
+
+## 3. Acceptance matrix (SA1–SA96)
+
+The full table is in [`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md). For each scenario it lists the final requirement, the component, the tests, the layer, the execution result, the Batch 3.8 evidence, the residual gap and the classification.
+
+| Group                   | PASS   | PARTIAL                                            | NOT IMPLEMENTED |
+| ----------------------- | ------ | -------------------------------------------------- | --------------- |
+| SA1–SA8 recurrence      | 7      | 1 (SA2)                                            | —               |
+| SA9–SA14 time zones     | 6      | —                                                  | —               |
+| SA15–SA22 publishing    | 8      | —                                                  | —               |
+| SA23–SA30 overlaps      | 7      | 1 (SA24)                                           | —               |
+| SA31–SA34 multi-program | 2      | 2 (SA32, SA34)                                     | —               |
+| SA35–SA42 coverage      | 6      | 2 (SA40, SA42)                                     | —               |
+| SA43–SA48 changes       | 5      | 1 (SA47)                                           | —               |
+| SA49–SA53 permissions   | 4      | 1 (SA52)                                           | —               |
+| SA54–SA57 concurrency   | 4      | —                                                  | —               |
+| SA58–SA60 Phase 4       | 3      | —                                                  | —               |
+| SA61–SA80 Revision 2    | 15     | 3 (SA67, SA76, SA79)                               | 2 (SA61, SA62)  |
+| SA81–SA96 Revision 3    | 8      | 8 (SA81, SA84, SA85, SA86, SA88, SA90, SA93, SA94) | —               |
+| **Total**               | **75** | **19**                                             | **2**           |
+
+The PARTIAL items are thinner evidence, not observed defects. The two items that are features never built (SA24 totals and SA61–SA62 duty groups), and SA47's template behaviour, go to the Owner as D-1, D-3 and D-2.
+
+## 4. Cross-module browser evidence
+
+`apps/web/e2e/phase3-lifecycle.e2e.ts` runs one IOK lifecycle against the real API and browser, with no mocks:
+
+- **World:**
+  - programs: Foundation office, Islamic School, Weekend School, Masjid, Full-Time Hifdh;
+  - Yasmin (School and Hifdh teacher, with an Employee account);
+  - Idris (Imam and office);
+  - Sana (School supply teacher, linked to a self-involved scheduler);
+  - Omar (Weekend volunteer);
+  - School and Hifdh schedulers, and the Owner.
+- **Steps 1–3:** identify assignments; create, preview and activate a recurring template in the UI (3 Mondays); review the calendar.
+- **Steps 6 and 15a:** a Hifdh duty is published; the School publication is refused with `OVERLAP_UNAUTHORIZED`; the Owner approves a standing overlap in Overlaps; the School scheduler publishes three duties in the Publication Centre (G7).
+- **Steps 5 and 7:** editing a published duty creates a pending revision. The employee still sees 08:30–15:30 until it is republished, then 08:30–15:00 and the Hifdh duty in My Schedule.
+- **Steps 8–11:**
+  - An EXPLORING request for 08:30–11:00 leaves the holder's intervals unchanged; only the Revision 3 `coverSought` flag is set.
+  - The picker shows Sana as Eligible; she is proposed for 08:30–10:00.
+  - The holder is released and the cover is staged as a draft; nothing changes until publication.
+  - The release and the cover are published (G7).
+- **Steps 12–13:** expected work. The holder is ORIGINAL 11:00–15:00, with UNCOVERED 10:00–11:00 (SA36 r3). The Hifdh segment carries the authorization id. Sana is COVERAGE 08:30–10:00. The board shows "Uncovered: 10:00–11:00" and "Confirmed".
+- **Step 14:** Yasmin receives DUTY_PUBLISHED, DUTY_CHANGED and DUTY_COVERED. The Notification Centre and the open bell popover pass axe.
+- **Steps 18–19:** the self-involved scheduler's own duty is refused by the API (`SELF_INVOLVED`). It appears in another scheduler's awaiting queue, and "Review and publish" publishes it.
+- **Step 16:** an assignment end with a published duty is resolved in the End dialog (cancel, with the undeliverable acknowledgement).
+- **Step 15b:** revoking the overlap approval lists one affected published overlap.
+- **Steps 17 and 20:** the revision history; the published state agrees across the database (3 live published School duties, empty invariant view), the API (`/me/schedule`) and the browser (My Schedule).
+
+The 36 Batch 3.7 scenarios, the 30 Batch 3.6 scenarios and every earlier suite remain in the browser run.
+
+## 5. Backend contract verification
+
+- **Contracts:**
+  - strict zod schemas (contract unit tests);
+  - no attendance, hours, rate or amount fields in any Phase 3 table or response (SA60 scan, new);
+  - local fields are authoritative (SA13, new).
+- **Every Phase 3 route:** declares its permission (route-protection pinning), denies by default, and returns 404 for hidden records (SA49, SA50).
+- **New in 3.8:**
+  - `unstaffed` became nullable (F3 (2)), an additive contract change;
+  - no other contract changed.
+
+## 6. Database-invariant verification
+
+- **Constraints and triggers.** The exclusion constraints and triggers enforce I1–I9, coverage I3–I5, containment I6, immutable published revisions and append-only history. They are covered by direct-SQL tests (SA21, SA25, SA63–SA66, SA96, SA4 and SA12, the last two new).
+- **R10 concurrency suite.** T1 runs 200 laps for each of I1, I2, I8, and now **I3, I4 and I5** (new: exactly one commit per lap; losers 23P01 or 40P01). Also covered: T3–T5 swaps and opposite-order updates, T6 cross-table races, T8 stress, T9 restore.
+- **New: SA83.** 66 concurrent service-path calls produced no 5xx and **0 deadlocks** (`pg_stat_database.deadlocks` delta).
+- **Invariant view.** It was empty after every suite, after every S31 stage, and after restore.
+- **New: periodic check.** `iok-cli schedule-invariants-check` (F8 (3)) is read-only. It took 9.9 s on the full S31 database. Exit codes: 0 when clean, 1 for a violation, 6 when the check could not run.
+- **Residuals.** The T8 stress has no coverage operations (SA85); some cross-table races are tested sequentially (SA84).
+
+## 7. Performance against S31
+
+See [`docs/perf/phase-3-3.8.md`](../perf/phase-3-3.8.md). The clean run r5, at S31 full volume:
+
+| Measure                                                                | p50 / p95 (ms)              | §16 target  |
+| ---------------------------------------------------------------------- | --------------------------- | ----------- |
+| Program week calendar                                                  | 18 / 41                     | ≤ 250 / 600 |
+| Person 4-week schedule                                                 | 7 / 10                      | ≤ 100 / 250 |
+| `/me/schedule`, 4 weeks                                                | 14 / 22                     | ≤ 100 / 250 |
+| Coverage board, 2 weeks (dense, 280 requests)                          | 26 / 38                     | ≤ 300 / 700 |
+| Expected segments, one Person, one day                                 | 5 / 7                       | ≤ 30 / 80   |
+| Publish a program's 4 weeks (≈ 1,120 changes, G7 re-check under locks) | 1,071 / 1,199 (20 programs) | ≤ 5 s       |
+| Publish a dense program-month (2,400 items, 600 coverage requests)     | 2,281                       | ≤ 5 s       |
+| Workforce-impact resolution at full volume                             | 183                         | ≤ 5 s       |
+| Timetable 558-cell save / resubmit / reassign                          | 1,056 / 67 / 245            | —           |
+
+**Finding F-P1:**
+
+- The organization-wide published overlaps page takes 2.0–2.2 s at worst-case density.
+- Cause: a CTE row misestimate leads to a nested-loop self-join of 31 M comparisons (plan in the perf report).
+- Decision D-7.
+
+**The preview-timing outlier:**
+
+- It is investigated in the perf report.
+- It correlates with IO stalls (PSI IO 18–21 % during both failed runs, ≤ 1 % in passing runs) and is amplified by the p95-of-20-equals-max method.
+- It is not a product regression.
+- Decision D-6. Thresholds unchanged.
+
+## 8. Security review
+
+See [`BATCH-3.8-SECURITY-REVIEW.md`](BATCH-3.8-SECURITY-REVIEW.md).
+
+- **Result:** no Critical or High findings.
+- **M1** (the invariant check's timeout and exit code): fixed and verified.
+- **L1** (timetable wording): fixed.
+- **L2** (PP-L4 with an unknown issue date): Owner decision D-4.
+- **I1–I3:** recorded.
+
+The reviewer re-read the unchanged Phase 3 areas (scope predicates, minors, G7, R6, pay confidentiality, overlaps, workforce impact, notifications, invariants, expected work) and found no regression.
+
+## 9. Accessibility and UX
+
+**axe (WCAG 2.2 AA rule set), now including:**
+
+- the **open notification popover** and the **My Schedule week view** at 1280 and 320 px (the Batch 3.7 gap, closed);
+- the lifecycle's Publication Centre, Overlaps, Coverage Board and Notification Centre.
+
+**Every earlier suite** keeps its scans: calendar, drawers and dialogs, templates, timetables, Publication Centre, Coverage Board, candidate picker, Overlaps, impact panel, awaiting queue, My Schedule agenda, Person Schedule section.
+
+**Reliability fix:**
+
+- **Root cause of the unexplained 3.6 failure:** buttons animate their colours (`transition-colors`). A scan taken just as a button becomes enabled measured an in-between colour (2.93:1).
+- **Fix:** every axe call now waits for running animations to finish (`settled()` in `e2e/support/ui.ts`). Nothing is skipped; the final state is scanned.
+- **Reproduced:** in the lifecycle test before the fix; passing after.
+
+**Keyboard and focus:** Escape returns focus to the bell, and dialogs return focus.
+
+**Also covered:** 320 px reflow, and no unauthorized information in UI states (the BUSY side shows times only; covered in 3.7).
+
+**UX change in 3.8:** organization-managed slots read "Managed by the organization", never a false "Unassigned".
+
+## 10. Backup and restore
+
+- **Check 15** (`scripts/backup-restore-rehearsal.sh`) dumps and restores into a disposable database. It compares fingerprints and verifies guards, triggers and an empty invariant view after restore.
+- **New in 3.8:** the fingerprint also covers coverage requests and assignments (with revisions), notifications (with read state) and the published state of every duty. It already covered published duties, revisions, slots, overlap authorizations, publications and items, and audit events.
+- No production database was accessed.
+
+## 11. Phase 4 compatibility (ExpectedWorkSegment)
+
+| Requirement                                                                          | Evidence                                                                                                           | Result                                                             |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Published duties only; unchanged by drafts                                           | SA58 (`N`), S31 run                                                                                                | Verified                                                           |
+| A published RELEASED requirement removes holder responsibility; EXPLORING never does | SA36 r3, SA91 (new), lifecycle steps 8–12                                                                          | Verified. EXPLORING sets only the Revision 3 `coverSought` flag    |
+| Confirmed substitutes receive COVERAGE segments                                      | SA35, lifecycle step 12                                                                                            | Verified                                                           |
+| Uncovered intervals stay unattributed (`UNCOVERED`, no Person)                       | SA36 r3, lifecycle step 12                                                                                         | Verified                                                           |
+| Authorized overlaps are represented (authorization ids on segments)                  | SA24 (partial), lifecycle step 12                                                                                  | Verified for ids. Daily totals are not implemented (D-1)           |
+| Stable occurrence revisions; half-open instants                                      | SA58                                                                                                               | Verified                                                           |
+| Local-date attribution, overnight and DST                                            | `notifications.int-spec.ts` "25: overnight and DST" (spring night 7 h, attributed to the start date)               | Verified                                                           |
+| Responsibility-slot identities preserved                                             | SA59 and SA95 (new): each Salah duty is its own segment with its slot id; an unstaffed slot has no segment         | Verified                                                           |
+| Multiple assignments do not imply multiple physical clock-ins                        | Segments are per assignment and expose overlaps with their authorization; Phase 3 records no presence (SA59, SA60) | Verified as a contract. Unique-time computation belongs to Phase 4 |
+
+Nothing in Phase 3 implements clock-in, presence, attendance approval, payroll or kiosks.
+
+## 12. Outstanding production restrictions
+
+| Item                                            | State                                                                                                                                      | Classification                                         |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| PP-L4                                           | Corrected and tested in 3.8; assumptions D-4                                                                                               | Fixed and verified (activation gated by D-4 and D-G13) |
+| F3 (2)                                          | Corrected in 3.8                                                                                                                           | Fixed and verified                                     |
+| F3 (4)                                          | Re-review recorded (security review I2: residual "holder disappears" channels)                                                             | **Mandatory before production** (Owner sign-off)       |
+| F8 (3)                                          | Weekly check command and runbook                                                                                                           | Fixed and verified                                     |
+| F8 (1), (2), (4)                                | Two-role split, migration ownership, privilege verification: documented, not applied. The runtime code itself sets the `iok.allow_*` flags | **Mandatory before production**                        |
+| P33-14                                          | Visibility rules only                                                                                                                      | **Owner decision before production (D-5)**             |
+| SM5                                             | Direct slot-duty edits refused, as approved                                                                                                | Open, non-blocking; revisit before Phase 4             |
+| P32-10/F1                                       | Narrowed exception implemented and tested                                                                                                  | Fixed and verified; confirm as final (D-11)            |
+| Safeguarding activation                         | Not activated anywhere                                                                                                                     | Owner procedure, after D-4, D-8 and D-G13              |
+| Next.js advisory GHSA-mfr8-8qww-v76h (moderate) | Not exploitable in current code                                                                                                            | Upgrade before production (D-10)                       |
+| F-P1 overlaps page                              | 2 s at worst-case density                                                                                                                  | Fix before production (D-7)                            |
+| 3.4B L2, 3.5 L1/L3, 3.6–3.7 Lows                | Documented                                                                                                                                 | Open, non-blocking                                     |
+
+## 13. G13 — safeguarding administration
+
+- **Backend:** complete and tested: classification report, classification with Owner-only downgrades, Owner-only counts, and one-way Owner-only activation.
+- **Screens:** not built.
+- **Assessment:** no SA requires a screen, but the approved roadmap listed them for 3.7.
+- **Recommendation:** Option A, defer the screens to a pre-activation batch.
+- **Option B:** a narrow proposal is in BATCH-3.8-NOTES §3.
+
+This workstream stops at the proposal (**D-G13**).
+
+## 14. Deferred improvements
+
+- **G1, G2, G4, G5, G6** (unchanged).
+- **G8–G12:** Owner-approved deferred enhancements.
+- **G13:** pending D-G13.
+- **Also open:** the SA residuals in the matrix; F-P1; the T8 stress coverage operations.
+
+## 15. Decisions requiring Owner approval
+
+**D-G13, D-1 to D-11.** Each has options, impact and a recommendation in OPEN-DECISIONS §18.
+
+Separate approvals are also needed for:
+
+- merging Batch 3.8;
+- final Phase 3 acceptance;
+- Phase 4.
+
+## 16. Final verification history
+
+See [`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md). It lists every run with its exact counts, including failures and reruns, and the S31 runs r1–r6.
+
+## 17–19. Executable code, PR head and Draft PR
+
+Recorded in the Draft PR description and in BATCH-3.8-LOCAL-VERIFICATION.md.
+
+## 20. Recommendation
+
+| Outcome                                 | Recommendation                                                                                                                                                                                                                                                                 |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Batch 3.8 code acceptance**           | **Accept** (merge after review). The corrections are small, tested and mutation-checked. No Critical or High findings.                                                                                                                                                         |
+| **Final Phase 3 functional acceptance** | **Accept with conditions.** The Owner decides D-G13, D-1 (SA24 totals), D-2 (SA47 templates) and D-3 (SA61–SA62 duty groups), and accepts the 19 PARTIAL residuals as documented.                                                                                              |
+| **Production deployment readiness**     | **Not ready.** Required first: F8 role split and privilege verification, F3 (4) sign-off, D-4, D-5, D-7, D-8, D-10, the operator procedures (DEPLOYMENT and SECURITY-OPERATIONS) and the deployment gate. Safeguarding enforcement stays inactive until the Owner's procedure. |
