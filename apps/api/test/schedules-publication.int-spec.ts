@@ -23,6 +23,7 @@ import {
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.2: schedule publication against the real API and PostgreSQL 17 (synthetic
@@ -84,7 +85,10 @@ describe('schedule publication (PostgreSQL)', () => {
     actor: Actor,
     body: Record<string, unknown>,
     key: string | null = randomUUID(),
-  ) => s.call(actor, 'post', '/schedules/publications', ackUndeliverable(body), key ?? undefined);
+  ) =>
+    withPreviewToken(s, actor, ackUndeliverable(body)).then((body) =>
+      s.call(actor, 'post', '/schedules/publications', body, key ?? undefined),
+    );
 
   const published = async (actor: Actor, body: Record<string, unknown>) =>
     publicationSchema.parse(s.ok(await publish(actor, body), 201).body);
@@ -186,17 +190,15 @@ describe('schedule publication (PostgreSQL)', () => {
         'VALIDATION_FAILED',
       );
       const key = randomUUID();
-      const first = await publish(
-        w.actors.owner,
-        { programId: program, from: d(5), to: d(5) },
-        key,
-      );
+      // A replay resends the identical body, preview token included (Batch 3.6, G7).
+      const reviewed = await withPreviewToken(s, w.actors.owner, {
+        programId: program,
+        from: d(5),
+        to: d(5),
+      });
+      const first = await publish(w.actors.owner, reviewed, key);
       s.ok(first, 201);
-      const again = await publish(
-        w.actors.owner,
-        { programId: program, from: d(5), to: d(5) },
-        key,
-      );
+      const again = await publish(w.actors.owner, reviewed, key);
       s.ok(again, 201);
       expect(again.headers['idempotency-replayed']).toBe('true');
       expect(again.body).toEqual(first.body);

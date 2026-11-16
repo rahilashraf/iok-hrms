@@ -39,7 +39,7 @@
 | G4  | **3.1B-D1: `GET /schedules/slots` and `PATCH /schedules/slots/:id` are deferred.**                                                                                                                    | **Not a blocker.** The timetable `GET` returns slots with holders, status and pending state; `PUT` edits any number of slots (including one) idempotently with the authoritative diff. The single-slot workflow is a one-cell save.                                                                                                                                                                                           | Keep deferred (recommendation). Recorded for 3.8 acceptance.                                                                                                                  |
 | G5  | **Duty groups (S33) are not implemented** (`dutyGroupId` is always null).                                                                                                                             | Nothing about groups is displayed; no group data is invented.                                                                                                                                                                                                                                                                                                                                                                 | A separate backend decision.                                                                                                                                                  |
 | G6  | **Coverage is listed per program only** (`GET /schedules/coverage` needs `programId`).                                                                                                                | The coverage badge appears only when a program filter is set, from the **published** coverage state; no reason, note, pay or substitute name is shown in the calendar.                                                                                                                                                                                                                                                        | None required for 3.6 (the board is Batch 3.7).                                                                                                                               |
-| G7  | **A publication is not tied to the reviewed preview** (security review M1). The publish request names a program and range; the server publishes whatever is pending then.                             | **UI mitigation:** the preview is re-read just before publishing and the publication stops if the reviewed items, blocks or warnings changed. A change committed in the milliseconds between that re-read and the request is still possible.                                                                                                                                                                                  | The preview returns a token (a fingerprint of the pending items and warnings) that `POST /schedules/publications` must echo; `409` if it changed. **Owner decision.**         |
+| G7  | **A publication was not tied to the reviewed preview** (security review M1). | **Closed (owner decision 2026-11-16; implemented in this batch, see §9).** The backend now binds every manual publication to a preview token, checked under the publication locks. The interim client-side re-read was removed. | — |
 
 ## 4. Design choices (owner confirmation requested)
 
@@ -100,7 +100,92 @@ axe (WCAG 2.0/2.1/2.2 A and AA rules) passes on the calendar (desktop and 320 px
 
 ## 8. Limitations and residuals
 
-- **Gaps G1, G2, G7** need owner decisions on small backend contract additions; **G4** (3.1B-D1) recommended to stay deferred; **G5** duty groups are not implemented; **G6** coverage badges only with a program filter.
+- **Owner decisions of 2026-11-16 (`OPEN-DECISIONS.md` §16):**
+  - **G7:** implemented (§9).
+  - **G1 and G2:** approved as deferred enhancements, not implemented.
+  - **G4 (3.1B-D1):** stays deferred.
+- **Still open:**
+  - **G5:** duty groups are not implemented.
+  - **G6:** coverage badges appear only with a program filter.
 - **UX polish** items listed as open in `BATCH-3.6-UX-REVIEW.md`.
-- **Security residuals:** M1's millisecond window until G7; I2–I5 in `BATCH-3.6-SECURITY-REVIEW.md`.
+- **Security residuals:** M1 is closed by G7 (§9). I2–I5 and the G7 re-review's Info items are in `BATCH-3.6-SECURITY-REVIEW.md`.
 - **Carried forward unchanged:** PP-L4, F3, F8, P33-14, SM5, the narrow P32-10/F1 exception, the Batch 3.4 and 3.5 security residuals, and the two known test-fixture reliability issues (the S31 coverage-fixture position, the short Person-name suffix in `test/support/work.ts`).
+
+## 9. G7: backend-enforced publication preview token (owner decision 2026-11-16)
+
+**Design.**
+
+- **Preview:** `GET /schedules/publications/preview` returns `previewToken`, which is `pp1.` plus HMAC-SHA-256 (base64url). The key is derived by HKDF from the server secret under its own label (`iok-hrms publication preview token v1`). The MAC covers the canonical JSON of:
+  - the caller's user id, the program, `from` and `to`;
+  - everything the preview shows: added, changed and cancelled items (with revision, published revision, times, fields, unit, `started`), blocking problems, warnings with their subjects, eligibility findings, enforcement state, the self-involved count and undeliverable recipients.
+  - The configuration hint `otherPublisherAvailable` is the only field left out.
+  - `canonicalJson` sorts object keys and every array, so the unordered pending queries give a stable token.
+  - The preview covers only the caller's authorized set, so the token commits only to what that caller sees.
+- **Publish:** `POST /schedules/publications` requires the token (contract-level `400` if missing or malformed). In `publishLocked`:
+  1. The transaction takes every lock: the access lock, the idempotency key, program `FOR SHARE`, the timetable lock, Persons including extra rounds, slots, duties, requests and coverage.
+  2. It re-reads the pending set a final time.
+  3. It recomputes the full preview of the authorized set with the same `assess()` the preview uses, and compares tokens in constant time.
+  4. On any difference it refuses with `409 PUBLICATION_PREVIEW_STALE`, rolls back, and writes the `schedule.publication.preview_stale` audit (program and range only). Nothing is regenerated.
+  5. Every existing check then runs unchanged: blocks, self-involvement, overlaps, eligibility and safeguarding, coverage, warning acknowledgements and the eligibility reason, undeliverable recipients (before and after writing), and `lockAsPlanned`.
+- **Re-review fix L1:** every warning *subject* recomputed for the published members, before and after writing, must be one the reviewed preview listed under the same code (`hasUnseenWarningSubject`). Otherwise the publication is refused as stale. An acknowledgement therefore covers only what the publisher was shown, including when `occurrenceIds` or `excludeSelfInvolved` narrows the publication, or when an advisory finding commits between the two evaluations.
+- **Selection:** narrowing selects units within the previewed set, so a narrowed publication is always a subset of what was reviewed.
+- **Idempotency:** the token is part of the request body.
+  - The same key and body replay the stored publication.
+  - A spent token under a new key is stale.
+  - The same key with a different token is `409 CONFLICT`.
+- **Trust boundary:**
+  - **Manual publication** (`POST /schedules/publications`, kind `MANUAL`) always needs the token. No request field skips it.
+  - **Internal publications are separate code paths and are not exempted:**
+    - discard (`DISCARD`);
+    - impact resolutions and move-future-duties (`IMPACT_RESOLUTION`).
+  - Each publishes only what its own authorized operation changes, in its own transaction, bound by that operation's checks: versions, and the HMAC impact token (R4.2) with its warning acknowledgements (P35-11).
+- **Frontend (Publication Centre):**
+  - The token travels with the displayed preview and is sent unchanged.
+  - If the form's program or dates no longer match the preview, publishing is disabled.
+  - On `PUBLICATION_PREVIEW_STALE` it shows the warning and moves focus to it, and keeps Publish disabled.
+  - "Review the updated changes" loads a fresh preview with acknowledgements cleared.
+  - Nothing is refreshed or published automatically.
+  - The interim client-side fingerprint re-read was removed.
+
+**Changes.**
+
+- **Contracts:** `publicationPreviewTokenSchema`; `previewToken` on the preview and the publish request; error code `PUBLICATION_PREVIEW_STALE`.
+- **API:**
+  - `publication.service.ts`: `assess()` was extracted from `preview()`, plus the token key, `previewToken()`, `canonicalJson()`, the comparison, and `assertWarningsReviewed()`.
+  - `publication-plan.ts`: `hasUnseenWarningSubject()`.
+  - `app-exception.ts`: the new code.
+- **Web:** `publication-centre.tsx`.
+- **No migration, no new permission, no new dependency.**
+
+**Tests.**
+
+- `apps/api/test/schedules-publication-token.int-spec.ts` has 16 tests:
+  - valid publication and an opaque, deterministic, caller-bound token;
+  - missing or malformed token gives 400, an unmatched one gives 409;
+  - program, range and caller binding;
+  - changed revision, with rollback and audit;
+  - a duty added after the review (also when narrowed);
+  - a duty cancelled or discarded;
+  - coverage request and substitute coverage changes;
+  - warning and eligibility-finding changes;
+  - an unrelated change outside the scope;
+  - replay and idempotency;
+  - a revoked grant gives 403, plus self-involvement and acknowledgements with a valid token;
+  - L1 narrowing;
+  - three deterministic races using database locks as barriers:
+    - the timetable lock, before the first read;
+    - a duty row lock, after the first read and before the final re-read;
+  - the canonical form.
+- Unit tests: `hasUnseenWarningSubject` (`publication-plan.spec.ts`) and the contract pins (`schedules.spec.ts`).
+- Browser test 19–21 is extended: scope change, the server's 409, focus, no automatic publish (history count unchanged), acknowledgement reset, publish after re-review, and axe.
+- **Existing suites:**
+  - Their publish helpers now fetch the preview token first (`test/support/publication.ts`).
+  - Races where a change commits after that preview now expect the G7 outcome: `409 PUBLICATION_PREVIEW_STALE` with nothing published, then a re-review that publishes. These are:
+    - coverage: release vs publication (both orders), and the substitute assignment ending;
+    - the eligibility tier upgrade;
+    - the account unlink;
+    - overlap approval and revocation.
+  - Replays resend the identical body.
+
+**Mutation testing:** 12 mutants of `publication.service.ts`, each killed by the G7 suite. The final run on the final code is recorded in `BATCH-3.6-LOCAL-VERIFICATION.md`.
+

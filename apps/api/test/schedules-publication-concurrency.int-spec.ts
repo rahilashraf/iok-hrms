@@ -14,6 +14,7 @@ import {
 } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.2: publication and workforce-impact races through the real API on
@@ -49,12 +50,8 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
     s.duty(owner, { assignmentId, localDate: date, localStartTime: from, localEndTime: to });
 
   const publish = (actor: Actor, programId: string, from: string, to: string) =>
-    s.call(
-      actor,
-      'post',
-      '/schedules/publications',
-      ackUndeliverable({ programId, from, to }),
-      randomUUID(),
+    withPreviewToken(s, actor, ackUndeliverable({ programId, from, to })).then((body) =>
+      s.call(actor, 'post', '/schedules/publications', body, randomUUID()),
     );
 
   /** Milliseconds encoded in a UUIDv7. */

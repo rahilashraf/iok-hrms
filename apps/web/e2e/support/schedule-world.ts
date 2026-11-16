@@ -192,9 +192,30 @@ export async function publish(
     who,
     'POST',
     '/schedules/publications',
-    { programId, from, to, acknowledgeWarnings },
+    {
+      programId,
+      from,
+      to,
+      acknowledgeWarnings,
+      previewToken: await previewToken(who, programId, from, to),
+    },
     { key: true },
   );
+}
+
+/** Batch 3.6 (G7): the token of a publication preview taken now. */
+export async function previewToken(
+  who: Signed,
+  programId: string,
+  from: string,
+  to: string,
+): Promise<string> {
+  const preview = await call<{ previewToken: string }>(
+    who,
+    'GET',
+    `/schedules/publications/preview?programId=${programId}&from=${from}&to=${to}`,
+  );
+  return preview.previewToken;
 }
 
 /** A fixture Person's assignment id (fails loudly if the fixture has none). */

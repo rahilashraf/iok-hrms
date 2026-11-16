@@ -22,7 +22,7 @@ import { Field } from '@/components/ui/field';
 import { Select } from '@/components/ui/select';
 import { TextArea } from '@/components/ui/textarea';
 import { ErrorWithReload, useAction } from '@/components/workforce/ui';
-import { apiRequest } from '@/lib/api-client';
+import { ApiError, apiRequest } from '@/lib/api-client';
 import { formatDateTime, todayInToronto } from '@/lib/format';
 import { useIdempotentOperation } from '@/lib/idempotency';
 import {
@@ -61,20 +61,6 @@ const FIELD_LABEL: Record<string, string> = {
   endAt: 'end',
   holderMode: 'mode',
 };
-
-/**
- * What a publisher reviewed (security review M1): the pending items with their revisions, the
- * blocking problems and the warnings. Publishing re-reads the preview first and stops if this
- * changed, so changes added by someone else after the review are never published unseen.
- */
-export function previewFingerprint(p: PublicationPreview): string {
-  const items = [...p.added, ...p.changed, ...p.cancelled]
-    .map((i) => `${i.subjectType}:${i.subjectId}:${i.revision}:${i.change}`)
-    .sort();
-  const blocking = p.blocking.map((b) => `${b.code}:${b.subjectId}`).sort();
-  const warnings = p.warnings.map((w) => `${w.code}:${[...w.subjectIds].sort().join(',')}`).sort();
-  return JSON.stringify({ items, blocking, warnings, self: p.selfInvolved.count });
-}
 
 /**
  * The Publication Centre (P36-7). The preview and every refusal come from the API: blocking
@@ -196,6 +182,7 @@ export function PublicationCentre() {
         <PreviewPanel
           key={JSON.stringify(query) + String(preview.loadedAt)}
           preview={p}
+          scopeChanged={programId !== query.programId || from !== query.from || to !== query.to}
           names={names}
           csrfToken={csrfToken}
           onPublished={(publication) => {
@@ -423,12 +410,15 @@ function PreviewPanel({
   csrfToken,
   onPublished,
   onStale,
+  scopeChanged,
 }: {
   preview: PublicationPreview;
   names: NameLookup;
   csrfToken: string;
   onPublished: (publication: Publication) => void;
   onStale: (message: string) => void;
+  /** The program or dates in the form no longer match this preview (G7: preview again). */
+  scopeChanged: boolean;
 }) {
   const action = useAction();
   const operation = useIdempotentOperation();
@@ -440,7 +430,7 @@ function PreviewPanel({
   const [done, setDone] = useState(false);
   const [changedSince, setChangedSince] = useState(false);
   const total = p.added.length + p.changed.length + p.cancelled.length;
-  const reviewed = useMemo(() => previewFingerprint(p), [p]);
+  const staleRef = useRef<HTMLDivElement>(null);
   // UX review M2: which rows a block or warning concerns.
   const marks = useMemo(() => {
     const map = new Map<string, { blocked: string[]; warned: string[] }>();
@@ -462,6 +452,7 @@ function PreviewPanel({
   const allAcknowledged = p.warnings.every((w) => acknowledged.has(w.code));
   const canPublish =
     !done &&
+    !scopeChanged &&
     publishCount > 0 &&
     otherBlocks.length === 0 &&
     (selfBlocks.length === 0 || excludeMine) &&
@@ -473,36 +464,38 @@ function PreviewPanel({
       return;
     }
     setError(null);
+    // Batch 3.6 (G7): the token of exactly this preview. The server recomputes the preview under
+    // its publication locks and refuses (409 PUBLICATION_PREVIEW_STALE, nothing published) if
+    // anything changed; it is never refreshed or resent automatically.
     const body = {
       programId: p.programId,
       from: p.from,
       to: p.to,
+      previewToken: p.previewToken,
       ...(acknowledged.size > 0 ? { acknowledgeWarnings: [...acknowledged].sort() } : {}),
       ...(needsReason ? { eligibilityAcknowledgementReason: reason.trim() } : {}),
       ...(excludeMine ? { excludeSelfInvolved: true } : {}),
     };
     void action.run(async () => {
-      // Security review M1 (UI mitigation): re-read the preview and publish only if it is
-      // still exactly what was reviewed. A backend preview token is the complete fix (owner
-      // decision, BATCH-3.6-NOTES §3 G7).
-      const fresh = await apiRequest(
-        `/schedules/publications/preview${queryString({ programId: p.programId, from: p.from, to: p.to })}`,
-        { schema: publicationPreviewSchema },
-      );
-      if (previewFingerprint(fresh.data) !== reviewed) {
-        setChangedSince(true);
-        return;
+      try {
+        const res = await apiRequest('/schedules/publications', {
+          method: 'POST',
+          body,
+          csrfToken,
+          schema: publicationSchema,
+          idempotencyKey: operation.keyFor(body),
+        });
+        operation.reset();
+        setDone(true);
+        onPublished(res.data);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'PUBLICATION_PREVIEW_STALE') {
+          setChangedSince(true);
+          requestAnimationFrame(() => staleRef.current?.focus());
+          return;
+        }
+        throw e;
       }
-      const res = await apiRequest('/schedules/publications', {
-        method: 'POST',
-        body,
-        csrfToken,
-        schema: publicationSchema,
-        idempotencyKey: operation.keyFor(body),
-      });
-      operation.reset();
-      setDone(true);
-      onPublished(res.data);
     });
   };
 
@@ -669,30 +662,34 @@ function PreviewPanel({
         />
 
         {changedSince ? (
-          <Alert tone="warning" title="The pending changes changed since you reviewed them">
-            <p>
-              Nothing was published. Someone changed the schedule in this range. Review the updated
-              list.
-            </p>
-            <Button
-              variant="secondary"
-              className="mt-2"
-              onClick={() => onStale('Preview refreshed.')}
-            >
-              Review the updated changes
-            </Button>
-          </Alert>
+          <div ref={staleRef} tabIndex={-1} className="focus:outline-none">
+            <Alert tone="warning" title="The pending changes changed since you reviewed them">
+              <p>
+                Nothing was published. The schedule, a problem or a warning in this range changed
+                after this preview. Review the updated list and acknowledge its warnings again.
+              </p>
+              <Button
+                variant="secondary"
+                className="mt-2"
+                onClick={() => onStale('Preview refreshed.')}
+              >
+                Review the updated changes
+              </Button>
+            </Alert>
+          </div>
         ) : null}
 
         <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
           <p id={`publish-help-${p.programId}`} className="text-sm text-ink-muted">
             {done
               ? 'Published. The preview is refreshing.'
-              : otherBlocks.length > 0
-                ? 'Publishing is blocked until the problems above are resolved.'
-                : !allAcknowledged
-                  ? 'Acknowledge each warning to publish.'
-                  : 'The preview is checked again just before publishing; all these changes publish together.'}
+              : scopeChanged
+                ? 'The program or dates changed. Preview the changes again before publishing.'
+                : otherBlocks.length > 0
+                  ? 'Publishing is blocked until the problems above are resolved.'
+                  : !allAcknowledged
+                    ? 'Acknowledge each warning to publish.'
+                    : 'Exactly these changes publish together; if anything changed since this preview, nothing is published.'}
           </p>
           <Button
             icon={<Send aria-hidden className="size-4" />}

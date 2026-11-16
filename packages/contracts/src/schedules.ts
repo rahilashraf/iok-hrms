@@ -994,6 +994,17 @@ export const publicationPreviewQuerySchema = z
   .refine((v) => v.to >= v.from, { path: ['to'], message: 'must not be before from' });
 export type PublicationPreviewQuery = z.infer<typeof publicationPreviewQuerySchema>;
 
+/**
+ * Batch 3.6 (G7): the opaque token of a publication preview. A keyed hash (HMAC-SHA-256) of
+ * the caller, the program and range, and everything the preview showed (items with their
+ * revisions, blocking problems, warnings, eligibility findings, undeliverable recipients). It
+ * reveals nothing; the server recomputes it under the publication locks and refuses a
+ * publication whose current state differs (`409 PUBLICATION_PREVIEW_STALE`).
+ */
+export const publicationPreviewTokenSchema = z
+  .string()
+  .regex(/^pp1\.[A-Za-z0-9_-]{43}$/, 'is not a publication preview token');
+
 export const publicationPreviewSchema = z
   .object({
     programId: z.uuid(),
@@ -1019,6 +1030,8 @@ export const publicationPreviewSchema = z
     eligibility: z.array(eligibilityFindingSchema),
     /** Batch 3.5 (R5.2): recipients who cannot see the in-app notice (`UNDELIVERABLE_RECIPIENTS`). */
     undeliverable: undeliverableSchema,
+    /** Batch 3.6 (G7): send it with the publication; it binds the publication to this preview. */
+    previewToken: publicationPreviewTokenSchema,
   })
   .strict();
 export type PublicationPreview = z.infer<typeof publicationPreviewSchema>;
@@ -1031,7 +1044,13 @@ export const publishRequestSchema = z
     programId: z.uuid(),
     from: calendarDateSchema,
     to: calendarDateSchema,
-    /** Narrows the publication; each expands to its whole unit. */
+    /**
+     * Batch 3.6 (G7): the `previewToken` of the preview the publisher reviewed for this program
+     * and range. Required. The publication is refused (`409 PUBLICATION_PREVIEW_STALE`, nothing
+     * published) unless the pending changes, problems and warnings are still exactly those.
+     */
+    previewToken: publicationPreviewTokenSchema,
+    /** Narrows the publication; each expands to its whole unit (within the previewed set). */
     occurrenceIds: z.array(z.uuid()).min(1).max(PUBLICATION_OCCURRENCE_LIMIT).optional(),
     acknowledgeWarnings: z.array(publicationWarningCodeSchema).max(10).optional(),
     /**

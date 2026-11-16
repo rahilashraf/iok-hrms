@@ -6,6 +6,7 @@ import {
   asg,
   buildScheduleWorld,
   duty,
+  previewToken,
   publish,
   type ScheduleWorld,
 } from './support/schedule-world';
@@ -528,19 +529,62 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   await page.getByRole('checkbox', { name: /Some people cannot see the notice/ }).check();
   await expect(publishButton).toBeEnabled();
 
-  // Security review M1: someone adds a duty after the review; publishing stops instead of
-  // publishing it unseen, and nothing is published.
+  // G7: changing the program or dates without previewing again disables publishing.
+  await page.getByLabel('To').fill(addDays(date2, 1));
+  await expect(publishButton).toBeDisabled();
+  await expect(
+    page.getByText('The program or dates changed. Preview the changes again before publishing.'),
+  ).toBeVisible();
+  await page.getByLabel('To').fill(date2);
+  await expect(publishButton).toBeEnabled();
+
+  // G7 (security review M1): someone adds a duty after the review. The server recomputes the
+  // preview under its publication locks and refuses the reviewed token (409
+  // PUBLICATION_PREVIEW_STALE): nothing is published, and nothing is resent automatically.
   await duty(w.admin, asg(w.people.H, 'school'), date2, '11:00', '12:00', `Added later ${tag()}`);
+  const refusal = page.waitForResponse(
+    (r) => r.url().endsWith('/schedules/publications') && r.request().method() === 'POST',
+  );
   await publishButton.click();
-  await expect(page.getByText('The pending changes changed since you reviewed them')).toBeVisible();
+  expect((await refusal).status()).toBe(409);
+  const stale = page.getByText('The pending changes changed since you reviewed them');
+  await expect(stale).toBeVisible();
+  // Focus moves to the explanation; publishing stays disabled for this preview.
+  await expect(page.locator(':focus')).toContainText('Nothing was published');
+  await expect(publishButton).toBeDisabled();
   const pending = await call<{ added: unknown[] }>(
     w.admin,
     'GET',
     `/schedules/publications/preview?programId=${w.programs.school.id}&from=${date2}&to=${date2}`,
   );
   expect(pending.added).toHaveLength(2);
+  const history = await call<{ items: unknown[] }>(
+    w.admin,
+    'GET',
+    `/schedules/publications?programId=${w.programs.school.id}`,
+  );
+  // Reviewing again shows both changes; the acknowledgement must be given again and nothing
+  // is published until the administrator publishes.
   await page.getByRole('button', { name: 'Review the updated changes' }).click();
   await expect(page.getByRole('heading', { name: 'Added (2)' })).toBeVisible();
+  const again = page.getByRole('button', { name: /^Publish 2 changes/ });
+  await expect(again).toBeDisabled();
+  await expect(
+    page.getByRole('checkbox', { name: /Some people cannot see the notice/ }),
+  ).not.toBeChecked();
+  expect(
+    (
+      await call<{ items: unknown[] }>(
+        w.admin,
+        'GET',
+        `/schedules/publications?programId=${w.programs.school.id}`,
+      )
+    ).items,
+  ).toHaveLength(history.items.length);
+  await page.getByRole('checkbox', { name: /Some people cannot see the notice/ }).check();
+  await again.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Published 2 changes.' })).toHaveCount(1);
+  await axe(page);
 });
 
 // ---------------------------------------------------------------------------------------
@@ -570,6 +614,7 @@ test('22–23: self-prepared changes need a different publisher; self-publicatio
       from: date,
       to: date,
       acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS', 'SELF_PREPARED'],
+      previewToken: await previewToken(w.selfManager, w.programs.school.id, date, date),
     },
     { key: true, expected: [422] },
   );

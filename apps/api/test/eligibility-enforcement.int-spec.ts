@@ -25,6 +25,7 @@ import {
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.4A: eligibility enforcement for scheduling (refinements R3, R11; Decisions
@@ -152,10 +153,9 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
     acknowledgeWarnings?: string[],
     eligibilityAcknowledgementReason: string | null = ACK_REASON,
   ) =>
-    s.call(
+    withPreviewToken(
+      s,
       owner,
-      'post',
-      '/schedules/publications',
       ackUndeliverable({
         programId,
         from: date,
@@ -165,8 +165,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
           ? { eligibilityAcknowledgementReason }
           : {}),
       }),
-      randomUUID(),
-    );
+    ).then((body) => s.call(owner, 'post', '/schedules/publications', body, randomUUID()));
 
   const body = (res: { text: string }) =>
     JSON.parse(res.text) as {
@@ -1087,11 +1086,17 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
             requirements: [{ requirementId: r.id, enforcement: 'ADVISORY', state: 'MISSING' }],
           });
         } else {
-          // The upgrade came first: blocked, nothing published.
-          expect(pub.status).toBe(422);
-          expect(body(pub).publicationProblems?.map((p) => p.code)).toEqual([
-            'SAFEGUARDING_REQUIREMENT_UNMET',
-          ]);
+          // The upgrade came first: nothing published. Before the preview, the publication is
+          // blocked under the BLOCKING rule; after it (Batch 3.6, G7), the reviewed preview is
+          // stale, because the requirement's tier it showed changed.
+          if (pub.status === 409) {
+            expect(body(pub).code).toBe('PUBLICATION_PREVIEW_STALE');
+          } else {
+            expect(pub.status).toBe(422);
+            expect(body(pub).publicationProblems?.map((p) => p.code)).toEqual([
+              'SAFEGUARDING_REQUIREMENT_UNMET',
+            ]);
+          }
           expect(row.publishedRevision).toBeNull();
           // Leave nothing pending for the next lap.
           s.ok(

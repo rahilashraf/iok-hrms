@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   type AwaitingResponse,
   awaitingResponseSchema,
@@ -24,6 +25,7 @@ import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorizatio
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
+import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import { AppException } from '../common/errors/app-exception.js';
 import {
   type IdempotentResult,
@@ -50,6 +52,7 @@ import {
 } from '../notifications/notices.js';
 import {
   changeOf,
+  hasUnseenWarningSubject,
   involves,
   itemView,
   type PendingRow,
@@ -75,6 +78,35 @@ type Reader = Tx | PrismaService;
 
 const HOURS_72 = 72 * 60 * 60 * 1000;
 const NOT_FOUND_PROGRAM = 'No program with this ID.';
+
+/**
+ * Batch 3.6 (G7): what a preview shows and its token binds, apart from the scope (program and
+ * range, bound separately) and `otherPublisherAvailable` (a configuration hint about OTHER
+ * accounts, not part of the publication).
+ */
+type ReviewedState = Omit<
+  PublicationPreview,
+  'programId' | 'from' | 'to' | 'selfInvolved' | 'previewToken'
+> & { selfInvolved: { count: number } };
+
+/**
+ * Deterministic JSON: object keys sorted, and every array sorted by its elements' canonical
+ * text. The pending queries have no meaningful order, and no array in a preview carries
+ * meaning in its order, so equal states give equal text.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).sort().join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
 
 /** Publication reach: `schedules.publish` plus the read side it depends on. */
 interface PublishAccess {
@@ -115,6 +147,9 @@ interface PublishAccess {
  */
 @Injectable()
 export class PublicationService {
+  /** Batch 3.6 (G7): the preview-token key (HKDF of the server secret, its own label). */
+  private readonly tokenKey: Buffer;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mutations: AccessMutations,
@@ -123,7 +158,14 @@ export class PublicationService {
     private readonly idempotency: IdempotencyService,
     private readonly scheduling: SchedulingService,
     private readonly clock: Clock,
-  ) {}
+    @Inject(APP_CONFIG) config: AppConfig,
+  ) {
+    const secret = config.mfa.encryptionKeys[0];
+    if (!secret) throw new Error('A server secret is required for publication preview tokens');
+    this.tokenKey = Buffer.from(
+      hkdfSync('sha256', secret, Buffer.alloc(0), 'iok-hrms publication preview token v1', 32),
+    );
+  }
 
   // -------------------------------------------------------------------------
   // Access
@@ -520,108 +562,182 @@ export class PublicationService {
       const today = localDate(now, await this.timeZone(this.prisma));
       const callerPersonId = await PublicationService.callerPerson(this.prisma, auth);
       const rows = await this.pending(this.prisma, pa, q.programId, q.from, q.to, today);
-      const plan = planUnits(rows, callerPersonId);
-      const added: PublicationItemView[] = [];
-      const changed: PublicationItemView[] = [];
-      const cancelled: PublicationItemView[] = [];
-      const blocking: PublicationProblem[] = [];
-      const all: PendingRow[] = [];
-      let selfCount = 0;
-      for (const unit of plan.units) {
-        for (const m of unit.members) {
-          const v = itemView(m, unit.key, now);
-          (v.change === 'ADDED' ? added : v.change === 'CHANGED' ? changed : cancelled).push(v);
-          all.push(m);
-          if (m.subject_type !== 'SLOT' && involves(m, callerPersonId)) {
-            selfCount += 1;
-            blocking.push({ code: 'SELF_INVOLVED', subjectType: m.subject_type, subjectId: m.id });
-          }
-        }
-      }
-      const allDuties = all.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
-      for (const id of await PublicationService.overlaps(this.prisma, allDuties)) {
-        blocking.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
-      }
-      // Batch 3.3 (S9): overlaps with the Person's other assignments after publishing everything.
-      // Batch 3.4B: coverage takes part (the substitutes' coverage is their busy time, I7).
-      const allCoverage = all.filter((m) => m.subject_type === 'COVERAGE').map((m) => m.id);
-      const confirmingCoverage = all
-        .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
-        .map((m) => m.id);
-      const overlap = await publicationOverlapCheck(
-        this.prisma,
-        [...allDuties, ...allCoverage],
-        [...allDuties, ...confirmingCoverage],
-        { includeCoverage: true },
-      );
-      for (const id of overlap.unauthorized) {
-        blocking.push({
-          code: 'OVERLAP_UNAUTHORIZED',
-          subjectType: allCoverage.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
-          subjectId: id,
-        });
-      }
-      const warnings = publicationWarnings(all, now);
-      if (overlap.differentLocations.length > 0) {
-        warnings.push({
-          code: 'OVERLAP_DIFFERENT_LOCATIONS',
-          subjectIds: overlap.differentLocations,
-        });
-      }
-      // Batch 3.4A (S35, R11.4): the holders' eligibility, displayed before activation.
-      const active = await enforcementActive(this.prisma);
-      const evaluated = await evaluateDuties(
-        this.prisma,
-        all
-          .filter((m) => m.subject_type === 'OCCURRENCE' && m.status !== 'CANCELLED')
-          .map((m) => m.id),
-      );
-      const eligibility = eligibilityOutcome(evaluated, active);
-      blocking.push(...eligibility.problems);
-      warnings.push(...eligibility.warnings);
-      const coverageGate = await PublicationService.coverageGate(
-        this.prisma,
-        all,
-        allDuties,
-        active,
-      );
-      blocking.push(...coverageGate.problems);
-      PublicationService.mergeWarnings(warnings, coverageGate.warnings);
-      // Batch 3.5 (R5.2): who would not see the in-app notice (warning, not a block).
-      const undeliverable = await this.undeliverableView(
+      const reviewed = await this.assess(
         this.prisma,
         auth,
         grants,
+        rows,
+        callerPersonId,
+        now,
         today,
-        await PublicationService.plannedReasons(this.prisma, all),
       );
-      if (undeliverable.count > 0) {
-        warnings.push({
-          code: 'UNDELIVERABLE_RECIPIENTS',
-          subjectIds: undeliverable.people.map((p) => p.personId),
-        });
-      }
       return {
         programId: q.programId,
         from: q.from,
         to: q.to,
-        added,
-        changed,
-        cancelled,
-        blocking,
-        warnings,
+        ...reviewed,
         selfInvolved: {
-          count: selfCount,
+          count: reviewed.selfInvolved.count,
           otherPublisherAvailable:
-            selfCount === 0
+            reviewed.selfInvolved.count === 0
               ? true
               : await this.otherPublisherAvailable(this.prisma, auth, q.programId, callerPersonId),
         },
-        eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
-        eligibility: evaluated.flatMap((d) => findingsOf(d)),
-        undeliverable,
+        previewToken: this.previewToken(auth, q, reviewed),
       };
     });
+  }
+
+  /**
+   * Everything a publication preview shows about a pending set (the whole authorized set, every
+   * unit): the items, the blocking problems, the warnings, the eligibility findings and the
+   * undeliverable recipients. Computed by the preview, and again by the publication under its
+   * locks (G7): the two must be identical for the publication to proceed.
+   */
+  private async assess(
+    reader: Reader,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    rows: PendingRow[],
+    callerPersonId: string | null,
+    now: Date,
+    today: string,
+  ): Promise<ReviewedState> {
+    const plan = planUnits(rows, callerPersonId);
+    const added: PublicationItemView[] = [];
+    const changed: PublicationItemView[] = [];
+    const cancelled: PublicationItemView[] = [];
+    const blocking: PublicationProblem[] = [];
+    const all: PendingRow[] = [];
+    let selfCount = 0;
+    for (const unit of plan.units) {
+      for (const m of unit.members) {
+        const v = itemView(m, unit.key, now);
+        (v.change === 'ADDED' ? added : v.change === 'CHANGED' ? changed : cancelled).push(v);
+        all.push(m);
+        if (m.subject_type !== 'SLOT' && involves(m, callerPersonId)) {
+          selfCount += 1;
+          blocking.push({ code: 'SELF_INVOLVED', subjectType: m.subject_type, subjectId: m.id });
+        }
+      }
+    }
+    const allDuties = all.filter((m) => m.subject_type === 'OCCURRENCE').map((m) => m.id);
+    for (const id of await PublicationService.overlaps(reader, allDuties)) {
+      blocking.push({ code: 'PUBLISHED_OVERLAP', subjectType: 'OCCURRENCE', subjectId: id });
+    }
+    // Batch 3.3 (S9): overlaps with the Person's other assignments after publishing everything.
+    // Batch 3.4B: coverage takes part (the substitutes' coverage is their busy time, I7).
+    const allCoverage = all.filter((m) => m.subject_type === 'COVERAGE').map((m) => m.id);
+    const confirmingCoverage = all
+      .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
+      .map((m) => m.id);
+    const overlap = await publicationOverlapCheck(
+      reader,
+      [...allDuties, ...allCoverage],
+      [...allDuties, ...confirmingCoverage],
+      { includeCoverage: true },
+    );
+    for (const id of overlap.unauthorized) {
+      blocking.push({
+        code: 'OVERLAP_UNAUTHORIZED',
+        subjectType: allCoverage.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
+        subjectId: id,
+      });
+    }
+    const warnings = publicationWarnings(all, now);
+    if (overlap.differentLocations.length > 0) {
+      warnings.push({
+        code: 'OVERLAP_DIFFERENT_LOCATIONS',
+        subjectIds: overlap.differentLocations,
+      });
+    }
+    // Batch 3.4A (S35, R11.4): the holders' eligibility, displayed before activation.
+    const active = await enforcementActive(reader);
+    const evaluated = await evaluateDuties(
+      reader,
+      all
+        .filter((m) => m.subject_type === 'OCCURRENCE' && m.status !== 'CANCELLED')
+        .map((m) => m.id),
+    );
+    const eligibility = eligibilityOutcome(evaluated, active);
+    blocking.push(...eligibility.problems);
+    warnings.push(...eligibility.warnings);
+    const coverageGate = await PublicationService.coverageGate(reader, all, allDuties, active);
+    blocking.push(...coverageGate.problems);
+    PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+    // Batch 3.5 (R5.2): who would not see the in-app notice (warning, not a block).
+    const undeliverable = await this.undeliverableView(
+      reader,
+      auth,
+      grants,
+      today,
+      await PublicationService.plannedReasons(reader, all),
+    );
+    if (undeliverable.count > 0) {
+      warnings.push({
+        code: 'UNDELIVERABLE_RECIPIENTS',
+        subjectIds: undeliverable.people.map((p) => p.personId),
+      });
+    }
+    return {
+      added,
+      changed,
+      cancelled,
+      blocking,
+      warnings,
+      selfInvolved: { count: selfCount },
+      eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
+      eligibility: evaluated.flatMap((d) => findingsOf(d)),
+      undeliverable,
+    };
+  }
+
+  /**
+   * Batch 3.6 (G7): the preview token. HMAC-SHA-256 (a key derived from the server secret) of
+   * the caller, the program and range and the canonical reviewed state. Opaque: it carries no
+   * readable state, and without the key nobody can test a guess against it.
+   */
+  private previewToken(
+    auth: AuthContext,
+    scope: { programId: string; from: string; to: string },
+    reviewed: ReviewedState,
+  ): string {
+    const payload = canonicalJson({
+      v: 1,
+      user: auth.user.id,
+      programId: scope.programId,
+      from: scope.from,
+      to: scope.to,
+      reviewed,
+    });
+    return `pp1.${createHmac('sha256', this.tokenKey).update(payload).digest('base64url')}`;
+  }
+
+  /**
+   * G7 re-review L1: refuse (`409 PUBLICATION_PREVIEW_STALE`, rolled back) when a warning
+   * subject was not in the reviewed preview under the same code.
+   */
+  private static assertWarningsReviewed(
+    current: readonly PublicationWarning[],
+    reviewed: readonly PublicationWarning[],
+    input: PublishRequest,
+  ): void {
+    if (!hasUnseenWarningSubject(current, reviewed)) return;
+    throw new AccessRefusal(
+      'PUBLICATION_PREVIEW_STALE',
+      'A warning applies to something the preview you reviewed did not show. Nothing was published; review the preview again.',
+      {
+        action: 'schedule.publication.preview_stale',
+        subject: { type: 'program', id: input.programId },
+        details: { from: input.from, to: input.to, warningsUnseen: true },
+      },
+    );
+  }
+
+  private static sameToken(a: string, b: string): boolean {
+    const x = Buffer.from(a);
+    const y = Buffer.from(b);
+    return x.length === y.length && timingSafeEqual(x, y);
   }
 
   /** Reads outside a mutation: an AccessRefusal becomes its problem (and audit, if any). */
@@ -783,6 +899,23 @@ export class PublicationService {
     // Recompute under the locks (a change that committed while we waited is included or
     // excluded exactly as its final state says).
     rows = await this.pending(tx, pa, input.programId, input.from, input.to, today);
+    // Batch 3.6 (G7): the publication must be the one the publisher reviewed. Recompute the
+    // preview of the whole authorized set here, under the locks, and compare its token: any
+    // difference (an item added, removed or revised, a problem or warning appearing or going)
+    // refuses the publication as a whole. Nothing is regenerated for the caller.
+    const reviewed = await this.assess(tx, auth, grants, rows, callerPersonId, now, today);
+    const current = this.previewToken(auth, input, reviewed);
+    if (!PublicationService.sameToken(current, input.previewToken)) {
+      throw new AccessRefusal(
+        'PUBLICATION_PREVIEW_STALE',
+        'The pending changes, problems or warnings are no longer those of the preview you reviewed. Nothing was published; review the preview again.',
+        {
+          action: 'schedule.publication.preview_stale',
+          subject: { type: 'program', id: input.programId },
+          details: { from: input.from, to: input.to },
+        },
+      );
+    }
     const plan = planUnits(rows, callerPersonId);
 
     // Select the units: all, or those containing the named duties.
@@ -925,6 +1058,11 @@ export class PublicationService {
     }
     const eligibilityWarned = eligibility.warnings.length > 0 || coverageGate.warnings.size > 0;
     const acknowledged = new Set(input.acknowledgeWarnings ?? []);
+    // G7 re-review L1: an acknowledgement covers only what the publisher was shown. Every
+    // warning subject recomputed for the published members must be one the reviewed preview
+    // listed under the same code (a narrowed publication can otherwise produce a new subject,
+    // and an advisory requirement committed after the token check could add one).
+    PublicationService.assertWarningsReviewed(warnings, reviewed.warnings, input);
     const missing = warnings.filter((w) => !acknowledged.has(w.code));
     // Security review M1 (R3.2): acknowledging an eligibility warning needs a reason (Batch
     // 3.4B: also the substitutes' warnings, POSITION_DIFFERENT included, P34A-16).
@@ -980,6 +1118,18 @@ export class PublicationService {
       today,
       written.undeliverable,
     );
+    if (undeliverable.count > 0) {
+      PublicationService.assertWarningsReviewed(
+        [
+          {
+            code: 'UNDELIVERABLE_RECIPIENTS',
+            subjectIds: undeliverable.people.map((p) => p.personId),
+          },
+        ],
+        reviewed.warnings,
+        input,
+      );
+    }
     if (undeliverable.count > 0 && !acknowledged.has('UNDELIVERABLE_RECIPIENTS')) {
       throw new AccessRefusal(
         'WARNINGS_UNACKNOWLEDGED',

@@ -46,6 +46,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   PUBLICATION_BLOCKED: { status: 422, title: 'Publication blocked' },
   WARNINGS_UNACKNOWLEDGED: { status: 409, title: 'Warnings not acknowledged' },
   SCHEDULE_IMPACT_CHANGED: { status: 409, title: 'Schedule impact changed' },
+  PUBLICATION_PREVIEW_STALE: { status: 409, title: 'Publication preview out of date' },
   ASSIGNMENT_HAS_STARTED_DUTIES: { status: 409, title: 'Assignment has started duties' },
   NOT_ELIGIBLE: { status: 422, title: 'Not eligible' },
   CLASSIFICATION_INCOMPLETE: { status: 409, title: 'Classification incomplete' },

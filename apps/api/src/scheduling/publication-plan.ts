@@ -148,3 +148,15 @@ export function publicationWarnings(members: PendingRow[], now: Date): Publicati
   if (started.length > 0) out.push({ code: 'STARTED_DUTY_CHANGE', subjectIds: started });
   return out;
 }
+
+/**
+ * Batch 3.6, G7 re-review L1: whether a warning names a subject that the reviewed preview did
+ * not list under the same code. An acknowledgement covers only what the publisher was shown.
+ */
+export function hasUnseenWarningSubject(
+  current: readonly PublicationWarning[],
+  reviewed: readonly PublicationWarning[],
+): boolean {
+  const shown = new Set(reviewed.flatMap((w) => w.subjectIds.map((id) => `${w.code}:${id}`)));
+  return current.some((w) => w.subjectIds.some((id) => !shown.has(`${w.code}:${id}`)));
+}

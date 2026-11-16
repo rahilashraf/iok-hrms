@@ -18,6 +18,7 @@ import {
 } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.3: overlap-authorization races through the real API on PostgreSQL 17
@@ -71,12 +72,8 @@ describe('overlap authorization concurrency (PostgreSQL)', () => {
     });
 
   const publish = (programId: string, date: string) =>
-    s.call(
-      owner,
-      'post',
-      '/schedules/publications',
-      ackUndeliverable({ programId, from: date, to: date }),
-      randomUUID(),
+    withPreviewToken(s, owner, ackUndeliverable({ programId, from: date, to: date })).then((body) =>
+      s.call(owner, 'post', '/schedules/publications', body, randomUUID()),
     );
 
   /** The Person's published overlaps that are not authorized. */
@@ -183,7 +180,11 @@ describe('overlap authorization concurrency (PostgreSQL)', () => {
         publish(hifdh, date),
       ]);
       expect(approve.status).toBe(201);
-      expect([201, 422]).toContain(pub.status);
+      // 201: the approval came before the preview. 422: the publication went first (blocked).
+      // 409 (Batch 3.6, G7): the approval came between the preview, which showed the overlap
+      // as blocking, and the publication; it is refused as stale. Only 201 publishes.
+      expect([201, 409, 422]).toContain(pub.status);
+      if (pub.status === 409) s.problem(pub, 409, 'PUBLICATION_PREVIEW_STALE');
       const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: y.id } });
       expect(row.publishedRevision !== null).toBe(pub.status === 201);
       expect(await unauthorizedPublished(p.person, date)).toEqual([]);
@@ -202,7 +203,11 @@ describe('overlap authorization concurrency (PostgreSQL)', () => {
       s.ok(await publish(school, date), 201);
       const [rev, pub] = await Promise.all([revoke(owner, a.id, 1), publish(hifdh, date)]);
       expect(rev.status).toBe(200);
-      expect([201, 422]).toContain(pub.status);
+      // 201: published before the revocation. 422: the revocation came before the preview
+      // (blocked). 409 (Batch 3.6, G7): it came between the preview and the publication, which
+      // is refused as stale. Only 201 publishes anything.
+      expect([201, 409, 422]).toContain(pub.status);
+      if (pub.status === 409) s.problem(pub, 409, 'PUBLICATION_PREVIEW_STALE');
       const affected = revokeOverlapAuthorizationResponseSchema.parse(rev.body).affected.count;
       const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: y.id } });
       // Published before the revocation (listed as affected), or blocked after it.

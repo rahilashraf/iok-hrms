@@ -22,6 +22,7 @@ import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
 
 const PERSONS = 400;
 const PROGRAMS = 20;
@@ -430,15 +431,16 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(pending).toBeGreaterThanOrEqual(2_900);
     expect(preview.p95).toBeLessThan(2_500);
     // One publication: it consumes the pending set, so it is measured once.
+    // Batch 3.6 (G7): the token comes from a preview taken first (not timed); the publication
+    // itself recomputes and compares the reviewed state under its locks, and that is timed.
+    const monthBody = await withPreviewToken(
+      s,
+      owner,
+      ackUndeliverable({ programId: program, from, to }),
+    );
     const start = performance.now();
     const res = s.ok(
-      await s.call(
-        owner,
-        'post',
-        '/schedules/publications',
-        ackUndeliverable({ programId: program, from, to }),
-        randomUUID(),
-      ),
+      await s.call(owner, 'post', '/schedules/publications', monthBody, randomUUID()),
       201,
     );
     const elapsed = Math.round(performance.now() - start);
@@ -715,14 +717,13 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return body.added.length + body.changed.length + body.cancelled.length;
     });
     expect(preview.p95).toBeLessThan(2_500);
-    const start = performance.now();
-    const raw = await s.call(
+    const coverageBody = await withPreviewToken(
+      s,
       owner,
-      'post',
-      '/schedules/publications',
       ackUndeliverable({ programId: p2, from, to }),
-      randomUUID(),
     );
+    const start = performance.now();
+    const raw = await s.call(owner, 'post', '/schedules/publications', coverageBody, randomUUID());
     // Diagnostic (Batch 3.5): an intermittent 409 was seen twice in five runs and could not be
     // reproduced; the body is printed if it ever happens again.
     if (raw.status !== 201)

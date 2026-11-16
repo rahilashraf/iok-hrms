@@ -397,3 +397,24 @@ Reconciliation and choices: [`BATCH-3.5-NOTES.md`](BATCH-3.5-NOTES.md) (P35-1 to
 - **Coverage request and coverage views** gain `undeliverable`. It is filled for working readers and `null` for everyone else (P35-12).
 - **`scheduleResolution` and `move-future-duties`** accept `acknowledgeWarnings: ["UNDELIVERABLE_RECIPIENTS"]` and refuse without it when people the caller covers would not see the notice (P35-11). The impact preview gains `undeliverable`.
 - **No new permission.**
+
+## Batch 3.6 as implemented (scheduling UI; G7 publication preview token, owner decision of 2026-11-16)
+
+Reconciliation, gaps and choices: [`BATCH-3.6-NOTES.md`](BATCH-3.6-NOTES.md). The UI uses only the endpoints above. G7 is the one contract change:
+
+- **`GET /schedules/publications/preview`** gains `previewToken`: `pp1.` followed by 43 base64url characters. It is HMAC-SHA-256, keyed by HKDF of the server secret with its own label, over the caller, the program and range, and everything the preview shows: the items with their revisions and fields, the blocking problems, the warnings, the eligibility findings, the enforcement state, the self-involved count and the undeliverable recipients. These are canonicalized, so ordering does not matter. The token is opaque and reveals nothing. It covers only the caller's authorized set; withheld units are never part of it.
+- **`POST /schedules/publications`** requires `previewToken`. A missing or malformed token gives `400 VALIDATION_FAILED`.
+  - Under its locks, after the final re-read of the pending set, the server recomputes the preview of the whole authorized set and compares tokens in constant time. Any difference gives **`409 PUBLICATION_PREVIEW_STALE`**: nothing is published, the transaction rolls back, and a `schedule.publication.preview_stale` audit record (program and range only) is written. The token is never regenerated for the caller.
+  - Different program, range or caller: stale.
+  - `occurrenceIds` and `excludeSelfInvolved` narrow within the previewed set.
+  - Every existing check still follows the token check: blocks, warning acknowledgements and reasons, self-involvement, eligibility and safeguarding, overlaps and undeliverable recipients.
+- **Idempotency:** the token is part of the request body.
+  - The same key and the same body replay the stored publication.
+  - A spent token under a new key is stale.
+  - The same key with a different token is `409 CONFLICT`.
+- **Other publications are unchanged.** Discard, impact resolutions and move-future-duties do not take a preview token. They publish only what their own authorized operation changes, in its transaction, under their own checks (versions; the impact token, R4.2). No request field exempts a manual publication from the token.
+- **New error code:** `PUBLICATION_PREVIEW_STALE` (409). No new permission. No migration.
+- **Approved deferred enhancements (not implemented):**
+  - G1: a non-mutating template dry-run preview.
+  - G2: position and location filters on the occurrence API.
+- **Kept deferred:** G4, the separate responsibility-slot endpoints (3.1B-D1).
