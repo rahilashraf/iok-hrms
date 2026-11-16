@@ -265,7 +265,8 @@ describe('move future duties: preview, token and templates (D-2; PostgreSQL, scr
       s.ok(await move(owner, w.source, bodyOf(p)), 200).body,
     );
     const successorId = res.templates[0]?.to as string;
-    expect(res.templates).toEqual([{ from: t.template.id, to: expect.any(String) }]);
+    expect(successorId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(res.templates).toEqual([{ from: t.template.id, to: successorId }]);
     const ended = await template(t.template.id);
     expect(ended).toMatchObject({ status: 'ENDED', version: source.version + 1 });
     expect(ended.endDate?.toISOString().slice(0, 10)).toBe(d(13));
