@@ -32,6 +32,7 @@ import {
   EligibilitySection,
   QualificationsSection,
 } from '@/components/documents/qualifications-section';
+import { ScheduleSection } from '@/components/scheduling/schedule-section';
 import { AccountLinkSection } from './account-link-section';
 import { EngagementsSection } from './engagements-section';
 import { HistorySection } from './history-section';
@@ -122,6 +123,10 @@ export function PersonProfile({ id }: { id: string }) {
       <EngagementsSection person={p} onChanged={changed} onReload={person.reload} />
       {/* Batch 2.9: keyed by Person, so another record never shows this one's list. */}
       <SupervisionSection key={`sup-${p.id}-${revision}`} person={p} onChanged={changed} />
+      {/* Batch 3.6: keyed by Person; the API scopes the duties it returns. */}
+      {perms.hasUnit('schedules.read') ? (
+        <ScheduleSection key={`schedule-${p.id}-${revision}`} personId={p.id} />
+      ) : null}
       {/* Keyed by Person: another record never shows what was revealed for this one. */}
       <ProtectedSection key={p.id} person={p} />
       <AccountLinkSection person={p} onChanged={changed} />
