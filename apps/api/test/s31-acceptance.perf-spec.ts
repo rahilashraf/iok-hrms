@@ -9,6 +9,7 @@ import {
   publicationSchema,
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { EXIT, runCli } from '../src/cli/iok-cli.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { forPerson } from '../src/scheduling/expected-work.js';
 import { startApp, testConfig } from './helpers.js';
@@ -877,5 +878,17 @@ describe('Phase 3 S31 full-volume acceptance performance', () => {
     const t0 = performance.now();
     expect(await violations()).toEqual([]);
     facts.invariantViewFinalMs = Math.round(performance.now() - t0);
+    // The weekly operator check (F8 item 3) completes at S31 volume (security review M1).
+    let out = '';
+    const sink = { write: (c: string) => (out += c), isTTY: false };
+    const code = await once('iok-cli schedule-invariants-check (full S31 database)', () =>
+      runCli(['schedule-invariants-check'], {
+        env: { ...scratch.env, NODE_ENV: 'test', LOG_LEVEL: 'error' },
+        stdout: sink,
+        stderr: { write: () => true, isTTY: false },
+      }),
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(JSON.parse(out)).toMatchObject({ violations: 0 });
   });
 });

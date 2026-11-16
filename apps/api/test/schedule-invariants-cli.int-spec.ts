@@ -121,4 +121,20 @@ describe('iok-cli schedule-invariants-check (PostgreSQL, scratch database)', () 
     }
     expect((await check()).code).toBe(EXIT.ok);
   });
+
+  it('exits 6 (not 1) when the check cannot run, and prints no connection details', async () => {
+    const url = new URL(db.url);
+    url.pathname = '/iok_missing_invariant_check_test';
+    const stdout = new Capture(false);
+    const stderr = new Capture(false);
+    const code = await runCli(['schedule-invariants-check'], {
+      env: { ...db.env, DATABASE_URL: url.toString(), NODE_ENV: 'test', LOG_LEVEL: 'error' },
+      stdout,
+      stderr,
+    });
+    expect(code).toBe(EXIT.checkNotRun);
+    expect(stdout.text).toBe('');
+    expect(stderr.text).toMatch(/could not run/);
+    expect(stderr.text).not.toMatch(/postgres(ql)?:\/\/|iok_missing_invariant_check_test/);
+  });
 });

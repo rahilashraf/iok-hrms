@@ -34,6 +34,8 @@ export const EXIT = {
   alreadyInitialized: 3,
   invitationPending: 4,
   accountExists: 5,
+  /** The check itself could not run (database, timeout): never confused with a violation. */
+  checkNotRun: 6,
 } as const;
 
 export interface CliStream {
@@ -76,7 +78,7 @@ Records that a Shared Drive administrator has handled an orphaned object (audite
 Runs the scheduling invariant view (schedule_invariant_violations: I1–I9, publication and
 coverage invariants) in a read-only transaction and prints a JSON report of invariant codes,
 counts and entity ids only. Exit 0 when the view is empty, 1 when any violation exists (alert
-and investigate; see docs/SECURITY-OPERATIONS.md). Writes nothing. Run it at least weekly
+and investigate; see docs/SECURITY-OPERATIONS.md), 6 when the check could not run. Writes nothing. Run it at least weekly
 (ARCHITECTURE-CLARIFICATIONS R10.3; F8 item 3, Batch 3.8).
 `;
 
@@ -320,12 +322,17 @@ async function runInvariantCheck(rest: readonly string[], io: CliIo): Promise<nu
   );
   try {
     const prisma = app.get(PrismaService);
-    const rows = await prisma.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-      return tx.$queryRaw<{ invariant: string; entity_id: string }[]>`
-        SELECT invariant, entity_id::text AS entity_id FROM schedule_invariant_violations
-        ORDER BY invariant, entity_id`;
-    });
+    // The full view scans every duty (≈ 7–8 s at S31 volumes, docs/perf/phase-3-3.8.md);
+    // Prisma's default 5 s interactive-transaction limit would abort it (security review M1).
+    const rows = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        return tx.$queryRaw<{ invariant: string; entity_id: string }[]>`
+          SELECT invariant, entity_id::text AS entity_id FROM schedule_invariant_violations
+          ORDER BY invariant, entity_id`;
+      },
+      { timeout: 600_000, maxWait: 30_000 },
+    );
     const byInvariant: Record<string, { count: number; entityIds: string[] }> = {};
     for (const r of rows) {
       const entry = (byInvariant[r.invariant] ??= { count: 0, entityIds: [] });
@@ -346,10 +353,12 @@ async function runInvariantCheck(rest: readonly string[], io: CliIo): Promise<nu
     }
     return EXIT.ok;
   } catch (error) {
+    // Exit 6, never 1: a check that did not run is not a violation (security review M1). Only
+    // the error's class is printed (no connection details, review I1).
     io.stderr.write(
-      `schedule-invariants-check failed: ${error instanceof Error ? error.message : 'UnknownError'}\n`,
+      `schedule-invariants-check could not run (${error instanceof Error ? error.name : 'UnknownError'}). Nothing was checked; investigate and run it again.\n`,
     );
-    return EXIT.failure;
+    return EXIT.checkNotRun;
   } finally {
     await app.close();
   }

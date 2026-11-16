@@ -85,7 +85,9 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
   CPUBI) in a **read-only** transaction and prints invariant codes, counts and entity ids only.
   Exit `0`: every invariant holds. Exit `1`: a violation exists; treat it as an incident (a
   database change that bypassed the application or a defect), stop publishing in the affected
-  program until it is understood, and keep the report. It writes nothing, so it can run with a
+  program until it is understood, and keep the report. Exit `6`: the check could not run
+  (database unreachable, timeout); nothing was checked, so fix the cause and run it again. It
+  writes nothing, so it can run with a
   read-only role. The backup rehearsal runs the same view after every restore.
 
 - **Quarterly.** Run an access review: list Owners, Admins and custom-role holders; confirm each
