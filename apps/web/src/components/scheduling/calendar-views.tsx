@@ -209,9 +209,9 @@ export function CalendarBody(props: ViewProps) {
                 type="button"
                 onClick={() => props.onDay(d)}
                 className="rounded-control text-sm font-semibold text-ink hover:text-brand-700 hover:underline"
-                aria-label={`${formatLongDate(d)}${d === props.today ? ', today' : ''}: open day view`}
               >
                 {formatDayHeading(d)}
+                <span className="sr-only">{d === props.today ? ', today' : ''}, open day view</span>
               </button>
             </h3>
             <DayList date={d} duties={byDate.get(d) ?? []} props={props} compact />
@@ -251,11 +251,17 @@ export function CalendarBody(props: ViewProps) {
                 type="button"
                 onClick={() => props.onDay(d)}
                 className="w-full rounded-control text-left text-xs font-semibold text-ink hover:text-brand-700"
-                aria-label={`${formatLongDate(d)}: ${list.length} ${list.length === 1 ? 'duty' : 'duties'}. Open day view`}
               >
                 {Number(d.slice(8))}
+                <span className="sr-only">
+                  {' '}
+                  {formatLongDate(d)}: {list.length} {list.length === 1 ? 'duty' : 'duties'}, open
+                  day view
+                </span>
                 {list.length > 0 ? (
-                  <span className="ml-1 font-normal text-ink-muted sm:hidden">· {list.length}</span>
+                  <span aria-hidden className="ml-1 font-normal text-ink-muted sm:hidden">
+                    · {list.length}
+                  </span>
                 ) : null}
               </button>
               <ul className="mt-1 hidden space-y-1 sm:block">

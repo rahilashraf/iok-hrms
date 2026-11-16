@@ -2,6 +2,7 @@
 
 import {
   assignmentListResponseSchema,
+  SCHEDULE_HORIZON_DAYS,
   materializeResponseSchema,
   type MaterializeResponse,
   type ScheduleTemplate,
@@ -21,9 +22,10 @@ import { TextArea } from '@/components/ui/textarea';
 import { useOrganizationReference } from '@/components/workforce/reference';
 import { FormDialog, useAction } from '@/components/workforce/ui';
 import { apiRequest } from '@/lib/api-client';
-import { formatTime } from '@/lib/format';
+import { formatTime, todayInToronto } from '@/lib/format';
 import { useIdempotentOperation } from '@/lib/idempotency';
 import {
+  addDays,
   DST_FLAG_LABEL,
   formatLongDate,
   isDate,
@@ -251,7 +253,12 @@ export function PreviewTable({ preview }: { preview: TemplateCreatedResponse['pr
       {preview.length === 0 ? (
         <Alert tone="warning">The rule produces no dates in the next 8 weeks.</Alert>
       ) : (
-        <div className="max-h-80 overflow-auto rounded-control border border-line">
+        <div
+          className="max-h-80 overflow-auto rounded-control border border-line"
+          tabIndex={0}
+          role="region"
+          aria-label="Generated dates (scrolls)"
+        >
           <table className="w-full text-left text-sm">
             <caption className="sr-only">Dates the template will generate</caption>
             <thead className="sticky top-0 bg-surface-muted text-xs text-ink-muted">
@@ -784,6 +791,12 @@ export function TemplateActionDialog({
       {kind === 'extend' || kind === 'end' ? (
         <Field
           label={kind === 'extend' ? 'Create duties through' : 'Last date'}
+          hint={
+            kind === 'extend'
+              ? `Up to ${formatLongDate(addDays(todayInToronto(), SCHEDULE_HORIZON_DAYS))} (26 weeks from today).`
+              : undefined
+          }
+          max={kind === 'extend' ? addDays(todayInToronto(), SCHEDULE_HORIZON_DAYS) : undefined}
           type="date"
           required
           value={date}

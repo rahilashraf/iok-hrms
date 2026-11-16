@@ -65,7 +65,12 @@ function Comparison({
     },
   ];
   return (
-    <div className="overflow-x-auto rounded-control border border-warning-700/30">
+    <div
+      className="overflow-x-auto rounded-control border border-warning-700/30"
+      tabIndex={0}
+      role="region"
+      aria-label="Published and working values"
+    >
       <table className="w-full text-left text-sm">
         <caption className="bg-warning-50 px-3 py-2 text-left font-medium text-warning-700">
           Pending change: not published yet

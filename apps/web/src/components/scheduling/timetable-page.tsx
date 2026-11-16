@@ -39,6 +39,7 @@ import {
   isWallTime,
   liveHolders,
   minutesBetween,
+  parseColumns,
   parsePastedTimetable,
   seriesLabel,
   shiftWallTime,
@@ -52,31 +53,6 @@ import { ScheduleError, useProgramOptions } from './schedule-ui';
 import { type NameLookup, useAssignmentNames } from './use-assignment-names';
 
 const DEFAULT_SERIES = 'salah:fajr, salah:dhuhr, salah:asr, salah:maghrib, salah:isha';
-const SERIES = /^[a-z0-9][a-z0-9:_-]{0,59}$/;
-const CONGREGATION = /^[a-z0-9][a-z0-9_-]{0,39}$/;
-
-/** "salah:jumuah/2" → series `salah:jumuah`, congregation `2`. */
-export function parseColumns(text: string): { columns: TimetableColumn[]; error: string | null } {
-  const columns: TimetableColumn[] = [];
-  for (const raw of text
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)) {
-    const [seriesKey = '', congregationKey = 'main'] = raw.split('/');
-    if (!SERIES.test(seriesKey) || !CONGREGATION.test(congregationKey)) {
-      return {
-        columns: [],
-        error: `“${raw}” is not a valid series key (for example salah:dhuhr or salah:jumuah/2).`,
-      };
-    }
-    if (!columns.some((c) => columnKey(c) === `${seriesKey}/${congregationKey}`)) {
-      columns.push({ seriesKey, congregationKey });
-    }
-  }
-  if (columns.length === 0) return { columns, error: 'Enter at least one series key.' };
-  return { columns, error: null };
-}
-
 type Edits = ReadonlyMap<string, CellEdit>;
 
 /** The current value of a cell: the edit if any, else the loaded slot. */
@@ -449,6 +425,7 @@ function TimetableGrid({
     <div
       className="max-h-[70vh] overflow-auto rounded-control border border-line"
       tabIndex={0}
+      role="region"
       aria-label="Timetable (scrolls)"
     >
       <table className="w-full min-w-max border-collapse text-left text-sm">
@@ -534,10 +511,11 @@ function TimetableGrid({
                       <button
                         type="button"
                         onClick={() => onEdit(date, c)}
-                        aria-label={`${label}: ${value ? `${value.localStartTime} to ${value.localEndTime}, ${holderText(value.holders, names)}` : 'empty'}. Edit`}
                         className="w-full rounded-control px-1 py-1 text-left hover:bg-surface-muted"
                       >
+                        <span className="sr-only">{label}: </span>
                         {content}
+                        <span className="sr-only">. Edit</span>
                       </button>
                     ) : (
                       <div className="px-1 py-1">{content}</div>
@@ -1128,7 +1106,12 @@ function ReviewDialog({
           </ul>
         </Alert>
       ) : null}
-      <div className="max-h-80 overflow-auto rounded-control border border-line">
+      <div
+        className="max-h-80 overflow-auto rounded-control border border-line"
+        tabIndex={0}
+        role="region"
+        aria-label="Changes to save (scrolls)"
+      >
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Changes to save</caption>
           <thead className="sticky top-0 bg-surface-muted text-xs text-ink-muted">

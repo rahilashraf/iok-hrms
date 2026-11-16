@@ -502,3 +502,28 @@ export function seriesLabel(seriesKey: string, congregationKey = 'main'): string
     .join(' ');
   return congregationKey === 'main' ? title : `${title} (${congregationKey})`;
 }
+
+const SERIES = /^[a-z0-9][a-z0-9:_-]{0,59}$/;
+const CONGREGATION = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/** "salah:jumuah/2" → series `salah:jumuah`, congregation `2` (the timetable's column list). */
+export function parseColumns(text: string): { columns: TimetableColumn[]; error: string | null } {
+  const columns: TimetableColumn[] = [];
+  for (const raw of text
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
+    const [seriesKey = '', congregationKey = 'main'] = raw.split('/');
+    if (!SERIES.test(seriesKey) || !CONGREGATION.test(congregationKey)) {
+      return {
+        columns: [],
+        error: `“${raw}” is not a valid series key (for example salah:dhuhr or salah:jumuah/2).`,
+      };
+    }
+    if (!columns.some((c) => columnKey(c) === `${seriesKey}/${congregationKey}`)) {
+      columns.push({ seriesKey, congregationKey });
+    }
+  }
+  if (columns.length === 0) return { columns, error: 'Enter at least one series key.' };
+  return { columns, error: null };
+}
