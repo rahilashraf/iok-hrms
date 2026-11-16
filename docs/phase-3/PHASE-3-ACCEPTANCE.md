@@ -270,11 +270,23 @@ Separate approvals are also needed for:
 
 ## 16. Final verification history
 
-See [`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md). It lists every run with its exact counts, including failures and reruns, and the S31 runs r1–r6.
+See [`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md) for every run, with failures and retries preserved.
 
-## 17–19. Executable code, PR head and Draft PR
+| Run   | Code                         | Result                                                                                                                                                                                                                                                                                                                                                                 |
+| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | `7edfbb9`                    | Check 1 failed (an unformatted docs file). Checks 2–9 passed. The run was interrupted by a container restart during check 10.                                                                                                                                                                                                                                          |
+| 2     | `8697a3d` (= `7edfbb9` code) | Check 10: 1,166/1,167 (the preview outlier, p95 3,647 ms, with an IO spike and no checkpoint). Check 12: 155/156 (a vacuous `admin.e2e.ts` assertion, fixed). Checks 11 and 12b: the Next.js build gate. Everything else passed.                                                                                                                                       |
+| **3** | **`6930edb`**                | **Checks 1–10 and 13–15 pass**: unit 803/803; integration 1,167/1,167; browser 156/156; audit with no high or critical findings (1 moderate, D-10); 321 commits with no leaks; backup 11/11. **Checks 11 and 12b** were refused by the Next.js build gate before any work. On the same commit, **build retry 1: pass**, and **second browser pass, retry 2: 156/156**. |
 
-Recorded in the Draft PR description and in BATCH-3.8-LOCAL-VERIFICATION.md.
+S31 full volume: r5 10/10 (clean). Targeted tests: gap tests 28/28; PP-L4, F3 and CLI suites 60/60; 3 of 3 mutants killed.
+
+## 17. Executable code SHA
+
+**`6930edb72cfe057c2d8ae69b2f4baa7a93989279`**. Every later commit changes documentation only (`git diff 6930edb HEAD -- apps packages scripts` is empty).
+
+## 18–19. Final PR head and Draft PR
+
+Recorded in the Draft PR description, which is the PR head at the time it was opened.
 
 ## 20. Recommendation
 
