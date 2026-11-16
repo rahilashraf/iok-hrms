@@ -12,7 +12,7 @@ import {
   today,
 } from './support/scoped-world';
 import { buildScheduleWorld, duty, publish, type ScheduleWorld } from './support/schedule-world';
-import { useSession } from './support/ui';
+import { useSession, settled } from './support/ui';
 
 /**
  * Phase 3, Batch 3.7: Coverage Board, candidate picker, overlaps, workforce-impact resolution,
@@ -160,7 +160,7 @@ async function open(page: Page, who: Signed, path: string) {
 }
 
 async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
+  const results = await new AxeBuilder({ page: await settled(page) })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(

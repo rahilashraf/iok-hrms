@@ -12,7 +12,7 @@ import {
   today,
 } from './support/scoped-world';
 import { duty, previewToken, publish } from './support/schedule-world';
-import { useSession } from './support/ui';
+import { useSession, settled } from './support/ui';
 
 /**
  * Phase 3, Batch 3.8: one operational IOK scheduling lifecycle across every Phase 3 module,
@@ -112,7 +112,7 @@ async function open(page: Page, who: Signed, path: string) {
 }
 
 async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
+  const results = await new AxeBuilder({ page: await settled(page) })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(
@@ -171,6 +171,7 @@ const segments = async (personId: string, from: string, to: string) =>
         startAt: string;
         endAt: string;
         overlapAuthorizationIds: string[];
+        coverSought: boolean;
       }[];
     }>(owner, 'GET', `/schedules/expected-segments?personId=${personId}&from=${from}&to=${to}`)
   ).items.map((x) => ({ ...x, from: localTime(x.startAt), to: localTime(x.endAt) }));
@@ -377,6 +378,7 @@ test('Phase 3 lifecycle: templates to publication, coverage, overlaps, impact, a
   });
 
   const before = await segments(people.yasmin.id, D, D);
+  const plain = (xs: typeof before) => xs.map(({ coverSought: _c, ...x }) => x);
   await test.step('8–9. an EXPLORING request changes nothing for the holder; the picker classifies Sana', async () => {
     expect(before.filter((x) => x.programId === school).map((x) => [x.role, x.from, x.to])).toEqual(
       [['ORIGINAL', '08:30', '15:00']],
@@ -395,8 +397,11 @@ test('Phase 3 lifecycle: templates to publication, coverage, overlaps, impact, a
     await request.getByLabel('Reason (required)').selectOption('TRAINING');
     await request.getByRole('button', { name: 'Start exploring' }).click();
     await expect(drawer.getByText('Exploring cover')).toBeVisible();
-    // SA91: exploring never changes the holder's expected work.
-    expect(await segments(people.yasmin.id, D, D)).toEqual(before);
+    // SA91 with the Revision 3 `coverSought` flag (Batch 3.5): exploring changes no interval,
+    // role or assignment of the holder's expected work; only the School segment is flagged.
+    const exploring = await segments(people.yasmin.id, D, D);
+    expect(plain(exploring)).toEqual(plain(before));
+    expect(exploring.find((x) => x.programId === school)?.coverSought).toBe(true);
     await drawer.getByRole('button', { name: 'Propose a substitute' }).click();
     const picker = page.getByRole('dialog', { name: 'Propose a substitute' });
     await picker.getByLabel('From').fill('08:30');
@@ -426,16 +431,23 @@ test('Phase 3 lifecycle: templates to publication, coverage, overlaps, impact, a
       .getByRole('button', { name: 'Make draft' })
       .click();
     await expect(drawer.getByText('Draft — not confirmed')).toBeVisible();
-    // Still unpublished: the holder's expected work is unchanged (R12.6).
-    expect(await segments(people.yasmin.id, D, D)).toEqual(before);
+    // Still unpublished: the holder's expected intervals are unchanged (R12.6).
+    expect(plain(await segments(people.yasmin.id, D, D))).toEqual(plain(before));
     await publishInCentre(page, schoolManager, school, D, D, 2);
   });
 
   await test.step('12–13. expected work for holder and substitute; the uncovered interval', async () => {
     const holder = await segments(people.yasmin.id, D, D);
-    expect(holder.filter((x) => x.programId === school).map((x) => [x.role, x.from, x.to])).toEqual(
-      [['ORIGINAL', '11:00', '15:00']],
-    );
+    // SA36 (r3): the holder works 11:00–15:00; 10:00–11:00 is an UNCOVERED segment.
+    expect(
+      holder
+        .filter((x) => x.programId === school)
+        .map((x) => [x.role, x.from, x.to])
+        .sort((a, b) => (a[1] ?? '').localeCompare(b[1] ?? '')),
+    ).toEqual([
+      ['UNCOVERED', '10:00', '11:00'],
+      ['ORIGINAL', '11:00', '15:00'],
+    ]);
     // The authorized Hifdh overlap is carried on the Hifdh segment.
     const hifdh = holder.find((x) => x.programId === programs.hifdh.id);
     expect(hifdh?.overlapAuthorizationIds.length).toBe(1);
@@ -454,13 +466,14 @@ test('Phase 3 lifecycle: templates to publication, coverage, overlaps, impact, a
   });
 
   await test.step('14. notifications: Yasmin sees her duties and the cover in the bell and centre', async () => {
-    const mine = await call<{ items: { kind: string; localDate: string }[] }>(
+    const mine = await call<{ items: { kind: string; link: { from: string } | null }[] }>(
       yasminAccount,
       'GET',
       '/me/notifications?limit=50',
     );
-    const kinds = mine.items.filter((n) => n.localDate === D).map((n) => n.kind);
+    const kinds = mine.items.filter((n) => n.link?.from === D).map((n) => n.kind);
     expect(kinds).toContain('DUTY_PUBLISHED');
+    expect(kinds).toContain('DUTY_CHANGED');
     expect(kinds).toContain('DUTY_COVERED');
     await open(page, yasminAccount, '/notifications');
     await expect(page.getByText('Your duty is covered').first()).toBeVisible();

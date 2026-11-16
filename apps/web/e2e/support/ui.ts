@@ -38,3 +38,18 @@ export async function useSession(page: Page, cookieValue: string) {
       { name: 'iok_session', value: cookieValue, url: WEB_ORIGIN, httpOnly: true, sameSite: 'Lax' },
     ]);
 }
+
+/**
+ * Batch 3.8 (test reliability): waits until every running CSS animation and transition on the
+ * page has finished, then returns the page, so an accessibility scan sees the settled state.
+ * Buttons animate their colours (`transition-colors`); a scan taken in the ~150 ms after a
+ * button becomes enabled measured its colour mid-transition (2.93:1) — the cause of the
+ * intermittent Batch 3.6 Publication Centre axe failure. Nothing is skipped: axe still checks
+ * every element, in its final state.
+ */
+export async function settled(page: Page): Promise<Page> {
+  await page.evaluate(async () => {
+    await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)));
+  });
+  return page;
+}

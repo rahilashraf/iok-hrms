@@ -2,7 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
 import { buildDocumentsWorld, type DocumentsWorld } from './support/documents-world';
 import { closeDb } from './support/fixtures';
-import { useSession } from './support/ui';
+import { useSession, settled } from './support/ui';
 
 /**
  * Phase 2, Batch 2.13: one accessibility sweep (axe-core, WCAG 2.0/2.1/2.2 A and AA, the same
@@ -29,7 +29,7 @@ let w: DocumentsWorld;
 async function check(page: Page, label: string, failures: string[]) {
   await page.waitForLoadState('networkidle');
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
-  const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  const result = await new AxeBuilder({ page: await settled(page) }).withTags(TAGS).analyze();
   for (const v of result.violations) {
     failures.push(
       `${label}: [${v.impact ?? 'n/a'}] ${v.id} — ${v.help} (${v.nodes.length} node(s): ${v.nodes

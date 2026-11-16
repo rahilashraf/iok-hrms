@@ -11,7 +11,7 @@ import {
   signedInAccount,
   tag,
 } from './support/fixtures';
-import { appAlert, useSession } from './support/ui';
+import { appAlert, useSession, settled } from './support/ui';
 
 /**
  * Phase 2, Batch 2.2: the organization and program frontend against the real API and a
@@ -736,7 +736,7 @@ async function audit(browser: Browser, viewport: keyof typeof VIEWPORTS): Promis
   await useSession(page, owner.cookieValue);
   const check = async (label: string) => {
     await page.waitForLoadState('networkidle');
-    const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+    const result = await new AxeBuilder({ page: await settled(page) }).withTags(TAGS).analyze();
     for (const v of result.violations) {
       failures.push(
         `${viewport} ${label}: [${v.impact ?? 'n/a'}] ${v.id} — ${v.help} (${v.nodes
