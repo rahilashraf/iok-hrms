@@ -241,10 +241,13 @@ export function ReleaseRequirementDialog({
   requirement,
   onClose,
   onDone,
+  onReload,
 }: {
   requirement: CoverageRequirement;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -283,7 +286,7 @@ export function ReleaseRequirementDialog({
       error={error}
       onClose={onClose}
       onSubmit={submit}
-      onReload={onClose}
+      onReload={onReload ?? onClose}
     >
       <Select
         label="Reason (required)"
@@ -308,10 +311,13 @@ export function WithdrawRequirementDialog({
   requirement,
   onClose,
   onDone,
+  onReload,
 }: {
   requirement: CoverageRequirement;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -351,7 +357,7 @@ export function WithdrawRequirementDialog({
       error={error}
       onClose={onClose}
       onSubmit={submit}
-      onReload={onClose}
+      onReload={onReload ?? onClose}
     >
       <TextArea
         label="Reason (required)"
@@ -375,6 +381,7 @@ function WarningAcknowledgement({
   reason,
   setReason,
   reasonError,
+  ackError = null,
 }: {
   warnings: readonly CoverageWarningCode[];
   acknowledged: ReadonlySet<CoverageWarningCode>;
@@ -382,11 +389,22 @@ function WarningAcknowledgement({
   reason: string;
   setReason: (value: string) => void;
   reasonError: string | null;
+  /** UX review #4: the acknowledgement error belongs to the checkboxes, not the reason. */
+  ackError?: string | null;
 }) {
   if (warnings.length === 0) return null;
   return (
-    <fieldset className="space-y-2 rounded-control border border-warning-700/30 bg-warning-50 p-3">
+    <fieldset
+      className="space-y-2 rounded-control border border-warning-700/30 bg-warning-50 p-3"
+      aria-invalid={ackError ? true : undefined}
+      aria-describedby={ackError ? 'ack-error' : undefined}
+    >
       <legend className="px-1 text-sm font-medium text-warning-700">Warnings to acknowledge</legend>
+      {ackError ? (
+        <p id="ack-error" role="alert" className="text-sm text-danger-700">
+          {ackError}
+        </p>
+      ) : null}
       {warnings.map((w) => (
         <label key={w} className="flex items-start gap-2 text-sm text-ink">
           <input
@@ -498,10 +516,13 @@ export function CandidatePickerDialog({
   requirement,
   onClose,
   onDone,
+  onReload,
 }: {
   requirement: CoverageRequirement;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -590,7 +611,7 @@ export function CandidatePickerDialog({
       onClose={onClose}
       onSubmit={submit}
     >
-      {error ? <CoverageError error={error} /> : null}
+      {error ? <CoverageError error={error} onReload={onReload ?? onClose} /> : null}
       <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
         <Field
           label="From"
@@ -612,7 +633,10 @@ export function CandidatePickerDialog({
           Check candidates
         </Button>
       </div>
-      <fieldset>
+      <fieldset
+        aria-invalid={local.candidate ? true : undefined}
+        aria-describedby={local.candidate ? 'candidate-error' : undefined}
+      >
         <legend className="mb-2 text-sm font-medium text-ink">
           Candidates for{' '}
           {intervalText({ localStartTime: interval.start, localEndTime: interval.end })}
@@ -649,7 +673,7 @@ export function CandidatePickerDialog({
           </div>
         )}
         {local.candidate ? (
-          <p className="mt-1 text-sm text-danger-700" role="alert">
+          <p id="candidate-error" className="mt-1 text-sm text-danger-700" role="alert">
             {local.candidate}
           </p>
         ) : null}
@@ -678,7 +702,8 @@ export function CandidatePickerDialog({
         setAcknowledged={setAcknowledged}
         reason={reason}
         setReason={setReason}
-        reasonError={local.reason ?? local.ack ?? null}
+        reasonError={local.reason ?? null}
+        ackError={local.ack ?? null}
       />
     </FormDialog>
   );
@@ -689,28 +714,28 @@ export function StageCoverageDialog({
   coverage,
   onClose,
   onDone,
+  onReload,
 }: {
   coverage: CoverageAssignment;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
   const warnings = coverage.eligibility?.warnings ?? [];
   const [acknowledged, setAcknowledged] = useState<Set<CoverageWarningCode>>(new Set());
   const [reason, setReason] = useState('');
-  const [local, setLocal] = useState<string | null>(null);
+  const [local, setLocal] = useState<{ ack?: string; reason?: string }>({});
 
   function submit() {
-    if (warnings.some((w) => !acknowledged.has(w))) {
-      setLocal('Acknowledge each warning to continue.');
-      return;
-    }
-    if (warnings.length > 0 && !reason.trim()) {
-      setLocal('Give a reason.');
-      return;
-    }
-    setLocal(null);
+    const found: { ack?: string; reason?: string } = {};
+    if (warnings.some((w) => !acknowledged.has(w)))
+      found.ack = 'Acknowledge each warning to continue.';
+    if (warnings.length > 0 && !reason.trim()) found.reason = 'Give a reason.';
+    setLocal(found);
+    if (found.ack || found.reason) return;
     void run(async () => {
       await apiRequest(COVERAGE_ROUTES.stage(coverage.id), {
         method: 'POST',
@@ -741,16 +766,16 @@ export function StageCoverageDialog({
       onClose={onClose}
       onSubmit={submit}
     >
-      {error ? <CoverageError error={error} onReload={onClose} /> : null}
+      {error ? <CoverageError error={error} onReload={onReload ?? onClose} /> : null}
       <WarningAcknowledgement
         warnings={warnings}
         acknowledged={acknowledged}
         setAcknowledged={setAcknowledged}
         reason={reason}
         setReason={setReason}
-        reasonError={local}
+        reasonError={local.reason ?? null}
+        ackError={local.ack ?? null}
       />
-      {warnings.length === 0 && local ? <p className="text-sm text-danger-700">{local}</p> : null}
     </FormDialog>
   );
 }
@@ -760,10 +785,13 @@ export function ReleaseCoverageDialog({
   coverage,
   onClose,
   onDone,
+  onReload,
 }: {
   coverage: CoverageAssignment;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -806,7 +834,7 @@ export function ReleaseCoverageDialog({
       error={error}
       onClose={onClose}
       onSubmit={submit}
-      onReload={onClose}
+      onReload={onReload ?? onClose}
     >
       <Select
         label="Reason (required)"
@@ -831,10 +859,13 @@ export function CancelCoverageDialog({
   coverage,
   onClose,
   onDone,
+  onReload,
 }: {
   coverage: CoverageAssignment;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and load the latest data (UX review #2). */
+  onReload?: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -850,7 +881,7 @@ export function CancelCoverageDialog({
       busy={busy}
       error={error}
       onClose={onClose}
-      onReload={onClose}
+      onReload={onReload ?? onClose}
       onSubmit={() =>
         void run(async () => {
           await apiRequest(COVERAGE_ROUTES.cancelCoverage(coverage.id), {

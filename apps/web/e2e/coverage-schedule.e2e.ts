@@ -329,7 +329,8 @@ test('10: releasing confirmed cover is staged, then reopens the interval when pu
   await expect(page.getByText(/pending change/).first()).toBeVisible();
   await publish(w.schoolManager, school, date, date);
   await open(page, w.schoolManager, boardUrl(school, date));
-  await expect(card.getByText('No cover yet')).toBeVisible();
+  await expect(card.getByText('Uncovered', { exact: true })).toBeVisible();
+  await expect(card.getByText('Substitute released')).toBeVisible();
   await expect(card.getByText('09:00–12:00').first()).toBeVisible();
 });
 
@@ -518,6 +519,8 @@ test('23–24: the awaiting queue never lists one’s own changes; publishing st
   });
   await queue.getByRole('button', { name: /Review and publish/ }).click();
   await expect(page.getByRole('heading', { name: /pending change/ })).toBeVisible();
+  // UX review #5: focus moves to the loaded preview (not left on the queue button).
+  await expect(page.locator(':focus')).toContainText(/pending change/);
   await page
     .getByRole('checkbox', { name: /Prepared by the person|Some people cannot see/ })
     .first()
@@ -681,6 +684,39 @@ test('28–32: the bell, read and read-all, relinking and withheld details', asy
   await expect(page.getByText(w.programs.school.name)).toHaveCount(0);
 });
 
+test('7 (move future duties): duties move to another assignment and are published', async ({
+  page,
+}) => {
+  const school = w.programs.school.id;
+  const R = await person('Rania', 'VOLUNTEER', [
+    { key: 'from', program: school, position: w.positions.teacher },
+    { key: 'to', program: school, position: w.positions.imam },
+  ]);
+  const date = nextDate();
+  await duty(w.owner, as(R, 'from'), date, '09:00', '10:00', `Move ${tag()}`);
+  await publish(w.owner, school, date, date);
+  await open(page, w.owner, `/workforce/people/${R.id}`);
+  await page
+    .getByRole('button', { name: new RegExp(`^Move duties of ${w.programs.school.name}`) })
+    .first()
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Move future duties' });
+  await dialog.getByLabel('Reason (required)').fill('Synthetic position change');
+  await dialog.getByRole('button', { name: 'Move duties' }).click();
+  // Rania has no account: the notice cannot be delivered, so the acknowledgement is asked for.
+  const ack = dialog.getByLabel(/Some people will not see the in-app notice/);
+  await expect(ack).toBeVisible();
+  await ack.check();
+  await dialog.getByRole('button', { name: 'Move duties' }).click();
+  await expect(page.getByText(/1 duty moved and published/)).toBeVisible();
+  const moved = await call<{ items: { assignmentId: string; status: string }[] }>(
+    w.owner,
+    'GET',
+    `/schedules/occurrences?assignmentId=${as(R, 'to')}&from=${date}&to=${date}`,
+  );
+  expect(moved.items).toHaveLength(1);
+});
+
 test('34–36: mobile layouts at 390 and 320 px, keyboard focus and axe on the new views', async ({
   page,
 }) => {
@@ -698,6 +734,11 @@ test('34–36: mobile layouts at 390 and 320 px, keyboard focus and axe on the n
     await open(page, employeeH, '/my-schedule');
     await expect(page.getByRole('heading', { name: 'My Schedule' })).toBeVisible();
     await noHorizontalScroll(page);
+    // UX review #1: the bell's popover stays on screen on phones.
+    await page.getByRole('button', { name: /^Notifications/ }).click();
+    const box = await page.getByRole('region', { name: 'Recent notifications' }).boundingBox();
+    expect(box && box.x >= 0 && box.x + box.width <= width).toBe(true);
+    await page.keyboard.press('Escape');
     await open(page, employeeH, '/notifications');
     await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible();
     await noHorizontalScroll(page);

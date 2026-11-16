@@ -52,6 +52,9 @@ const STATE_LABEL: Record<
   REVOKED: { label: 'Revoked', tone: 'neutral' },
 };
 
+/** Placeholder for a person opened from a link, until the API's data names them. */
+const LINKED = '\u0000linked';
+
 /** One side: full details when the API gives them, otherwise only "busy elsewhere" (S29, O3). */
 function SideText({ side, names }: { side: OverlapSide; names: NameLookup }) {
   if (side.visibility === 'BUSY') {
@@ -224,11 +227,13 @@ function RevokeDialog({
   names,
   onClose,
   onDone,
+  onReload,
 }: {
   authorization: OverlapAuthorization;
   names: NameLookup;
   onClose: () => void;
   onDone: (result: RevokeOverlapAuthorizationResponse) => void;
+  onReload: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run } = useAction();
@@ -262,7 +267,7 @@ function RevokeDialog({
       busy={busy}
       error={error}
       onClose={onClose}
-      onReload={onClose}
+      onReload={onReload}
       onSubmit={() => {
         if (!reason.trim()) {
           setLocal('Give a reason.');
@@ -345,7 +350,7 @@ export function OverlapsPage() {
   const view = params.get('view') === 'PUBLISHED' || !canManage ? 'PUBLISHED' : 'WORKING';
   const [form, setForm] = useState({ from, to, programId, status, view });
   const [person, setPerson] = useState<{ id: string; displayName: string } | null>(
-    personId ? { id: personId, displayName: 'Selected person' } : null,
+    personId ? { id: personId, displayName: LINKED } : null,
   );
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [approve, setApprove] = useState<Overlap | null>(null);
@@ -382,6 +387,29 @@ export function OverlapsPage() {
     return [...new Set(out)];
   }, [overlaps.data, authorizations.data]);
   const names = useAssignmentNames(ids, programId || null);
+  // UX review #8: a person opened from a link is named from the API's own (scoped) data.
+  const personName = (() => {
+    if (!personId) return null;
+    for (const o of overlaps.data?.items ?? []) {
+      if (o.personId !== personId) continue;
+      const n = personOf(o, names);
+      if (n !== 'A person') return n;
+    }
+    for (const a of authorizations.data?.items ?? []) {
+      if (a.personId !== personId) continue;
+      const n = names(a.assignmentAId) ?? names(a.assignmentBId);
+      if (n) return n.personName;
+    }
+    return null;
+  })();
+  const shownPerson =
+    person && person.id === personId && person.displayName === LINKED
+      ? {
+          id: person.id,
+          displayName:
+            personName ?? (overlaps.data ? 'This person (name not available)' : 'Loading person…'),
+        }
+      : person;
 
   function apply() {
     if (!isDate(form.from) || !isDate(form.to) || form.to < form.from) {
@@ -468,7 +496,7 @@ export function OverlapsPage() {
               />
             ) : null}
             {perms.has('workforce.read') ? (
-              <PersonPicker label="Person" value={person} onChange={setPerson} />
+              <PersonPicker label="Person" value={shownPerson} onChange={setPerson} />
             ) : null}
             <Button type="submit" loading={overlaps.loading}>
               Show overlaps
@@ -656,6 +684,11 @@ export function OverlapsPage() {
           authorization={revoke}
           names={names}
           onClose={() => setRevoke(null)}
+          onReload={() => {
+            setRevoke(null);
+            authorizations.reload();
+            overlaps.reload();
+          }}
           onDone={(result) => {
             setRevoke(null);
             setRevoked(result);

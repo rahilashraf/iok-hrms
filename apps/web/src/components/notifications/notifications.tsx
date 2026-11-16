@@ -194,7 +194,7 @@ export function NotificationBell({ csrfToken }: { csrfToken: string }) {
           id={panelId}
           role="region"
           aria-label="Recent notifications"
-          className="absolute right-0 z-30 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-card border border-line bg-surface p-2 shadow-popover"
+          className="fixed inset-x-4 top-16 z-30 rounded-card border border-line bg-surface p-2 shadow-popover sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-[22rem]"
         >
           <div className="flex items-center justify-between px-2 py-1">
             <p className="text-sm font-semibold text-ink">Notifications</p>

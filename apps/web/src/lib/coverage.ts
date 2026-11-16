@@ -124,7 +124,11 @@ export function coverageState(c: CoverageAssignment): StateMeta {
             tone: 'warning',
             help: 'Still confirmed for the substitute until the release is published.',
           }
-        : { label: 'Released', tone: 'neutral', help: 'The interval is open again.' };
+        : {
+            label: 'Substitute released',
+            tone: 'neutral',
+            help: 'This cover ended; the time is open again.',
+          };
     case 'CANCELLED':
       return { label: 'Cancelled', tone: 'neutral', help: 'Not used.' };
     case 'SUPERSEDED':
@@ -137,11 +141,31 @@ export function liveCoverage(q: CoverageRequirement): CoverageAssignment[] {
   return q.coverage.filter((c) => c.status !== 'CANCELLED' && c.status !== 'SUPERSEDED');
 }
 
+/** Whether the holder's release is already published (otherwise the holder is still responsible). */
+export function releasePublished(q: CoverageRequirement): boolean {
+  return q.releaseState === 'RELEASED' && q.published?.releaseState === 'RELEASED';
+}
+
 export function fillLabel(q: CoverageRequirement): StateMeta | null {
   if (q.releaseState !== 'RELEASED' || q.fill === null) return null;
+  // UX review #6: before the release is published the holder is still responsible, so a gap is
+  // only a future gap, never shown as an alarm.
+  if (!releasePublished(q)) {
+    return q.fill === 'COVERED'
+      ? {
+          label: 'Covered once published',
+          tone: 'info',
+          help: 'Nothing is open after publication.',
+        }
+      : {
+          label: 'Uncovered once published',
+          tone: 'warning',
+          help: 'The holder is still responsible until the release is published.',
+        };
+  }
   switch (q.fill) {
     case 'OPEN':
-      return { label: 'No cover yet', tone: 'danger', help: 'Nobody covers this time.' };
+      return { label: 'Uncovered', tone: 'danger', help: 'Nobody covers this time.' };
     case 'PARTIALLY_COVERED':
       return { label: 'Partly covered', tone: 'warning', help: 'Some of the time is uncovered.' };
     case 'COVERED':

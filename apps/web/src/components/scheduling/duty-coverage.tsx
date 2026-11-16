@@ -95,7 +95,15 @@ export function DutyCoverage({
           onDone={(_q, message) => done(message)}
         />
       ) : null}
-      <CoverageActionDialog action={action} onClose={() => setAction(null)} onDone={done} />
+      <CoverageActionDialog
+        action={action}
+        onClose={() => setAction(null)}
+        onDone={done}
+        onReload={() => {
+          setAction(null);
+          board.reload();
+        }}
+      />
     </section>
   );
 }

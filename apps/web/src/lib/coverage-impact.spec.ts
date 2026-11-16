@@ -131,12 +131,18 @@ describe('coverage states (P37-2: never conflated)', () => {
 
   it('fill labels apply to released requests only; history rows are hidden', () => {
     expect(fillLabel(request({ releaseState: 'EXPLORING', fill: null }))).toBeNull();
+    // Before the release is published the holder is still responsible: a future gap only.
     expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN' }))?.label).toBe(
-      'No cover yet',
+      'Uncovered once published',
     );
-    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'PARTIALLY_COVERED' }))?.label).toBe(
-      'Partly covered',
+    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN' }))?.tone).toBe('warning');
+    const published = { releaseState: 'RELEASED' as const, fill: 'OPEN' as const, uncovered: [] };
+    expect(fillLabel(request({ releaseState: 'RELEASED', fill: 'OPEN', published }))?.label).toBe(
+      'Uncovered',
     );
+    expect(
+      fillLabel(request({ releaseState: 'RELEASED', fill: 'PARTIALLY_COVERED', published }))?.label,
+    ).toBe('Partly covered');
     const q = request({
       coverage: [
         cover({ status: 'CANCELLED' }),

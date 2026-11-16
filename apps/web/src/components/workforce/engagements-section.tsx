@@ -216,6 +216,7 @@ export function EngagementsSection({
             )}
           onClose={close}
           onDone={done}
+          onReload={reload}
         />
       ) : null}
       {open?.kind === 'cancel-assignment' ? (

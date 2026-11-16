@@ -14,7 +14,7 @@ import {
 import { CheckCircle2, Send } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -110,6 +110,15 @@ export function PublicationCentre() {
   const [result, setResult] = useState<Publication | null>(null);
   const [status, setStatus] = useState('');
   const resultRef = useRef<HTMLDivElement>(null);
+  // UX review #5: after "Review and publish" in the queue, focus moves to the loaded preview.
+  const previewRef = useRef<HTMLDivElement>(null);
+  const focusPreview = useRef(false);
+  useEffect(() => {
+    if (!focusPreview.current || preview.loading || !preview.data) return;
+    focusPreview.current = false;
+    previewRef.current?.focus();
+    previewRef.current?.scrollIntoView({ block: 'start' });
+  }, [preview.loading, preview.data]);
 
   const load = () => {
     setResult(null);
@@ -188,30 +197,39 @@ export function PublicationCentre() {
 
       {preview.error ? (
         <ErrorWithReload error={preview.error} onReload={preview.reload} />
-      ) : query && !p ? (
+      ) : query &&
+        (!p ||
+          preview.loading ||
+          p.programId !== query.programId ||
+          p.from !== query.from ||
+          p.to !== query.to) ? (
+        // Review fix (security L1): never show or publish an earlier preview while the requested
+        // one loads; the panel always belongs to the program and dates asked for.
         <Spinner label="Preparing the preview" />
       ) : p && query ? (
-        <PreviewPanel
-          key={JSON.stringify(query) + String(preview.loadedAt)}
-          preview={p}
-          scopeChanged={programId !== query.programId || from !== query.from || to !== query.to}
-          names={names}
-          csrfToken={csrfToken}
-          onPublished={(publication) => {
-            setResult(publication);
-            setStatus(
-              `Published ${publication.itemCount} change${publication.itemCount === 1 ? '' : 's'}.`,
-            );
-            requestAnimationFrame(() => resultRef.current?.focus());
-            preview.reload();
-            history.reload();
-            awaiting.reload();
-          }}
-          onStale={(message) => {
-            setStatus(message);
-            preview.reload();
-          }}
-        />
+        <div ref={previewRef} tabIndex={-1} className="focus:outline-none">
+          <PreviewPanel
+            key={JSON.stringify(query) + String(preview.loadedAt)}
+            preview={p}
+            scopeChanged={programId !== query.programId || from !== query.from || to !== query.to}
+            names={names}
+            csrfToken={csrfToken}
+            onPublished={(publication) => {
+              setResult(publication);
+              setStatus(
+                `Published ${publication.itemCount} change${publication.itemCount === 1 ? '' : 's'}.`,
+              );
+              requestAnimationFrame(() => resultRef.current?.focus());
+              preview.reload();
+              history.reload();
+              awaiting.reload();
+            }}
+            onStale={(message) => {
+              setStatus(message);
+              preview.reload();
+            }}
+          />
+        </div>
       ) : null}
 
       {awaiting.data && awaiting.data.items.length > 0 ? (
@@ -254,14 +272,15 @@ export function PublicationCentre() {
                 <Button
                   variant="secondary"
                   className="min-h-9 px-3"
-                  aria-label={`Review and publish: ${formatLongDate(i.localDate)}`}
+                  aria-label={`Review and publish: ${programs.find((x) => x.id === i.programId)?.name ?? 'program'}, ${formatLongDate(i.localDate)} ${timeRange(i.localStartTime, i.localEndTime, 0)}`}
                   onClick={() => {
                     setResult(null);
                     setProgramId(i.programId);
                     setFrom(i.localDate);
                     setTo(i.localDate);
                     setQuery({ programId: i.programId, from: i.localDate, to: i.localDate });
-                    setStatus('Preview loaded. Review it, acknowledge warnings, then publish.');
+                    focusPreview.current = true;
+                    setStatus('Loading the preview for that day.');
                   }}
                 >
                   Review and publish

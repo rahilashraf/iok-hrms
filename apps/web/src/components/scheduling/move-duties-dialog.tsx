@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { TextArea } from '@/components/ui/textarea';
 import { FormDialog, useAction } from '@/components/workforce/ui';
 import { apiRequest } from '@/lib/api-client';
+import { useIdempotentOperation } from '@/lib/idempotency';
 import { todayInToronto } from '@/lib/format';
 import { isDate } from '@/lib/scheduling';
 import { useSession } from '@/lib/session-context';
@@ -23,15 +24,19 @@ export function MoveDutiesDialog({
   targets,
   onClose,
   onDone,
+  onReload,
 }: {
   from: Assignment;
   /** The Person's other active assignments (the API decides which are allowed). */
   targets: readonly Assignment[];
   onClose: () => void;
   onDone: (message: string) => void;
+  /** After a 409: close and reload the person (UX review #2). */
+  onReload: () => void;
 }) {
   const { csrfToken } = useSession();
   const { busy, error, run, setError } = useAction();
+  const operation = useIdempotentOperation();
   const [to, setTo] = useState(targets[0]?.id ?? '');
   const [fromDate, setFromDate] = useState(todayInToronto());
   const [reason, setReason] = useState('');
@@ -42,6 +47,7 @@ export function MoveDutiesDialog({
 
   function submit() {
     const found: Record<string, string> = {};
+    if (targets.length === 0) return;
     if (!to) found.toAssignmentId = 'Choose where the duties go.';
     if (!isDate(fromDate)) found.fromDate = 'Enter the first day to move.';
     if (!reason.trim()) found.reason = 'Give a reason.';
@@ -50,18 +56,22 @@ export function MoveDutiesDialog({
     if (Object.keys(found).length > 0) return;
     void run(async () => {
       try {
+        // The API requires an Idempotency-Key (security review M1 of Batch 3.7).
+        const body = {
+          version: from.version,
+          toAssignmentId: to,
+          fromDate,
+          reason: reason.trim(),
+          ...(ack ? { acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] } : {}),
+        };
         const res = await apiRequest(SCHEDULE_ROUTES.moveFutureDuties(from.id), {
           method: 'POST',
           csrfToken,
           schema: moveFutureDutiesResponseSchema,
-          body: {
-            version: from.version,
-            toAssignmentId: to,
-            fromDate,
-            reason: reason.trim(),
-            ...(ack ? { acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'] } : {}),
-          },
+          body,
+          idempotencyKey: operation.keyFor(body),
         });
+        operation.reset();
         const n = res.data.moved.length;
         onDone(
           n === 0
@@ -95,7 +105,7 @@ export function MoveDutiesDialog({
       error={error}
       onClose={onClose}
       onSubmit={submit}
-      onReload={onClose}
+      onReload={onReload}
     >
       {targets.length === 0 ? (
         <Alert tone="info">This person has no other active assignment to move duties to.</Alert>

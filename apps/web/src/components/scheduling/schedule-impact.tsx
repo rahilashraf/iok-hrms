@@ -6,7 +6,7 @@ import {
   type ScheduleImpactPreview,
   scheduleImpactPreviewSchema,
 } from '@iok/contracts';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Spinner } from '@/components/ui/feedback';
 import { Select } from '@/components/ui/select';
@@ -62,6 +62,11 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
   const [choices, setChoices] = useState<ImpactChoices>(EMPTY_CHOICES);
   const [forced, setForced] = useState<Partial<ImpactNeeds>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  // Review fix (security L2, UX): the token belongs to the change it was issued for. If the
+  // dates or program are edited afterwards, the panel and token are set aside; the next submit
+  // gets a fresh impact from the API.
+  const targetsKey = JSON.stringify(targets);
+  const [boundKey, setBoundKey] = useState<string | null>(null);
 
   const loadPreviews = useCallback(async () => {
     setPreviews(null);
@@ -94,10 +99,12 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
         setSummary(impact);
         if (!impact?.impactToken) {
           setToken(null);
+          setBoundKey(targetsKey);
           setBlocked(error.detail);
           return true;
         }
         setToken(impact.impactToken);
+        setBoundKey(targetsKey);
         setBlocked(null);
         if (error.code === 'SCHEDULE_IMPACT_CHANGED') {
           setChoices(EMPTY_CHOICES);
@@ -128,14 +135,17 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
       }
       return false;
     },
-    [loadPreviews, token],
+    [loadPreviews, token, targetsKey],
   );
 
+  const current = boundKey === targetsKey;
+  const live = current ? token : null;
   const needs = needsOf(previews ?? [], summary, forced);
   return {
-    active: token !== null,
-    blocked,
-    token,
+    active: live !== null,
+    blocked: current ? blocked : null,
+    token: live,
+    targets,
     summary,
     previews,
     previewFailed,
@@ -144,7 +154,7 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
     needs,
     notice,
     handle,
-    build: () => (token ? buildResolution(token, needs, choices) : null),
+    build: () => (live ? buildResolution(live, needs, choices) : null),
   };
 }
 
@@ -270,16 +280,35 @@ function onlyProgram(ids: readonly string[]): string | null {
 export function ScheduleImpactPanel({
   impact,
   exclude,
+  error = null,
 }: {
   impact: ScheduleImpactState;
   /** Assignments that cannot take the duties (the ones being changed). */
   exclude: readonly string[];
+  /** A missing choice (shown in the panel, which receives focus). */
+  error?: string | null;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  const shown = impact.active || impact.blocked !== null;
+  // UX review #3: when the panel appears (or a choice is missing), move focus to it and scroll it
+  // into view; its heading and status line are read out.
+  useEffect(() => {
+    if (!shown) return;
+    ref.current?.focus();
+    ref.current?.scrollIntoView({ block: 'nearest' });
+  }, [shown, error]);
   if (impact.blocked) {
     return (
-      <Alert tone="warning" title="Scheduled duties are affected">
-        {impact.blocked} A schedule manager for every affected program must resolve it.
-      </Alert>
+      <section
+        ref={ref}
+        tabIndex={-1}
+        aria-label="Scheduled duties are affected"
+        className="focus:outline-none"
+      >
+        <Alert tone="warning" title="Scheduled duties are affected">
+          {impact.blocked} A schedule manager for every affected program must resolve it.
+        </Alert>
+      </section>
     );
   }
   if (!impact.active) return null;
@@ -297,13 +326,25 @@ export function ScheduleImpactPanel({
 
   return (
     <section
+      ref={ref}
+      tabIndex={-1}
       aria-labelledby="impact-title"
-      className="space-y-4 rounded-control border border-warning-700/30 bg-warning-50/40 p-3"
+      className="space-y-4 rounded-control border border-warning-700/30 bg-warning-50/40 p-3 focus:outline-none"
     >
       <h3 id="impact-title" className="text-sm font-semibold text-ink">
         This change affects scheduled duties
       </h3>
+      {impact.notice ? null : (
+        <p id="impact-status" role="status" className="sr-only">
+          {`${summary?.occurrences ?? 'Some'} scheduled duties are affected. Choose what happens to them below.`}
+        </p>
+      )}
       {impact.notice ? <Alert tone="info">{impact.notice}</Alert> : null}
+      {error ? (
+        <Alert tone="danger" title="One more choice is needed">
+          {error}
+        </Alert>
+      ) : null}
       {impact.previews === null ? (
         <Spinner label="Loading the affected duties" />
       ) : (
@@ -319,19 +360,26 @@ export function ScheduleImpactPanel({
           ) : null}
           {previews.length > 0 ? (
             <ul className="list-disc space-y-0.5 pl-5">
-              {previews.map((p, i) => (
-                <li key={i}>
-                  {p.counts.uncovered > 0 ? `${p.counts.uncovered} without cover; ` : ''}
-                  {p.counts.partlyCovered > 0 ? `${p.counts.partlyCovered} partly covered; ` : ''}
-                  {p.counts.fullyCovered > 0 ? `${p.counts.fullyCovered} fully covered; ` : ''}
-                  {p.counts.providedCoverage > 0
-                    ? `${p.counts.providedCoverage} cover this person gives; `
-                    : ''}
-                  {p.counts.templates > 0
+              {previews.map((p, i) => {
+                // UX review #7: which assignment each line is about.
+                const parts = [
+                  p.counts.uncovered > 0 ? `${p.counts.uncovered} without cover` : null,
+                  p.counts.partlyCovered > 0 ? `${p.counts.partlyCovered} partly covered` : null,
+                  p.counts.fullyCovered > 0 ? `${p.counts.fullyCovered} fully covered` : null,
+                  p.counts.providedCoverage > 0
+                    ? `${p.counts.providedCoverage} cover this person gives`
+                    : null,
+                  p.counts.templates > 0
                     ? `${p.counts.templates} template(s) ended automatically`
-                    : ''}
-                </li>
-              ))}
+                    : null,
+                ].filter((x): x is string => x !== null);
+                return (
+                  <li key={i}>
+                    <span className="font-medium">{impact.targets[i]?.label ?? 'Assignment'}:</span>{' '}
+                    {parts.length > 0 ? parts.join(', ') : 'nothing affected'}
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
           {published > 0 ? (

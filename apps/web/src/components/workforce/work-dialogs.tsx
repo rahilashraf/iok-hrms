@@ -427,6 +427,7 @@ export function EndDialog({
       busy={busy}
       error={error}
       size={impact.active || impact.blocked ? 'lg' : undefined}
+      cancelLabel={impact.active ? 'Back' : 'Cancel'}
       onClose={onClose}
       onSubmit={submit}
       onReload={onReload}
@@ -457,12 +458,11 @@ export function EndDialog({
         error={errors.reason ?? null}
         onChange={(e) => setReason(e.target.value)}
       />
-      <ScheduleImpactPanel impact={impact} exclude={targets.map((t) => t.assignmentId)} />
-      {errors.impact ? (
-        <p role="alert" className="text-sm text-danger-700">
-          {errors.impact}
-        </p>
-      ) : null}
+      <ScheduleImpactPanel
+        impact={impact}
+        exclude={targets.map((t) => t.assignmentId)}
+        error={errors.impact ?? null}
+      />
     </FormDialog>
   );
 }
@@ -486,6 +486,7 @@ export function CancelDialog({
   const operation = useIdempotentOperation();
   const [reason, setReason] = useState('');
   const [local, setLocal] = useState<string | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
   const targets = useMemo<ImpactTarget[]>(
     () =>
       (subject === 'assignment'
@@ -505,12 +506,13 @@ export function CancelDialog({
       setLocal('Enter a reason.');
       return;
     }
+    setLocal(null);
     const built = impact.build();
     if (built && 'missing' in built) {
-      setLocal(built.missing);
+      setImpactError(built.missing);
       return;
     }
-    setLocal(null);
+    setImpactError(null);
     const body = {
       version: record.version,
       reason: reason.trim(),
@@ -550,6 +552,7 @@ export function CancelDialog({
       busy={busy}
       error={error}
       size={impact.active || impact.blocked ? 'lg' : undefined}
+      cancelLabel={impact.active ? 'Back' : 'Cancel'}
       onClose={onClose}
       onSubmit={submit}
       onReload={onReload}
@@ -561,7 +564,11 @@ export function CancelDialog({
         error={local ?? fieldErrorsOf(error, ['reason']).reason ?? null}
         onChange={(e) => setReason(e.target.value)}
       />
-      <ScheduleImpactPanel impact={impact} exclude={targets.map((t) => t.assignmentId)} />
+      <ScheduleImpactPanel
+        impact={impact}
+        exclude={targets.map((t) => t.assignmentId)}
+        error={impactError}
+      />
     </FormDialog>
   );
 }
@@ -846,11 +853,12 @@ export function AssignmentDialog({
           onChange={(e) => setReason(e.target.value)}
         />
       ) : null}
-      {editing ? <ScheduleImpactPanel impact={impact} exclude={[assignment.id]} /> : null}
-      {errors.impact ? (
-        <p role="alert" className="text-sm text-danger-700">
-          {errors.impact}
-        </p>
+      {editing ? (
+        <ScheduleImpactPanel
+          impact={impact}
+          exclude={[assignment.id]}
+          error={errors.impact ?? null}
+        />
       ) : null}
     </FormDialog>
   );

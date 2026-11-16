@@ -26,6 +26,7 @@ import {
   liveCoverage,
   PAY_ARRANGEMENT_LABEL,
   REASON_CATEGORY_LABEL,
+  releasePublished,
   requirementState,
   COVERAGE_WARNING_LABEL,
 } from '@/lib/coverage';
@@ -322,12 +323,20 @@ export function RequirementCard({
 
       {q.releaseState === 'RELEASED' && q.uncovered.length > 0 ? (
         <div className="mt-3 flex flex-wrap items-center gap-1 text-sm">
-          <span className="font-medium text-danger-700">Uncovered:</span>
+          <span
+            className={`font-medium ${releasePublished(q) ? 'text-danger-700' : 'text-warning-700'}`}
+          >
+            {releasePublished(q) ? 'Uncovered:' : 'Uncovered once published:'}
+          </span>
           {q.uncovered.map((u) => (
             <Interval
               key={u.startAt}
               i={u}
-              tone="border-danger-700/30 bg-danger-50 text-danger-700"
+              tone={
+                releasePublished(q)
+                  ? 'border-danger-700/30 bg-danger-50 text-danger-700'
+                  : 'border-warning-700/30 bg-warning-50 text-warning-700'
+              }
             />
           ))}
         </div>
@@ -385,25 +394,29 @@ export function CoverageActionDialog({
   action,
   onClose,
   onDone,
+  onReload,
 }: {
   action: Action | null;
   onClose: () => void;
   onDone: (message: string) => void;
+  /** Close and reload after a `409` (UX review #2). */
+  onReload: () => void;
 }) {
   if (!action) return null;
+  const common = { onClose, onDone, onReload };
   switch (action.kind) {
     case 'release':
-      return <ReleaseRequirementDialog requirement={action.q} onClose={onClose} onDone={onDone} />;
+      return <ReleaseRequirementDialog requirement={action.q} {...common} />;
     case 'withdraw':
-      return <WithdrawRequirementDialog requirement={action.q} onClose={onClose} onDone={onDone} />;
+      return <WithdrawRequirementDialog requirement={action.q} {...common} />;
     case 'pick':
-      return <CandidatePickerDialog requirement={action.q} onClose={onClose} onDone={onDone} />;
+      return <CandidatePickerDialog requirement={action.q} {...common} />;
     case 'stage':
-      return <StageCoverageDialog coverage={action.c} onClose={onClose} onDone={onDone} />;
+      return <StageCoverageDialog coverage={action.c} {...common} />;
     case 'release-cover':
-      return <ReleaseCoverageDialog coverage={action.c} onClose={onClose} onDone={onDone} />;
+      return <ReleaseCoverageDialog coverage={action.c} {...common} />;
     case 'cancel-cover':
-      return <CancelCoverageDialog coverage={action.c} onClose={onClose} onDone={onDone} />;
+      return <CancelCoverageDialog coverage={action.c} {...common} />;
   }
 }
 
@@ -464,7 +477,7 @@ export function CoverageBoard() {
     const items = board.items ?? [];
     return {
       exploring: items.filter((q) => q.releaseState === 'EXPLORING').length,
-      uncovered: items.filter((q) => q.releaseState === 'RELEASED' && q.fill !== 'COVERED').length,
+      uncovered: items.filter((q) => releasePublished(q) && q.fill !== 'COVERED').length,
       pending: items.filter((q) => q.pending || q.coverage.some((c) => c.pending)).length,
     };
   }, [board.items]);
@@ -550,22 +563,24 @@ export function CoverageBoard() {
             description={`${programName ?? 'Program'} · ${formatLongDate(from)} to ${formatLongDate(to)} · ${counts.exploring} exploring · ${counts.uncovered} not fully covered · ${counts.pending} with unpublished changes`}
           />
           <CardBody>
-            <ul className="mb-4 flex flex-wrap gap-2 text-xs" aria-label="Legend">
-              <li>
-                <StatusBadge tone="info">Exploring cover</StatusBadge> holder still responsible
-              </li>
-              <li>
-                <StatusBadge tone="warning">Released</StatusBadge> holder released once published
-              </li>
-              <li>
-                <StatusBadge tone="info">Draft — not confirmed</StatusBadge> prepared, not published
-              </li>
-              <li>
-                <StatusBadge tone="success">Confirmed</StatusBadge> published substitute
-              </li>
-              <li>
-                <StatusBadge tone="danger">No cover yet</StatusBadge> released time nobody covers
-              </li>
+            <ul className="mb-4 flex flex-wrap gap-x-3 gap-y-2 text-xs" aria-label="Legend">
+              {(
+                [
+                  ['info', 'Exploring cover', 'holder still responsible'],
+                  ['warning', 'Released', 'holder released (once published)'],
+                  ['danger', 'Uncovered', 'released time nobody covers'],
+                  ['warning', 'Partly covered', 'some time still uncovered'],
+                  ['success', 'Covered', 'all released time covered'],
+                  ['info', 'Proposed', 'a possible substitute'],
+                  ['info', 'Draft — not confirmed', 'prepared, not published'],
+                  ['success', 'Confirmed', 'published substitute'],
+                  ['warning', 'Release pending', 'substitute still assigned until published'],
+                ] as const
+              ).map(([tone, label, help]) => (
+                <li key={label}>
+                  <StatusBadge tone={tone}>{label}</StatusBadge> {help}
+                </li>
+              ))}
             </ul>
             {board.items.length === 0 ? (
               <EmptyState title="No cover requests">
@@ -605,6 +620,10 @@ export function CoverageBoard() {
       <CoverageActionDialog
         action={action}
         onClose={() => setAction(null)}
+        onReload={() => {
+          setAction(null);
+          board.reload();
+        }}
         onDone={(message) => {
           setAction(null);
           setStatus(message);
