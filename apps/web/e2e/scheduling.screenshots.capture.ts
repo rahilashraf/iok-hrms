@@ -217,7 +217,9 @@ test('timetable grid and review', async ({ browser }) => {
     await page.getByLabel('Program').selectOption(w.programs.masjid.id);
     await page.getByLabel('From').fill(monday);
     await page.getByLabel('To').fill(addDays(monday, 6));
-    await page.getByLabel('Series (columns)').fill('salah:fajr, salah:dhuhr, salah:asr');
+    for (const name of ['Maghrib', 'Isha']) {
+      await page.getByRole('checkbox', { name, exact: true }).uncheck();
+    }
     await page.getByRole('button', { name: 'Load timetable' }).click();
     await expect(page.getByRole('table', { name: /Timetable/ })).toBeVisible();
     await shot(page, 'timetable', viewport);

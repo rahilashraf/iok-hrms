@@ -165,9 +165,7 @@ export function CalendarPage() {
                 onClick={() => update({ date: stepDate(view, date, 1) })}
                 icon={<ChevronRight aria-hidden className="size-5" />}
               />
-              <h2 className="text-lg font-semibold text-ink" aria-live="polite">
-                {title}
-              </h2>
+              <h2 className="text-lg font-semibold text-ink">{title}</h2>
             </div>
             <div className="flex flex-wrap items-end gap-3">
               <Field

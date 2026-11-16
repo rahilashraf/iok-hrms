@@ -12,7 +12,8 @@ import {
   SCHEDULE_MAX_RANGE_DAYS,
 } from '@iok/contracts';
 import { CheckCircle2, Send } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useMemo, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -31,6 +32,7 @@ import {
   isDate,
   PROBLEM_LABEL,
   REASON_WARNINGS,
+  seriesLabel,
   timeRange,
   WARNING_LABEL,
 } from '@/lib/scheduling';
@@ -59,6 +61,20 @@ const FIELD_LABEL: Record<string, string> = {
   endAt: 'end',
   holderMode: 'mode',
 };
+
+/**
+ * What a publisher reviewed (security review M1): the pending items with their revisions, the
+ * blocking problems and the warnings. Publishing re-reads the preview first and stops if this
+ * changed, so changes added by someone else after the review are never published unseen.
+ */
+export function previewFingerprint(p: PublicationPreview): string {
+  const items = [...p.added, ...p.changed, ...p.cancelled]
+    .map((i) => `${i.subjectType}:${i.subjectId}:${i.revision}:${i.change}`)
+    .sort();
+  const blocking = p.blocking.map((b) => `${b.code}:${b.subjectId}`).sort();
+  const warnings = p.warnings.map((w) => `${w.code}:${[...w.subjectIds].sort().join(',')}`).sort();
+  return JSON.stringify({ items, blocking, warnings, self: p.selfInvolved.count });
+}
 
 /**
  * The Publication Centre (P36-7). The preview and every refusal come from the API: blocking
@@ -94,6 +110,8 @@ export function PublicationCentre() {
     query?.programId ?? null,
   );
   const [result, setResult] = useState<Publication | null>(null);
+  const [status, setStatus] = useState('');
+  const resultRef = useRef<HTMLDivElement>(null);
 
   const load = () => {
     setResult(null);
@@ -161,7 +179,14 @@ export function PublicationCentre() {
         </CardBody>
       </Card>
 
-      {result ? <PublishedResult publication={result} /> : null}
+      <p role="status" aria-live="polite" className="sr-only">
+        {status}
+      </p>
+      {result ? (
+        <div ref={resultRef} tabIndex={-1} className="focus:outline-none">
+          <PublishedResult publication={result} />
+        </div>
+      ) : null}
 
       {preview.error ? (
         <ErrorWithReload error={preview.error} onReload={preview.reload} />
@@ -175,11 +200,18 @@ export function PublicationCentre() {
           csrfToken={csrfToken}
           onPublished={(publication) => {
             setResult(publication);
+            setStatus(
+              `Published ${publication.itemCount} change${publication.itemCount === 1 ? '' : 's'}.`,
+            );
+            requestAnimationFrame(() => resultRef.current?.focus());
             preview.reload();
             history.reload();
             awaiting.reload();
           }}
-          onStale={preview.reload}
+          onStale={(message) => {
+            setStatus(message);
+            preview.reload();
+          }}
         />
       ) : null}
 
@@ -275,7 +307,7 @@ function PublishedResult({ publication }: { publication: Publication }) {
 }
 
 function itemPerson(i: PublicationItemView, names: NameLookup): string {
-  if (!i.assignmentId) return i.seriesKey ? `Series ${i.seriesKey}` : '';
+  if (!i.assignmentId) return i.seriesKey ? seriesLabel(i.seriesKey) : '';
   const n = names(i.assignmentId);
   return n === undefined ? 'Loading…' : (n?.personName ?? 'Name not available');
 }
@@ -304,10 +336,14 @@ function ItemList({
   title,
   items,
   names,
+  marks,
+  programId,
 }: {
   title: string;
   items: readonly PublicationItemView[];
   names: NameLookup;
+  marks: ReadonlyMap<string, { blocked: string[]; warned: string[] }>;
+  programId: string;
 }) {
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   if (items.length === 0) return null;
@@ -332,6 +368,25 @@ function ItemList({
                 <span className="text-ink-muted">· {itemPerson(i, names)}</span>
                 {i.started ? <StatusBadge tone="warning">Started</StatusBadge> : null}
                 {i.selfPrepared ? <StatusBadge tone="warning">Self-prepared</StatusBadge> : null}
+                {[...new Set(marks.get(i.subjectId)?.blocked ?? [])].map((t) => (
+                  <StatusBadge key={`b-${t}`} tone="danger" wrap>
+                    Blocked: {t}
+                  </StatusBadge>
+                ))}
+                {[...new Set(marks.get(i.subjectId)?.warned ?? [])].map((t) => (
+                  <StatusBadge key={`w-${t}`} tone="warning" wrap>
+                    Warning: {t}
+                  </StatusBadge>
+                ))}
+                {i.subjectType === 'OCCURRENCE' ? (
+                  <Link
+                    href={`/scheduling/calendar?view=day&date=${i.localDate}&program=${programId}`}
+                    className="inline-flex min-h-6 items-center text-xs font-medium text-brand-700 hover:underline"
+                  >
+                    Open in calendar
+                    <span className="sr-only"> ({formatLongDate(i.localDate)})</span>
+                  </Link>
+                ) : null}
               </p>
               {i.change === 'CHANGED' && i.changedFields.length > 0 ? (
                 <p className="text-xs text-ink-muted">
@@ -346,7 +401,7 @@ function ItemList({
                 ) : (
                   <button
                     type="button"
-                    className="text-xs font-medium text-brand-700 hover:underline"
+                    className="min-h-6 text-xs font-medium text-brand-700 hover:underline"
                     onClick={() => setShown(new Set([...shown, key]))}
                   >
                     Show the published values
@@ -373,7 +428,7 @@ function PreviewPanel({
   names: NameLookup;
   csrfToken: string;
   onPublished: (publication: Publication) => void;
-  onStale: () => void;
+  onStale: (message: string) => void;
 }) {
   const action = useAction();
   const operation = useIdempotentOperation();
@@ -381,13 +436,33 @@ function PreviewPanel({
   const [reason, setReason] = useState('');
   const [excludeMine, setExcludeMine] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Security review L2: once published, this preview is spent (no second click). */
+  const [done, setDone] = useState(false);
+  const [changedSince, setChangedSince] = useState(false);
   const total = p.added.length + p.changed.length + p.cancelled.length;
+  const reviewed = useMemo(() => previewFingerprint(p), [p]);
+  // UX review M2: which rows a block or warning concerns.
+  const marks = useMemo(() => {
+    const map = new Map<string, { blocked: string[]; warned: string[] }>();
+    const at = (id: string) => {
+      const m = map.get(id) ?? { blocked: [], warned: [] };
+      map.set(id, m);
+      return m;
+    };
+    for (const b of p.blocking) at(b.subjectId).blocked.push(PROBLEM_LABEL[b.code].title);
+    for (const w of p.warnings)
+      for (const id of w.subjectIds) at(id).warned.push(WARNING_LABEL[w.code].title);
+    return map;
+  }, [p]);
+  const selfCount = excludeMine ? p.selfInvolved.count : 0;
+  const publishCount = Math.max(0, total - selfCount);
   const otherBlocks = p.blocking.filter((b) => b.code !== 'SELF_INVOLVED');
   const selfBlocks = p.blocking.filter((b) => b.code === 'SELF_INVOLVED');
   const needsReason = [...acknowledged].some((c) => REASON_WARNINGS.has(c));
   const allAcknowledged = p.warnings.every((w) => acknowledged.has(w.code));
   const canPublish =
-    total > 0 &&
+    !done &&
+    publishCount > 0 &&
     otherBlocks.length === 0 &&
     (selfBlocks.length === 0 || excludeMine) &&
     allAcknowledged;
@@ -407,6 +482,17 @@ function PreviewPanel({
       ...(excludeMine ? { excludeSelfInvolved: true } : {}),
     };
     void action.run(async () => {
+      // Security review M1 (UI mitigation): re-read the preview and publish only if it is
+      // still exactly what was reviewed. A backend preview token is the complete fix (owner
+      // decision, BATCH-3.6-NOTES §3 G7).
+      const fresh = await apiRequest(
+        `/schedules/publications/preview${queryString({ programId: p.programId, from: p.from, to: p.to })}`,
+        { schema: publicationPreviewSchema },
+      );
+      if (previewFingerprint(fresh.data) !== reviewed) {
+        setChangedSince(true);
+        return;
+      }
       const res = await apiRequest('/schedules/publications', {
         method: 'POST',
         body,
@@ -415,6 +501,7 @@ function PreviewPanel({
         idempotencyKey: operation.keyFor(body),
       });
       operation.reset();
+      setDone(true);
       onPublished(res.data);
     });
   };
@@ -446,7 +533,7 @@ function PreviewPanel({
             <ScheduleError error={action.error} />
             {action.error.code === 'WARNINGS_UNACKNOWLEDGED' ||
             action.error.code === 'PUBLICATION_BLOCKED' ? (
-              <Button variant="secondary" onClick={onStale}>
+              <Button variant="secondary" onClick={() => onStale('Preview refreshed.')}>
                 Refresh the preview
               </Button>
             ) : null}
@@ -559,25 +646,62 @@ function PreviewPanel({
           </section>
         ) : null}
 
-        <ItemList title="Added" items={p.added} names={names} />
-        <ItemList title="Changed" items={p.changed} names={names} />
-        <ItemList title="Cancelled" items={p.cancelled} names={names} />
+        <ItemList
+          title="Added"
+          items={p.added}
+          names={names}
+          marks={marks}
+          programId={p.programId}
+        />
+        <ItemList
+          title="Changed"
+          items={p.changed}
+          names={names}
+          marks={marks}
+          programId={p.programId}
+        />
+        <ItemList
+          title="Cancelled"
+          items={p.cancelled}
+          names={names}
+          marks={marks}
+          programId={p.programId}
+        />
+
+        {changedSince ? (
+          <Alert tone="warning" title="The pending changes changed since you reviewed them">
+            <p>
+              Nothing was published. Someone changed the schedule in this range. Review the updated
+              list.
+            </p>
+            <Button
+              variant="secondary"
+              className="mt-2"
+              onClick={() => onStale('Preview refreshed.')}
+            >
+              Review the updated changes
+            </Button>
+          </Alert>
+        ) : null}
 
         <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-ink-muted">
-            {otherBlocks.length > 0
-              ? 'Publishing is blocked until the problems above are resolved.'
-              : !allAcknowledged
-                ? 'Acknowledge each warning to publish.'
-                : 'All changes in this preview are published together.'}
+          <p id={`publish-help-${p.programId}`} className="text-sm text-ink-muted">
+            {done
+              ? 'Published. The preview is refreshing.'
+              : otherBlocks.length > 0
+                ? 'Publishing is blocked until the problems above are resolved.'
+                : !allAcknowledged
+                  ? 'Acknowledge each warning to publish.'
+                  : 'The preview is checked again just before publishing; all these changes publish together.'}
           </p>
           <Button
             icon={<Send aria-hidden className="size-4" />}
-            disabled={!canPublish}
+            disabled={!canPublish || changedSince}
             loading={action.busy}
             onClick={publish}
+            aria-describedby={`publish-help-${p.programId}`}
           >
-            Publish {total} change{total === 1 ? '' : 's'}
+            Publish {publishCount} change{publishCount === 1 ? '' : 's'}
           </Button>
         </div>
       </CardBody>

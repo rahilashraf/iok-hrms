@@ -86,7 +86,7 @@ export function DutyCard({
       <span className="flex flex-wrap items-baseline justify-between gap-x-2">
         <span
           className={cx(
-            'text-sm font-medium text-ink [overflow-wrap:anywhere]',
+            'text-sm font-medium text-ink break-words',
             state === 'cancelled' && 'line-through',
           )}
         >
@@ -94,9 +94,9 @@ export function DutyCard({
         </span>
         <span className="sr-only">, {dutyStateLabel(duty)}</span>
       </span>
-      <span className="block text-sm text-ink [overflow-wrap:anywhere]">{title}</span>
+      <span className="block text-sm text-ink break-words">{title}</span>
       {!compact ? (
-        <span className="block text-xs text-ink-muted [overflow-wrap:anywhere]">
+        <span className="block text-xs text-ink-muted break-words">
           {who}
           {name?.programName ? ` · ${name.programName}` : ''}
         </span>
@@ -105,11 +105,19 @@ export function DutyCard({
       )}
       <span className="mt-1 flex flex-wrap gap-1">
         {state !== 'published' ? (
-          <StatusBadge tone={DUTY_STATE[state].tone}>{dutyStateLabel(duty)}</StatusBadge>
+          <StatusBadge tone={DUTY_STATE[state].tone} wrap>
+            {dutyStateLabel(duty)}
+          </StatusBadge>
         ) : null}
-        {overlap === 'UNAUTHORIZED' ? <StatusBadge tone="danger">Overlap</StatusBadge> : null}
+        {overlap === 'UNAUTHORIZED' ? (
+          <StatusBadge tone="danger" wrap>
+            Overlap
+          </StatusBadge>
+        ) : null}
         {overlap === 'AUTHORIZED' ? (
-          <StatusBadge tone="neutral">Approved overlap</StatusBadge>
+          <StatusBadge tone="neutral" wrap>
+            Approved overlap
+          </StatusBadge>
         ) : null}
         {coverage ? (
           <StatusBadge tone="info">Coverage: {COVERAGE_TEXT[coverage]}</StatusBadge>
@@ -195,7 +203,7 @@ export function CalendarBody(props: ViewProps) {
   if (view === 'week') {
     const days = datesFrom(from, 7);
     return (
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-7 md:gap-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 xl:gap-2">
         {days.map((d) => (
           <section
             key={d}
@@ -209,7 +217,7 @@ export function CalendarBody(props: ViewProps) {
               <button
                 type="button"
                 onClick={() => props.onDay(d)}
-                className="rounded-control text-sm font-semibold text-ink hover:text-brand-700 hover:underline"
+                className="min-h-8 rounded-control px-1 text-sm font-semibold text-ink hover:text-brand-700 hover:underline"
               >
                 {formatDayHeading(d)}
                 <span className="sr-only">{d === props.today ? ', today' : ''}, open day view</span>
@@ -251,7 +259,7 @@ export function CalendarBody(props: ViewProps) {
               <button
                 type="button"
                 onClick={() => props.onDay(d)}
-                className="w-full rounded-control text-left text-xs font-semibold text-ink hover:text-brand-700"
+                className="min-h-8 w-full rounded-control px-1 text-left text-xs font-semibold text-ink hover:text-brand-700"
               >
                 {Number(d.slice(8))}
                 <span className="sr-only">
@@ -283,9 +291,10 @@ export function CalendarBody(props: ViewProps) {
                     <button
                       type="button"
                       onClick={() => props.onDay(d)}
-                      className="text-xs font-medium text-brand-700 hover:underline"
+                      className="min-h-6 px-1 text-xs font-medium text-brand-700 hover:underline"
                     >
                       +{list.length - 3} more
+                      <span className="sr-only"> on {formatLongDate(d)}</span>
                     </button>
                   </li>
                 ) : null}

@@ -5,7 +5,7 @@ import {
   occurrenceRevisionsResponseSchema,
   shiftOccurrenceSchema,
 } from '@iok/contracts';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
@@ -140,6 +140,8 @@ export function DutyDrawer({
   const reference = useOrganizationReference();
   const [dialog, setDialog] = useState<'edit' | 'cancel' | 'discard' | null>(null);
   const [announcement, setAnnouncement] = useState('');
+  /** Focus lands here after an action whose button may no longer exist (UX review M5). */
+  const top = useRef<HTMLDivElement>(null);
   const d = duty.data;
   const name = d ? names(d.assignmentId) : undefined;
   const locationName = (locationId: string | null) => {
@@ -164,6 +166,7 @@ export function DutyDrawer({
     setAnnouncement(message);
     reload();
     onChanged();
+    requestAnimationFrame(() => top.current?.focus());
   };
 
   return (
@@ -192,7 +195,8 @@ export function DutyDrawer({
       ) : !d ? (
         <Spinner label="Loading duty" />
       ) : (
-        <div className="space-y-5">
+        <div ref={top} tabIndex={-1} className="space-y-5 focus:outline-none">
+          {announcement ? <Alert tone="success">{announcement}</Alert> : null}
           <div className="flex flex-wrap gap-2">
             {state ? (
               <StatusBadge tone={DUTY_STATE[state].tone}>{dutyStateLabel(d)}</StatusBadge>

@@ -11,7 +11,7 @@ import {
   type TimetableSlot,
 } from '@iok/contracts';
 import { ClipboardPaste, Copy, Clock, MoveVertical, Table2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -53,6 +53,14 @@ import { ScheduleError, useProgramOptions } from './schedule-ui';
 import { type NameLookup, useAssignmentNames } from './use-assignment-names';
 
 const DEFAULT_SERIES = 'salah:fajr, salah:dhuhr, salah:asr, salah:maghrib, salah:isha';
+const COMMON_SERIES = [
+  'salah:fajr',
+  'salah:dhuhr',
+  'salah:asr',
+  'salah:maghrib',
+  'salah:isha',
+  'salah:jumuah',
+] as const;
 type Edits = ReadonlyMap<string, CellEdit>;
 
 /** The current value of a cell: the edit if any, else the loaded slot. */
@@ -147,6 +155,13 @@ export function TimetablePage() {
     return c !== 'unchanged';
   });
 
+  useEffect(() => {
+    if (changed.length === 0) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [changed.length]);
+
   const load = () => {
     setSaved(null);
     const parsed = parseColumns(seriesText);
@@ -214,13 +229,51 @@ export function TimetablePage() {
             <Button type="submit" loading={timetable.loading}>
               Load timetable
             </Button>
-            <Field
-              className="sm:col-span-2 lg:col-span-4"
-              label="Series (columns)"
-              hint="Comma-separated series keys. Add /2 for a second congregation, for example salah:jumuah/2."
-              value={seriesText}
-              onChange={(e) => setSeriesText(e.target.value)}
-            />
+            <fieldset className="sm:col-span-2 lg:col-span-4">
+              <legend className="text-sm font-medium text-ink">Columns</legend>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {COMMON_SERIES.map((key) => {
+                  const keys = seriesText
+                    .split(',')
+                    .map((k) => k.trim())
+                    .filter(Boolean);
+                  const on = keys.includes(key);
+                  return (
+                    <label
+                      key={key}
+                      className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-control border border-line-strong px-3 text-sm has-[:checked]:border-brand-600 has-[:checked]:bg-brand-50"
+                    >
+                      <input
+                        type="checkbox"
+                        className="size-4"
+                        checked={on}
+                        onChange={(e) =>
+                          setSeriesText(
+                            (e.target.checked
+                              ? [...keys, key]
+                              : keys.filter((k) => k !== key)
+                            ).join(', '),
+                          )
+                        }
+                      />
+                      {seriesLabel(key)}
+                    </label>
+                  );
+                })}
+              </div>
+              <details className="mt-2">
+                <summary className="min-h-8 cursor-pointer text-sm font-medium text-brand-700">
+                  Other series or a second congregation
+                </summary>
+                <Field
+                  className="mt-2"
+                  label="Series keys"
+                  hint="Comma-separated, for example salah:taraweeh or salah:jumuah/2 for a second Jumuah congregation."
+                  value={seriesText}
+                  onChange={(e) => setSeriesText(e.target.value)}
+                />
+              </details>
+            </fieldset>
           </form>
           {formError ? <Alert tone="danger">{formError}</Alert> : null}
         </CardBody>
@@ -309,7 +362,12 @@ export function TimetablePage() {
                   <Button
                     variant="secondary"
                     disabled={edits.size === 0}
-                    onClick={() => setEdits(new Map())}
+                    onClick={() => {
+                      if (window.confirm('Discard every unsaved timetable change?')) {
+                        setEdits(new Map());
+                        setAnnouncement('Unsaved changes discarded.');
+                      }
+                    }}
                   >
                     Discard unsaved changes
                   </Button>
@@ -608,14 +666,14 @@ function CellEditor({
       description="Changes stay in this browser until you review and save the timetable."
       footer={
         <>
-          {slot && slot.status !== 'CANCELLED' ? (
-            <Button variant="danger" onClick={() => apply(true)}>
-              Cancel this slot
-            </Button>
-          ) : null}
           <Button variant="secondary" onClick={onClose}>
             Close
           </Button>
+          {slot && slot.status !== 'CANCELLED' ? (
+            <Button variant="danger" onClick={() => apply(true)}>
+              Mark slot cancelled
+            </Button>
+          ) : null}
           <Button onClick={() => apply(false)}>Apply</Button>
         </>
       }

@@ -238,6 +238,20 @@ function locationBody(location: string): { workLocationId?: string | null } {
   return { workLocationId: location === 'none' ? null : location };
 }
 
+/** The server's duty-time messages in plain words (the server text is the fallback). */
+const PREVIEW_PROBLEM: Record<string, string> = {
+  'the end must be after the start':
+    'On this date the end is not after the start (for example, because of a daylight-saving change).',
+  'a duty lasts at most 24 hours (S4)': 'A duty can last at most 24 hours.',
+  'an end at or before the start needs endDayOffset 1 (overnight)':
+    'The end is before the start: tick “Ends the next day” for an overnight duty.',
+  'invalid date or time': 'The date or time is not valid.',
+};
+
+export function problemText(problem: string): string {
+  return PREVIEW_PROBLEM[problem] ?? `Cannot be scheduled: ${problem}`;
+}
+
 /** The server's preview (no recurrence is computed in the browser; P36 G1). */
 export function PreviewTable({ preview }: { preview: TemplateCreatedResponse['preview'] }) {
   const problems = preview.filter((p) => p.problem !== null).length;
@@ -277,9 +291,7 @@ export function PreviewTable({ preview }: { preview: TemplateCreatedResponse['pr
             <tbody>
               {preview.map((p) => (
                 <tr key={p.localDate} className="border-t border-line">
-                  <td className="px-3 py-2 whitespace-nowrap text-ink">
-                    {formatLongDate(p.localDate)}
-                  </td>
+                  <td className="px-3 py-2 text-ink">{formatLongDate(p.localDate)}</td>
                   <td className="px-3 py-2 whitespace-nowrap text-ink">
                     {p.startAt && p.endAt
                       ? `${formatTime(p.startAt)} – ${formatTime(p.endAt)}`
@@ -288,7 +300,7 @@ export function PreviewTable({ preview }: { preview: TemplateCreatedResponse['pr
                   <td className="px-3 py-2 text-ink-muted">
                     {p.problem ? (
                       <StatusBadge tone="danger" wrap>
-                        {p.problem}
+                        {problemText(p.problem)}
                       </StatusBadge>
                     ) : null}
                     {p.dstFlags.map((f) => (
@@ -545,10 +557,14 @@ export function CreateTemplateDialog({
 }
 
 function materializedMessage(r: MaterializeResponse): string {
-  const skipped = r.skipped.length;
-  return `${r.materialized} draft dut${r.materialized === 1 ? 'y' : 'ies'} created${
-    skipped > 0 ? `; ${skipped} date${skipped === 1 ? '' : 's'} skipped (see the template)` : ''
-  }. Publish them in the Publication Centre.`;
+  const skipped = r.skipped
+    .slice(0, 3)
+    .map((x) => `${formatLongDate(x.localDate)} (${problemText(x.problem)})`)
+    .join('; ');
+  const more = r.skipped.length > 3 ? ` and ${r.skipped.length - 3} more` : '';
+  return `${r.materialized} draft dut${r.materialized === 1 ? 'y' : 'ies'} created.${
+    r.skipped.length > 0 ? ` Skipped: ${skipped}${more}.` : ''
+  } Publish them in the Publication Centre.`;
 }
 
 export function changeMessage(r: TemplateChangeResponse): string {
@@ -771,6 +787,7 @@ export function TemplateActionDialog({
       title={copy.title}
       description={copy.description}
       submitLabel={copy.submit}
+      cancelLabel={kind === 'cancel' || kind === 'end' ? 'Keep template' : 'Back'}
       tone={kind === 'cancel' || kind === 'end' ? 'danger' : 'primary'}
       busy={action.busy}
       error={null}

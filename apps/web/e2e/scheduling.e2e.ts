@@ -373,7 +373,10 @@ test('15–18: the timetable grid: paste, malformed paste, edit, diff preview an
   await page.getByLabel('Program').selectOption(w.programs.masjid.id);
   await page.getByLabel('From').fill(from);
   await page.getByLabel('To').fill(to);
-  await page.getByLabel('Series (columns)').fill('salah:dhuhr, salah:asr');
+  for (const name of ['Fajr', 'Maghrib', 'Isha']) {
+    await page.getByRole('checkbox', { name, exact: true }).uncheck();
+  }
+  await expect(page.getByRole('checkbox', { name: 'Dhuhr', exact: true })).toBeChecked();
   await page.getByRole('button', { name: 'Load timetable' }).click();
   await expect(page.getByRole('table', { name: /Timetable/ })).toBeVisible();
   await axe(page);
@@ -506,6 +509,8 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   await expect(blocked).toContainText('Overlap not authorized');
   await expect(blocked).toContainText('cannot be acknowledged or overridden');
   await expect(blocked.getByRole('checkbox')).toHaveCount(0);
+  // The affected row says it is blocked (UX review M2).
+  await expect(page.getByText('Blocked: Overlap not authorized').first()).toBeVisible();
   // A block cannot be acknowledged: publishing stays disabled whatever is ticked.
   await expect(page.getByRole('button', { name: /^Publish 1 change/ })).toBeDisabled();
   await axe(page);
@@ -522,6 +527,20 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   await expect(publishButton).toBeDisabled();
   await page.getByRole('checkbox', { name: /Some people cannot see the notice/ }).check();
   await expect(publishButton).toBeEnabled();
+
+  // Security review M1: someone adds a duty after the review; publishing stops instead of
+  // publishing it unseen, and nothing is published.
+  await duty(w.admin, asg(w.people.H, 'school'), date2, '11:00', '12:00', `Added later ${tag()}`);
+  await publishButton.click();
+  await expect(page.getByText('The pending changes changed since you reviewed them')).toBeVisible();
+  const pending = await call<{ added: unknown[] }>(
+    w.admin,
+    'GET',
+    `/schedules/publications/preview?programId=${w.programs.school.id}&from=${date2}&to=${date2}`,
+  );
+  expect(pending.added).toHaveLength(2);
+  await page.getByRole('button', { name: 'Review the updated changes' }).click();
+  await expect(page.getByRole('heading', { name: 'Added (2)' })).toBeVisible();
 });
 
 // ---------------------------------------------------------------------------------------
@@ -664,6 +683,8 @@ test('29–30: keyboard operation, focus return and accessible dialogs', async (
   await drawer.getByRole('button', { name: 'Cancel duty' }).click();
   const cancel = dialogNamed(page, 'Cancel duty');
   await expect(cancel.getByLabel('Why is it cancelled?')).toBeVisible();
+  // The dismiss button never reads "Cancel" beside "Cancel duty" (UX review).
+  await expect(cancel.getByRole('button', { name: 'Keep duty' })).toBeVisible();
   await axe(page);
   await cancel.getByLabel('Why is it cancelled?').selectOption('ENTERED_IN_ERROR');
   await cancel.getByLabel('Explanation').fill('Synthetic cancellation');

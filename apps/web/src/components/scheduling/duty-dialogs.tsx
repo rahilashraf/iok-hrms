@@ -192,7 +192,21 @@ export function CreateDutyDialog({
     assignmentListResponseSchema,
   );
   const assignments = [...(current.data?.items ?? []), ...(upcoming.data?.items ?? [])];
-  const warned = (action.error?.problem?.publicationWarnings ?? [])
+  // Security review L1: an acknowledgement belongs to the exact submission that raised the
+  // warning. Changing anything (person, date, times, location, label) hides the warnings and
+  // drops the acknowledgement, so it can never carry over to a duty whose warning was not seen.
+  const signature = JSON.stringify([
+    assignmentId,
+    localDate,
+    times.localStartTime,
+    times.localEndTime,
+    times.overnight,
+    times.location,
+    times.label.trim(),
+  ]);
+  const [warnedFor, setWarnedFor] = useState<string | null>(null);
+  const sameAsWarned = warnedFor === signature;
+  const warned = (sameAsWarned ? (action.error?.problem?.publicationWarnings ?? []) : [])
     .map((w) => w.code)
     .filter((c): c is (typeof ONE_OFF_ACK)[number] =>
       (ONE_OFF_ACK as readonly string[]).includes(c),
@@ -203,11 +217,17 @@ export function CreateDutyDialog({
     if (!programId) next.programId = 'Choose a program.';
     if (!assignmentId) next.assignmentId = 'Choose whose duty this is.';
     if (!isDate(localDate)) next.localDate = 'Enter a date.';
-    if (acknowledge.length > 0 && ackReason.trim() === '') {
+    const ack = sameAsWarned ? acknowledge : [];
+    if (ack.length > 0 && ackReason.trim() === '') {
       next.ackReason = 'Give a reason for acknowledging the eligibility warning.';
     }
     setErrors(next);
     if (Object.keys(next).length > 0) return;
+    setWarnedFor(signature);
+    if (!sameAsWarned && acknowledge.length > 0) {
+      setAcknowledge([]);
+      setAckReason('');
+    }
     const body = {
       assignmentId,
       localDate,
@@ -218,8 +238,8 @@ export function CreateDutyDialog({
       ...(locationValue(times.location) !== undefined
         ? { workLocationId: locationValue(times.location) }
         : {}),
-      ...(acknowledge.length > 0
-        ? { acknowledgeWarnings: acknowledge, eligibilityAcknowledgementReason: ackReason.trim() }
+      ...(ack.length > 0
+        ? { acknowledgeWarnings: ack, eligibilityAcknowledgementReason: ackReason.trim() }
         : {}),
       reason: times.reason.trim(),
     };
@@ -507,6 +527,7 @@ export function CancelDutyDialog({
           : 'The cancellation is a pending change. Employees keep seeing the duty until it is published.'
       }
       submitLabel="Cancel duty"
+      cancelLabel="Keep duty"
       tone="danger"
       busy={action.busy}
       error={null}
@@ -596,6 +617,7 @@ export function DiscardChangeDialog({
       title="Discard the pending change"
       description="The duty goes back to its published version. Nothing changes for employees."
       submitLabel="Discard change"
+      cancelLabel="Keep change"
       tone="danger"
       busy={action.busy}
       error={null}
