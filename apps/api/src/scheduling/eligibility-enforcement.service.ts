@@ -6,7 +6,9 @@ import {
   type ClassifyRequirementRequest,
   type EligibilityRequirement,
   eligibilityRequirementSchema,
+  ISSUE_DATE_LIST_LIMIT,
   type SchedulingEligibility,
+  type UnknownIssueDates,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
@@ -273,6 +275,9 @@ export class EligibilityEnforcementService {
       asOf: today,
       unclassified: reqs.filter((r) => r.enforcement === 'UNCLASSIFIED').length,
       countsWithheld: !withCounts,
+      issueDatesUnknown: withCounts
+        ? (await EligibilityEnforcementService.unknownIssueDates(this.prisma, today, 1)).count
+        : null,
       items: reqs.map((r) => ({
         requirementId: r.id,
         qualificationType: { id: r.type_id, name: r.type_name },
@@ -310,6 +315,62 @@ export class EligibilityEnforcementService {
       SELECT count(*)::int AS n FROM eligibility_requirements
       WHERE enforcement = 'UNCLASSIFIED' AND (end_date IS NULL OR end_date >= ${today}::date)`;
     return rows[0]?.n ?? 0;
+  }
+
+  /**
+   * Batch 3.8C (D-4, Owner decision; BATCH-3.8C-NOTES P38C-6): the qualification records with
+   * no issue date that BLOCKING requirements rely on. A record is relevant when it is ACTIVE, of
+   * a qualification type that an in-force BLOCKING requirement uses, and held by a Person with a
+   * current or future ACTIVE assignment to which that requirement applies (the report's
+   * "applicable" definition). Read-only: nothing is corrected automatically, and no issue date
+   * becomes mandatory elsewhere. Ordered by type name, then qualification id.
+   */
+  private static async unknownIssueDates(
+    reader: Reader,
+    today: string,
+    limit: number,
+  ): Promise<UnknownIssueDates> {
+    const rows = await reader.$queryRaw<
+      {
+        id: string;
+        person_id: string;
+        type_name: string;
+        requirement_ids: string[];
+        total: number;
+      }[]
+    >`
+      WITH relevant AS (
+        SELECT q.id, q.person_id, t.name::text AS type_name,
+               array_agg(DISTINCT r.id ORDER BY r.id)::text[] AS requirement_ids
+        FROM person_qualifications q
+        JOIN qualification_types t ON t.id = q.qualification_type_id
+        JOIN eligibility_requirements r
+          ON r.qualification_type_id = q.qualification_type_id
+         AND r.enforcement = 'BLOCKING'
+         AND (r.end_date IS NULL OR r.end_date >= ${today}::date)
+        WHERE q.status = 'ACTIVE' AND q.issued_on IS NULL
+          AND EXISTS (
+            SELECT 1 FROM assignments a JOIN engagements e ON e.id = a.engagement_id
+            WHERE a.person_id = q.person_id AND a.status = 'ACTIVE'
+              AND (a.end_date IS NULL OR a.end_date >= ${today}::date)
+              AND (r.program_id IS NULL OR r.program_id = a.program_id)
+              AND (r.position_id IS NULL OR r.position_id = a.position_id)
+              AND (r.engagement_kind IS NULL OR r.engagement_kind = e.kind)
+              AND a.start_date <= coalesce(r.end_date, 'infinity'::date)
+              AND coalesce(a.end_date, 'infinity'::date) >= r.start_date)
+        GROUP BY q.id, q.person_id, t.name)
+      SELECT id, person_id, type_name, requirement_ids, (count(*) OVER ())::int AS total
+      FROM relevant ORDER BY type_name, id LIMIT ${limit}`;
+    const total = rows[0]?.total ?? 0;
+    return {
+      count: total,
+      qualifications: rows.map((r) => ({
+        qualificationId: r.id,
+        personId: r.person_id,
+        qualificationTypeName: r.type_name,
+        requirementIds: r.requirement_ids,
+      })),
+    };
   }
 
   async state(auth: AuthContext): Promise<SchedulingEligibility> {
@@ -385,6 +446,20 @@ export class EligibilityEnforcementService {
         if (unclassified > 0) {
           throw new AppException('CLASSIFICATION_INCOMPLETE', {
             detail: `${unclassified} eligibility requirement(s) await classification. Classify every requirement first.`,
+          });
+        }
+        // Batch 3.8C (D-4): without an issue date the issue-date rule (PP-L4) cannot apply, so a
+        // record that a mandatory requirement relies on must be corrected first. Nothing is
+        // changed here; the Owner (or a documents manager) records the dates, then activates.
+        const unknown = await EligibilityEnforcementService.unknownIssueDates(
+          tx,
+          today,
+          ISSUE_DATE_LIST_LIMIT,
+        );
+        if (unknown.count > 0) {
+          throw new AppException('ISSUE_DATES_REQUIRED', {
+            detail: `${unknown.count} qualification record(s) used by mandatory (BLOCKING) requirements have no issue date, so enforcement could not check that each was issued before the duty. Record the issue date on each listed qualification (the Person's profile, Qualifications), then review the counts and activate again. Nothing was changed.`,
+            schedule: { unknownIssueDates: unknown },
           });
         }
         if (

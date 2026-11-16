@@ -2,6 +2,7 @@ import type {
   CoverageRefusalCode,
   CoverageWarningCode,
   ActivationCounts,
+  UnknownIssueDates,
   EligibilityFinding,
   PublicationProblem,
   PublicationWarning,
@@ -47,6 +48,8 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   WARNINGS_UNACKNOWLEDGED: { status: 409, title: 'Warnings not acknowledged' },
   SCHEDULE_IMPACT_CHANGED: { status: 409, title: 'Schedule impact changed' },
   PUBLICATION_PREVIEW_STALE: { status: 409, title: 'Publication preview out of date' },
+  MOVE_PREVIEW_STALE: { status: 409, title: 'Move preview out of date' },
+  ISSUE_DATES_REQUIRED: { status: 409, title: 'Qualification issue dates required' },
   ASSIGNMENT_HAS_STARTED_DUTIES: { status: 409, title: 'Assignment has started duties' },
   NOT_ELIGIBLE: { status: 422, title: 'Not eligible' },
   CLASSIFICATION_INCOMPLETE: { status: 409, title: 'Classification incomplete' },
@@ -94,6 +97,8 @@ export interface ScheduleExtension {
   /** Batch 3.4A: `NOT_ELIGIBLE` findings and `ACTIVATION_COUNTS_CHANGED` counts. */
   readonly eligibilityFindings?: readonly EligibilityFinding[];
   readonly activationCounts?: ActivationCounts;
+  /** Batch 3.8C (D-4): `ISSUE_DATES_REQUIRED`, the qualification records to correct. */
+  readonly unknownIssueDates?: UnknownIssueDates;
   /** Batch 3.4B: why a substitute is refused, or which coverage warnings need acknowledging. */
   readonly coverageRefusals?: readonly CoverageRefusalCode[];
   readonly coverageWarnings?: readonly CoverageWarningCode[];

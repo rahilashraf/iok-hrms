@@ -1,6 +1,9 @@
 import { Controller, Get, HttpCode, Post, Res } from '@nestjs/common';
 import {
   idParamsSchema,
+  type MoveFutureDutiesPreview,
+  type MoveFutureDutiesPreviewQuery,
+  moveFutureDutiesPreviewQuerySchema,
   type MoveFutureDutiesRequest,
   moveFutureDutiesRequestSchema,
   type MoveFutureDutiesResponse,
@@ -31,7 +34,9 @@ type Id = { id: string };
  *   the counts; items need schedule access to them; the token needs `schedules.manage` over
  *   every affected duty.
  * - `POST /schedules/assignments/:id/move-future-duties`: `schedules.manage` over both
- *   assignments (the same Person); `Idempotency-Key` required.
+ *   assignments (the same Person); `Idempotency-Key` and the preview's `previewToken` required.
+ * - `GET /schedules/assignments/:id/move-future-duties/preview` (Batch 3.8C, D-2): the same
+ *   authorization; non-mutating (the move is computed and rolled back).
  */
 @Controller()
 export class ScheduleImpactController {
@@ -45,6 +50,16 @@ export class ScheduleImpactController {
     @ValidatedQuery(scheduleImpactQuerySchema) q: ScheduleImpactQuery,
   ): Promise<ScheduleImpactPreview> {
     return this.impact.preview(auth, p.id, q);
+  }
+
+  @Get('schedules/assignments/:id/move-future-duties/preview')
+  @RequirePermissionsForResource('schedules.manage')
+  previewMoveFutureDuties(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedQuery(moveFutureDutiesPreviewQuerySchema) q: MoveFutureDutiesPreviewQuery,
+  ): Promise<MoveFutureDutiesPreview> {
+    return this.impact.previewMoveFutureDuties(auth, p.id, q);
   }
 
   @Post('schedules/assignments/:id/move-future-duties')

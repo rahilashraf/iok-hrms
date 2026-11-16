@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, grantRole } from './support/access.js';
-import { scheduleClient } from './support/schedules.js';
+import { movePreviewToken, scheduleClient } from './support/schedules.js';
 import {
   buildScopedWorld,
   customRole,
@@ -1297,6 +1297,7 @@ describe('schedule overlaps and overlap authorizations (PostgreSQL)', () => {
               .version,
             toAssignmentId: second,
             fromDate: date,
+            previewToken: await movePreviewToken(app, w.actors.owner, p.school, second, date),
             reason: 'Synthetic move',
           },
           randomUUID(),

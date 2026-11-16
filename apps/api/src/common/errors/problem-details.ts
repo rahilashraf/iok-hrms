@@ -144,6 +144,17 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.schedule?.activationCounts
       ? { activationCounts: { ...error.schedule.activationCounts } }
       : {}),
+    ...(error.schedule?.unknownIssueDates
+      ? {
+          unknownIssueDates: {
+            count: error.schedule.unknownIssueDates.count,
+            qualifications: error.schedule.unknownIssueDates.qualifications.map((q) => ({
+              ...q,
+              requirementIds: [...q.requirementIds],
+            })),
+          },
+        }
+      : {}),
     ...(error.schedule?.coverageRefusals
       ? { coverageRefusals: [...error.schedule.coverageRefusals] }
       : {}),

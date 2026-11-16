@@ -1,9 +1,14 @@
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type {
+  EligibilityFinding,
   ImpactAction,
+  MoveFutureDutiesPreview,
+  MoveFutureDutiesPreviewQuery,
   MoveFutureDutiesRequest,
   MoveFutureDutiesResponse,
+  MoveHeldReason,
+  MoveTemplatePreview,
   ScheduleImpact,
   ScheduleImpactPreview,
   ScheduleImpactQuery,
@@ -147,6 +152,53 @@ interface TemplateRow {
   copy_until: string | null;
 }
 
+/** Batch 3.8C (D-2): an assignment of a move, as locked by `authorizeMove`. */
+interface MoveAssignment {
+  id: string;
+  person_id: string;
+  program_id: string;
+  version: number;
+  start_date: Date;
+  end_date: Date | null;
+}
+
+/** Batch 3.8C (D-2): what happens to one source template in a move. */
+interface MoveTemplatePlan {
+  id: string;
+  label: string | null;
+  status: 'DRAFT' | 'ACTIVE';
+  weekdays: number[];
+  intervalWeeks: number;
+  localStartTime: string;
+  localEndTime: string;
+  version: number;
+  action: MoveTemplatePreview['action'];
+  endDate: string | null;
+  successor: MoveTemplatePreview['successor'];
+  notCarried: MoveTemplatePreview['notCarried'];
+}
+
+/** Batch 3.8C (D-2): a move's plan and, unless blocked, what it wrote. */
+interface MoveOutcome {
+  from: MoveAssignment;
+  to: MoveAssignment;
+  fromDate: string;
+  cutoff: string;
+  duties: (DutyRow & { label: string | null })[];
+  notMoved: { id: string; localDate: string }[];
+  blockers: MoveFutureDutiesPreview['blockers'];
+  templates: MoveTemplatePlan[];
+  successors: { id: string; from: string; publish: boolean }[];
+  templateSuccessors: { from: string; to: string | null }[];
+  publishedOriginals: string[];
+  publishedSuccessors: Set<string>;
+  held: Map<string, MoveHeldReason[]>;
+  findings: EligibilityFinding[];
+  enforcement: boolean;
+  undeliverable: ReadonlyMap<string, UndeliverableReason>;
+  publicationId: string | null;
+}
+
 /** The impact of a set of changes, computed under the caller's locks (or unlocked, preview). */
 interface ImpactState {
   readonly changes: readonly ImpactChange[];
@@ -230,6 +282,7 @@ const CATEGORY: Record<ScheduleImpact['change'], 'ASSIGNMENT_ENDED' | 'PROGRAM_C
 @Injectable()
 export class WorkforceImpactService {
   private readonly key: Buffer;
+  private readonly moveKey: Buffer;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -244,6 +297,9 @@ export class WorkforceImpactService {
     if (!secret) throw new Error('A server secret is required for schedule impact tokens');
     this.key = Buffer.from(
       hkdfSync('sha256', secret, Buffer.alloc(0), 'iok-hrms schedule impact token v1', 32),
+    );
+    this.moveKey = Buffer.from(
+      hkdfSync('sha256', secret, Buffer.alloc(0), 'iok-hrms move preview token v1', 32),
     );
   }
 
@@ -1486,21 +1542,43 @@ export class WorkforceImpactService {
     created: { id: string; publish: boolean }[],
     originals: readonly string[],
   ): Promise<string[]> {
+    return (await this.successorPublication(ctx, created, originals)).allowed;
+  }
+
+  /**
+   * {@link publishableSuccessors} with the reason each held successor stays a draft (Batch
+   * 3.8C, D-2: the move preview shows them). The decision itself is unchanged.
+   */
+  private async successorPublication(
+    ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[] },
+    created: { id: string; publish: boolean }[],
+    originals: readonly string[],
+  ): Promise<{ allowed: string[]; held: Map<string, MoveHeldReason[]> }> {
+    const held = new Map<string, MoveHeldReason[]>();
+    const hold = (id: string, reason: MoveHeldReason) => {
+      const list = held.get(id) ?? [];
+      if (!list.includes(reason)) list.push(reason);
+      held.set(id, list);
+    };
+    for (const c of created) if (!c.publish) hold(c.id, 'ORIGINAL_UNPUBLISHED');
     const candidates = created.filter((c) => c.publish).map((c) => c.id);
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0) return { allowed: [], held };
     const cov = await coverageFor(ctx.tx, ctx.auth.user.id, nonSelf(ctx.grants), [
       'schedules.publish',
     ] as const);
     const publish = cov['schedules.publish'];
-    if (!publish.org && publish.programs.length === 0) return [];
-    const rows = await ctx.tx.$queryRaw<{ id: string }[]>`
+    const rows =
+      !publish.org && publish.programs.length === 0
+        ? []
+        : await ctx.tx.$queryRaw<{ id: string }[]>`
       SELECT o.id FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
       WHERE o.id = ANY(${candidates}::uuid[])
         AND (${publish.org} OR o.program_id = ANY(${[...publish.programs]}::uuid[]))
         AND (o.slot_id IS NULL OR s.management = 'PROGRAM' OR ${publish.org})`;
     const ok = new Set(rows.map((r) => r.id));
+    for (const id of candidates) if (!ok.has(id)) hold(id, 'NO_PUBLISH_PERMISSION');
     const allowed = candidates.filter((id) => ok.has(id));
-    if (allowed.length === 0) return [];
+    if (allowed.length === 0) return { allowed: [], held };
     await ctx.tx.$queryRaw`
       SELECT id FROM persons WHERE id IN (
         SELECT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[]))
@@ -1508,16 +1586,18 @@ export class WorkforceImpactService {
     const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed, {
       includeCoverage: true,
     });
-    const held = new Set([...overlap.unauthorized, ...overlap.differentLocations]);
+    for (const id of overlap.unauthorized) hold(id, 'OVERLAP_UNAUTHORIZED');
+    for (const id of overlap.differentLocations) hold(id, 'OVERLAP_DIFFERENT_LOCATIONS');
     // Batch 3.4A (R3, S35): a successor whose holder fails a blocking requirement, or has an
     // eligibility warning nobody can acknowledge here, stays a draft for a publisher.
     const eligibility = eligibilityOutcome(
       await evaluateDuties(ctx.tx, allowed),
       await enforcementActive(ctx.tx),
     );
-    for (const p of eligibility.problems) held.add(p.subjectId);
-    for (const w of eligibility.warnings) for (const id of w.subjectIds) held.add(id);
-    return allowed.filter((id) => !held.has(id));
+    for (const p of eligibility.problems) hold(p.subjectId, 'ELIGIBILITY_BLOCKING');
+    for (const w of eligibility.warnings)
+      for (const id of w.subjectIds) hold(id, 'ELIGIBILITY_WARNING');
+    return { allowed: allowed.filter((id) => !held.has(id)), held };
   }
 
   /**
@@ -1615,6 +1695,7 @@ export class WorkforceImpactService {
     reason: 'EDITED' | 'CANCELLED' | 'CREATED',
     note: string,
     actor: string,
+    provenance: Readonly<Record<string, string | null>> = {},
   ): Promise<void> {
     const t = await tx.scheduleTemplate.findUniqueOrThrow({ where: { id } });
     await tx.scheduleTemplateRevision.create({
@@ -1637,6 +1718,8 @@ export class WorkforceImpactService {
           materializedThrough: t.materializedThrough ? fromDbDate(t.materializedThrough) : null,
           status: t.status,
           selfPrepared: t.selfPrepared,
+          // Batch 3.8C (P38C-1): move provenance, append-only.
+          ...provenance,
         },
         changeReason: reason === 'EDITED' ? 'ASSIGNMENT_IMPACT' : reason,
         reasonNote: note,
@@ -1827,14 +1910,531 @@ export class WorkforceImpactService {
   }
 
   // -------------------------------------------------------------------------
-  // POST /schedules/assignments/:id/move-future-duties (S16 helper)
+  // Move future duties (S16 helper; Batch 3.8C, D-2: preview, token, templates)
   // -------------------------------------------------------------------------
 
+  /** HMAC of a move's outcome (Batch 3.8C, D-2; BATCH-3.8C-NOTES §0.5): stale = mismatch. */
+  private moveToken(auth: AuthContext, o: MoveOutcome): string {
+    const successorOf = new Map(o.successors.map((c) => [c.from, c.id]));
+    const payload = JSON.stringify({
+      u: auth.user.id,
+      a: [o.from.id, o.from.version, o.to.id, o.to.version],
+      f: [o.fromDate, o.cutoff],
+      d: o.duties.map((d) => [d.id, d.version, d.revision, d.published_revision]),
+      n: o.notMoved.map((n) => n.id),
+      b: o.blockers.map((b) => [b.code, b.occurrenceIds]),
+      t: o.templates.map((t) => [t.id, t.version, t.action, t.endDate, t.successor, t.notCarried]),
+      p: o.duties.map((d) => {
+        const id = successorOf.get(d.id) ?? '';
+        return [d.id, o.publishedSuccessors.has(id) ? 'P' : 'D', o.held.get(id) ?? []];
+      }),
+      e: [
+        o.enforcement,
+        o.findings.map((x) => [x.occurrenceId, x.requirementId, x.enforcement, x.outcome]),
+      ],
+      r: [...o.undeliverable.entries()].sort(),
+    });
+    return `mp1.${createHmac('sha256', this.moveKey).update(payload).digest('base64url')}`;
+  }
+
   /**
-   * Moves an assignment's unstarted live duties on or after `fromDate` to another ACTIVE
+   * Locks and authorizes a move (review I2: the Phase 2 lock order, Person first, then the
+   * assignment rows): `schedules.manage` working access to both assignments, the same Person,
+   * an ACTIVE target, and never the caller's own duties (R6). Shared by the preview and the move.
+   */
+  private async authorizeMove(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    assignmentId: string,
+    toAssignmentId: string,
+    today: string,
+  ): Promise<{ from: MoveAssignment; to: MoveAssignment }> {
+    const acc = await scheduleAccess(tx, auth, grants);
+    await tx.$queryRaw`
+      SELECT id FROM persons WHERE id = (SELECT person_id FROM assignments
+                                        WHERE id = ${assignmentId}::uuid) FOR UPDATE`;
+    const rows = await tx.$queryRaw<
+      (MoveAssignment & { status: string; working: boolean; visible: boolean })[]
+    >`
+      SELECT a.id, a.person_id, a.program_id, a.status::text AS status, a.version,
+             a.start_date, a.end_date,
+             ${scheduleWorkingSql(acc, 'a', today)} AS working,
+             ${scheduleVisibleSql(acc, 'a', today)} AS visible
+      FROM assignments a WHERE a.id IN (${assignmentId}::uuid, ${toAssignmentId}::uuid)
+      ORDER BY a.id FOR UPDATE`;
+    const from = rows.find((r) => r.id === assignmentId);
+    const to = rows.find((r) => r.id === toAssignmentId);
+    if (!from || (!from.working && !from.visible)) {
+      throw new AccessRefusal('NOT_FOUND', 'No assignment with this ID.');
+    }
+    if (!from.working || !to?.working) {
+      throw new AccessRefusal('FORBIDDEN', 'You cannot change these schedules.', {
+        action: 'access.denied',
+        subject: { type: 'assignment', id: assignmentId },
+        details: { required: ['schedules.manage'], where: 'schedule:move_future' },
+      });
+    }
+    if (to.person_id !== from.person_id || to.id === from.id) {
+      throw new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
+        errors: [
+          {
+            location: 'body',
+            path: 'toAssignmentId',
+            code: 'custom',
+            message: 'must be another assignment of the same person',
+          },
+        ],
+      });
+    }
+    if (to.status !== 'ACTIVE') {
+      throw new AccessRefusal('CONFLICT', 'The target assignment is not active.');
+    }
+    const self = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM users WHERE id = ${auth.user.id}::uuid
+        AND person_id = ${from.person_id}::uuid`;
+    if (Number(self[0]?.n ?? 0n) > 0) {
+      throw new AccessRefusal(
+        'FORBIDDEN',
+        'You cannot move your own duties. Ask another manager.',
+        {
+          action: 'access.denied',
+          subject: { type: 'assignment', id: assignmentId },
+          details: { required: ['schedules.manage'], where: 'schedule:own_move' },
+        },
+      );
+    }
+    return { from, to };
+  }
+
+  /**
+   * The move itself, after {@link authorizeMove}, in the caller's transaction. Plans the duties,
+   * blockers and templates; when nothing blocks, writes everything (cancel and recreate the
+   * duties, end or cancel the templates and create their DRAFT successors, publish). The
+   * preview runs this and rolls back; the move runs it and compares the token before commit.
+   */
+  private async executeMove(
+    ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[]; today: string },
+    a: { from: MoveAssignment; to: MoveAssignment },
+    fromDate: string,
+    reason: string,
+    now: Date,
+  ): Promise<MoveOutcome> {
+    const { tx, auth } = ctx;
+    const actor = auth.user.id;
+    const cutoff = fromDate > ctx.today ? addDays(fromDate, -1) : ctx.today;
+    const toStart = fromDbDate(a.to.start_date);
+    const toEnd = a.to.end_date ? fromDbDate(a.to.end_date) : null;
+    const duties = await tx.$queryRaw<(DutyRow & { label: string | null })[]>`
+      SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
+             o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
+             o.published_start_at, o.published_end_at, NULL::text AS slot_management,
+             o.status::text AS status, o.revision, o.published_revision,
+             o.published_live, o.version, true AS dates, o.label
+      FROM shift_occurrences o
+      WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
+        AND o.local_date >= ${fromDate}::date
+        AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz
+      ORDER BY o.id FOR UPDATE`;
+    const notMoved = await tx.$queryRaw<{ id: string; local_date: Date }[]>`
+      SELECT o.id, o.local_date FROM shift_occurrences o
+      WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
+        AND o.local_date >= ${fromDate}::date
+        AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) <= ${now}::timestamptz
+      ORDER BY o.local_date, o.id`;
+    const blockers: MoveOutcome['blockers'] = [];
+    const slot = duties.filter((d) => d.slot_id !== null).map((d) => d.id);
+    if (slot.length > 0) blockers.push({ code: 'SLOT_DUTY', occurrenceIds: slot });
+    // Batch 3.4B (P34B-8): duties with live coverage requests are not moved (that would
+    // silently drop their coverage); withdraw or release the coverage first.
+    const covered = await tx.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT occurrence_id AS id FROM coverage_requirements
+      WHERE occurrence_id = ANY(${duties.map((d) => d.id)}::uuid[])
+        AND (release_state IN ('EXPLORING', 'RELEASED') OR published_release_state = 'RELEASED')
+      ORDER BY 1`;
+    if (covered.length > 0) {
+      blockers.push({ code: 'COVERAGE_REQUEST', occurrenceIds: covered.map((r) => r.id) });
+    }
+    // P38C-4: a successor must lie within the destination (I6); say so instead of failing.
+    const outside = duties
+      .filter((d) => {
+        const date = fromDbDate(d.local_date);
+        return date < toStart || (toEnd !== null && date > toEnd);
+      })
+      .map((d) => d.id);
+    if (outside.length > 0) blockers.push({ code: 'OUTSIDE_DESTINATION', occurrenceIds: outside });
+    const templates = await this.planMoveTemplates(tx, a.from.id, cutoff, toStart, toEnd, a);
+    const outcome: MoveOutcome = {
+      from: a.from,
+      to: a.to,
+      fromDate,
+      cutoff,
+      duties,
+      notMoved: notMoved.map((n) => ({ id: n.id, localDate: fromDbDate(n.local_date) })),
+      blockers,
+      templates,
+      successors: [],
+      templateSuccessors: [],
+      publishedOriginals: [],
+      publishedSuccessors: new Set(),
+      held: new Map(),
+      findings: [],
+      enforcement: await enforcementActive(tx),
+      undeliverable: new Map(),
+      publicationId: null,
+    };
+    if (blockers.length > 0) return outcome;
+
+    const ids = duties.map((d) => d.id);
+    const note = redactFreeText(reason).slice(0, 500);
+    const correlationId = getRequestContext()?.correlationId ?? null;
+    if (ids.length > 0) {
+      await tx.$executeRaw`
+        WITH u AS (
+          UPDATE shift_occurrences o SET status = 'CANCELLED',
+            work_location_id = CASE WHEN p.revision IS NULL THEN o.work_location_id ELSE p.work_location_id END,
+            local_start_time = coalesce(p.local_start_time, o.local_start_time),
+            local_end_time = coalesce(p.local_end_time, o.local_end_time),
+            end_day_offset = coalesce(p.end_day_offset, o.end_day_offset),
+            start_at = coalesce(p.start_at, o.start_at),
+            end_at = coalesce(p.end_at, o.end_at),
+            dst_flags = coalesce(p.dst_flags, o.dst_flags),
+            label = CASE WHEN p.revision IS NULL THEN o.label ELSE p.label END,
+            detached = o.detached OR o.template_id IS NOT NULL,
+            revision = o.revision + 1, version = o.version + 1, self_prepared = false,
+            updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+          FROM shift_occurrences x
+          LEFT JOIN shift_occurrence_revisions p
+            ON p.occurrence_id = x.id AND p.revision = x.published_revision
+               AND x.published_live
+          WHERE x.id = o.id AND o.id = ANY(${ids}::uuid[]) RETURNING o.*)
+        INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
+          person_id, program_id, position_id, work_location_id, template_id, slot_id,
+          succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
+          end_day_offset, start_at, end_at, dst_flags, label, detached, status,
+          self_prepared, change_reason, cancellation_category, reason_note,
+          actor_user_id, correlation_id)
+        SELECT u.id, u.revision, u.assignment_id, u.person_id, u.program_id,
+               u.position_id, u.work_location_id, u.template_id, u.slot_id,
+               u.succeeds_occurrence_id, u.origin, u.local_date, u.local_start_time,
+               u.local_end_time, u.end_day_offset, u.start_at, u.end_at, u.dst_flags,
+               u.label, u.detached, u.status, u.self_prepared, 'ASSIGNMENT_IMPACT',
+               'SCHEDULE_CHANGE', ${note}, ${actor}::uuid, ${correlationId}
+        FROM u`;
+    }
+    outcome.successors = await this.insertSuccessors(
+      tx,
+      duties.map((d) => ({ duty: d, toAssignmentId: a.to.id, keepSlot: false })),
+      actor,
+      note,
+      correlationId,
+    );
+    outcome.templateSuccessors = await this.moveTemplates(tx, templates, a.to.id, actor, note);
+    outcome.publishedOriginals = duties
+      .filter((d) => d.published_revision !== null)
+      .map((d) => d.id);
+    const decided = await this.successorPublication(
+      ctx,
+      outcome.successors,
+      outcome.publishedOriginals,
+    );
+    outcome.publishedSuccessors = new Set(decided.allowed);
+    outcome.held = decided.held;
+    const toPublish = [...outcome.publishedOriginals, ...decided.allowed];
+    if (toPublish.length > 0) {
+      const written = await writePublication(tx, {
+        kind: 'IMPACT_RESOLUTION',
+        programId: null,
+        from: null,
+        to: null,
+        occurrenceIds: toPublish,
+        slotIds: [],
+        actorUserId: actor,
+      });
+      outcome.publicationId = written.id;
+      outcome.undeliverable = written.undeliverable;
+    }
+    // The successors' findings on the destination (shown even before activation, like the
+    // publication preview), reported against the duty that is moved.
+    const originalOf = new Map(outcome.successors.map((c) => [c.id, c.from]));
+    outcome.findings = (
+      await evaluateDuties(
+        tx,
+        outcome.successors.map((c) => c.id),
+      )
+    )
+      .flatMap((d) => findingsOf(d, true))
+      .map((f) => ({
+        ...f,
+        occurrenceId: f.occurrenceId ? (originalOf.get(f.occurrenceId) ?? null) : null,
+      }))
+      .sort((x, y) =>
+        `${x.occurrenceId}:${x.requirementId}` < `${y.occurrenceId}:${y.requirementId}` ? -1 : 1,
+      );
+    return outcome;
+  }
+
+  /**
+   * The source templates whose dates reach past the cut-off, and what happens to each
+   * (BATCH-3.8C-NOTES R2–R6): END at the cut-off (an active one becomes ENDED; a draft stays a
+   * draft) or CANCEL when it starts after it; and a DRAFT successor on the destination for
+   * what remains after the last materialized date, within the destination's dates.
+   */
+  private async planMoveTemplates(
+    tx: Tx,
+    assignmentId: string,
+    cutoff: string,
+    toStart: string,
+    toEnd: string | null,
+    a: { from: MoveAssignment; to: MoveAssignment },
+  ): Promise<MoveTemplatePlan[]> {
+    const rows = await tx.$queryRaw<
+      {
+        id: string;
+        label: string | null;
+        status: 'DRAFT' | 'ACTIVE';
+        weekdays: number[];
+        interval_weeks: number;
+        local_start_time: Date;
+        local_end_time: Date;
+        start_date: Date;
+        end_date: Date | null;
+        materialized_through: Date | null;
+        version: number;
+        program_id: string;
+        work_location_id: string | null;
+      }[]
+    >`
+      SELECT t.id, t.label, t.status::text AS status, t.weekdays, t.interval_weeks,
+             t.local_start_time, t.local_end_time, t.start_date, t.end_date,
+             t.materialized_through, t.version, t.program_id, t.work_location_id
+      FROM schedule_templates t
+      WHERE t.assignment_id = ${assignmentId}::uuid AND t.status IN ('DRAFT', 'ACTIVE')
+        AND (t.end_date IS NULL OR t.end_date > ${cutoff}::date)
+      ORDER BY t.id FOR UPDATE`;
+    const later = (x: string, y: string) => (x > y ? x : y);
+    return rows.map((t) => {
+      const start = fromDbDate(t.start_date);
+      const end = t.end_date ? fromDbDate(t.end_date) : null;
+      const mt = t.materialized_through ? fromDbDate(t.materialized_through) : null;
+      // R2: dates up to the last materialized one already exist as duties (they move as
+      // successors); the successor template covers only what was never materialized.
+      const first = later(later(start, addDays(cutoff, 1)), mt !== null ? addDays(mt, 1) : start);
+      const notCarried: MoveTemplatePlan['notCarried'] = [];
+      let successor: MoveTemplatePlan['successor'] = null;
+      if (end === null || first <= end) {
+        let sFrom = first;
+        let sTo = end;
+        if (sFrom < toStart) {
+          const until = end !== null && end < addDays(toStart, -1) ? end : addDays(toStart, -1);
+          notCarried.push({ from: sFrom, to: until, reason: 'BEFORE_DESTINATION_START' });
+          sFrom = toStart;
+        }
+        if (toEnd !== null && (sTo === null || sTo > toEnd)) {
+          const after = later(addDays(toEnd, 1), sFrom);
+          if (sTo === null || after <= sTo) {
+            notCarried.push({ from: after, to: sTo, reason: 'AFTER_DESTINATION_END' });
+          }
+          sTo = toEnd;
+        }
+        if (sTo === null || sFrom <= sTo) {
+          successor = {
+            startDate: sFrom,
+            endDate: sTo,
+            workLocationCarried: a.to.program_id === t.program_id && t.work_location_id !== null,
+          };
+        }
+      }
+      return {
+        id: t.id,
+        label: t.label,
+        status: t.status,
+        weekdays: [...t.weekdays],
+        intervalWeeks: t.interval_weeks,
+        localStartTime: timeFromDb(t.local_start_time),
+        localEndTime: timeFromDb(t.local_end_time),
+        version: t.version,
+        action: start > cutoff ? ('CANCEL' as const) : ('END' as const),
+        endDate: start > cutoff ? null : cutoff,
+        successor,
+        notCarried,
+      };
+    });
+  }
+
+  /**
+   * Writes the template plan (rows already locked by {@link planMoveTemplates}): ends or
+   * cancels each source template as `applyTemplates` does, and creates its DRAFT successor on
+   * the destination assignment, in the destination's program. Provenance (P38C-1) is written to
+   * both templates' revision snapshots. Nothing is activated or materialized.
+   */
+  private async moveTemplates(
+    tx: Tx,
+    plans: readonly MoveTemplatePlan[],
+    toAssignmentId: string,
+    actor: string,
+    note: string,
+  ): Promise<{ from: string; to: string | null }[]> {
+    const out: { from: string; to: string | null }[] = [];
+    for (const t of plans) {
+      const copyId = t.successor ? uuid7() : null;
+      if (t.action === 'END') {
+        await tx.$executeRaw`
+          UPDATE schedule_templates SET
+            status = (CASE WHEN status = 'DRAFT' THEN 'DRAFT' ELSE 'ENDED' END)::schedule_template_status,
+            end_date = ${t.endDate}::date,
+            materialized_through = CASE WHEN materialized_through > ${t.endDate}::date
+                                        THEN ${t.endDate}::date ELSE materialized_through END,
+            revision = revision + 1, version = version + 1, updated_by_id = ${actor}::uuid,
+            updated_at = CURRENT_TIMESTAMP
+          WHERE id = ${t.id}::uuid`;
+      } else {
+        await tx.$executeRaw`
+          UPDATE schedule_templates SET status = 'CANCELLED', revision = revision + 1,
+            version = version + 1, updated_by_id = ${actor}::uuid, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ${t.id}::uuid`;
+      }
+      await this.templateRevision(
+        tx,
+        t.id,
+        t.action === 'END' ? 'EDITED' : 'CANCELLED',
+        note,
+        actor,
+        {
+          movedToTemplateId: copyId,
+        },
+      );
+      if (t.successor && copyId) {
+        await tx.$executeRaw`
+          INSERT INTO schedule_templates (id, assignment_id, person_id, program_id, label,
+            work_location_id, weekdays, interval_weeks, anchor_date, start_date, end_date,
+            local_start_time, local_end_time, end_day_offset, status, self_prepared,
+            created_by_id, updated_by_id, updated_at)
+          SELECT ${copyId}::uuid, a.id, a.person_id, a.program_id, t.label,
+                 CASE WHEN a.program_id = t.program_id THEN t.work_location_id END, t.weekdays,
+                 t.interval_weeks, t.anchor_date, ${t.successor.startDate}::date,
+                 ${t.successor.endDate}::date, t.local_start_time, t.local_end_time,
+                 t.end_day_offset, 'DRAFT', false, ${actor}::uuid, ${actor}::uuid, CURRENT_TIMESTAMP
+          FROM schedule_templates t, assignments a
+          WHERE t.id = ${t.id}::uuid AND a.id = ${toAssignmentId}::uuid`;
+        await this.templateRevision(tx, copyId, 'CREATED', note, actor, {
+          copiedFromTemplateId: t.id,
+        });
+      }
+      out.push({ from: t.id, to: copyId });
+    }
+    return out;
+  }
+
+  /**
+   * `GET /schedules/assignments/:id/move-future-duties/preview` (Batch 3.8C, D-2). Runs the
+   * move itself in a transaction under the same locks and checks, and always rolls it back
+   * (P38C-5): its findings are those of the move. Authorization and audit of refusals are the
+   * move's own. The token is issued only when nothing blocks the move.
+   */
+  async previewMoveFutureDuties(
+    auth: AuthContext,
+    assignmentId: string,
+    q: MoveFutureDutiesPreviewQuery,
+  ): Promise<MoveFutureDutiesPreview> {
+    try {
+      await mapScheduleDatabaseErrors(
+        this.mutations.run(
+          auth,
+          [],
+          async (tx, grants) => {
+            const now = this.clock.now();
+            const today = localDate(now, await this.timeZone(tx));
+            const a = await this.authorizeMove(
+              tx,
+              auth,
+              grants,
+              assignmentId,
+              q.toAssignmentId,
+              today,
+            );
+            const ctx = { tx, auth, grants, today };
+            const o = await this.executeMove(ctx, a, q.fromDate, 'Move preview', now);
+            const undeliverable =
+              o.undeliverable.size > 0
+                ? await undeliverableView(this.authz, tx, auth, grants, today, o.undeliverable)
+                : { count: 0, people: [] };
+            throw new MovePreviewRollback(this.previewOf(auth, o, undeliverable));
+          },
+          { lock: 'exclusive', transaction: { maxWait: 10_000, timeout: 60_000 } },
+        ),
+      );
+    } catch (error) {
+      if (error instanceof MovePreviewRollback) return error.preview;
+      throw error;
+    }
+    throw new Error('the move preview must roll back');
+  }
+
+  private previewOf(
+    auth: AuthContext,
+    o: MoveOutcome,
+    undeliverable: { count: number; people: { personId: string; displayName: string }[] },
+  ): MoveFutureDutiesPreview {
+    const successorOf = new Map(o.successors.map((c) => [c.from, c.id]));
+    const canMove = o.blockers.length === 0;
+    return {
+      assignmentId: o.from.id,
+      version: o.from.version,
+      toAssignmentId: o.to.id,
+      fromDate: o.fromDate,
+      templateCutoff: o.cutoff,
+      canMove,
+      blockers: o.blockers,
+      duties: [...o.duties]
+        .sort((x, y) => x.start_at.getTime() - y.start_at.getTime() || (x.id < y.id ? -1 : 1))
+        .map((d) => {
+          const id = successorOf.get(d.id) ?? '';
+          return {
+            occurrenceId: d.id,
+            localDate: fromDbDate(d.local_date),
+            localStartTime: timeFromDb(d.local_start_time),
+            localEndTime: timeFromDb(d.local_end_time),
+            label: d.label,
+            published: d.published_revision !== null && d.published_live,
+            outcome: o.publishedSuccessors.has(id) ? ('PUBLISHED' as const) : ('DRAFT' as const),
+            heldReasons: canMove ? [...(o.held.get(id) ?? [])] : [],
+          };
+        }),
+      notMoved: o.notMoved.map((n) => ({
+        occurrenceId: n.id,
+        localDate: n.localDate,
+        reason: 'STARTED' as const,
+      })),
+      templates: o.templates.map((t) => ({
+        templateId: t.id,
+        label: t.label,
+        status: t.status,
+        weekdays: t.weekdays,
+        intervalWeeks: t.intervalWeeks,
+        localStartTime: t.localStartTime,
+        localEndTime: t.localEndTime,
+        action: t.action,
+        endDate: t.endDate,
+        successor: t.successor,
+        notCarried: t.notCarried,
+      })),
+      eligibilityEnforcement: o.enforcement ? 'ACTIVE' : 'NOT_ACTIVE',
+      eligibility: o.findings,
+      undeliverable,
+      acknowledgementsRequired: undeliverable.count > 0 ? ['UNDELIVERABLE_RECIPIENTS'] : [],
+      previewToken: canMove ? this.moveToken(auth, o) : null,
+    };
+  }
+
+  /**
+   * Moves the unstarted duties of an assignment from `fromDate` on to another ACTIVE
    * assignment of the SAME Person (e.g. after a position change): each is cancelled and
-   * recreated as a `SUCCESSION` successor; published ones are published at once. Slot duties
-   * change holders through the timetable (refused here). Exclusive access lock (C7).
+   * recreated as a `SUCCESSION` successor; published ones are published at once (P35-11).
+   * Batch 3.8C (D-2): the source's templates are ended or cancelled at the cut-off and get DRAFT
+   * successors on the destination; the move is refused (`409 MOVE_PREVIEW_STALE`, nothing
+   * changed) unless its outcome is exactly the previewed one. Slot duties change holders through
+   * the timetable (refused here). Exclusive access lock (C7).
    */
   async moveFutureDuties(
     auth: AuthContext,
@@ -1854,72 +2454,14 @@ export class WorkforceImpactService {
         async (tx, grants) => {
           const now = this.clock.now();
           const today = localDate(now, await this.timeZone(tx));
-          const acc = await scheduleAccess(tx, auth, grants);
-          // Review I2: the Phase 2 lock order, Person first, then the assignment rows.
-          await tx.$queryRaw`
-            SELECT id FROM persons WHERE id = (SELECT person_id FROM assignments
-                                              WHERE id = ${assignmentId}::uuid) FOR UPDATE`;
-          const rows = await tx.$queryRaw<
-            {
-              id: string;
-              person_id: string;
-              status: string;
-              version: number;
-              working: boolean;
-              visible: boolean;
-            }[]
-          >`
-            SELECT a.id, a.person_id, a.status::text AS status, a.version,
-                   ${scheduleWorkingSql(acc, 'a', today)} AS working,
-                   ${scheduleVisibleSql(acc, 'a', today)} AS visible
-            FROM assignments a WHERE a.id IN (${assignmentId}::uuid, ${input.toAssignmentId}::uuid)
-            ORDER BY a.id FOR UPDATE`;
-          const from = rows.find((r) => r.id === assignmentId);
-          const to = rows.find((r) => r.id === input.toAssignmentId);
-          if (!from || (!from.working && !from.visible)) {
-            throw new AccessRefusal('NOT_FOUND', 'No assignment with this ID.');
-          }
-          if (!from.working || !to?.working) {
-            throw new AccessRefusal('FORBIDDEN', 'You cannot change these schedules.', {
-              action: 'access.denied',
-              subject: { type: 'assignment', id: assignmentId },
-              details: { required: ['schedules.manage'], where: 'schedule:move_future' },
-            });
-          }
-          if (to.person_id !== from.person_id || to.id === from.id) {
-            throw new AccessRefusal(
-              'VALIDATION_FAILED',
-              'The request body is invalid.',
-              undefined,
-              {
-                errors: [
-                  {
-                    location: 'body',
-                    path: 'toAssignmentId',
-                    code: 'custom',
-                    message: 'must be another assignment of the same person',
-                  },
-                ],
-              },
-            );
-          }
-          if (to.status !== 'ACTIVE') {
-            throw new AccessRefusal('CONFLICT', 'The target assignment is not active.');
-          }
-          const self = await tx.$queryRaw<{ n: bigint }[]>`
-            SELECT count(*) AS n FROM users WHERE id = ${auth.user.id}::uuid
-              AND person_id = ${from.person_id}::uuid`;
-          if (Number(self[0]?.n ?? 0n) > 0) {
-            throw new AccessRefusal(
-              'FORBIDDEN',
-              'You cannot move your own duties. Ask another manager.',
-              {
-                action: 'access.denied',
-                subject: { type: 'assignment', id: assignmentId },
-                details: { required: ['schedules.manage'], where: 'schedule:own_move' },
-              },
-            );
-          }
+          const a = await this.authorizeMove(
+            tx,
+            auth,
+            grants,
+            assignmentId,
+            input.toAssignmentId,
+            today,
+          );
           return this.idempotency.run(
             tx,
             {
@@ -1930,118 +2472,52 @@ export class WorkforceImpactService {
             },
             (stored) => stored as MoveFutureDutiesResponse,
             async () => {
-              // After the replay check (review I2): a replay returns the stored result.
-              if (from.version !== input.version) {
+              // After the replay check (review I2): a replay returns the stored result, and a
+              // consumed token is never checked again.
+              if (a.from.version !== input.version) {
                 throw new AccessRefusal(
                   'CONFLICT',
                   'The record was changed by someone else. Reload it and try again.',
                 );
               }
-              const duties = await tx.$queryRaw<(DutyRow & { started: boolean })[]>`
-                SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
-                       o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
-                       o.published_start_at, o.published_end_at, NULL::text AS slot_management,
-                       o.status::text AS status, o.revision, o.published_revision,
-                       o.published_live, o.version, true AS dates
-                FROM shift_occurrences o
-                WHERE o.assignment_id = ${assignmentId}::uuid AND o.status <> 'CANCELLED'
-                  AND o.local_date >= ${input.fromDate}::date
-                  AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz
-                ORDER BY o.id FOR UPDATE`;
-              if (duties.some((d) => d.slot_id !== null)) {
+              const ctx = { tx, auth, grants, today };
+              const o = await this.executeMove(ctx, a, input.fromDate, input.reason, now);
+              const codes = new Set(o.blockers.map((b) => b.code));
+              if (codes.has('SLOT_DUTY')) {
                 throw new AccessRefusal(
                   'CONFLICT',
                   'Some duties belong to responsibility slots. Change their holders through the timetable.',
                 );
               }
-              // Batch 3.4B (P34B-8): duties with live coverage requests are not moved (that would
-              // silently drop their coverage); withdraw or release the coverage first.
-              const withCoverage = await tx.$queryRaw<{ n: bigint }[]>`
-                SELECT count(*) AS n FROM coverage_requirements
-                WHERE occurrence_id = ANY(${duties.map((d) => d.id)}::uuid[])
-                  AND (release_state IN ('EXPLORING', 'RELEASED')
-                       OR published_release_state = 'RELEASED')`;
-              if (Number(withCoverage[0]?.n ?? 0n) > 0) {
+              if (codes.has('COVERAGE_REQUEST')) {
                 throw new AccessRefusal(
                   'CONFLICT',
                   'Some duties have coverage requests. Withdraw or release that coverage before moving them.',
                 );
               }
-              const ids = duties.map((d) => d.id);
-              const note = redactFreeText(input.reason).slice(0, 500);
-              const correlationId = getRequestContext()?.correlationId ?? null;
-              if (ids.length > 0) {
-                await tx.$executeRaw`
-                  WITH u AS (
-                    UPDATE shift_occurrences o SET status = 'CANCELLED',
-                      work_location_id = CASE WHEN p.revision IS NULL THEN o.work_location_id ELSE p.work_location_id END,
-                      local_start_time = coalesce(p.local_start_time, o.local_start_time),
-                      local_end_time = coalesce(p.local_end_time, o.local_end_time),
-                      end_day_offset = coalesce(p.end_day_offset, o.end_day_offset),
-                      start_at = coalesce(p.start_at, o.start_at),
-                      end_at = coalesce(p.end_at, o.end_at),
-                      dst_flags = coalesce(p.dst_flags, o.dst_flags),
-                      label = CASE WHEN p.revision IS NULL THEN o.label ELSE p.label END,
-                      detached = o.detached OR o.template_id IS NOT NULL,
-                      revision = o.revision + 1, version = o.version + 1, self_prepared = false,
-                      updated_by_id = ${auth.user.id}::uuid, updated_at = CURRENT_TIMESTAMP
-                    FROM shift_occurrences x
-                    LEFT JOIN shift_occurrence_revisions p
-                      ON p.occurrence_id = x.id AND p.revision = x.published_revision
-                         AND x.published_live
-                    WHERE x.id = o.id AND o.id = ANY(${ids}::uuid[]) RETURNING o.*)
-                  INSERT INTO shift_occurrence_revisions (occurrence_id, revision, assignment_id,
-                    person_id, program_id, position_id, work_location_id, template_id, slot_id,
-                    succeeds_occurrence_id, origin, local_date, local_start_time, local_end_time,
-                    end_day_offset, start_at, end_at, dst_flags, label, detached, status,
-                    self_prepared, change_reason, cancellation_category, reason_note,
-                    actor_user_id, correlation_id)
-                  SELECT u.id, u.revision, u.assignment_id, u.person_id, u.program_id,
-                         u.position_id, u.work_location_id, u.template_id, u.slot_id,
-                         u.succeeds_occurrence_id, u.origin, u.local_date, u.local_start_time,
-                         u.local_end_time, u.end_day_offset, u.start_at, u.end_at, u.dst_flags,
-                         u.label, u.detached, u.status, u.self_prepared, 'ASSIGNMENT_IMPACT',
-                         'SCHEDULE_CHANGE', ${note}, ${auth.user.id}::uuid, ${correlationId}
-                  FROM u`;
-              }
-              const created = await this.insertSuccessors(
-                tx,
-                duties.map((d) => ({
-                  duty: d,
-                  toAssignmentId: input.toAssignmentId,
-                  keepSlot: false,
-                })),
-                auth.user.id,
-                note,
-                correlationId,
-              );
-              const originals = duties
-                .filter((d) => d.published_revision !== null)
-                .map((d) => d.id);
-              const toPublish = [
-                ...originals,
-                ...(await this.publishableSuccessors({ tx, auth, grants }, created, originals)),
-              ];
-              let publicationId: string | null = null;
-              if (toPublish.length > 0) {
-                const written = await writePublication(tx, {
-                  kind: 'IMPACT_RESOLUTION',
-                  programId: null,
-                  from: null,
-                  to: null,
-                  occurrenceIds: toPublish,
-                  slotIds: [],
-                  actorUserId: auth.user.id,
-                });
-                publicationId = written.id;
-                // Batch 3.5 (R5.2, P35-11): see requireUndeliverableAcknowledged.
-                await this.requireUndeliverableAcknowledged(
-                  { tx, auth, grants, today },
-                  written.undeliverable,
-                  input.acknowledgeWarnings ?? [],
+              if (codes.has('OUTSIDE_DESTINATION')) {
+                throw new AccessRefusal(
+                  'CONFLICT',
+                  'Some duties fall outside the dates of the destination assignment. Nothing was changed.',
                 );
               }
-              const moved = duties.map((d, i) => ({ from: d.id, to: created[i]?.id as string }));
+              // D-2: the outcome, computed under the locks, must be exactly the previewed one.
+              if (!this.sameToken(input.previewToken, this.moveToken(auth, o))) {
+                throw new AccessRefusal(
+                  'MOVE_PREVIEW_STALE',
+                  'The duties, templates or publication outcome changed since the preview. Nothing was changed. Review the new preview and confirm again.',
+                );
+              }
+              // Batch 3.5 (R5.2, P35-11): see requireUndeliverableAcknowledged.
+              await this.requireUndeliverableAcknowledged(
+                ctx,
+                o.undeliverable,
+                input.acknowledgeWarnings ?? [],
+              );
+              const moved = o.duties.map((d, i) => ({
+                from: d.id,
+                to: o.successors[i]?.id as string,
+              }));
               await this.audit.record(
                 {
                   action: 'schedule.duties.moved',
@@ -2053,17 +2529,31 @@ export class WorkforceImpactService {
                     toAssignmentId: input.toAssignmentId,
                     fromDate: input.fromDate,
                     moved: moved.length,
-                    publicationId,
+                    publicationId: o.publicationId,
+                    // P38C-1: template provenance.
+                    templates: o.templateSuccessors,
+                    held: moved.filter((m) => !o.publishedSuccessors.has(m.to)).length,
                   },
                 },
                 tx,
               );
-              return { status: 200, body: { moved, publicationId } };
+              return {
+                status: 200,
+                body: { moved, templates: o.templateSuccessors, publicationId: o.publicationId },
+              };
             },
           );
         },
         { lock: 'exclusive', transaction: { maxWait: 10_000, timeout: 60_000 } },
       ),
     );
+  }
+}
+
+/** Batch 3.8C (D-2): rolls the preview's transaction back, carrying its result out. */
+class MovePreviewRollback extends Error {
+  constructor(readonly preview: MoveFutureDutiesPreview) {
+    super('move preview rolled back');
+    this.name = 'MovePreviewRollback';
   }
 }

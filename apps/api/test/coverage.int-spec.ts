@@ -19,7 +19,7 @@ import { publishedProjection } from '../src/scheduling/coverage-projection.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
-import { assignmentVersion, scheduleClient } from './support/schedules.js';
+import { assignmentVersion, movePreviewToken, scheduleClient } from './support/schedules.js';
 import { connectForRaces } from './support/schedule-sql.js';
 import { customRole } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -1619,6 +1619,7 @@ describe('supply coverage (PostgreSQL, scratch database)', () => {
           version: await assignmentVersion(app, w.holderAssignment),
           toAssignmentId: target,
           fromDate: d(1),
+          previewToken: await movePreviewToken(app, admin, w.holderAssignment, target, d(1)),
           reason: 'Position change (synthetic)',
         },
         randomUUID(),

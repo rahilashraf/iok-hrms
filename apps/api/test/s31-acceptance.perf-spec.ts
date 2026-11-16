@@ -23,7 +23,7 @@ import { addDays, torontoToday } from './support/work.js';
 
 /**
  * Phase 3, Batch 3.8: S31 full-volume acceptance performance (TEST-AND-ACCEPTANCE-PLAN §5,
- * ARCHITECTURE §16). Unlike the per-batch smoke (`scheduling-performance.int-spec.ts`, which
+ * ARCHITECTURE §16). Unlike the per-batch smoke (`scheduling-performance.perf-spec.ts`, which
  * keeps coverage at 600 requests and has no authorizations), this run seeds the whole S31
  * dataset in one scratch database:
  *
