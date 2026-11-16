@@ -171,6 +171,7 @@ interface MoveTemplatePlan {
   intervalWeeks: number;
   localStartTime: string;
   localEndTime: string;
+  endDayOffset: number;
   version: number;
   action: MoveTemplatePreview['action'];
   endDate: string | null;
@@ -184,7 +185,7 @@ interface MoveOutcome {
   to: MoveAssignment;
   fromDate: string;
   cutoff: string;
-  duties: (DutyRow & { label: string | null })[];
+  duties: (DutyRow & { label: string | null; end_day_offset: number })[];
   notMoved: { id: string; localDate: string }[];
   blockers: MoveFutureDutiesPreview['blockers'];
   templates: MoveTemplatePlan[];
@@ -2025,12 +2026,14 @@ export class WorkforceImpactService {
     const cutoff = fromDate > ctx.today ? addDays(fromDate, -1) : ctx.today;
     const toStart = fromDbDate(a.to.start_date);
     const toEnd = a.to.end_date ? fromDbDate(a.to.end_date) : null;
-    const duties = await tx.$queryRaw<(DutyRow & { label: string | null })[]>`
+    const duties = await tx.$queryRaw<
+      (DutyRow & { label: string | null; end_day_offset: number })[]
+    >`
       SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
              o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
              o.published_start_at, o.published_end_at, NULL::text AS slot_management,
              o.status::text AS status, o.revision, o.published_revision,
-             o.published_live, o.version, true AS dates, o.label
+             o.published_live, o.version, true AS dates, o.label, o.end_day_offset
       FROM shift_occurrences o
       WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
         AND o.local_date >= ${fromDate}::date
@@ -2197,6 +2200,7 @@ export class WorkforceImpactService {
         interval_weeks: number;
         local_start_time: Date;
         local_end_time: Date;
+        end_day_offset: number;
         start_date: Date;
         end_date: Date | null;
         materialized_through: Date | null;
@@ -2206,7 +2210,7 @@ export class WorkforceImpactService {
       }[]
     >`
       SELECT t.id, t.label, t.status::text AS status, t.weekdays, t.interval_weeks,
-             t.local_start_time, t.local_end_time, t.start_date, t.end_date,
+             t.local_start_time, t.local_end_time, t.end_day_offset, t.start_date, t.end_date,
              t.materialized_through, t.version, t.program_id, t.work_location_id
       FROM schedule_templates t
       WHERE t.assignment_id = ${assignmentId}::uuid AND t.status IN ('DRAFT', 'ACTIVE')
@@ -2253,6 +2257,7 @@ export class WorkforceImpactService {
         intervalWeeks: t.interval_weeks,
         localStartTime: timeFromDb(t.local_start_time),
         localEndTime: timeFromDb(t.local_end_time),
+        endDayOffset: t.end_day_offset,
         version: t.version,
         action: start > cutoff ? ('CANCEL' as const) : ('END' as const),
         endDate: start > cutoff ? null : cutoff,
@@ -2395,6 +2400,7 @@ export class WorkforceImpactService {
             localDate: fromDbDate(d.local_date),
             localStartTime: timeFromDb(d.local_start_time),
             localEndTime: timeFromDb(d.local_end_time),
+            endDayOffset: d.end_day_offset,
             label: d.label,
             published: d.published_revision !== null && d.published_live,
             outcome: o.publishedSuccessors.has(id) ? ('PUBLISHED' as const) : ('DRAFT' as const),
@@ -2414,6 +2420,7 @@ export class WorkforceImpactService {
         intervalWeeks: t.intervalWeeks,
         localStartTime: t.localStartTime,
         localEndTime: t.localEndTime,
+        endDayOffset: t.endDayOffset,
         action: t.action,
         endDate: t.endDate,
         successor: t.successor,

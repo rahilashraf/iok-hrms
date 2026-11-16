@@ -221,6 +221,7 @@ describe('move future duties: preview, token and templates (D-2; PostgreSQL, scr
         intervalWeeks: 1,
         localStartTime: '15:00',
         localEndTime: '16:00',
+        endDayOffset: 0,
         action: 'END',
         endDate: d(9),
         successor: { startDate: d(10), endDate: d(120), workLocationCarried: false },

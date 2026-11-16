@@ -1401,6 +1401,7 @@ export const moveDutyPreviewSchema = z
     localDate: calendarDateSchema,
     localStartTime: wallTimeSchema,
     localEndTime: wallTimeSchema,
+    endDayOffset: z.number().int().min(0).max(1),
     label: z.string().nullable(),
     /** Whether the duty is published now. */
     published: z.boolean(),
@@ -1429,6 +1430,7 @@ export const moveTemplatePreviewSchema = z
     intervalWeeks: z.number().int().min(1).max(4),
     localStartTime: wallTimeSchema,
     localEndTime: wallTimeSchema,
+    endDayOffset: z.number().int().min(0).max(1),
     /**
      * `END`: the template ends on `endDate` (an active one becomes ENDED; a draft stays a
      * draft). `CANCEL`: it starts after the cut-off and is cancelled.
