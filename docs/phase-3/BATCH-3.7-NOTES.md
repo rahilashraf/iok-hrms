@@ -58,10 +58,9 @@ Not implemented, as instructed: G1, G2, G4, G5, G6 and the 3.1B-D1 slot endpoint
   - a bell in the header.
   - Navigation visibility only aids usability; the API decides.
 - **P37-2, coverage states are never merged.** Each state has its own badge, colour edge and wording:
-  - **Exploring:** "Exploring cover — the holder is still responsible".
-  - **Released:** "Released — takes effect when published", then "Released".
-  - **Coverage:** "Proposed", "Draft — not confirmed", "Confirmed", "Release pending".
-  - **Gaps:** "Uncovered" intervals.
+  - **Request:** "Exploring cover" (the holder is still responsible); "Release not yet published", then "Released".
+  - **Coverage:** "Proposed", "Draft — not confirmed", "Awaiting publication", "Confirmed", "Release pending", "Substitute released".
+  - **Fill and gaps:** the alarm ("Uncovered" in red, the red intervals, the colour edge and the "not fully covered" count) follows the **published** fill and gaps only. When the working copy differs, a separate warning-tone badge and interval list read "Uncovered/Partly covered/Covered once published" (UX review #6, re-review RR-3).
   - "Confirmed" appears only when the coverage is published `CONFIRMED`.
 - **P37-3:** every mutation sends the current `version`, uses `useAction` (one at a time), and offers "Load the latest" on `409` without retrying. Required reasons are enforced in the form and by the API. Creates use an idempotency key per payload.
 - **P37-4, candidate picker:** five classes come from the API's fields alone:
@@ -83,8 +82,73 @@ Not implemented, as instructed: G1, G2, G4, G5, G6 and the 3.1B-D1 slot endpoint
   - "Covering for …" and "Covered by …" names come only as the API gives them, otherwise "a colleague";
   - no clock or presence controls.
 - **P37-8, notifications:**
-  - The bell fetches `GET /me/notifications?limit=10` on mount, when the tab becomes visible and when opened. There is no interval polling.
+  - The bell fetches `GET /me/notifications?limit=8` on mount, when the tab becomes visible and when opened. There is no interval polling.
   - The state is component-local, so sign-out or relinking (a full navigation) starts empty.
   - A 404 (not linked) hides the bell.
   - With `detailsWithheld`, a neutral sentence is shown.
 - **P37-9, reuse:** the existing components only (`Dialog` and its drawer variant, `FormDialog`, `Card`, `Alert`, `StatusBadge`, `Field`, `Select`, `PersonPicker`, `ScheduleError`, `useApiQuery`, `useAction`, `useIdempotentOperation`). No new library.
+
+## 5. Implementation summary
+
+Frontend only: `git diff 1f89f8e HEAD -- apps/api packages` is empty, and there is no migration.
+
+| Area                            | Files (under `apps/web/src`)                                                                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Routes                          | `app/(app)/scheduling/coverage`, `app/(app)/scheduling/overlaps`, `app/(app)/my-schedule`, `app/(app)/notifications` (server permission guards for usability; the API decides)             |
+| Coverage Board, dialogs, picker | `components/scheduling/coverage-board.tsx`, `coverage-dialogs.tsx`, `duty-coverage.tsx` (the cover section of the duty drawer)                                                             |
+| Overlap Management              | `components/scheduling/overlaps-page.tsx`                                                                                                                                                  |
+| Workforce impact                | `lib/schedule-impact.ts` (pure), `components/scheduling/schedule-impact.tsx`, used by `components/workforce/work-dialogs.tsx` (assignment end, cancel and edit; engagement end and cancel) |
+| Move future duties              | `components/scheduling/move-duties-dialog.tsx`, from `engagements-section.tsx`                                                                                                             |
+| Awaiting queue                  | `components/scheduling/publication-centre.tsx`                                                                                                                                             |
+| My Schedule                     | `components/scheduling/my-schedule.tsx`                                                                                                                                                    |
+| Notifications                   | `components/notifications/notifications.tsx` (bell and centre), `lib/notifications.ts`                                                                                                     |
+| Display rules                   | `lib/coverage.ts`                                                                                                                                                                          |
+| Shell and links                 | `lib/navigation.ts`, `components/shell/app-shell.tsx`, `calendar-page.tsx`, `duty-drawer.tsx`, `schedule-section.tsx`, `components/workforce/ui.tsx` (`FormDialog.submitDisabled`)         |
+| Repository                      | `.gitignore` negation so the `scheduling/coverage` route is not ignored by the `coverage/` rule                                                                                            |
+
+## 6. Scenario-to-test map
+
+Browser tests are in `apps/web/e2e/coverage-schedule.e2e.ts` (11 tests). Unit tests are in `apps/web/src/lib/coverage-impact.spec.ts` (12 tests).
+
+| Scenarios                                                                                                                                | Browser test             |
+| ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| 1–3, 5, 11–13: board states, partial and multiple cover, pay hidden without permission                                                   | `1–3, 5, 11–13`          |
+| 4, 6–9, 14: explore, picker classes, release, stage and publish; a draft is not confirmed; busy elsewhere shows times only               | `4, 6–9, 14`             |
+| 7: move future duties to another assignment, published together                                                                          | `7 (move future duties)` |
+| 10: releasing confirmed cover is staged, then reopens the interval when published                                                        | `10`                     |
+| 15–18: unapproved overlaps block, approval, revocation lists affected duties, self-approval refused                                      | `15–18`                  |
+| 19–22: an assignment end with published duties needs a resolution; a stale token is refused and refreshed; undeliverable acknowledgement | `19–22`                  |
+| 23–24: the awaiting queue never lists one's own changes; publishing still needs the G7 token                                             | `23–24`                  |
+| 25–28: My Schedule shows published duties only, cover both ways, several assignments                                                     | `25–28`                  |
+| 28–32: bell, read and read-all, relinking, withheld details                                                                              | `28–32`                  |
+| 33: an age-protected holder never appears for a manager without `read_minors`                                                            | `33`                     |
+| 34–36: 390 and 320 px reflow, bell popover inside the viewport, keyboard, axe                                                            | `34–36`                  |
+
+Scenarios 7 and 28 each appear in two tests: 7's candidate-picker part is in `4, 6–9, 14`, and 28 is shared by the My Schedule and notification tests.
+
+## 7. Screenshots
+
+Captured by `apps/web/e2e/coverage.screenshots.capture.ts` from the running app on a disposable database with synthetic data. They are in `docs/screenshots/phase-3/batch-3.7/` (16 PNGs at 2×):
+
+- `coverage-board` (desktop, tablet, mobile);
+- `candidate-picker` (desktop, mobile);
+- `overlaps` (desktop, mobile);
+- `impact-resolution` (desktop);
+- `awaiting-queue` (desktop);
+- `my-schedule` (desktop, mobile);
+- `my-schedule-week` (desktop);
+- `notification-bell` (desktop, mobile);
+- `notifications` (desktop, mobile).
+
+## 8. Reviews
+
+- Security: `BATCH-3.7-SECURITY-REVIEW.md`. No security finding; R1 (High, the untracked route), R2 (Medium, Move duties idempotency), L1 and L2 fixed; the re-review's RR-1 to RR-3 fixed.
+- UX and accessibility: `BATCH-3.7-UX-REVIEW.md`. 8 material issues fixed; minor polish documented.
+
+## 9. Residuals and restrictions preserved
+
+- **Gaps G8–G13** (§3) need owner decisions; none blocked this batch.
+- **Not implemented, as instructed:** G1, G2, G4, G5, G6; clock-in or clock-out; Imam presence confirmation; volunteer-hour approvals; payroll; QuickBooks; email or SMS. Safeguarding enforcement was not activated.
+- **Unchanged:** PP-L4, F3, F8, P33-14, SM5, P32-10/F1, the Batch 3.4–3.6 security residuals, the known test-fixture reliability issues, and the deferred backend enhancements.
+- **Informational items** I1–I3 and RR-4 to RR-6 (security review), plus the UX minor polish list.
+- **Intermittent:** one run of the full browser suite had a single axe failure in the Batch 3.6 test `scheduling.e2e.ts` 19–21 (Publication Centre). It passed alone and in 5 of 5 repeats. The violation detail was overwritten by the rerun, so the rule is not recorded; see `BATCH-3.7-LOCAL-VERIFICATION.md`.
