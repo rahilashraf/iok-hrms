@@ -75,6 +75,19 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 
   Use the filters **Roles and access** and **Outcome: Denied**.
 
+- **Weekly (Phase 3, F8 item 3).** Run the scheduling invariant check inside the deployed service:
+
+  ```bash
+  pnpm --filter @iok/api cli schedule-invariants-check
+  ```
+
+  It runs `schedule_invariant_violations` (I1–I9, publication and coverage invariants, PUBI and
+  CPUBI) in a **read-only** transaction and prints invariant codes, counts and entity ids only.
+  Exit `0`: every invariant holds. Exit `1`: a violation exists; treat it as an incident (a
+  database change that bypassed the application or a defect), stop publishing in the affected
+  program until it is understood, and keep the report. It writes nothing, so it can run with a
+  read-only role. The backup rehearsal runs the same view after every restore.
+
 - **Quarterly.** Run an access review: list Owners, Admins and custom-role holders; confirm each
   is still needed; revoke the rest. Also hold a restore drill ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md)).
 - **Errors.** Every problem response carries a **Reference** (correlation ID). It finds the

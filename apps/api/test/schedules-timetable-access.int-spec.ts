@@ -160,7 +160,8 @@ describe('timetable authorization (PostgreSQL)', () => {
     const slotId = saved.cells[0]?.slotId as string;
     // A program manager without read_minors: the holder is neither named nor counted.
     const program = (await t.read(masjidScheduler, query())).slots.find((s) => s.slotId === slotId);
-    expect(program).toMatchObject({ holders: [], hiddenHolders: null, unstaffed: true });
+    // F3 (2): an organization-managed slot withholds `unstaffed` below organization scope.
+    expect(program).toMatchObject({ holders: [], hiddenHolders: null, unstaffed: null });
     // An organization-wide manager without read_minors: counted, never named.
     const org = (await t.read(orgScheduler, query())).slots.find((s) => s.slotId === slotId);
     expect(org).toMatchObject({ holders: [], hiddenHolders: 1, unstaffed: false });
@@ -186,6 +187,39 @@ describe('timetable authorization (PostgreSQL)', () => {
     // Unchanged resubmission by the Owner is still a no-op; the protected duty is intact.
     const again = await t.save(w.actors.owner, body([isha([w.assignments.uMasjid])]));
     expect(again.summary.unchanged).toBe(1);
+  });
+
+  it('F3 (2): an organization-managed slot withholds `unstaffed` below organization scope, staffed or not', async () => {
+    // Batch 3.8: whatever the holders, a program manager reads `unstaffed: null` for an
+    // organization-managed slot, so the value never changes when an age-protected holder
+    // leaves the reader's view. Program-managed slots and organization readers are unchanged.
+    const fajr = (holders: string[], management: 'ORGANIZATION' | 'PROGRAM') =>
+      dhuhr(holders, {
+        seriesKey: management === 'ORGANIZATION' ? 'salah:fajr' : 'salah:asr',
+        localStartTime: management === 'ORGANIZATION' ? '05:30' : '15:30',
+        localEndTime: management === 'ORGANIZATION' ? '06:00' : '16:00',
+        management,
+      });
+    const saved = await t.save(
+      w.actors.owner,
+      body([fajr([w.assignments.iMasjid], 'ORGANIZATION'), fajr([], 'PROGRAM')]),
+    );
+    const [orgSlot, programSlot] = saved.cells.map((c) => c.slotId as string);
+    const mine = await t.read(masjidScheduler, query());
+    // Staffed by a holder the program manager may see: still withheld.
+    expect(mine.slots.find((s) => s.slotId === orgSlot)).toMatchObject({
+      management: 'ORGANIZATION',
+      holders: [expect.objectContaining({ assignmentId: w.assignments.iMasjid })],
+      unstaffed: null,
+    });
+    expect(mine.slots.find((s) => s.slotId === programSlot)).toMatchObject({
+      management: 'PROGRAM',
+      holders: [],
+      unstaffed: true,
+    });
+    const org = await t.read(orgScheduler, query());
+    expect(org.slots.find((s) => s.slotId === orgSlot)).toMatchObject({ unstaffed: false });
+    expect(org.slots.find((s) => s.slotId === programSlot)).toMatchObject({ unstaffed: true });
   });
 
   it('refuses holders the caller cannot reach and assignments of other programs', async () => {

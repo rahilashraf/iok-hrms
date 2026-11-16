@@ -10,6 +10,7 @@ import { createLogger, NestLoggerAdapter } from '../common/logging/logger.js';
 import { ConfigValidationError, loadConfig } from '../config/app-config.js';
 import { DocumentReconciliationService } from '../documents/document-reconciliation.service.js';
 import { BootstrapRefusal, BootstrapService } from '../identity/bootstrap.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 
 /**
  * Operator commands. Run inside the deployed service (e.g. `railway ssh`) or locally:
@@ -19,6 +20,7 @@ import { BootstrapRefusal, BootstrapService } from '../identity/bootstrap.servic
  *   pnpm --filter @iok/api cli documents-reconcile [--verify] [--stale-minutes <n>]
  *   pnpm --filter @iok/api cli documents-resolve-orphan --object <id> --operator-user <user id>
  *       --reason <text>
+ *   pnpm --filter @iok/api cli schedule-invariants-check
  *
  * The one-time activation link is a secret: it is written to the terminal only when stdout
  * is an interactive terminal, or to a new file created with owner-only permissions via
@@ -68,6 +70,14 @@ JSON report of identifiers only. Never deletes or moves stored objects.
                                    --reason <text>
 
 Records that a Shared Drive administrator has handled an orphaned object (audited).
+
+  iok-cli schedule-invariants-check
+
+Runs the scheduling invariant view (schedule_invariant_violations: I1–I9, publication and
+coverage invariants) in a read-only transaction and prints a JSON report of invariant codes,
+counts and entity ids only. Exit 0 when the view is empty, 1 when any violation exists (alert
+and investigate; see docs/SECURITY-OPERATIONS.md). Writes nothing. Run it at least weekly
+(ARCHITECTURE-CLARIFICATIONS R10.3; F8 item 3, Batch 3.8).
 `;
 
 const bootstrapArgs = z
@@ -88,6 +98,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   if (command === 'documents-reconcile' || command === 'documents-resolve-orphan') {
     return runDocumentsCommand(command, rest, io);
+  }
+  if (command === 'schedule-invariants-check') {
+    return runInvariantCheck(rest, io);
   }
   if (command !== 'bootstrap-owner') {
     io.stderr.write(`Unknown command: ${command}\n\n${USAGE}`);
@@ -269,6 +282,72 @@ async function runDocumentsCommand(
   } catch (error) {
     io.stderr.write(
       `${command} failed: ${error instanceof Error ? error.message : 'UnknownError'}\n`,
+    );
+    return EXIT.failure;
+  } finally {
+    await app.close();
+  }
+}
+
+/** The most entity ids listed per invariant (the counts are always complete). */
+const INVARIANT_SAMPLE = 50;
+
+/**
+ * Batch 3.8 (F8 item 3; ARCHITECTURE-CLARIFICATIONS R10.3 "weekly"): the periodic check of the
+ * scheduling invariant view. Read-only (`SET TRANSACTION READ ONLY`), so it can run with a
+ * read-only database role; the report holds invariant codes, counts and ids, never names.
+ */
+async function runInvariantCheck(rest: readonly string[], io: CliIo): Promise<number> {
+  if (rest.length > 0) {
+    io.stderr.write(`schedule-invariants-check takes no arguments\n\n${USAGE}`);
+    return EXIT.usage;
+  }
+  let config;
+  try {
+    config = loadConfig(io.env);
+  } catch (error) {
+    if (error instanceof ConfigValidationError) {
+      io.stderr.write(`${error.message}\n`);
+      return EXIT.usage;
+    }
+    throw error;
+  }
+  const logger = createLogger(config, { write: (chunk: string) => io.stderr.write(chunk) });
+  const clock = io.clock ?? new SystemClock();
+  const app = await NestFactory.createApplicationContext(
+    AppModule.forRoot(config, { logger, clock }),
+    { logger: new NestLoggerAdapter(logger), abortOnError: false },
+  );
+  try {
+    const prisma = app.get(PrismaService);
+    const rows = await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+      return tx.$queryRaw<{ invariant: string; entity_id: string }[]>`
+        SELECT invariant, entity_id::text AS entity_id FROM schedule_invariant_violations
+        ORDER BY invariant, entity_id`;
+    });
+    const byInvariant: Record<string, { count: number; entityIds: string[] }> = {};
+    for (const r of rows) {
+      const entry = (byInvariant[r.invariant] ??= { count: 0, entityIds: [] });
+      entry.count += 1;
+      if (entry.entityIds.length < INVARIANT_SAMPLE) entry.entityIds.push(r.entity_id);
+    }
+    const report = {
+      checkedAt: clock.now().toISOString(),
+      violations: rows.length,
+      byInvariant,
+    };
+    io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    if (rows.length > 0) {
+      io.stderr.write(
+        `schedule-invariants-check: ${rows.length} violation(s) found. Investigate before further publication.\n`,
+      );
+      return EXIT.failure;
+    }
+    return EXIT.ok;
+  } catch (error) {
+    io.stderr.write(
+      `schedule-invariants-check failed: ${error instanceof Error ? error.message : 'UnknownError'}\n`,
     );
     return EXIT.failure;
   } finally {
