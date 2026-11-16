@@ -762,3 +762,35 @@ test('34–36: mobile layouts at 390 and 320 px, keyboard focus and axe on the n
   await expect(propose).toBeFocused();
   await axe(page);
 });
+
+test('3.8 accessibility: the open notification popover and the My Schedule week view pass axe', async ({
+  page,
+}) => {
+  // Batch 3.7 left these two states unscanned (BATCH-3.7-UX-REVIEW); Batch 3.8 closes the gap.
+  const date = nextDate();
+  await duty(
+    w.owner,
+    w.people.H.assignments.school as string,
+    date,
+    '09:00',
+    '10:00',
+    `Week ${tag()}`,
+  );
+  await publish(w.owner, w.programs.school.id, date, date);
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, employeeH, `/my-schedule?view=week&date=${date}`);
+    await expect(page.getByRole('heading', { name: 'My Schedule' })).toBeVisible();
+    await expect(page.getByText(/09:00–10:00/).first()).toBeVisible();
+    await noHorizontalScroll(page);
+    await axe(page);
+    const bell = page.getByRole('button', { name: /^Notifications/ });
+    await bell.click();
+    await expect(page.getByRole('region', { name: 'Recent notifications' })).toBeVisible();
+    await axe(page);
+    // Escape closes it and returns focus to the bell.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: 'Recent notifications' })).toHaveCount(0);
+    await expect(bell).toBeFocused();
+  }
+});
