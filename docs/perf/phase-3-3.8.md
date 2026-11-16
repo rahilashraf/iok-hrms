@@ -113,7 +113,10 @@ Plan (r6, `auto_explain`):
 
    CPU pressure stayed below 0.5 % in all four. The failures coincide with an IO stall, not with CPU contention or a plan change.
 
-3. **Test sequencing.** `scheduling-performance.int-spec.ts` runs **first** in the integration suite. Its 1 M-row seed (about 1 GB, larger than `max_wal_size`) and its measurements therefore share one checkpoint cycle. A checkpoint's write and fsync phase landing on the preview window explains an IO stall of this size.
+3. **Test sequencing and checkpoints.** `scheduling-performance.int-spec.ts` runs **first** in the integration suite, so its 1 M-row seed (about 1 GB) is written just before its measurements.
+   - Batch 3.8 run 2 sampled `pg_stat_checkpointer` every 2 s. The last checkpoint (a requested checkpoint with 39 s of write time) completed about 17 s **before** the preview window, and **no checkpoint started or completed during it**.
+   - So the stall is not a PostgreSQL checkpoint. The earlier checkpoint hypothesis is withdrawn.
+   - The remaining candidate is host-level IO, most likely kernel writeback of the seed's dirty page cache. The sampler cannot attribute it to a process, so this stays unproven.
 4. **Controlled reproductions (bounded; threshold unchanged):**
    - **Isolated runs** (`PERF_SAMPLES=1`, 3.7): preview p95 766, 810 and 754 ms. In the two controlled 3.8 runs below, the first sample was the slowest (1,012 and 709 ms).
    - **IO burst from another database** (0.6 GB bulk write and a forced CHECKPOINT during the preview): peak IO pressure only 3.3 %; preview samples 642–1,012 ms. Not reproduced.
@@ -122,14 +125,14 @@ Plan (r6, `auto_explain`):
 
 **Conclusion:**
 
-- This is environment sensitivity in the shared test container (IO stalls, most likely checkpoint flushing of the test's own seed), amplified by the max-sample method.
+- This is environment sensitivity in the shared test container: host IO stalls, with no PostgreSQL checkpoint involved (see item 3), amplified by the max-sample method. It occurred in 3 of the last 5 completed 15-check runs (3.6 G7-1, 3.7 r1, 3.8 run 2), each time together with an IO spike.
 - It is **not a product performance regression**: the same query runs at 0.6–0.8 s in every undisturbed run, and at S31 full volume in r5 a program's 4-week preview is 356/393 ms.
 - The stall could not be reproduced on demand, so the cause is the best-supported explanation, not a proven one.
 
 **No threshold was changed.** Options for the Owner (decision D-6):
 
 - (a) move `scheduling-performance.int-spec.ts` out of check 10 into the dedicated perf configuration;
-- (b) issue a CHECKPOINT after its seed, which needs the `pg_checkpoint` role for the test role;
+- (b) issue a CHECKPOINT and wait for writeback after its seed (needs the `pg_checkpoint` role; may not help, since the stall is not a checkpoint);
 - (c) compute p95 by nearest rank (sample 19 of 20, not the maximum). This changes the assertion's meaning, so it needs explicit approval.
 
 ## Reproduce

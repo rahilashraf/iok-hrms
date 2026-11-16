@@ -22,7 +22,7 @@
   - Every ARCHITECTURE §16 target is met.
   - One finding has no target: the organization-wide published overlaps page takes 2.0–2.2 s at worst-case density (F-P1).
 - **Security.** The independent review found no Critical or High issues. The Medium (M1) and one Low (L1) are fixed; one Low needs an Owner decision.
-- **Test reliability.** The unexplained Batch 3.6 accessibility failure was diagnosed and fixed in the harness: scans could run during a CSS colour transition. The intermittent preview-timing failures were investigated: they correlate with IO stalls in the test container. No threshold was changed.
+- **Test reliability.** The unexplained Batch 3.6 accessibility failure was diagnosed and fixed in the harness: scans could run during a CSS colour transition. The intermittent preview-timing failures were investigated: they correlate with host IO stalls in the test container, not with checkpoints or query plans. No threshold was changed.
 - **Recommendation.** **Batch 3.8 code: accept with the noted decisions.** **Phase 3 functional acceptance: accept with conditions** (decisions D-G13, D-1 to D-3). **Production readiness: not ready** until the pre-production items in §12 are closed.
 
 ## 2. Baseline and branch
@@ -129,7 +129,7 @@ See [`docs/perf/phase-3-3.8.md`](../perf/phase-3-3.8.md). The clean run r5, at S
 **The preview-timing outlier:**
 
 - It is investigated in the perf report.
-- It correlates with IO stalls (PSI IO 18–21 % during both failed runs, ≤ 1 % in passing runs) and is amplified by the p95-of-20-equals-max method.
+- It correlates with host IO stalls (PSI IO 18–21 % in all three failed runs, including Batch 3.8 run 2; ≤ 1 % in passing runs). No PostgreSQL checkpoint occurred during the window. It is amplified by the p95-of-20-equals-max method.
 - It is not a product regression.
 - Decision D-6. Thresholds unchanged.
 
