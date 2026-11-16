@@ -233,10 +233,15 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
   const coverageRequest = async (occurrenceId: string, body: Record<string, unknown> = {}) =>
     coverageRequirementSchema.parse(
       s.ok(
-        await s.call(owner, 'post', `/schedules/occurrences/${occurrenceId}/coverage-requirements`, {
-          reasonCategory: 'TRAINING',
-          ...body,
-        }),
+        await s.call(
+          owner,
+          'post',
+          `/schedules/occurrences/${occurrenceId}/coverage-requirements`,
+          {
+            reasonCategory: 'TRAINING',
+            ...body,
+          },
+        ),
         201,
       ).body,
     );
@@ -459,7 +464,11 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
         'CONFLICT',
       );
       expect(refused.detail).toMatch(/started/);
-      expect(await prisma.shiftOccurrence.count({ where: { templateId: tpl.template.id, status: 'CANCELLED' } })).toBe(0);
+      expect(
+        await prisma.shiftOccurrence.count({
+          where: { templateId: tpl.template.id, status: 'CANCELLED' },
+        }),
+      ).toBe(0);
 
       const ended = templateChangeResponseSchema.parse(
         s.ok(
@@ -613,7 +622,15 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
             (SELECT count(*) || ':' || count(read_at) FROM notifications)::text AS n,
             (SELECT count(*) FROM overlap_authorizations)::text AS oa,
             (SELECT count(*) FROM schedule_impact_resolutions)::text AS ir,
-            (SELECT count(*) FROM audit_events)::text AS audit`;
+            (SELECT count(*) FROM audit_events WHERE action <> 'access.denied')::text AS audit`;
+      const deniedIds = async () =>
+        (
+          await prisma.auditEvent.findMany({
+            where: { action: 'access.denied' },
+            select: { id: true },
+          })
+        ).map((e) => e.id);
+      const deniedBefore = new Set(await deniedIds());
       const before = await footprint();
       const reads = [
         `/schedules/templates?assignmentId=${a.assignment}`,
@@ -629,18 +646,24 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
         `/schedules/series/timetable?programId=${program}&from=${d(0)}&to=${d(30)}`,
         `/assignments/${a.assignment}/schedule-impact?change=END&date=${d(3)}`,
       ];
+      const readerStatuses: Record<string, number> = {};
       for (const path of reads) {
-        for (const actor of [owner, reader]) {
-          const res = await s.call(actor, 'get', path);
-          expect({ path, status: res.status }).toMatchObject({
-            path,
-            status: expect.any(Number) as number,
-          });
-          expect(res.status).toBeLessThan(500);
-        }
         s.ok(await s.call(owner, 'get', path), 200);
+        s.ok(await s.call(owner, 'get', path), 200);
+        const res = await s.call(reader, 'get', path);
+        expect(res.status).toBeLessThan(500);
+        readerStatuses[path.split('?')[0] ?? path] = res.status;
       }
       expect(await footprint()).toEqual(before);
+      // The only rows a read may add are the security log of a refused read (403), by the reader.
+      const newDenied = (await deniedIds()).filter((id) => !deniedBefore.has(id));
+      const refused = Object.values(readerStatuses).filter((x) => x === 403).length;
+      expect(newDenied).toHaveLength(refused);
+      if (newDenied.length > 0) {
+        const rows = await prisma.auditEvent.findMany({ where: { id: { in: newDenied } } });
+        expect(new Set(rows.map((r) => r.actorUserId))).toEqual(new Set([reader.user.id]));
+      }
+      process.stdout.write(`SA8 reader statuses: ${JSON.stringify(readerStatuses)}\n`);
     }, 60_000);
 
     it('SA12: an overnight duty starting on the assignment’s last day is allowed; one starting the day after is refused (API and database)', async () => {
@@ -883,9 +906,12 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
         ),
         masjid: await scopedActor(app, 'Gap Masjid', schedulerRole, 'PROGRAM', w.programs.masjid),
       };
-      const readerRole = await customRole(app, 'Gap weekend reader', ['schedules.read'], [
-        'PROGRAM',
-      ]);
+      const readerRole = await customRole(
+        app,
+        'Gap weekend reader',
+        ['schedules.read'],
+        ['PROGRAM'],
+      );
       const weekendReader = await scopedActor(
         app,
         'Gap Weekend Reader',
@@ -1085,9 +1111,9 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
         expect(impactDenied.map((e) => e.details)).toContainEqual(
           expect.objectContaining({ where: 'schedule:own_impact' }),
         );
-        expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o.id } })).toMatchObject(
-          { status: 'PUBLISHED' },
-        );
+        expect(
+          await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o.id } }),
+        ).toMatchObject({ status: 'PUBLISHED' });
         expect(
           (await prisma.assignment.findUniqueOrThrow({ where: { id: w2.holder.assignment } }))
             .endDate,
@@ -1139,9 +1165,9 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       await expect(
         prisma.$executeRaw`UPDATE schedule_publication_items SET subject_revision = subject_revision + 1 WHERE publication_id = ${pub.id}::uuid`,
       ).rejects.toThrow(/append-only|immutable/);
-      expect(await prisma.scheduleException.findUniqueOrThrow({ where: { id: exception.id } })).toEqual(
-        exception,
-      );
+      expect(
+        await prisma.scheduleException.findUniqueOrThrow({ where: { id: exception.id } }),
+      ).toEqual(exception);
       expect(await prisma.schedulePublicationItem.count({ where: { publicationId: pub.id } })).toBe(
         pub.items.length,
       );
@@ -1241,7 +1267,7 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
             ).body,
           )
           .items.filter((o) => o.personId === p)
-          .map((o) => [o.localDate, o.status, o.authorizationId]);
+          .map((o) => [o.overlapStartAt.slice(0, 10), o.status, o.authorizationId]);
       const authorize = async (body: Record<string, unknown>) =>
         overlapAuthorizationSchema.parse(
           s.ok(
@@ -1391,7 +1417,12 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       expect(pv.categories.T.map((x) => x.templateId)).toEqual([tpl.template.id]);
       expect(pv.categories.H2).toEqual([]);
       expect(pv.categories.H3).toEqual([]);
-      expect(pv.counts).toMatchObject({ uncovered: 1, providedCoverage: 1, templates: 1, started: 0 });
+      expect(pv.counts).toMatchObject({
+        uncovered: 1,
+        providedCoverage: 1,
+        templates: 1,
+        started: 0,
+      });
       const listedIds = JSON.stringify(pv.categories);
       expect(listedIds).not.toContain(past.id);
 
@@ -1452,15 +1483,15 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: past.id } })).toEqual(
         pastBefore,
       );
+      expect(await prisma.shiftOccurrenceRevision.count({ where: { occurrenceId: past.id } })).toBe(
+        1,
+      );
       expect(
-        await prisma.shiftOccurrenceRevision.count({ where: { occurrenceId: past.id } }),
-      ).toBe(1);
-      expect(await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: h1.id } })).toMatchObject(
-        { status: 'CANCELLED', publishedLive: false },
-      );
-      expect(await prisma.coverageAssignment.findUniqueOrThrow({ where: { id: c.id } })).toMatchObject(
-        { status: 'RELEASED', publishedStatus: 'RELEASED' },
-      );
+        await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: h1.id } }),
+      ).toMatchObject({ status: 'CANCELLED', publishedLive: false });
+      expect(
+        await prisma.coverageAssignment.findUniqueOrThrow({ where: { id: c.id } }),
+      ).toMatchObject({ status: 'RELEASED', publishedStatus: 'RELEASED' });
       const resolution = await prisma.scheduleImpactResolution.findFirstOrThrow({
         where: { assignmentIds: { has: a.assignment } },
       });
@@ -1652,7 +1683,13 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       };
       const toBlocking = await legacy();
       const toAdvisory = await legacy();
-      const classify = (actor: Actor, id: string, version: number, enforcement: string, reason: string) =>
+      const classify = (
+        actor: Actor,
+        id: string,
+        version: number,
+        enforcement: string,
+        reason: string,
+      ) =>
         s.call(actor, 'post', `/organization/eligibility-requirements/${id}/classify`, {
           version,
           enforcement,
@@ -1736,9 +1773,12 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       const date = d(23);
       const o = await duty(cw.holder.assignment, date, '08:30', '15:30');
       await published(owner, cw.program, date);
-      const programReaderRole = await customRole(app, 'Gap cover reader', ['schedules.read'], [
-        'PROGRAM',
-      ]);
+      const programReaderRole = await customRole(
+        app,
+        'Gap cover reader',
+        ['schedules.read'],
+        ['PROGRAM'],
+      );
       const programReader = await scopedActor(
         app,
         'Synthetic Cover Reader',
@@ -1779,7 +1819,10 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       // Publishing changes nothing either: an EXPLORING request is never published.
       await published(owner, cw.program, date);
       expect(await views()).toEqual(before);
-      expect((await prisma.coverageRequirement.findUniqueOrThrow({ where: { id: q.id } })).publishedRevision).toBeNull();
+      expect(
+        (await prisma.coverageRequirement.findUniqueOrThrow({ where: { id: q.id } }))
+          .publishedRevision,
+      ).toBeNull();
     });
   });
 
@@ -1840,7 +1883,9 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       expect(salah.every((i) => i.assignmentId === salahAssignment && i.role === 'ORIGINAL')).toBe(
         true,
       );
-      const labels = await Promise.all(salah.map(async (i) => (await occurrence(owner, i.occurrenceId)).label));
+      const labels = await Promise.all(
+        salah.map(async (i) => (await occurrence(owner, i.occurrenceId)).label),
+      );
       expect(labels.sort()).toEqual(['salah:asr', 'salah:dhuhr', 'salah:fajr']);
       const officeSeg = seg.items.filter((i) => i.slotId === null);
       expect(officeSeg).toMatchObject([
@@ -1882,7 +1927,10 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       expect(after.items).toHaveLength(3);
       expect(
         await prisma.shiftOccurrence.count({
-          where: { slotId: asrSlot, OR: [{ status: { not: 'CANCELLED' } }, { publishedLive: true }] },
+          where: {
+            slotId: asrSlot,
+            OR: [{ status: { not: 'CANCELLED' } }, { publishedLive: true }],
+          },
         }),
       ).toBe(0);
     });
@@ -2111,7 +2159,11 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
         end: new Date(base.getTime() + (i + 1) * 60_000),
       });
 
-      async function insertRequest(c: pg.Client, occurrenceId: string, win: { start: Date; end: Date }) {
+      async function insertRequest(
+        c: pg.Client,
+        occurrenceId: string,
+        win: { start: Date; end: Date },
+      ) {
         const id = randomUUID();
         await c.query(
           `INSERT INTO coverage_requirements (id, occurrence_id, program_id, holder_assignment_id,
@@ -2180,7 +2232,9 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
           codes[code ?? 'none'] = (codes[code ?? 'none'] ?? 0) + 1;
         }
         const ms = Math.round(performance.now() - started);
-        process.stdout.write(`SA81 ${label}: ${run} laps in ${ms} ms, losers ${JSON.stringify(codes)}\n`);
+        process.stdout.write(
+          `SA81 ${label}: ${run} laps in ${ms} ms, losers ${JSON.stringify(codes)}\n`,
+        );
         expect(await s.violations()).toEqual([]);
         return run;
       }
@@ -2201,9 +2255,7 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
           /coverage_requirements_no_overlap/,
         );
         expect(run).toBeGreaterThanOrEqual(50);
-        expect(
-          await prisma.coverageRequirement.count({ where: { occurrenceId: o.id } }),
-        ).toBe(run);
+        expect(await prisma.coverageRequirement.count({ where: { occurrenceId: o.id } })).toBe(run);
       }, 120_000);
 
       it(`SA81 I4: concurrent overlapping coverage within one request — exactly one commits (up to ${RUNS} laps)`, async () => {
@@ -2266,7 +2318,14 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
 
   it('SA79: with no other eligible publisher the preview says so, publication is refused and the items stay pending', async () => {
     const scratch = await createScratchDatabase('gaps');
-    const solo = await startApp(testConfig({ ...config(), DATABASE_URL: scratch.url }));
+    const solo = await startApp(
+      testConfig({
+        DATABASE_URL: scratch.url,
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        RATE_LIMIT_MAX: '100000',
+      }),
+    );
     try {
       const x = scheduleClient(solo);
       const soleOwner = await actorWith(solo, ['OWNER'], 'Synthetic Sole Owner');
