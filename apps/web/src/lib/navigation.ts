@@ -153,7 +153,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: Bell,
     href: '/notifications',
     section: 'workforce',
-    visible: () => true,
+    // Schedule notifications; the header bell is shown to any account with a linked Person.
+    visible: (p) => p.has('schedules.read'),
   },
   // Batch 2.11: documents. My Documents reads /me/documents (own records in self-visible
   // categories); the expiring report lists what the caller's document access covers.

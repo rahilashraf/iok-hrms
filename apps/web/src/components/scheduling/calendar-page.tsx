@@ -1,7 +1,8 @@
 'use client';
 
 import type { ShiftOccurrence } from '@iok/contracts';
-import { CalendarPlus, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { CalendarPlus, ChevronLeft, ChevronRight, LifeBuoy, X } from 'lucide-react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Alert } from '@/components/ui/alert';
@@ -24,6 +25,7 @@ import {
   stepDate,
 } from '@/lib/scheduling';
 import { useSession } from '@/lib/session-context';
+import { queryString } from '@/lib/workforce';
 import { CalendarBody } from './calendar-views';
 import { CreateDutyDialog } from './duty-dialogs';
 import { DutyDrawer } from './duty-drawer';
@@ -135,14 +137,28 @@ export function CalendarPage() {
         title="Calendar"
         description="Duties you may see. Drafts and pending changes are visible to schedule managers only."
         actions={
-          canManage ? (
-            <Button
-              icon={<CalendarPlus aria-hidden className="size-4" />}
-              onClick={() => setCreating(true)}
+          <div className="flex flex-wrap gap-2">
+            {/* Batch 3.7 (brief §11): the same program and period on the Coverage Board. */}
+            <Link
+              href={`/scheduling/coverage${queryString({
+                ...(filters.programId ? { program: filters.programId } : {}),
+                from: range.from,
+                to: range.to,
+              })}`}
+              className="inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong px-4 text-sm font-medium text-ink hover:bg-surface-muted"
             >
-              New duty
-            </Button>
-          ) : null
+              <LifeBuoy aria-hidden className="size-4" />
+              Coverage Board
+            </Link>
+            {canManage ? (
+              <Button
+                icon={<CalendarPlus aria-hidden className="size-4" />}
+                onClick={() => setCreating(true)}
+              >
+                New duty
+              </Button>
+            ) : null}
+          </div>
         }
       />
 

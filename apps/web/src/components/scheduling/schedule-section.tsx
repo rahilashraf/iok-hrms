@@ -56,6 +56,16 @@ export function ScheduleSection({ personId }: { personId: string }) {
           </Link>
         }
       />
+      <CardBody className="border-b border-line py-3">
+        {/* Batch 3.7 (brief §11): this person's overlaps, filtered by the API for the caller. */}
+        <Link
+          href={`/scheduling/overlaps?person=${personId}&from=${today}&to=${addDays(today, 27)}`}
+          className="inline-flex min-h-6 items-center text-sm text-brand-700 underline-offset-2 hover:underline"
+        >
+          See this person&apos;s overlaps
+        </Link>
+      </CardBody>
+
       {duties.error ? (
         <CardBody>
           <ErrorWithReload error={duties.error} onReload={duties.reload} />

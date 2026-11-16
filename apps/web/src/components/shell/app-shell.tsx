@@ -10,6 +10,7 @@ import { cx } from '@/lib/cx';
 import Link from 'next/link';
 import { crumbsFor, NAV_ITEMS, PermissionSet } from '@/lib/navigation';
 import { SessionProvider } from '@/lib/session-context';
+import { NotificationBell } from '@/components/notifications/notifications';
 import { AccountMenu } from './account-menu';
 import { SidebarNav } from './sidebar-nav';
 
@@ -263,6 +264,7 @@ export function AppShell({
               ))}
             </ol>
           </nav>
+          <NotificationBell csrfToken={csrfToken} />
           <AccountMenu displayName={user.displayName} email={user.email} csrfToken={csrfToken} />
         </header>
         <main
