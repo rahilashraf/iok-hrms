@@ -54,7 +54,43 @@ The full table is in [`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.
 | SA81–SA96 Revision 3    | 8      | 8 (SA81, SA84, SA85, SA86, SA88, SA90, SA93, SA94) | —               |
 | **Total**               | **75** | **19**                                             | **2**           |
 
-The PARTIAL items are thinner evidence, not observed defects. The two items that are features never built (SA24 totals and SA61–SA62 duty groups), and SA47's template behaviour, go to the Owner as D-1, D-3 and D-2.
+No scenario FAILED: no test contradicts an approved requirement. The 21 scenarios that are not PASS fall into three groups.
+
+**A. They prevent Phase 3 functional acceptance unless the Owner decides. An approved behaviour is not built.**
+
+| Scenario                     | Gap                                                                                                             | Decision                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| SA61, SA62 (NOT IMPLEMENTED) | Duty groups and co-teaching (S33, approved) were never built                                                    | D-3: build, defer or withdraw S33 |
+| SA24 (PARTIAL)               | Daily "unique / attributed, scheduled not worked" totals are not built (the segments and authorization ids are) | D-1: defer to Phase 4 or build    |
+| SA47 (PARTIAL)               | Move future duties does not re-home templates                                                                   | D-2: re-home, end, or accept      |
+
+**B. They need an Owner decision but do not block functional acceptance.** The specified detail is missing only in states that are not live, or only in the UI.
+
+| Scenario | Gap                                                                                                                                                   | Decision                   |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| SA88     | The R11.2 explanatory message for an unclassified requirement is not built. It matters only after activation, which is not done.                      | D-8: add before activation |
+| SA79     | The R6.4 configuration warning on the Scheduling home page is not built. The API behaviour is verified, and the Publication Centre shows the message. | D-9                        |
+| SA86     | Not built: a display of UNCLASSIFIED requirements before activation (no G13 UI). The API behaviour is partly asserted.                                | D-G13                      |
+
+**C. Documented deferrals: the behaviour is implemented, and the evidence is thinner than the scenario's full wording.** None shows a defect. Each is listed for follow-up tests and is non-blocking.
+
+| Scenario   | Missing evidence                                                   |
+| ---------- | ------------------------------------------------------------------ |
+| SA2        | An API test of an anchor change                                    |
+| SA32       | The candidate busy-time check, run as a program-scoped scheduler   |
+| SA34       | Random-world parity                                                |
+| SA40       | The 30/31-day expiring boundary at API level                       |
+| SA42       | The one-off overlap rule and the ONE_OFF audit details             |
+| SA52       | A grant revoked during a publish                                   |
+| SA67       | T8 stress with coverage operations                                 |
+| SA76       | Concurrent resolutions sharing a substitute                        |
+| SA81       | I9 SINGLE race at 200 laps (100 today), and a JOINT duplicate race |
+| SA84       | Two cross-table races, tested sequentially                         |
+| SA85       | Stress without coverage operations; restore is verified            |
+| SA90       | A multi-person report world                                        |
+| SA93, SA94 | Every independence claim for congregations and joint holders       |
+
+Nothing in groups B or C is marked PASS without the evidence the matrix cites.
 
 ## 4. Cross-module browser evidence
 
