@@ -66,4 +66,53 @@ Successor ids are random and are excluded; successors are keyed by their origina
 
 ## 1. Work done
 
-(Filled in as the batch proceeds.)
+### 1.1 D-2: move future duties, with a preview, a token and templates
+
+- **API:**
+  - `GET /schedules/assignments/:id/move-future-duties/preview` (new). `POST …/move-future-duties` now requires `previewToken` and returns `templates`. See API-CONTRACTS, "Batch 3.8C as implemented".
+- **Code:** in `workforce-impact.service.ts`, the move is now built from these parts:
+  - `authorizeMove`: the locks and checks of the earlier move, unchanged;
+  - `executeMove`: the plan, the blockers and the writes;
+  - `planMoveTemplates` and `moveTemplates`: the template hand-over;
+  - `moveToken`;
+  - `previewMoveFutureDuties`: the same code, rolled back by a sentinel;
+  - `successorPublication`: `publishableSuccessors` with reasons. The decision itself is unchanged.
+- **Guarantees, each tested in `test/move-future-duties.int-spec.ts` (24 tests):**
+  - The preview writes nothing (a fingerprint over duties, revisions, templates, template revisions, publications, notifications, audit and idempotency rows).
+  - The token binds the caller, both assignments and versions, the dates, the duties with their versions and revisions, the started duties, the blockers, the template plan, the publication outcome and its reasons, eligibility and the undeliverable recipients.
+  - Staleness is detected under the move's locks, including with deterministic barriers: a template change and a publication committed while the move waits for its locks. Nothing is changed by a stale move.
+  - The same key replays, including two simultaneous requests and after the token is consumed.
+  - A refusal after every write rolls back everything.
+  - The DRAFT successor is never materialized, and a later activation creates no duplicate. The clock is advanced 40 days to show this.
+  - DST, exceptions and cancellations, history, destination dates, permissions, R6 self-moves, age protection, coverage blockers, started duties, overlaps, eligibility (enforcement active on the scratch database), My Schedule (published only) and notifications.
+- **Mutation check:** 8 mutants, all killed, and the sources restored:
+  1. the token check removed: 6 tests fail;
+  2. the successor ignores `materialized_through`: 3 tests fail;
+  3. the token omits templates: 2 tests fail;
+  4. the preview commits instead of rolling back: test 1 fails;
+  5. the outside-destination blocker removed: 2 tests fail;
+  6. the D-4 check removed: the activation test fails;
+  7. templates not moved: 4 tests fail;
+  8. self-moves allowed: test 10 fails.
+- **Web:** the Move Future Duties dialog has two steps: choose, then review the server preview and confirm.
+  - On `MOVE_PREVIEW_STALE` it says that nothing was moved, moves focus to that message, and offers "Review again".
+  - Browser tests 7 and 7b (`coverage-schedule.e2e.ts`) cover the review, a stale review, the confirmation, the DRAFT successor, a blocked move, a phone width and axe.
+- **Existing suites** now obtain a preview token before moving: `schedules-impact`, `coverage`, `eligibility-enforcement`, `notifications` and `schedules-overlaps`. Their assertions are unchanged.
+
+### 1.2 D-4: activation preflight for unknown issue dates
+
+- `EligibilityEnforcementService.unknownIssueDates` (read-only). Activation refuses `409 ISSUE_DATES_REQUIRED` with the records to correct. The classification report shows `issueDatesUnknown`.
+- The test ("activation… then one-way") checks:
+  - the refusal, the list and the remediation text;
+  - that the record, the settings version and the state are unchanged;
+  - that, after an ordinary qualification correction, activation succeeds.
+- The suite's fixture now records an issue date by default, because synthetic qualifications had none. Tests that need an undated record pass `issuedOn: null`. The PP-L4 "undated after activation" test is unchanged. The issue-date rule itself (`MET_SQL`, `eligibility.ts`) is unchanged and applies to every tier.
+
+### 1.3 D-6: the performance smoke as its own stage
+
+- `scheduling-performance.int-spec.ts` was renamed `scheduling-performance.perf-spec.ts` and moved to `vitest.perf.config.ts`. Its thresholds and assertions are unchanged.
+- **Scripts:**
+  - `pnpm test:perf:smoke` runs the smoke;
+  - `pnpm test:perf:s31` runs only the S31 acceptance run.
+- **CI:** a dedicated step, "Scheduling performance smoke (dedicated stage)", runs after the integration tests. A failure still fails the job.
+- **Local verification:** stage **10b** of the run script.

@@ -418,3 +418,50 @@ Reconciliation, gaps and choices: [`BATCH-3.6-NOTES.md`](BATCH-3.6-NOTES.md). Th
   - G1: a non-mutating template dry-run preview.
   - G2: position and location filters on the occurrence API.
 - **Kept deferred:** G4, the separate responsibility-slot endpoints (3.1B-D1).
+
+## Batch 3.8C as implemented (Owner decisions D-2, D-4; 2026-11-16)
+
+See [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md) §0 (reconciliation) and OPEN-DECISIONS §19.
+
+### Move future duties: preview, token and templates (D-2)
+
+- **New:** `GET /schedules/assignments/:id/move-future-duties/preview?toAssignmentId=&fromDate=`.
+  - Authorization is the move's own: `schedules.manage` working access to both assignments, the same Person, an ACTIVE destination, and never the caller's own duties (R6). A minor's assignments are hidden (`404`) without age-protection access. Refusals are audited as before.
+  - It is **non-mutating**. It runs the move itself in a transaction, under the same exclusive access lock, and always rolls it back. Nothing is written: no duties, templates, publications, notifications, audit success events or idempotency rows.
+  - The response (`moveFutureDutiesPreviewSchema`) contains:
+    - the source assignment's `version`, and `templateCutoff` = `max(fromDate − 1, today)`;
+    - `canMove`, and `blockers` (`SLOT_DUTY`, `COVERAGE_REQUEST`, `OUTSIDE_DESTINATION`, each with its duty ids);
+    - `duties`: each moved duty, whether it is published now, and its outcome (`PUBLISHED`, or `DRAFT` with `heldReasons`);
+    - `notMoved`: started duties dated on or after `fromDate`;
+    - `templates`: for each, `END` (with the new `endDate`) or `CANCEL`, its DRAFT `successor` (start and end dates, and whether the work location is carried) or `null`, and `notCarried` periods outside the destination;
+    - `eligibilityEnforcement`, and `eligibility` findings of the moved duties on the destination;
+    - `undeliverable` and `acknowledgementsRequired`;
+    - `previewToken`: `mp1.` followed by an HMAC. It is `null` when `canMove` is false.
+- **Changed:** `POST /schedules/assignments/:id/move-future-duties` requires `previewToken`. Other checks, before the token check:
+  - the idempotency replay check comes first: the same key and body return the stored result, even after the token is consumed;
+  - then the version check, and then the blockers, each `409 CONFLICT` with an explanation.
+  - **The token check:** the token is recomputed from the move's own outcome inside its transaction, under its locks. Any difference gives **`409 MOVE_PREVIEW_STALE`** and rolls the whole move back.
+  - The `UNDELIVERABLE_RECIPIENTS` acknowledgement (P35-11) is checked after the token.
+  - The response gains `templates: [{from, to}]` (`to` is null when no successor is created).
+  - The same key with a different body is `409 CONFLICT`. A consumed token under a new key is stale.
+- **Templates:** each source template whose dates reach past the cut-off is ended at the cut-off. An ACTIVE template becomes ENDED; a DRAFT one stays a draft with the new end date. A template that starts after the cut-off is cancelled. Each gets a **DRAFT** successor on the destination assignment, which:
+  - is in the destination's program, with the same weekdays, interval, anchor and wall times;
+  - keeps the work location only within the same program;
+  - starts after the source's last materialized date, so a later activation cannot duplicate a moved duty;
+  - is never activated or materialized by the move.
+
+  Provenance is recorded in both templates' revision snapshots (`copiedFromTemplateId`, `movedToTemplateId`) and in the `schedule.duties.moved` audit event (`templates`).
+
+- **Unchanged:** the P35-11 publish-on-move behaviour, the P32-10/F1 successor publication rule (D-11), and the P34B-8 coverage refusal.
+- **New error code:** `MOVE_PREVIEW_STALE` (409). No new permission. **No migration.**
+
+### Eligibility activation preflight (D-4)
+
+- `POST /organization/scheduling-eligibility/activate` is refused with **`409 ISSUE_DATES_REQUIRED`** while relevant qualification records have no issue date. A record is relevant when it:
+  - is an ACTIVE qualification;
+  - is of a type that an in-force BLOCKING requirement uses;
+  - is held by a Person with a current or future ACTIVE assignment to which that requirement applies.
+- This check comes after the unclassified check and before the count echo. The extension `unknownIssueDates` gives `{count, qualifications: [{qualificationId, personId, qualificationTypeName, requirementIds}]}` (at most 200). Nothing is changed. The remedy is an ordinary qualification correction (`PATCH /qualifications/:id` with `issuedOn`).
+- `GET /organization/eligibility-requirements/classification-report` gains `issueDatesUnknown`. It is a count, or `null` when counts are withheld from the caller.
+- No issue date becomes mandatory anywhere else. Enforcement is not activated by this batch.
+- **New error code:** `ISSUE_DATES_REQUIRED` (409).
