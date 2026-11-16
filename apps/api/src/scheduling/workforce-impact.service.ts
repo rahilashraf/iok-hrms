@@ -2360,6 +2360,9 @@ export class WorkforceImpactService {
             );
             const ctx = { tx, auth, grants, today };
             const o = await this.executeMove(ctx, a, q.fromDate, 'Move preview', now);
+            // Security review L1: run the deferred (commit-time) checks now, so a move that would
+            // fail at commit is refused here too, instead of receiving a token.
+            await tx.$executeRawUnsafe('SET CONSTRAINTS ALL IMMEDIATE');
             const undeliverable =
               o.undeliverable.size > 0
                 ? await undeliverableView(this.authz, tx, auth, grants, today, o.undeliverable)

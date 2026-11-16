@@ -7,7 +7,7 @@ import {
   moveFutureDutiesResponseSchema,
   SCHEDULE_ROUTES,
 } from '@iok/contracts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Field } from '@/components/ui/field';
@@ -19,7 +19,12 @@ import { useIdempotentOperation } from '@/lib/idempotency';
 import { todayInToronto } from '@/lib/format';
 import { formatLongDate, isDate, recurrenceText, timeRange } from '@/lib/scheduling';
 import { useSession } from '@/lib/session-context';
-import { BLOCKER_LABEL, HELD_REASON_LABEL } from '@/lib/move-duties';
+import {
+  BLOCKER_LABEL,
+  type BlockerCode,
+  ENFORCEMENT_LABEL,
+  HELD_REASON_LABEL,
+} from '@/lib/move-duties';
 import { fieldErrorsOf, queryString } from '@/lib/workforce';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -60,6 +65,9 @@ export function MoveDutiesDialog({
   const [local, setLocal] = useState<Record<string, string>>({});
   const reviewRef = useRef<HTMLHeadingElement>(null);
   const staleRef = useRef<HTMLDivElement>(null);
+  const ids = { to: useId(), reason: useId(), ack: useId(), ackError: useId() };
+  const focusById = (id: string) =>
+    requestAnimationFrame(() => document.getElementById(id)?.focus());
 
   useEffect(() => {
     if (preview && !stale) reviewRef.current?.focus();
@@ -93,6 +101,9 @@ export function MoveDutiesDialog({
       found.ack = 'Acknowledge that some people will not see the notice.';
     }
     setLocal(found);
+    // UX review D3: take the user to the first problem (the footer button may be far away).
+    if (found.reason) focusById(ids.reason);
+    else if (found.ack) focusById(ids.ack);
     if (Object.keys(found).length > 0 || !p.previewToken) return;
     // The token of exactly this preview; the API recomputes the move under its locks and
     // refuses any difference. It is never refreshed or resent automatically.
@@ -116,11 +127,16 @@ export function MoveDutiesDialog({
         operation.reset();
         const n = res.data.moved.length;
         const t = res.data.templates.filter((x) => x.to !== null).length;
+        const ended = res.data.templates.length;
+        const held = p.duties.filter((x) => x.outcome === 'DRAFT').length;
         onDone(
           [
-            n === 0
-              ? 'No future duties to move.'
-              : `${plural(n, 'duty', 'duties')} moved${res.data.publicationId ? ' and published where allowed' : ''}.`,
+            n > 0
+              ? `${plural(n, 'duty', 'duties')} moved${res.data.publicationId ? ' and published where allowed' : ''}${held > 0 ? ` (${held} left as draft${held === 1 ? '' : 's'} for a publisher)` : ''}.`
+              : '',
+            ended > 0
+              ? `${plural(ended, 'template')} ended or cancelled on the current assignment.`
+              : '',
             t > 0 ? `${plural(t, 'draft template')} created on the new assignment.` : '',
           ]
             .filter(Boolean)
@@ -159,6 +175,7 @@ export function MoveDutiesDialog({
           <Alert tone="info">This person has no other active assignment to move duties to.</Alert>
         ) : null}
         <Select
+          id={ids.to}
           label="Move to (required)"
           value={to}
           error={errors.toAssignmentId ?? null}
@@ -182,29 +199,45 @@ export function MoveDutiesDialog({
   const p = preview;
   const published = p.duties.filter((x) => x.outcome === 'PUBLISHED').length;
   const drafts = p.duties.length - published;
+  const downgraded = p.duties.filter((x) => x.published && x.outcome === 'DRAFT').length;
   const successors = p.templates.filter((t) => t.successor !== null).length;
+  const nothing = p.duties.length === 0 && p.templates.length === 0;
+  // UX review D1: in a blocked preview no successor exists, so no outcome is shown.
+  const blockedBy = new Map<string, BlockerCode>();
+  for (const b of p.blockers) for (const id of b.occurrenceIds) blockedBy.set(id, b.code);
+  const what = [
+    p.duties.length > 0 ? plural(p.duties.length, 'duty', 'duties') : '',
+    p.templates.length > 0 ? plural(p.templates.length, 'template') : '',
+  ]
+    .filter(Boolean)
+    .join(' and ');
   return (
     <FormDialog
       open
       size="lg"
       title="Move future duties"
-      description={`${from.program.name} · ${from.position.title} → ${
+      description={`From ${from.program.name} · ${from.position.title} to ${
         target ? `${target.program.name} · ${target.position.title}` : 'the new assignment'
       }, from ${formatLongDate(p.fromDate)}.`}
       submitLabel={
-        p.canMove ? `Confirm: move ${plural(p.duties.length, 'duty', 'duties')}` : 'Cannot move'
+        !p.canMove ? 'Cannot move' : nothing ? 'Nothing to move' : `Confirm: move ${what}`
       }
       busy={busy}
       error={error}
       onClose={onClose}
       onSubmit={() => confirm(p)}
       onReload={onReload}
-      submitDisabled={!p.canMove || stale}
+      submitDisabled={!p.canMove || stale || nothing}
     >
       <div className="space-y-4">
         <h3 ref={reviewRef} tabIndex={-1} className="text-base font-semibold outline-none">
           Review the move
         </h3>
+        {nothing && p.canMove ? (
+          <Alert tone="info">
+            Nothing to move: no unstarted duty and no recurring template continues from this day.
+          </Alert>
+        ) : null}
         {stale ? (
           <div ref={staleRef} tabIndex={-1} className="outline-none">
             <Alert tone="warning" title="The schedule changed since this review">
@@ -234,12 +267,27 @@ export function MoveDutiesDialog({
 
         <section aria-labelledby="move-duties-heading" className="space-y-2">
           <h4 id="move-duties-heading" className="text-sm font-semibold">
-            Duties ({p.duties.length}): {published} published at once, {drafts} as drafts
+            {p.canMove
+              ? `Duties (${p.duties.length}): ${published} published at once, ${drafts} as drafts`
+              : `Duties in this range (${p.duties.length})`}
           </h4>
+          {p.canMove && downgraded > 0 ? (
+            <Alert tone="warning">
+              {plural(downgraded, 'published duty', 'published duties')} will become{' '}
+              {downgraded === 1 ? 'a draft' : 'drafts'} on the new assignment. The person stops
+              seeing {downgraded === 1 ? 'it' : 'them'} until a publisher publishes{' '}
+              {downgraded === 1 ? 'it' : 'them'}.
+            </Alert>
+          ) : null}
           {p.duties.length === 0 ? (
             <p className="text-sm text-ink-muted">No unstarted duties from this day on.</p>
           ) : (
-            <div className="max-h-60 overflow-auto rounded-control border border-line">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-label="Duties in the move"
+              className="overflow-auto rounded-control border border-line focus-visible:outline-2 focus-visible:outline-brand-600 sm:max-h-60"
+            >
               <table className="w-full text-left text-sm">
                 <caption className="sr-only">Duties that move, and what each becomes</caption>
                 <thead className="bg-surface-muted text-xs text-ink-muted">
@@ -251,7 +299,7 @@ export function MoveDutiesDialog({
                       Time
                     </th>
                     <th scope="col" className="px-3 py-2">
-                      Becomes
+                      {p.canMove ? 'Becomes' : 'Status'}
                     </th>
                   </tr>
                 </thead>
@@ -260,14 +308,26 @@ export function MoveDutiesDialog({
                     <tr key={x.occurrenceId} className="border-t border-line">
                       <td className="px-3 py-2">
                         {formatLongDate(x.localDate)}
-                        {x.label ? <span className="block text-ink-muted">{x.label}</span> : null}
+                        {x.label ? (
+                          <span className="block break-words text-ink-muted">{x.label}</span>
+                        ) : null}
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         {timeRange(x.localStartTime, x.localEndTime, x.endDayOffset)}
                       </td>
                       <td className="px-3 py-2">
-                        {x.outcome === 'PUBLISHED' ? 'Published' : 'Draft'}
-                        {x.heldReasons.length > 0 ? (
+                        {!p.canMove
+                          ? blockedBy.has(x.occurrenceId)
+                            ? `Cannot move: ${BLOCKER_LABEL[blockedBy.get(x.occurrenceId) as BlockerCode].title.toLowerCase()}`
+                            : 'Would move once the blockers are resolved'
+                          : x.outcome === 'PUBLISHED'
+                            ? x.published
+                              ? 'Published'
+                              : 'Published (new)'
+                            : x.published
+                              ? 'Published → draft'
+                              : 'Draft'}
+                        {p.canMove && x.heldReasons.length > 0 ? (
                           <span className="block text-ink-muted">
                             {x.heldReasons.map((r) => HELD_REASON_LABEL[r]).join('; ')}
                           </span>
@@ -298,7 +358,7 @@ export function MoveDutiesDialog({
             <ul className="space-y-2 text-sm">
               {p.templates.map((t) => (
                 <li key={t.templateId} className="rounded-control border border-line px-3 py-2">
-                  <p className="font-medium">
+                  <p className="font-medium break-words">
                     {t.label ?? 'Untitled template'} · {recurrenceText(t.weekdays, t.intervalWeeks)}{' '}
                     · {timeRange(t.localStartTime, t.localEndTime, t.endDayOffset)}
                   </p>
@@ -318,7 +378,9 @@ export function MoveDutiesDialog({
                             ? ''
                             : ' Its work location is not copied (another program, or none set).'
                         }`
-                      : 'No draft copy: every remaining date already exists as a duty, and moves above.'}
+                      : t.notCarried.length > 0
+                        ? 'No draft copy: the remaining dates fall outside the new assignment.'
+                        : 'No draft copy: every remaining date already exists as a duty, and moves above.'}
                   </p>
                   {t.notCarried.map((n) => (
                     <p key={`${n.reason}${n.from}`} className="text-warning-700">
@@ -327,7 +389,7 @@ export function MoveDutiesDialog({
                       {n.reason === 'AFTER_DESTINATION_END'
                         ? 'after the new assignment ends'
                         : 'before the new assignment starts'}
-                      ).
+                      ). No duties will be scheduled for these dates on either assignment.
                     </p>
                   ))}
                 </li>
@@ -350,13 +412,17 @@ export function MoveDutiesDialog({
             })`}
           >
             <ul className="list-disc pl-5">
-              {p.eligibility.map((f) => (
-                <li key={`${f.occurrenceId}${f.requirementId}`}>
-                  {f.qualificationTypeName}:{' '}
-                  {f.outcome === 'EXPIRING_SOON' ? 'expiring soon' : 'not met'} (
-                  {f.enforcement.toLowerCase()})
-                </li>
-              ))}
+              {p.eligibility.map((f, i) => {
+                const date = p.duties.find((x) => x.occurrenceId === f.occurrenceId)?.localDate;
+                return (
+                  <li key={`${f.occurrenceId ?? i}:${f.requirementId}`}>
+                    {date ? `${formatLongDate(date)}: ` : ''}
+                    {f.qualificationTypeName}:{' '}
+                    {f.outcome === 'EXPIRING_SOON' ? 'expiring soon' : 'not met'} (
+                    {ENFORCEMENT_LABEL[f.enforcement]})
+                  </li>
+                );
+              })}
             </ul>
           </Alert>
         ) : null}
@@ -364,6 +430,7 @@ export function MoveDutiesDialog({
         {p.canMove ? (
           <>
             <TextArea
+              id={ids.reason}
               label="Reason (required)"
               value={reason}
               maxLength={500}
@@ -373,22 +440,33 @@ export function MoveDutiesDialog({
             {p.acknowledgementsRequired.length > 0 ? (
               <label className="flex items-start gap-2 text-sm">
                 <input
+                  id={ids.ack}
                   type="checkbox"
-                  className="mt-1"
+                  className="mt-1 size-4"
                   checked={ack}
+                  aria-invalid={errors.ack ? true : undefined}
+                  aria-describedby={errors.ack ? ids.ackError : undefined}
                   onChange={(e) => setAck(e.target.checked)}
                 />
                 <span>
                   <span className="font-medium">Some people will not see the in-app notice</span>
                   <span className="block text-ink-muted">
                     {p.undeliverable.people.length > 0
-                      ? `${p.undeliverable.people.map((x) => x.displayName).join(', ')}. `
-                      : ''}
+                      ? `${p.undeliverable.people.map((x) => x.displayName).join(', ')}${
+                          p.undeliverable.count > p.undeliverable.people.length
+                            ? ` and ${p.undeliverable.count - p.undeliverable.people.length} other(s)`
+                            : ''
+                        }. `
+                      : `${plural(p.undeliverable.count, 'person', 'people')}. `}
                     Tell them another way.
                   </span>
-                  {errors.ack ? <span className="block text-danger-700">{errors.ack}</span> : null}
                 </span>
               </label>
+            ) : null}
+            {errors.ack ? (
+              <p id={ids.ackError} className="text-sm text-danger-700">
+                {errors.ack}
+              </p>
             ) : null}
           </>
         ) : null}
@@ -398,6 +476,9 @@ export function MoveDutiesDialog({
             setPreview(null);
             setStale(false);
             setLocal({});
+            setError(null);
+            // UX review D2: keep the keyboard user's place.
+            focusById(ids.to);
           }}
           disabled={busy}
         >

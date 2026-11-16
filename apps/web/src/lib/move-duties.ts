@@ -29,3 +29,13 @@ export const BLOCKER_LABEL: Record<BlockerCode, { title: string; help: string }>
     help: 'Choose a later first day, or change the new assignment’s dates first.',
   },
 };
+
+/** How an eligibility requirement is enforced (as worded in the Publication Centre). */
+export const ENFORCEMENT_LABEL: Record<
+  MoveFutureDutiesPreview['eligibility'][number]['enforcement'],
+  string
+> = {
+  BLOCKING: 'blocking',
+  ADVISORY: 'advisory',
+  UNCLASSIFIED: 'not classified',
+};

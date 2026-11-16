@@ -731,12 +731,17 @@ test('7 (move future duties, D-2): review the preview, survive a stale review, t
     label: `Renamed ${tag()}`,
     reason: 'Synthetic concurrent edit',
   });
+  // Confirming without a reason takes focus to the reason (UX review D3).
+  await dialog.getByRole('button', { name: 'Confirm: move 1 duty and 1 template' }).click();
+  await expect(dialog.getByLabel('Reason (required)')).toBeFocused();
   await dialog.getByLabel('Reason (required)').fill('Synthetic position change');
   // Rania has no account: the notice cannot be delivered, so the acknowledgement is required.
   await dialog.getByLabel(/Some people will not see the in-app notice/).check();
-  await dialog.getByRole('button', { name: 'Confirm: move 1 duty' }).click();
+  await dialog.getByRole('button', { name: 'Confirm: move 1 duty and 1 template' }).click();
   await expect(dialog.getByText('The schedule changed since this review')).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Confirm: move 1 duty' })).toBeDisabled();
+  await expect(
+    dialog.getByRole('button', { name: 'Confirm: move 1 duty and 1 template' }),
+  ).toBeDisabled();
   expect(
     (
       await call<{ items: unknown[] }>(
@@ -749,9 +754,11 @@ test('7 (move future duties, D-2): review the preview, survive a stale review, t
   await dialog.getByRole('button', { name: 'Review again' }).click();
   await expect(dialog.getByRole('heading', { name: 'Review the move' })).toBeFocused();
   await dialog.getByLabel(/Some people will not see the in-app notice/).check();
-  await dialog.getByRole('button', { name: 'Confirm: move 1 duty' }).click();
+  await dialog.getByRole('button', { name: 'Confirm: move 1 duty and 1 template' }).click();
   await expect(
-    page.getByText(/1 duty moved and published where allowed\. 1 draft template created/),
+    page.getByText(
+      /1 duty moved and published where allowed\. 1 template ended or cancelled on the current assignment\. 1 draft template created/,
+    ),
   ).toBeVisible();
   const moved = await call<{ items: { assignmentId: string; status: string }[] }>(
     w.owner,
@@ -794,12 +801,17 @@ test('7b (move future duties, D-2): a blocked move explains why, offers no confi
     dialog.getByRole('alert').filter({ hasText: 'cannot be moved, so nothing will be moved' }),
   ).toBeVisible();
   await expect(dialog.getByText(/Duties with coverage requests \(1\)/)).toBeVisible();
+  await expect(dialog.getByText('Duties in this range (1)')).toBeVisible();
+  await expect(
+    dialog.getByRole('cell', { name: /^Cannot move: duties with coverage requests/ }),
+  ).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Cannot move' })).toBeDisabled();
   await expect(dialog.getByLabel('Reason (required)')).toHaveCount(0);
   await noHorizontalScroll(page);
   await axe(page);
   await dialog.getByRole('button', { name: 'Change destination or day' }).click();
   await expect(dialog.getByRole('button', { name: 'Review the move' })).toBeVisible();
+  await expect(dialog.getByLabel('Move to (required)')).toBeFocused();
 });
 
 test('34–36: mobile layouts at 390 and 320 px, keyboard focus and axe on the new views', async ({
