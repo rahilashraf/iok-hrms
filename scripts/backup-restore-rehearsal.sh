@@ -97,6 +97,12 @@ SELECT 'overlap_authorization_occurrences=' || count(*) FROM overlap_authorizati
 SELECT 'eligibility_requirements=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || enforcement || version, '|' ORDER BY id)), '-') FROM eligibility_requirements;
 SELECT 'scheduling_settings=' || count(*) || ' active=' || count(*) FILTER (WHERE eligibility_enforcement_active_at IS NOT NULL) FROM scheduling_settings;
 SELECT 'publication_snapshots=' || count(*) FILTER (WHERE eligibility_snapshot IS NOT NULL) FROM schedule_publication_items;
+SELECT 'coverage_requirements=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || occurrence_id || start_at || end_at || release_state || revision || coalesce(published_revision::text, '-') || coalesce(published_release_state::text, '-') || version, '|' ORDER BY id)), '-') FROM coverage_requirements;
+SELECT 'coverage_requirement_revisions=' || count(*) FROM coverage_requirement_revisions;
+SELECT 'coverage_assignments=' || count(*) || ' ' || coalesce(md5(string_agg(id::text || requirement_id || substitute_assignment_id || start_at || end_at || status || coalesce(published_status::text, '-') || revision || coalesce(published_revision::text, '-') || version, '|' ORDER BY id)), '-') FROM coverage_assignments;
+SELECT 'coverage_assignment_revisions=' || count(*) FROM coverage_assignment_revisions;
+SELECT 'notifications=' || count(*) || ' unread=' || count(*) FILTER (WHERE read_at IS NULL) || ' ' || coalesce(md5(string_agg(id::text || recipient_person_id || kind || delivery_state || publication_id || coalesce(read_at::text, '-'), '|' ORDER BY id)), '-') FROM notifications;
+SELECT 'published_duties_md5=' || coalesce(md5(string_agg(id::text || coalesce(published_revision::text, '-') || coalesce(published_start_at::text, '-') || published_live, '|' ORDER BY id)), '-') FROM shift_occurrences;
 SELECT 'slot_duties=' || count(*) FILTER (WHERE slot_id IS NOT NULL) || ' successors=' || count(*) FILTER (WHERE succeeds_occurrence_id IS NOT NULL) FROM shift_occurrences;
 SELECT 'constraints=' || count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public';
 SELECT 'triggers=' || string_agg(tgname, ',' ORDER BY tgname) FROM pg_trigger WHERE NOT tgisinternal;

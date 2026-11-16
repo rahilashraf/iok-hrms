@@ -10,7 +10,7 @@ import {
   publish,
   type ScheduleWorld,
 } from './support/schedule-world';
-import { useSession } from './support/ui';
+import { useSession, settled } from './support/ui';
 
 /**
  * Phase 3, Batch 3.6: the administrative scheduling frontend (calendar, duty drawer, templates,
@@ -40,7 +40,7 @@ async function open(page: Page, who: Signed, path: string) {
 }
 
 async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
+  const results = await new AxeBuilder({ page: await settled(page) })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);

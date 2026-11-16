@@ -262,7 +262,7 @@ test.describe('account administration', () => {
     await revoke.getByRole('button', { name: 'Revoke role' }).click();
     await expect(page.getByText('Administrator revoked')).toBeVisible();
     const history = page.locator('section').filter({ hasText: 'Role history' });
-    await expect(history.getByText('Revoked')).toBeVisible();
+    await expect(history.getByText('Revoked', { exact: true })).toBeVisible();
     await expect(history.getByText(/by you/)).toHaveCount(1);
   });
 

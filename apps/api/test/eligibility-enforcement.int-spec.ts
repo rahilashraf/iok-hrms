@@ -601,6 +601,99 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
       }
     });
 
+    it('PP-L4: a qualification issued after the duty starts never meets it; issued that day or undated does', async () => {
+      // Owner rule (2026-11-12, OPEN-DECISIONS §13): a qualification whose issue date is later
+      // than the duty's start date must not satisfy the requirement; expiry stays checked
+      // against the end date. An unknown issue date is not "later".
+      const typeId = await qualificationType();
+      const date = nextDay();
+      const withIssue = async (issuedOn?: string) => {
+        const ctx = await setup();
+        await requirement(typeId, ctx.program, 'BLOCKING');
+        const q = s.ok(
+          await s.call(admin, 'post', `/people/${ctx.person}/qualifications`, {
+            qualificationTypeId: typeId,
+            ...(issuedOn ? { issuedOn } : {}),
+          }),
+          201,
+        ).body as { id: string; version: number };
+        s.ok(
+          await s.call(owner, 'post', `/qualifications/${q.id}/verifications`, {
+            qualificationVersion: q.version,
+            decision: 'VERIFIED',
+            method: 'ORIGINAL_SIGHTED',
+          }),
+          201,
+        );
+        return ctx;
+      };
+      const oneOff = (assignmentId: string, extra: Record<string, unknown> = {}) =>
+        s.call(owner, 'post', '/schedules/occurrences', {
+          assignmentId,
+          localDate: date,
+          localStartTime: '22:00',
+          localEndTime: '02:00',
+          endDayOffset: 1,
+          reason: 'Synthetic one-off',
+          ...extra,
+        });
+      // Issued on the duty's end date (after its start): refused, as if not held.
+      const late = await withIssue(addDays(date, 1));
+      const refused = await oneOff(late.assignment);
+      s.problem(refused, 422, 'NOT_ELIGIBLE');
+      expect(body(refused).eligibilityFindings).toEqual([
+        expect.objectContaining({ enforcement: 'BLOCKING', outcome: 'UNMET' }),
+      ]);
+      expect(await prisma.shiftOccurrence.count({ where: { assignmentId: late.assignment } })).toBe(
+        0,
+      );
+      // Issued on the duty's start date, or with no issue date: met.
+      for (const ctx of [await withIssue(date), await withIssue()]) {
+        s.ok(await oneOff(ctx.assignment), 201);
+      }
+    });
+
+    it('PP-L4: a later-issued qualification blocks existing (backfilled) duties at publication and in the report', async () => {
+      const typeId = await qualificationType();
+      const { program, person, assignment } = await setup();
+      const date = nextDay();
+      // The duty exists before the requirement does (as historical or backfilled duties do).
+      const x = await duty(assignment, date);
+      const r = await requirement(typeId, program, 'BLOCKING');
+      const q = s.ok(
+        await s.call(admin, 'post', `/people/${person}/qualifications`, {
+          qualificationTypeId: typeId,
+          issuedOn: addDays(date, 2),
+        }),
+        201,
+      ).body as { id: string; version: number };
+      s.ok(
+        await s.call(owner, 'post', `/qualifications/${q.id}/verifications`, {
+          qualificationVersion: q.version,
+          decision: 'VERIFIED',
+          method: 'ORIGINAL_SIGHTED',
+        }),
+        201,
+      );
+      const pv = await preview(program, date);
+      expect(pv.blocking).toContainEqual({
+        code: 'SAFEGUARDING_REQUIREMENT_UNMET',
+        subjectType: 'OCCURRENCE',
+        subjectId: x.id,
+        requirementId: r.id,
+      });
+      s.problem(await publish(program, date), 422, 'PUBLICATION_BLOCKED');
+      expect(
+        (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: x.id } })).publishedRevision,
+      ).toBeNull();
+      // The report's SQL form agrees: the duty counts as unmet (PP-L4 in MET_SQL).
+      const report = s.ok(
+        await s.call(owner, 'get', '/organization/eligibility-requirements/classification-report'),
+        200,
+      ).body as { items: { requirementId: string; unmetFutureDuties: number | null }[] };
+      expect(report.items.find((i) => i.requirementId === r.id)?.unmetFutureDuties).toBe(1);
+    });
+
     it('bulk one-off creation applies the same eligibility checks to every item (Scenario F)', async () => {
       const blockingType = await qualificationType();
       const advisoryType = await qualificationType();

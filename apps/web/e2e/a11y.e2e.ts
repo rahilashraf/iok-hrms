@@ -12,7 +12,7 @@ import {
   totp,
 } from './support/fixtures';
 import { customRole, insertGrant } from './support/scoped-world';
-import { fillLogin, setupKey, useSession } from './support/ui';
+import { fillLogin, setupKey, useSession, settled } from './support/ui';
 
 /**
  * Automated accessibility audit (axe-core, WCAG 2.0/2.1/2.2 A and AA rules) of every Phase 1
@@ -36,7 +36,7 @@ const failures: string[] = [];
 
 async function check(page: Page, label: string) {
   await page.waitForLoadState('networkidle');
-  const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  const result = await new AxeBuilder({ page: await settled(page) }).withTags(TAGS).analyze();
   for (const v of result.violations) {
     failures.push(
       `${label}: [${v.impact ?? 'n/a'}] ${v.id} — ${v.help} (${v.nodes.length} node(s): ${v.nodes

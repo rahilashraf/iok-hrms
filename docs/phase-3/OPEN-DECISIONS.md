@@ -729,3 +729,49 @@ Frontend only; no API or schema change. Reconciliation and design choices: [`BAT
 | G13 | The roadmap lists classification report and activation pages for 3.7; the brief does not. | Not built; safeguarding enforcement not activated.                                  | Awaiting owner review |
 
 **Carried forward unchanged:** PP-L4, F3, F8, P33-14, SM5, the narrow P32-10/F1 exception, the Batch 3.4–3.6 security residuals, the known test-fixture reliability issues, and the deferred enhancements G1, G2, G4 (G5 and G6 also not implemented).
+
+## 18. Batch 3.8: final integration, performance, security and acceptance (2026-11-16)
+
+Working notes: [`BATCH-3.8-NOTES.md`](BATCH-3.8-NOTES.md). Final report: [`PHASE-3-ACCEPTANCE.md`](PHASE-3-ACCEPTANCE.md).
+
+**Owner dispositions recorded at Batch 3.8 authorization:**
+
+| ID                 | Disposition                                                                                                                               |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| G8                 | Owner-approved **deferred enhancement** (Coverage Board holder, substitute and status filters).                                           |
+| G9                 | Owner-approved **deferred enhancement** (single coverage-request read).                                                                   |
+| G10                | Owner-approved **deferred enhancement** (overlap-revocation dry run).                                                                     |
+| G11                | Owner-approved **deferred enhancement** (candidate position titles).                                                                      |
+| G12                | Owner-approved **deferred enhancement** (engagement-level impact preview).                                                                |
+| G13                | Approved for **scope review in 3.8 only**, not for implementation. Assessment and proposal: BATCH-3.8-NOTES §3. Decision **D-G13** below. |
+| G1, G2, G4, G5, G6 | Unchanged: deferred, and not implemented.                                                                                                 |
+
+**Corrections made in 3.8 under the Owner's instruction 4 (small, approved-design corrections, with regression tests):**
+
+- **PP-L4:** the issue-date rule (holders and substitutes; the report and activation counts agree).
+- **F3 (2):** `unstaffed: null` for organization-managed slots below organization scope. The contract field is now nullable.
+- **F8 (3):** the weekly read-only `iok-cli schedule-invariants-check` command.
+
+Details and tests: BATCH-3.8-NOTES §1. None of them changes a policy.
+
+**New decisions requested from the Owner (none implemented):**
+
+| ID    | Question                                                                                                         | Options                                                                                                                               | Impact                                                                                       | Recommendation                                                                      |
+| ----- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| D-G13 | Safeguarding administration screens (approved for 3.7 by the roadmap; not built)                                 | A: accept Phase 3 without them and build them before any production activation. B: authorize the narrow 3.8b UI (BATCH-3.8-NOTES §3). | No SA needs a screen. Activation stays an Owner API procedure (R11.3) until built.           | **A**                                                                               |
+| D-1   | SA24 daily "unique / attributed time, scheduled not worked" totals are not implemented                           | Implement in Phase 3 (API and My Schedule); defer to Phase 4 attendance; withdraw                                                     | Expected segments already carry each interval and its authorization id; totals are derivable | Defer to Phase 4 (computed with attendance), recorded as an SA24 residual           |
+| D-2   | SA47: "move future duties" does not re-home templates                                                            | Re-home templates (new successor templates); end the templates and require a new one; accept                                          | Recurring work stays on the old assignment's template until ended                            | Re-home as drafts, mirroring the R4.5 transfer behaviour, in a later batch          |
+| D-3   | SA61–SA62 duty groups / co-teaching (S33 approved) were never built (`dutyGroupId` always null, P35-14)          | Build in a Phase 3 follow-up; defer to a later phase; withdraw S33                                                                    | Co-teaching is scheduled as independent duties today                                         | Explicitly defer (or withdraw) S33 so the baseline matches the product              |
+| D-4   | PP-L4 assumptions: an unknown issue date satisfies the rule; the rule applies to every tier (security review L2) | Confirm; require `issued_on` for types used by BLOCKING requirements; report "issue date unknown" findings                            | Without an issue date the rule cannot apply                                                  | Confirm the tier rule, and require `issued_on` for BLOCKING types before activation |
+| D-5   | P33-14 cross-program BUSY probing has no read audit or rate limit                                                | Audit BUSY disclosures; a per-Person rate limit; accept                                                                               | Low; times only are disclosed                                                                | Audit event, before production                                                      |
+| D-6   | Intermittent preview p95 failures (environment sensitivity; docs/perf/phase-3-3.8.md)                            | (a) move the S31 smoke out of check 10 to the perf config; (b) CHECKPOINT after its seed (`pg_checkpoint` role); (c) nearest-rank p95 | Thresholds unchanged in every option                                                         | (a)                                                                                 |
+| D-7   | F-P1: the organization-wide published overlaps page takes 2.0–2.2 s at worst-case density (nested-loop plan)     | Fix the query shape before production; accept                                                                                         | Management view only; results correct                                                        | Fix before production                                                               |
+| D-8   | SA88: the R11.2 explanatory message for an unclassified requirement is not built (code and id only)              | Add the message; accept                                                                                                               | Visible only after activation                                                                | Add before activation                                                               |
+| D-9   | SA79: the R6.4 configuration warning on the Scheduling home page is not built (the Publication Centre shows it)  | Build; accept                                                                                                                         | Single-publisher programs                                                                    | Build with the G13 or Phase 4 UI work                                               |
+| D-10  | Next.js 16.4.2 moderate advisory GHSA-mfr8-8qww-v76h (`use cache` with `unstable_cache`; the app uses neither)   | Upgrade to ≥ 16.4.5 in a dependency batch; accept until then                                                                          | Not exploitable in the current code (grep)                                                   | Upgrade before production                                                           |
+| D-11  | Confirm the narrowed P32-10/F1 workforce-impact publication exception as final                                   | Confirm; revisit                                                                                                                      | Implemented and tested                                                                       | Confirm                                                                             |
+
+**Carried forward unchanged (open):**
+
+- **Before production:** F3 (4) re-review; F8 (1), (2) and (4), the role split and privilege verification; P33-14.
+- **Open, non-blocking:** SM5; the 3.4B L2, 3.5 L1 and 3.5 L3 residuals; G1, G2, G4, G5, G6 and G8–G12.

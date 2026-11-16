@@ -21,8 +21,10 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
  *   assignment's engagement kind, match the requirement (a null dimension matches any), and the
  *   duty's attribution date lies within the requirement's dates;
  * - it is **met** when the Person has an active qualification of the type whose latest
- *   verification decision is `VERIFIED` and whose expiry (if any) is on or after the duty's
- *   **end** local date (an overnight duty must be covered until it ends);
+ *   verification decision is `VERIFIED`, whose issue date (if known) is on or before the
+ *   duty's **start** local date (PP-L4, Owner rule 2026-11-12, Batch 3.8), and whose expiry
+ *   (if any) is on or after the duty's **end** local date (an overnight duty must be covered
+ *   until it ends);
  * - `EXPIRING_SOON` (within 30 days of that date) is met, with a warning.
  *
  * **Tiers** (R3.2, R11.2), applied only when enforcement is ACTIVE:
@@ -87,6 +89,8 @@ interface AppliesRow {
   occurrence_id: string;
   assignment_id: string;
   person_id: string;
+  /** The duty's attribution (start) local date: a qualification must be issued by then. */
+  start_date: Date;
   end_date: Date;
   requirement_id: string | null;
   enforcement: RequirementEnforcement | null;
@@ -113,7 +117,7 @@ export async function evaluateDuties(
       JOIN assignments a ON a.id = o.assignment_id
       JOIN engagements e ON e.id = a.engagement_id
       WHERE o.id = ANY(${ids}::uuid[]))
-    SELECT d.id AS occurrence_id, d.assignment_id, d.person_id, d.end_date,
+    SELECT d.id AS occurrence_id, d.assignment_id, d.person_id, d.local_date AS start_date, d.end_date,
            r.id AS requirement_id, r.enforcement::text AS enforcement,
            t.id AS type_id, t.name::text AS type_name
     FROM d
@@ -141,7 +145,7 @@ export interface SubstituteSubject {
  * attribution date, and by the **substitute's** engagement kind; it is met by the
  * **substitute Person**'s qualifications valid on the duty's end local date (P34A-4). One entry
  * per subject in input order; `occurrenceId` of each result carries the subject's `key`.
- * The Phase 2 and 3.4A semantics are unchanged (PP-L4 stays open).
+ * The Phase 2 and 3.4A semantics are unchanged, apart from the PP-L4 issue-date rule.
  */
 export async function evaluateSubstitutes(
   reader: Reader,
@@ -162,7 +166,7 @@ export async function evaluateSubstitutes(
       JOIN shift_occurrences o ON o.id = x.occurrence_id
       JOIN assignments a ON a.id = x.assignment_id
       JOIN engagements e ON e.id = a.engagement_id)
-    SELECT d.id AS occurrence_id, d.assignment_id, d.person_id, d.end_date,
+    SELECT d.id AS occurrence_id, d.assignment_id, d.person_id, d.local_date AS start_date, d.end_date,
            r.id AS requirement_id, r.enforcement::text AS enforcement,
            t.id AS type_id, t.name::text AS type_name
     FROM d
@@ -193,12 +197,13 @@ async function evaluateRows(
             id: string;
             person_id: string;
             type_id: string;
+            issued_on: Date | null;
             expires_on: Date | null;
             decision: 'VERIFIED' | 'REJECTED' | 'REVOKED' | null;
             verification_id: string | null;
           }[]
         >`
-          SELECT q.id, q.person_id, q.qualification_type_id AS type_id, q.expires_on, lv.decision,
+          SELECT q.id, q.person_id, q.qualification_type_id AS type_id, q.issued_on, q.expires_on, lv.decision,
                  lv.id AS verification_id
           FROM person_qualifications q
           LEFT JOIN LATERAL (
@@ -222,8 +227,18 @@ async function evaluateRows(
       byDuty.set(r.occurrence_id, duty);
     }
     if (!r.requirement_id || !r.type_id || !r.enforcement) continue;
+    // PP-L4 (Owner rule 2026-11-12): a qualification issued after the duty's start date never
+    // satisfies a requirement for that duty (every tier; the duty is evaluated as if the Person
+    // did not hold it). An unknown issue date is not "later". Expiry stays checked against the
+    // duty's end date (`evaluatedOn`). The Phase 2 "today" display is unchanged.
+    const startDate = fromDbDate(r.start_date);
     const best = bestQualification(
-      quals.filter((q) => q.person_id === r.person_id && q.type_id === r.type_id),
+      quals.filter(
+        (q) =>
+          q.person_id === r.person_id &&
+          q.type_id === r.type_id &&
+          (q.issued_on === null || fromDbDate(q.issued_on) <= startDate),
+      ),
       evaluatedOn,
     );
     duty.requirements.push({

@@ -451,8 +451,10 @@ function slotStateBadge(slot: TimetableSlot | undefined) {
   return <StatusBadge tone="success">Published</StatusBadge>;
 }
 
-function holderText(ids: readonly string[], names: NameLookup): string {
-  if (ids.length === 0) return 'Unassigned';
+function holderText(ids: readonly string[], names: NameLookup, withheld = false): string {
+  // F3 (2): the API withholds the staffing state of an organization-managed slot from program
+  // readers (`unstaffed: null`); never claim "Unassigned" then (security review 3.8 L1).
+  if (ids.length === 0) return withheld ? 'Managed by the organization' : 'Unassigned';
   return ids
     .map((id) => {
       const n = names(id);
@@ -536,7 +538,7 @@ function TimetableGrid({
                           {value.localStartTime}–{value.localEndTime}
                         </span>
                         <span className="block max-w-48 text-xs text-ink-muted [overflow-wrap:anywhere]">
-                          {holderText(value.holders, names)}
+                          {holderText(value.holders, names, !edit && slot?.unstaffed === null)}
                           {slot?.hiddenHolders ? ` (+${slot.hiddenHolders} not shown)` : ''}
                         </span>
                       </>
@@ -1193,7 +1195,7 @@ function ReviewDialog({
               const slot = slots.get(cellKey(e.localDate, e.column));
               const before =
                 slot && slot.status !== 'CANCELLED'
-                  ? `${slot.localStartTime}–${slot.localEndTime} · ${holderText(liveHolders(slot), names)}`
+                  ? `${slot.localStartTime}–${slot.localEndTime} · ${holderText(liveHolders(slot), names, slot.unstaffed === null)}`
                   : 'Empty';
               const after = e.cancelled
                 ? 'Cancelled'

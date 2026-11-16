@@ -25,6 +25,13 @@ describe('iok-cli argument handling', () => {
     expect(help.stdout).toContain('bootstrap-owner');
   });
 
+  it('schedule-invariants-check takes no arguments and is listed in the usage', async () => {
+    expect((await run(['--help'])).stdout).toContain('schedule-invariants-check');
+    const res = await run(['schedule-invariants-check', '--fix']);
+    expect(res.code).toBe(EXIT.usage);
+    expect(res.stderr).toContain('takes no arguments');
+  });
+
   it('rejects unknown commands, unknown options, positionals and missing values', async () => {
     expect((await run(['seed-owner'])).code).toBe(EXIT.usage);
     expect((await run([...valid, '--password', 'x'])).code).toBe(EXIT.usage);

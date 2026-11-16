@@ -673,8 +673,11 @@ export const timetableSlotSchema = z
     publishedRevision: z.number().int().min(1).nullable(),
     pending: z.boolean(),
     version: z.number().int().min(1),
-    /** No visible responsible holder: no expected work. */
-    unstaffed: z.boolean(),
+    /**
+     * No visible responsible holder: no expected work. `null` for an organization-managed slot
+     * read below organization scope (F3 requirement 2): its staffing state is withheld.
+     */
+    unstaffed: z.boolean().nullable(),
     holders: z.array(timetableHolderViewSchema),
     /** Organization scope only: live holders the caller cannot see (never named). */
     hiddenHolders: z.number().int().min(0).nullable(),

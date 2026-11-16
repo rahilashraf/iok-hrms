@@ -14,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --config vitest.config.ts",
     "test:integration": "node scripts/test-database-guard.ts && prisma migrate deploy && tsc -p tsconfig.build.json && vitest run --config vitest.integration.config.ts",
+    "test:perf:s31": "node scripts/test-database-guard.ts && prisma migrate deploy && vitest run --config vitest.perf.config.ts",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "db:migrate:dev": "prisma migrate dev",

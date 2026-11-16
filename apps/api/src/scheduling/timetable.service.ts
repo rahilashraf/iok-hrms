@@ -329,8 +329,15 @@ export class TimetableService {
           pending: s.published_revision !== s.revision,
           version: s.version,
           // Readers below organization scope judge by the holders they may see (never a
-          // hint about hidden holders, PERMISSIONS-AND-SCOPES R13).
-          unstaffed: acc.read.org ? all.length === 0 : shown.length === 0,
+          // hint about hidden holders, PERMISSIONS-AND-SCOPES R13). F3 requirement (2) (Owner
+          // decision, Batch 3.1B; implemented in Batch 3.8): an organization-managed slot never
+          // exposes `unstaffed` below organization scope (`null`, whatever its holders), so its
+          // state cannot be linked to an age-protected holder leaving the reader's view.
+          unstaffed: acc.read.org
+            ? all.length === 0
+            : s.management === 'ORGANIZATION'
+              ? null
+              : shown.length === 0,
           holders: shown.map((h) => ({
             occurrenceId: h.id,
             assignmentId: h.assignment_id,

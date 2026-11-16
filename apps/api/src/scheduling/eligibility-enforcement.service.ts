@@ -26,16 +26,20 @@ const NOT_FOUND_REQUIREMENT = 'No eligibility requirement with this ID.';
 const STALE = 'The record was changed by someone else. Reload it and try again.';
 
 /**
- * Whether the Person of duty `d` (columns `person_id`, `end_date`) meets requirement `r`
- * (column `qualification_type_id`): an active qualification of the type whose latest
- * verification decision is VERIFIED and which has not expired by the duty's end local date.
- * The SQL form of the Phase 2 `bestQualification` MET/EXPIRING_SOON states (R3.3).
+ * Whether the Person of duty `d` (columns `person_id`, `local_date`, `end_date`) meets
+ * requirement `r` (column `qualification_type_id`): an active qualification of the type whose
+ * latest verification decision is VERIFIED, which was issued on or before the duty's start
+ * local date and has not expired by its end local date. The SQL form of the scheduling
+ * evaluation in `eligibility.ts` (R3.3; PP-L4, Owner rule 2026-11-12: a qualification issued
+ * after the duty's start date never satisfies the requirement; an unknown issue date is not
+ * "later").
  */
 const MET_SQL = Prisma.sql`EXISTS (
   SELECT 1 FROM person_qualifications q
   WHERE q.person_id = d.person_id AND q.qualification_type_id = r.qualification_type_id
     AND q.status = 'ACTIVE'
     AND (q.expires_on IS NULL OR q.expires_on >= d.end_date)
+    AND (q.issued_on IS NULL OR q.issued_on <= d.local_date)
     AND (SELECT v.decision FROM qualification_verifications v
          WHERE v.qualification_id = q.id AND v.qualification_version = q.version
          ORDER BY v.decided_at DESC, v.id DESC LIMIT 1) = 'VERIFIED')`;
@@ -247,7 +251,7 @@ export class EligibilityEnforcementService {
                   AND a.start_date <= coalesce(r.end_date, 'infinity'::date)
                   AND coalesce(a.end_date, 'infinity'::date) >= r.start_date) x) AS applicable,
              (SELECT count(*)::int FROM (
-                SELECT a.person_id, ${today}::date AS end_date
+                SELECT a.person_id, ${today}::date AS local_date, ${today}::date AS end_date
                 FROM assignments a JOIN engagements e ON e.id = a.engagement_id
                 WHERE a.status = 'ACTIVE' AND (a.end_date IS NULL OR a.end_date >= ${today}::date)
                   AND (r.program_id IS NULL OR r.program_id = a.program_id)

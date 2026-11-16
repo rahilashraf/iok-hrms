@@ -11,7 +11,7 @@ import {
   signedInAccount,
   tag,
 } from './support/fixtures';
-import { appAlert, useSession } from './support/ui';
+import { appAlert, useSession, settled } from './support/ui';
 
 /**
  * Phase 2, Batch 2.6: the workforce frontend against the real API (Batches 2.3–2.5) and a
@@ -87,7 +87,7 @@ function dialog(page: Page, name: string | RegExp) {
 }
 
 async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
+  const results = await new AxeBuilder({ page: await settled(page) })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);

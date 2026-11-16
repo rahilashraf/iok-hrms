@@ -12,7 +12,7 @@ import {
   scopedAccount,
   today,
 } from './support/scoped-world';
-import { useSession } from './support/ui';
+import { useSession, settled } from './support/ui';
 
 /**
  * Phase 2, Batch 2.9: the supervision and scoped-access frontend against the real API
@@ -40,7 +40,7 @@ async function open(page: Page, who: { cookieValue: string }, path: string) {
 }
 
 async function axe(page: Page) {
-  const results = await new AxeBuilder({ page })
+  const results = await new AxeBuilder({ page: await settled(page) })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
     .analyze();
   expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
