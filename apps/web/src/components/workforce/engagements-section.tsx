@@ -342,7 +342,7 @@ function EngagementCard({
                     {canMoveDuties && a.phase !== 'ENDED' ? (
                       <Button
                         variant="ghost"
-                        aria-label={`Move future duties of ${a.program.name} ${a.position.title}`}
+                        aria-label={`Move duties of ${a.program.name} ${a.position.title}`}
                         onClick={() => onOpen({ kind: 'move-duties', assignment: a })}
                       >
                         Move duties

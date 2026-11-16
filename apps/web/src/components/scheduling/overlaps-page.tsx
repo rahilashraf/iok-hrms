@@ -500,7 +500,7 @@ export function OverlapsPage() {
 
       <Card>
         <CardHeader
-          title="Overlaps"
+          title="Overlapping duties"
           description={`${formatLongDate(from)} to ${formatLongDate(to)} · ${view === 'WORKING' ? 'including duties being prepared' : 'published duties'}`}
         />
         {overlaps.error ? (
@@ -536,7 +536,7 @@ export function OverlapsPage() {
                     </li>
                   </ul>
                   <div className="flex flex-wrap gap-1">
-                    <StatusBadge tone={o.status === 'AUTHORIZED' ? 'neutral' : 'danger'}>
+                    <StatusBadge tone={o.status === 'AUTHORIZED' ? 'neutral' : 'danger'} wrap>
                       {o.status === 'AUTHORIZED' ? 'Approved' : 'Not approved — blocks publishing'}
                     </StatusBadge>
                     {o.differentLocations ? (

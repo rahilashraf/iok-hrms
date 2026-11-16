@@ -186,7 +186,9 @@ function CoverageRow({
           <span className="text-ink-muted">· {intervalText(c.interval)}</span>
         </p>
         <div className="flex flex-wrap gap-1">
-          <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+          <StatusBadge tone={state.tone} wrap>
+            {state.label}
+          </StatusBadge>
           {c.payArrangement ? (
             <StatusBadge tone="neutral">{PAY_ARRANGEMENT_LABEL[c.payArrangement]}</StatusBadge>
           ) : null}
@@ -278,7 +280,9 @@ export function RequirementCard({
             {q.reasonCategory ? ` · ${REASON_CATEGORY_LABEL[q.reasonCategory]}` : ''}
           </p>
           <div className="flex flex-wrap gap-1">
-            <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+            <StatusBadge tone={state.tone} wrap>
+              {state.label}
+            </StatusBadge>
             {fill ? <StatusBadge tone={fill.tone}>{fill.label}</StatusBadge> : null}
             {q.pending ? <StatusBadge tone="info">Changes not yet published</StatusBadge> : null}
             {q.selfPrepared ? (

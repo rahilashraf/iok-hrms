@@ -626,25 +626,27 @@ export function CandidatePickerDialog({
             Nobody in this program can cover this time. Check the program&apos;s assignments.
           </EmptyState>
         ) : (
-          <ul
-            className="max-h-96 divide-y divide-line overflow-y-auto rounded-control border border-line"
+          <div
+            className="max-h-96 overflow-y-auto rounded-control border border-line"
             tabIndex={0}
             role="region"
             aria-label="Candidates"
           >
-            {items.map((c) => (
-              <CandidateRow
-                key={c.assignmentId}
-                candidate={c}
-                name={names(c.assignmentId)}
-                selected={selected === c.assignmentId}
-                onSelect={() => {
-                  setSelected(c.assignmentId);
-                  setAcknowledged(new Set());
-                }}
-              />
-            ))}
-          </ul>
+            <ul className="divide-y divide-line">
+              {items.map((c) => (
+                <CandidateRow
+                  key={c.assignmentId}
+                  candidate={c}
+                  name={names(c.assignmentId)}
+                  selected={selected === c.assignmentId}
+                  onSelect={() => {
+                    setSelected(c.assignmentId);
+                    setAcknowledged(new Set());
+                  }}
+                />
+              ))}
+            </ul>
+          </div>
         )}
         {local.candidate ? (
           <p className="mt-1 text-sm text-danger-700" role="alert">

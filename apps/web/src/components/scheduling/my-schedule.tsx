@@ -51,7 +51,9 @@ function DutyItem({ item }: { item: MyScheduleItem }) {
       <div className="mt-1 flex flex-wrap gap-1">
         <StatusBadge tone="success">Published</StatusBadge>
         {covering ? (
-          <StatusBadge tone="info">Covering for {colleague(item.coveringFor)}</StatusBadge>
+          <StatusBadge tone="info" wrap>
+            Covering for {colleague(item.coveringFor)}
+          </StatusBadge>
         ) : null}
         {notMine ? <StatusBadge tone="neutral">You are not working this duty</StatusBadge> : null}
         {partlyMine ? <StatusBadge tone="warning">Part of this duty only</StatusBadge> : null}
