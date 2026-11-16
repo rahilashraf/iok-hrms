@@ -8,12 +8,12 @@
 
 **Result:** **no Critical or High findings**, **1 Medium**, **2 Low** and **5 Informational**.
 
-| Finding | Severity | Status                                                                                                  |
-| ------- | -------- | ------------------------------------------------------------------------------------------------------- |
-| M1      | Medium   | **Mitigated in the UI** (`ff95ee5`); the complete fix is a backend contract change (owner decision, G7) |
-| L1      | Low      | Fixed in `ff95ee5`                                                                                      |
-| L2      | Low      | Fixed in `ff95ee5`                                                                                      |
-| I1–I5   | Info     | Documented                                                                                              |
+| Finding | Severity | Status                                                                                                                                |
+| ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| M1      | Medium   | **Resolved** by G7, a backend-enforced preview token (owner decision 2026-11-16). Fully resolved per the independent re-review in §G7 |
+| L1      | Low      | Fixed in `ff95ee5`                                                                                                                    |
+| L2      | Low      | Fixed in `ff95ee5`                                                                                                                    |
+| I1–I5   | Info     | Documented                                                                                                                            |
 
 ## Findings and remediation
 
@@ -41,3 +41,57 @@
 - **R6:** `excludeSelfInvolved` is sent only when ticked; the API refuses `SELF_INVOLVED` on its own (browser test 22–23).
 - **CSRF and concurrency:** every mutation passes the CSRF token; edits send `version`; a `409` offers "Load the latest" and never retries.
 - **Fixtures:** synthetic, tagged names; no credentials, PINs or tokens.
+
+## G7 re-review: backend-enforced publication preview token (2026-11-16)
+
+**Reviewer:** the same independent, read-only agent, which made no edits and ran no tests. It reviewed the G7 working tree, then re-verified the fixes for its own findings. **Scope:** `publication.service.ts` (preview, `assess`, token, comparison, `publishLocked`), the contracts, the new error code, the Publication Centre, the internal publication paths, the new suite and every modified test assertion.
+
+**Verdict: M1 is fully resolved.**
+
+- **The published set:** no item, revision, coverage request or coverage assignment the publisher did not review can be published.
+- **Acknowledgements:** an acknowledgement covers only warning subjects the publisher was shown.
+- **Remaining findings:** nothing at Low or above remains.
+
+| ID  | Severity       | Finding                                                                                                                                                                                                                                                        | Status                                                                                                                                                                                                                                                                               |
+| --- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| L1  | Low            | After the token matched, recomputed warnings were checked against acknowledgements by **code** only. A narrowed publication, or an advisory requirement committed between the two evaluations, could add an unseen subject under an already-acknowledged code. | **Fixed:** every recomputed `(code, subject)`, before and after writing, must appear in the reviewed preview, or the publication is refused (`409 PUBLICATION_PREVIEW_STALE`). Covered by a unit test, an integration test that reproduces the narrowing scenario, and mutant G7-12. |
+| L2  | Low (test gap) | The lock-barrier races did not prove the check comes after the **final** re-read.                                                                                                                                                                              | **Fixed:** a new race parks the publication on a duty row lock after its first read and commits a change. Mutant G7-11 (check after the first read) is killed.                                                                                                                       |
+| I-b | Info           | A narrowed publication that genuinely creates a new warning subject cannot be fixed by previewing again.                                                                                                                                                       | **Fixed:** that refusal now says to publish the whole set or ask another publisher (asserted in the test).                                                                                                                                                                           |
+| I-c | Info           | The L2 wait condition matched any ungranted lock.                                                                                                                                                                                                              | **Fixed:** it now waits for a backend blocked by the test's own lock (`pg_blocking_pids`).                                                                                                                                                                                           |
+| I1  | Info           | The gates evaluate the published members a second time after `assess()`, so locks are held longer.                                                                                                                                                             | Accepted. Measured in the program-month publication perf test (`BATCH-3.6-LOCAL-VERIFICATION.md`).                                                                                                                                                                                   |
+| I2  | Info           | A test comment was not backed by an assertion.                                                                                                                                                                                                                 | **Fixed** (comment corrected).                                                                                                                                                                                                                                                       |
+| I-a | Info           | Warning subjects are compared per duty, not per requirement. A second advisory requirement committed milliseconds after the token check, on a duty already listed under the same code, is absorbed.                                                            | Accepted. The publisher has already acknowledged, with a reason, that this duty misses advisory requirements. Blocking requirements always block.                                                                                                                                    |
+| I3  | Info           | The impact-resolution token (3.2) is not bound to the caller.                                                                                                                                                                                                  | Predates G7; out of scope; documented.                                                                                                                                                                                                                                               |
+
+**Confirmed by the reviewer:**
+
+1. **Placement:** the check runs in the publication transaction, after every lock and the final re-read. Writers either serialize on those locks or are re-checked: item writes and overlap approvals take the Person lock, qualifications the Person lock, and account and status changes the exclusive access lock.
+2. **No authorization was weakened.** The route guard and the in-transaction program check come first; a revoked grant gives 403.
+3. **Every existing gate still applies with a valid token:** safeguarding and eligibility, overlaps, self-involvement (R6), blocks and warning acknowledgements with reasons.
+4. **No private state leaks:**
+   - The token is an HMAC with its own HKDF label, bound to the caller, and compared in constant time.
+   - It is computed from exactly what the caller's preview returns, so it is not an oracle.
+   - The 409 has no extensions, and the audit record holds only the program and range.
+5. **No new lock and no new race.**
+6. **Internal publications** (discard, impact resolutions, move-future-duties) keep their own bindings. There is no client-controlled exemption.
+7. **Idempotent replays are correct.**
+8. **Canonicalization is deterministic and collision-free** for the preview's types.
+9. **The frontend** holds the token only with the displayed preview, never resends it automatically, and resets acknowledgements on re-review.
+10. **The modified suites weaken no assertion.** They accept 409 `PUBLICATION_PREVIEW_STALE` only where a change commits after the preview, and still assert that nothing was published.
+
+**Mutation testing:** 12 mutants of the final `publication.service.ts`, all killed by the G7 suite (16 tests).
+
+| Mutant | Change                                           | Failing tests |
+| ------ | ------------------------------------------------ | ------------- |
+| G7-1   | No check                                         | 11            |
+| G7-2   | Check outside the locks (before the transaction) | 5             |
+| G7-3   | Token over items only                            | 2             |
+| G7-4   | No program or range in the token                 | 1             |
+| G7-5   | No caller in the token                           | 2             |
+| G7-6   | Ids only, no revisions                           | 4             |
+| G7-7   | Length-only comparison                           | 11            |
+| G7-8   | Coverage left out                                | 1             |
+| G7-9   | Warnings, eligibility and undeliverable left out | 2             |
+| G7-10  | Stale detected only after writing                | 1             |
+| G7-11  | Check after the first read                       | 3             |
+| G7-12  | No warning-subject check                         | 1             |

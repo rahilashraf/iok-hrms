@@ -473,7 +473,7 @@ describe('publication preview token (G7, PostgreSQL)', () => {
     const p = await preview(admin, w.program, date, date);
     expect(p.warnings.map((v) => v.code)).not.toContain('OVERLAP_DIFFERENT_LOCATIONS');
     // Acknowledging the code in advance does not cover a subject that was never shown.
-    stale(
+    const narrowed = stale(
       await publish(
         admin,
         bodyFor(p, {
@@ -482,6 +482,7 @@ describe('publication preview token (G7, PostgreSQL)', () => {
         }),
       ),
     );
+    expect(narrowed.detail).toMatch(/publish the whole set/);
     expect(
       (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: y.id } })).publishedRevision,
     ).toBeNull();
@@ -647,10 +648,10 @@ describe('publication preview token (G7, PostgreSQL)', () => {
       const pid = (await c.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
       const pending = publish(admin, bodyFor(p)).then((res) => res);
       for (;;) {
+        // Re-review I-c: exactly a backend blocked by this client's lock (the publication).
         const r = await c.query<{ n: string }>(
-          `SELECT count(*) AS n FROM pg_locks l JOIN pg_stat_activity x ON x.pid = l.pid
-            WHERE NOT l.granted AND l.locktype IN ('transactionid', 'tuple') AND l.pid <> $1
-              AND x.datname = current_database()`,
+          `SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND $1 = ANY (pg_blocking_pids(pid))`,
           [pid],
         );
         if (Number(r.rows[0]?.n) > 0) break;

@@ -47,14 +47,14 @@ Existing components and patterns throughout (headings, cards, alerts, form dialo
 
 G7 changes the publication flow but not its layout. Below, what changed and how it was checked, against the brief's UX requirements. All of it is covered by browser test 19–21, which passes with axe.
 
-| Requirement | Behaviour |
-| ----------- | --------- |
-| Obtain the token with the preview; keep it only with that preview | The token comes in the preview response, is held only with the displayed preview, and is sent unchanged. A new preview replaces the whole panel. |
-| Invalidate when the scope changes | If the program or dates in the form differ from the displayed preview, publishing is disabled. The help text reads "The program or dates changed. Preview the changes again before publishing." |
-| Clear stale message | On `409 PUBLICATION_PREVIEW_STALE`, a warning appears: "The pending changes changed since you reviewed them". It says nothing was published and that warnings must be acknowledged again. Focus moves to it. Publishing stays disabled for that preview. |
-| Review again; reset acknowledgements | "Review the updated changes" loads a fresh preview. Its panel starts with no acknowledgements and no reason entered. |
-| Never publish automatically | Nothing is refreshed or resent automatically. The administrator acknowledges and publishes again. The test checks that the publication history count does not change in between. |
-| Warning and block presentation unchanged | Blocks still have no acknowledgement control; each warning still has its own checkbox. |
+| Requirement                                                       | Behaviour                                                                                                                                                                                                                                                |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Obtain the token with the preview; keep it only with that preview | The token comes in the preview response, is held only with the displayed preview, and is sent unchanged. A new preview replaces the whole panel.                                                                                                         |
+| Invalidate when the scope changes                                 | If the program or dates in the form differ from the displayed preview, publishing is disabled. The help text reads "The program or dates changed. Preview the changes again before publishing."                                                          |
+| Clear stale message                                               | On `409 PUBLICATION_PREVIEW_STALE`, a warning appears: "The pending changes changed since you reviewed them". It says nothing was published and that warnings must be acknowledged again. Focus moves to it. Publishing stays disabled for that preview. |
+| Review again; reset acknowledgements                              | "Review the updated changes" loads a fresh preview. Its panel starts with no acknowledgements and no reason entered.                                                                                                                                     |
+| Never publish automatically                                       | Nothing is refreshed or resent automatically. The administrator acknowledges and publishes again. The test checks that the publication history count does not change in between.                                                                         |
+| Warning and block presentation unchanged                          | Blocks still have no acknowledgement control; each warning still has its own checkbox.                                                                                                                                                                   |
 
 The help text under the button now reads: "Exactly these changes publish together; if anything changed since this preview, nothing is published." It no longer refers to the removed client-side re-check. The screenshots were regenerated with synthetic data.
 

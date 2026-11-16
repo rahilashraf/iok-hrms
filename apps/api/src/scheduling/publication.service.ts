@@ -723,9 +723,14 @@ export class PublicationService {
     input: PublishRequest,
   ): void {
     if (!hasUnseenWarningSubject(current, reviewed)) return;
+    // Re-review I-b: a narrowed selection can create a warning that no preview of the whole
+    // range shows; reviewing again cannot help, so say what can.
+    const narrowed = input.occurrenceIds !== undefined || input.excludeSelfInvolved === true;
     throw new AccessRefusal(
       'PUBLICATION_PREVIEW_STALE',
-      'A warning applies to something the preview you reviewed did not show. Nothing was published; review the preview again.',
+      narrowed
+        ? 'Publishing only the selected changes would raise a warning that the preview of the whole range does not show. Nothing was published; publish the whole set, or ask another publisher.'
+        : 'A warning applies to something the preview you reviewed did not show. Nothing was published; review the preview again.',
       {
         action: 'schedule.publication.preview_stale',
         subject: { type: 'program', id: input.programId },

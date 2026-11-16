@@ -704,12 +704,12 @@ Details: [`BATCH-3.5-NOTES.md`](BATCH-3.5-NOTES.md). This batch implements S20, 
 
 Reconciliation, gaps and design choices: [`BATCH-3.6-NOTES.md`](BATCH-3.6-NOTES.md). Owner decisions on the gaps raised by Draft PR rahilashraf/iok-hrms#34:
 
-| ID | Decision (owner, 2026-11-16) | Status |
-| -- | ---------------------------- | ------ |
-| G7 | **Implement a backend-enforced publication preview token before merging Batch 3.6** (security review M1). | ✅ Approved; implemented in Batch 3.6 (`BATCH-3.6-NOTES.md` §9). Closed only after the independent re-review and the regression tests (`BATCH-3.6-SECURITY-REVIEW.md` §G7) |
-| G1 | A future, **non-mutating** template dry-run preview endpoint. | ✅ Approved as a **deferred enhancement**; not implemented in Batch 3.6 |
-| G2 | Future **position and location filters** on the scheduling occurrence API. | ✅ Approved as a **deferred enhancement**; not implemented in Batch 3.6 |
-| G4 | The separate responsibility-slot endpoints (3.1B-D1) **stay deferred**: the existing timetable API supports the current editor. | ✅ Deferral confirmed |
+| ID  | Decision (owner, 2026-11-16)                                                                                                    | Status                                                                                                                                                                     |
+| --- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G7  | **Implement a backend-enforced publication preview token before merging Batch 3.6** (security review M1).                       | ✅ Approved; implemented in Batch 3.6 (`BATCH-3.6-NOTES.md` §9). Closed only after the independent re-review and the regression tests (`BATCH-3.6-SECURITY-REVIEW.md` §G7) |
+| G1  | A future, **non-mutating** template dry-run preview endpoint.                                                                   | ✅ Approved as a **deferred enhancement**; not implemented in Batch 3.6                                                                                                    |
+| G2  | Future **position and location filters** on the scheduling occurrence API.                                                      | ✅ Approved as a **deferred enhancement**; not implemented in Batch 3.6                                                                                                    |
+| G4  | The separate responsibility-slot endpoints (3.1B-D1) **stay deferred**: the existing timetable API supports the current editor. | ✅ Deferral confirmed                                                                                                                                                      |
 
 **G7 as implemented (summary).** `GET /schedules/publications/preview` returns `previewToken`; `POST /schedules/publications` requires it and recomputes it inside its transaction, under its locks, refusing any difference with `409 PUBLICATION_PREVIEW_STALE` (nothing written). It applies to manual publication only. Discard, impact-resolution and move-future-duties publications do not use it: they publish only what their own authorized operation changes in its own transaction, bound by their own concurrency checks (the impact token, versions). There is no client-controlled exemption. Authorization, eligibility and safeguarding gates, overlap rules, warning acknowledgements and self-involvement are unchanged, and are still evaluated after the token check.
 
