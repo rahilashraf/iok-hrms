@@ -164,6 +164,13 @@ export function dutyState(o: ShiftOccurrence): DutyState {
   return 'published';
 }
 
+/** The badge text: a pending change that cancels the duty says so (still "pending"). */
+export function dutyStateLabel(o: ShiftOccurrence): string {
+  const state = dutyState(o);
+  if (state === 'pending' && o.status === 'CANCELLED') return 'Pending cancellation';
+  return DUTY_STATE[state].label;
+}
+
 export const DUTY_STATE: Record<
   DutyState,
   { label: string; tone: 'neutral' | 'success' | 'warning' | 'info'; description: string }

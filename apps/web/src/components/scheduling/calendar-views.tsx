@@ -9,6 +9,7 @@ import {
   DUTY_STATE,
   datesFrom,
   dutyState,
+  dutyStateLabel,
   formatDayHeading,
   formatLongDate,
   rangeFor,
@@ -91,7 +92,7 @@ export function DutyCard({
         >
           {time}
         </span>
-        <span className="sr-only">, {DUTY_STATE[state].label}</span>
+        <span className="sr-only">, {dutyStateLabel(duty)}</span>
       </span>
       <span className="block text-sm text-ink [overflow-wrap:anywhere]">{title}</span>
       {!compact ? (
@@ -104,7 +105,7 @@ export function DutyCard({
       )}
       <span className="mt-1 flex flex-wrap gap-1">
         {state !== 'published' ? (
-          <StatusBadge tone={DUTY_STATE[state].tone}>{DUTY_STATE[state].label}</StatusBadge>
+          <StatusBadge tone={DUTY_STATE[state].tone}>{dutyStateLabel(duty)}</StatusBadge>
         ) : null}
         {overlap === 'UNAUTHORIZED' ? <StatusBadge tone="danger">Overlap</StatusBadge> : null}
         {overlap === 'AUTHORIZED' ? (

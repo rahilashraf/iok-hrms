@@ -5,6 +5,7 @@ import {
   type CellEdit,
   cellChange,
   dutyState,
+  dutyStateLabel,
   isDate,
   isoWeekday,
   minutesBetween,
@@ -84,6 +85,14 @@ describe('duty state (display only)', () => {
     // Readers receive the published copy: never "pending".
     expect(dutyState(duty({ view: 'published', pending: true, revision: 2 }))).toBe('published');
     expect(dutyState(duty({ publishedRevision: null, status: 'CANCELLED' }))).toBe('cancelled');
+  });
+
+  it('names a pending cancellation as such', () => {
+    expect(dutyStateLabel(duty({ status: 'CANCELLED', revision: 2, pending: true }))).toBe(
+      'Pending cancellation',
+    );
+    expect(dutyStateLabel(duty({ revision: 2, pending: true }))).toBe('Pending change');
+    expect(dutyStateLabel(duty({}))).toBe('Published');
   });
 });
 

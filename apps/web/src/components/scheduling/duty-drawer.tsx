@@ -19,13 +19,13 @@ import {
   DST_FLAG_LABEL,
   DUTY_STATE,
   dutyState,
+  dutyStateLabel,
   formatLongDate,
   OCCURRENCE_ORIGIN_LABEL,
   timeRange,
 } from '@/lib/scheduling';
 import { useApiQuery } from '@/lib/use-api';
 import { CancelDutyDialog, DiscardChangeDialog, EditDutyDialog } from './duty-dialogs';
-import { DutyStateBadge } from './schedule-ui';
 import type { OverlapMark } from './use-calendar-data';
 import type { NameLookup } from './use-assignment-names';
 
@@ -194,7 +194,9 @@ export function DutyDrawer({
       ) : (
         <div className="space-y-5">
           <div className="flex flex-wrap gap-2">
-            {state ? <DutyStateBadge state={state} /> : null}
+            {state ? (
+              <StatusBadge tone={DUTY_STATE[state].tone}>{dutyStateLabel(d)}</StatusBadge>
+            ) : null}
             {overlap === 'UNAUTHORIZED' ? (
               <StatusBadge tone="danger">Overlap not authorized</StatusBadge>
             ) : null}

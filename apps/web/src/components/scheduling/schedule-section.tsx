@@ -8,7 +8,14 @@ import { Card, CardBody, CardHeader } from '@/components/ui/card';
 import { EmptyState, Spinner, StatusBadge } from '@/components/ui/feedback';
 import { ErrorWithReload } from '@/components/workforce/ui';
 import { todayInToronto } from '@/lib/format';
-import { addDays, DUTY_STATE, dutyState, formatLongDate, timeRange } from '@/lib/scheduling';
+import {
+  addDays,
+  DUTY_STATE,
+  dutyState,
+  dutyStateLabel,
+  formatLongDate,
+  timeRange,
+} from '@/lib/scheduling';
 import { useApiQuery } from '@/lib/use-api';
 import { queryString } from '@/lib/workforce';
 import { useAssignmentNames } from './use-assignment-names';
@@ -79,7 +86,7 @@ export function ScheduleSection({ personId }: { personId: string }) {
                     {n?.programName ? ` · ${n.programName}` : ''}
                   </p>
                 </div>
-                <StatusBadge tone={DUTY_STATE[state].tone}>{DUTY_STATE[state].label}</StatusBadge>
+                <StatusBadge tone={DUTY_STATE[state].tone}>{dutyStateLabel(d)}</StatusBadge>
               </li>
             );
           })}

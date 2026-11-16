@@ -10,11 +10,6 @@ import { cx } from '@/lib/cx';
 import { DUTY_STATE, type DutyState, PROBLEM_LABEL, WARNING_LABEL } from '@/lib/scheduling';
 import { useSession } from '@/lib/session-context';
 
-export function DutyStateBadge({ state }: { state: DutyState }) {
-  const s = DUTY_STATE[state];
-  return <StatusBadge tone={s.tone}>{s.label}</StatusBadge>;
-}
-
 /** The left edge colour of a duty card per state (always paired with a text label). */
 export const STATE_EDGE: Record<DutyState, string> = {
   published: 'border-l-success-700',
