@@ -29,6 +29,12 @@ export class ApiError extends Error {
      * whether others exist, and (Persons only) the single-use confirmation token.
      */
     readonly duplicate: DuplicateProblem | null = null,
+    /**
+     * Batch 3.6: the parsed problem body with its extension members (scheduling problems,
+     * warnings, undeliverable recipients, eligibility findings, overlaps). Null when the
+     * response was not a problem document.
+     */
+    readonly problem: ProblemDetails | null = null,
   ) {
     super(detail);
     this.name = 'ApiError';
@@ -104,6 +110,7 @@ async function toError(res: Response): Promise<ApiError> {
             duplicateConfirmationToken: parsed.data.duplicateConfirmationToken ?? null,
           }
         : null,
+      parsed.data,
     );
   }
   return new ApiError(

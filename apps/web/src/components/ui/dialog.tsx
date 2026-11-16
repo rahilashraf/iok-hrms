@@ -17,6 +17,7 @@ export function Dialog({
   children,
   footer,
   size = 'md',
+  variant = 'dialog',
 }: {
   open: boolean;
   onClose: () => void;
@@ -26,6 +27,11 @@ export function Dialog({
   /** Action buttons, right-aligned (stacked on mobile). */
   footer?: ReactNode;
   size?: 'md' | 'lg';
+  /**
+   * Batch 3.6: `drawer` docks the same modal dialog to the right edge at full height (full
+   * width on small screens). Focus handling is the native dialog's, as for `dialog`.
+   */
+  variant?: 'dialog' | 'drawer';
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -63,12 +69,19 @@ export function Dialog({
         onClose();
       }}
       className={cx(
-        'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-popover backdrop:bg-ink/40',
-        size === 'lg' ? 'max-w-2xl' : 'max-w-lg',
+        variant === 'drawer'
+          ? 'my-0 mr-0 ml-auto h-dvh max-h-dvh w-full max-w-xl overflow-hidden border-l border-line bg-surface p-0 text-ink shadow-popover backdrop:bg-ink/40'
+          : 'm-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-popover backdrop:bg-ink/40',
+        variant === 'dialog' && (size === 'lg' ? 'max-w-2xl' : 'max-w-lg'),
       )}
     >
       {open ? (
-        <div className="flex max-h-[calc(100dvh-2rem)] flex-col">
+        <div
+          className={cx(
+            'flex flex-col',
+            variant === 'drawer' ? 'h-dvh' : 'max-h-[calc(100dvh-2rem)]',
+          )}
+        >
           <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
             <div className="min-w-0">
               <h2 id={titleId} className="text-base font-semibold text-ink">
