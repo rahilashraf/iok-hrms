@@ -26,7 +26,7 @@ import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
 import { linkClient } from './support/link.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
-import { assignmentVersion, scheduleClient } from './support/schedules.js';
+import { assignmentVersion, movePreviewToken, scheduleClient } from './support/schedules.js';
 import { connectForRaces } from './support/schedule-sql.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
@@ -1242,6 +1242,7 @@ describe('notifications and expected work (PostgreSQL)', () => {
           version: await assignmentVersion(app, w.holderAssignment),
           toAssignmentId: second,
           fromDate: date,
+          previewToken: await movePreviewToken(app, owner, w.holderAssignment, second, date),
           reason: 'Synthetic position change',
           ...extra,
         },

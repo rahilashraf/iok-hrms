@@ -7,6 +7,7 @@ import {
   scheduleImpactSchema,
   scheduleOverlapSchema,
   undeliverableSchema,
+  unknownIssueDatesSchema,
 } from './schedules.js';
 import { coverageRefusalCodeSchema, coverageWarningCodeSchema } from './coverage.js';
 import { duplicateCandidateSchema } from './people.js';
@@ -59,6 +60,16 @@ export const ERROR_CODES = [
    * sent (items, revisions, problems or warnings). Nothing was published; preview again.
    */
   'PUBLICATION_PREVIEW_STALE',
+  /**
+   * Batch 3.8C (D-2): the move-future-duties outcome differs from the preview whose
+   * `previewToken` was sent. Nothing was changed; preview again.
+   */
+  'MOVE_PREVIEW_STALE',
+  /**
+   * Batch 3.8C (D-4): activation is refused while qualifications that BLOCKING requirements
+   * rely on have no issue date. Nothing was changed; record the issue dates first.
+   */
+  'ISSUE_DATES_REQUIRED',
   /** Batch 3.2 (S37; owner decision ST): duties that already started would be stranded. */
   'ASSIGNMENT_HAS_STARTED_DUTIES',
   /** Batch 3.4A (R3, R11): a duty's holder does not meet a blocking (or unclassified) requirement. */
@@ -131,6 +142,8 @@ export const problemDetailsSchema = z
     eligibilityFindings: z.array(eligibilityFindingSchema).optional(),
     /** `ACTIVATION_COUNTS_CHANGED` / `CLASSIFICATION_INCOMPLETE` extension (Batch 3.4A). */
     activationCounts: activationCountsSchema.optional(),
+    /** `ISSUE_DATES_REQUIRED` extension (Batch 3.8C, D-4): the records to correct. */
+    unknownIssueDates: unknownIssueDatesSchema.optional(),
     /** Batch 3.4B: why a substitute is refused (`NOT_ELIGIBLE`) or what to acknowledge. */
     coverageRefusals: z.array(coverageRefusalCodeSchema).optional(),
     coverageWarnings: z.array(coverageWarningCodeSchema).optional(),

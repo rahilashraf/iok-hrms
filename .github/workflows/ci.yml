@@ -81,6 +81,12 @@ jobs:
       - name: Integration tests
         run: pnpm test:integration
 
+      # Batch 3.8C (Owner decision D-6): the scheduling performance smoke is its own stage,
+      # separate from the integration tests. Thresholds and assertions unchanged; a failure
+      # fails the job as before.
+      - name: Scheduling performance smoke (dedicated stage)
+        run: pnpm test:perf:smoke
+
       - name: Build (API and web)
         run: pnpm build
 

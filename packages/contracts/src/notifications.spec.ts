@@ -63,6 +63,7 @@ describe('Batch 3.5 contracts', () => {
         toAssignmentId: ID,
         fromDate: '2026-12-01',
         reason: 'Synthetic',
+        previewToken: `mp1.${'A'.repeat(43)}`,
         acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'],
       }).success,
     ).toBe(true);

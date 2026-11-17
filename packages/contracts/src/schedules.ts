@@ -42,6 +42,9 @@ export const SCHEDULE_ROUTES = {
   /** Batch 3.2 (S16): position-change helper. */
   moveFutureDuties: (assignmentId: string) =>
     `/schedules/assignments/${assignmentId}/move-future-duties`,
+  /** Batch 3.8C (D-2): the non-mutating preview of a move, with its `previewToken`. */
+  moveFutureDutiesPreview: (assignmentId: string) =>
+    `/schedules/assignments/${assignmentId}/move-future-duties/preview`,
   /** Batch 3.3: overlaps between a Person's assignments and their authorizations (S9, S10). */
   overlaps: '/schedules/overlaps',
   overlapAuthorizations: '/schedules/overlap-authorizations',
@@ -840,6 +843,12 @@ export const classificationReportSchema = z
     unclassified: z.number().int().min(0),
     /** True when the per-requirement counts are withheld from this caller (M3). */
     countsWithheld: z.boolean(),
+    /**
+     * Batch 3.8C (D-4): relevant qualification records with no issue date that BLOCKING
+     * requirements rely on. Activation is refused while it is above 0. Null when counts are
+     * withheld from this caller.
+     */
+    issueDatesUnknown: z.number().int().min(0).nullable(),
     items: z.array(classificationReportRowSchema),
   })
   .strict();
@@ -855,6 +864,32 @@ export const activationCountsSchema = z
   })
   .strict();
 export type ActivationCounts = z.infer<typeof activationCountsSchema>;
+
+/**
+ * Batch 3.8C (D-4): the `409 ISSUE_DATES_REQUIRED` extension. Each relevant qualification
+ * record without an issue date: an ACTIVE qualification of a type that an in-force BLOCKING
+ * requirement uses, held by a Person with a current or future ACTIVE assignment to which the
+ * requirement applies. At most {@link ISSUE_DATE_LIST_LIMIT} are listed; `count` is the total.
+ */
+export const ISSUE_DATE_LIST_LIMIT = 200;
+export const unknownIssueDatesSchema = z
+  .object({
+    count: z.number().int().min(0),
+    qualifications: z
+      .array(
+        z
+          .object({
+            qualificationId: z.uuid(),
+            personId: z.uuid(),
+            qualificationTypeName: z.string(),
+            requirementIds: z.array(z.uuid()),
+          })
+          .strict(),
+      )
+      .max(ISSUE_DATE_LIST_LIMIT),
+  })
+  .strict();
+export type UnknownIssueDates = z.infer<typeof unknownIssueDatesSchema>;
 
 export const schedulingEligibilitySchema = z
   .object({
@@ -1310,12 +1345,166 @@ export const scheduleImpactPreviewSchema = z
   .strict();
 export type ScheduleImpactPreview = z.infer<typeof scheduleImpactPreviewSchema>;
 
+/**
+ * Batch 3.8C (D-2): the opaque token of a move-future-duties preview. A keyed hash
+ * (HMAC-SHA-256) of the caller, both assignments and their versions, the dates, and everything
+ * the preview showed (the duties with their revisions, what is not moved and why, the blockers,
+ * each template's action and successor, which duties publish or stay drafts and why, the
+ * eligibility findings and enforcement state, and the undeliverable recipients). It reveals
+ * nothing. The move recomputes it from its own outcome inside its transaction, under its locks,
+ * and refuses any difference (`409 MOVE_PREVIEW_STALE`, nothing changed).
+ */
+export const movePreviewTokenSchema = z
+  .string()
+  .regex(/^mp1\.[A-Za-z0-9_-]{43}$/, 'is not a move preview token');
+
+/** `GET /schedules/assignments/:id/move-future-duties/preview` (Batch 3.8C, D-2). */
+export const moveFutureDutiesPreviewQuerySchema = z.strictObject({
+  toAssignmentId: z.uuid(),
+  fromDate: calendarDateSchema,
+});
+export type MoveFutureDutiesPreviewQuery = z.infer<typeof moveFutureDutiesPreviewQuerySchema>;
+
+/**
+ * Why a move cannot be made at all (nothing is moved while any is listed):
+ * - `SLOT_DUTY`: a responsibility-slot duty (holders change through the timetable);
+ * - `COVERAGE_REQUEST`: a duty with a live coverage request (P34B-8);
+ * - `OUTSIDE_DESTINATION`: a duty dated outside the destination assignment.
+ */
+export const MOVE_BLOCKER_CODES = ['SLOT_DUTY', 'COVERAGE_REQUEST', 'OUTSIDE_DESTINATION'] as const;
+export const moveBlockerCodeSchema = z.enum(MOVE_BLOCKER_CODES);
+
+/**
+ * Why a moved duty stays a draft on the destination (P32-10/F1, D-11):
+ * - `ORIGINAL_UNPUBLISHED`: the duty was not published (it stays a draft);
+ * - `NO_PUBLISH_PERMISSION`: the caller cannot publish in the destination's program;
+ * - `OVERLAP_UNAUTHORIZED` / `OVERLAP_DIFFERENT_LOCATIONS`: an overlap with another assignment
+ *   of the Person (R4.7, S9);
+ * - `ELIGIBILITY_BLOCKING` / `ELIGIBILITY_WARNING`: an eligibility problem or a warning
+ *   nobody can acknowledge here (R3, S35; only once enforcement is active).
+ */
+export const MOVE_HELD_REASONS = [
+  'ORIGINAL_UNPUBLISHED',
+  'NO_PUBLISH_PERMISSION',
+  'OVERLAP_UNAUTHORIZED',
+  'OVERLAP_DIFFERENT_LOCATIONS',
+  'ELIGIBILITY_BLOCKING',
+  'ELIGIBILITY_WARNING',
+] as const;
+export const moveHeldReasonSchema = z.enum(MOVE_HELD_REASONS);
+export type MoveHeldReason = z.infer<typeof moveHeldReasonSchema>;
+
+export const moveDutyPreviewSchema = z
+  .object({
+    /** The duty that is moved (its successor gets a new id when the move is made). */
+    occurrenceId: z.uuid(),
+    localDate: calendarDateSchema,
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    endDayOffset: z.number().int().min(0).max(1),
+    label: z.string().nullable(),
+    /** Whether the duty is published now. */
+    published: z.boolean(),
+    /** What its successor will be: published at once, or a draft for a publisher. */
+    outcome: z.enum(['PUBLISHED', 'DRAFT']),
+    heldReasons: z.array(moveHeldReasonSchema),
+  })
+  .strict();
+export type MoveDutyPreview = z.infer<typeof moveDutyPreviewSchema>;
+
+/** A period of a source template that the successor template does not carry. */
+export const moveNotCarriedSchema = z
+  .object({
+    from: calendarDateSchema,
+    to: calendarDateSchema.nullable(),
+    reason: z.enum(['BEFORE_DESTINATION_START', 'AFTER_DESTINATION_END']),
+  })
+  .strict();
+
+export const moveTemplatePreviewSchema = z
+  .object({
+    templateId: z.uuid(),
+    label: z.string().nullable(),
+    status: z.enum(['DRAFT', 'ACTIVE']),
+    weekdays: z.array(z.number().int().min(1).max(7)),
+    intervalWeeks: z.number().int().min(1).max(4),
+    localStartTime: wallTimeSchema,
+    localEndTime: wallTimeSchema,
+    endDayOffset: z.number().int().min(0).max(1),
+    /**
+     * `END`: the template ends on `endDate` (an active one becomes ENDED; a draft stays a
+     * draft). `CANCEL`: it starts after the cut-off and is cancelled.
+     */
+    action: z.enum(['END', 'CANCEL']),
+    endDate: calendarDateSchema.nullable(),
+    /**
+     * The DRAFT successor on the destination assignment (never activated or materialized by the
+     * move). It starts after the last date already created as a duty, so activating it later
+     * cannot duplicate a moved duty. Null when nothing recurring remains to carry.
+     */
+    successor: z
+      .object({
+        startDate: calendarDateSchema,
+        endDate: calendarDateSchema.nullable(),
+        /** The work location is kept only within the same program. */
+        workLocationCarried: z.boolean(),
+      })
+      .strict()
+      .nullable(),
+    notCarried: z.array(moveNotCarriedSchema),
+  })
+  .strict();
+export type MoveTemplatePreview = z.infer<typeof moveTemplatePreviewSchema>;
+
+export const moveFutureDutiesPreviewSchema = z
+  .object({
+    assignmentId: z.uuid(),
+    /** Send it back as the move's `version`. */
+    version: z.number().int().min(1),
+    toAssignmentId: z.uuid(),
+    fromDate: calendarDateSchema,
+    /** The source templates' last day: `max(fromDate - 1, today)`. */
+    templateCutoff: calendarDateSchema,
+    /** False while any blocker is listed; then no token is issued. */
+    canMove: z.boolean(),
+    blockers: z
+      .array(z.object({ code: moveBlockerCodeSchema, occurrenceIds: z.array(z.uuid()) }).strict())
+      .max(MOVE_BLOCKER_CODES.length),
+    duties: z.array(moveDutyPreviewSchema),
+    /** Duties on or after `fromDate` that have started: they stay where they are. */
+    notMoved: z.array(
+      z
+        .object({
+          occurrenceId: z.uuid(),
+          localDate: calendarDateSchema,
+          reason: z.literal('STARTED'),
+        })
+        .strict(),
+    ),
+    templates: z.array(moveTemplatePreviewSchema),
+    eligibilityEnforcement: eligibilityEnforcementStateSchema,
+    /** Findings of the moved duties on the destination (`occurrenceId`: the duty moved). */
+    eligibility: z.array(eligibilityFindingSchema),
+    undeliverable: undeliverableSchema,
+    /** Acknowledgements the move will need (`acknowledgeWarnings`). */
+    acknowledgementsRequired: z.array(z.enum(['UNDELIVERABLE_RECIPIENTS'])),
+    previewToken: movePreviewTokenSchema.nullable(),
+  })
+  .strict();
+export type MoveFutureDutiesPreview = z.infer<typeof moveFutureDutiesPreviewSchema>;
+
 /** `POST /schedules/assignments/:id/move-future-duties` (S16 helper, e.g. a position change). */
 export const moveFutureDutiesRequestSchema = z.strictObject({
   version: z.number().int().min(1),
   toAssignmentId: z.uuid(),
   fromDate: calendarDateSchema,
   reason,
+  /**
+   * Batch 3.8C (D-2): the `previewToken` of the preview the manager reviewed. Required. The move
+   * is refused (`409 MOVE_PREVIEW_STALE`, nothing changed) unless its outcome is still exactly
+   * what the preview showed.
+   */
+  previewToken: movePreviewTokenSchema,
   /** Batch 3.5 (R5.2; P35-11): the move publishes; see `scheduleResolution.acknowledgeWarnings`. */
   acknowledgeWarnings: z
     .array(z.enum(['UNDELIVERABLE_RECIPIENTS']))
@@ -1327,6 +1516,8 @@ export type MoveFutureDutiesRequest = z.infer<typeof moveFutureDutiesRequestSche
 export const moveFutureDutiesResponseSchema = z
   .object({
     moved: z.array(z.object({ from: z.uuid(), to: z.uuid() }).strict()),
+    /** Batch 3.8C (D-2): each source template, and its DRAFT successor (null: none). */
+    templates: z.array(z.object({ from: z.uuid(), to: z.uuid().nullable() }).strict()),
     publicationId: z.uuid().nullable(),
   })
   .strict();

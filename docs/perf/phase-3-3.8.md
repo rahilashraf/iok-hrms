@@ -142,3 +142,14 @@ pnpm --filter @iok/api test:perf:s31
 ```
 
 Set `S31_PERF_OUT=<file>` to write the JSON report and `S31_RUNS=<n>` to change the sample count. The run creates and drops its own scratch database; it takes about 6–7 minutes on the reference container.
+
+## Batch 3.8C addendum (D-6)
+
+- **The move:** `scheduling-performance.int-spec.ts` became `scheduling-performance.perf-spec.ts` and runs as its own stage: `pnpm test:perf:smoke`, which is stage 10b of the local run and a separate CI step. It no longer runs inside check 10. Its thresholds and assertions are unchanged.
+- **3.8C results:**
+  - **Stage 10b (run 2, `daf5266`, undisturbed):** 14/14. Program-month preview 650/706 ms.
+  - **One earlier trial: failed, and disturbed.** It ran concurrently with builds and other test suites: 13/14, preview p95 3,429 ms. It is not classified as environmental. It is recorded as disturbed, not used as evidence, and the threshold is unchanged.
+  - **S31 (`daf5266`):** 10/10, clean, 391 s. See BATCH-3.8C-LOCAL-VERIFICATION.
+- **After the P38C-T1 correction (`b3156c7`):**
+  - stage 10b: 14/14, preview 616/694 ms;
+  - S31 r2: 10/10, clean, 406 s. Every target is met; the overlaps page (D-7) took 2.0–2.1 s.

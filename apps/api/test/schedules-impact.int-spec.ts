@@ -11,7 +11,12 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
-import { assignmentVersion, scheduleClient } from './support/schedules.js';
+import {
+  assignmentVersion,
+  movePreviewToken,
+  STALE_MOVE_TOKEN,
+  scheduleClient,
+} from './support/schedules.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
@@ -1049,6 +1054,7 @@ describe('workforce impact (PostgreSQL)', () => {
               version: await assignmentVersion(app, a.assignment),
               toAssignmentId: second.id,
               fromDate: d(1),
+              previewToken: await movePreviewToken(app, owner, a.assignment, second.id, d(1)),
               reason: 'Synthetic position change',
             },
             randomUUID(),
@@ -1075,6 +1081,7 @@ describe('workforce impact (PostgreSQL)', () => {
             version: await assignmentVersion(app, second.id),
             toAssignmentId: other.assignment,
             fromDate: d(1),
+            previewToken: STALE_MOVE_TOKEN,
             reason: 'Synthetic position change',
           },
           randomUUID(),

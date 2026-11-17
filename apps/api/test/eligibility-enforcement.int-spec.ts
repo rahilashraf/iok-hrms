@@ -15,7 +15,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
-import { scheduleClient } from './support/schedules.js';
+import { movePreviewToken, scheduleClient } from './support/schedules.js';
 import {
   buildScopedWorld,
   customRole,
@@ -98,11 +98,18 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
   async function qualification(
     person: string,
     typeId: string,
-    opts: { expiresOn?: string; verify?: 'VERIFIED' | 'REVOKED' | null } = {},
+    opts: {
+      expiresOn?: string;
+      verify?: 'VERIFIED' | 'REVOKED' | null;
+      /** Batch 3.8C (D-4): a recorded issue date by default; `null` records none. */
+      issuedOn?: string | null;
+    } = {},
   ): Promise<string> {
+    const issuedOn = opts.issuedOn === undefined ? d(-365) : opts.issuedOn;
     const q = s.ok(
       await s.call(admin, 'post', `/people/${person}/qualifications`, {
         qualificationTypeId: typeId,
+        ...(issuedOn ? { issuedOn } : {}),
         ...(opts.expiresOn ? { expiresOn: opts.expiresOn } : {}),
       }),
       201,
@@ -539,8 +546,72 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
         400,
         'VALIDATION_FAILED',
       );
+      // Batch 3.8C (D-4): a qualification that a BLOCKING requirement relies on, with no issue
+      // date, refuses activation with the records to correct; nothing is changed automatically.
+      const undated = { person: await s.person(owner) };
+      const ue = await s.engagement(owner, undated.person, {
+        kind: 'EMPLOYMENT',
+        startDate: d(-30),
+      });
+      await s.assignment(owner, ue.id, {
+        positionId: position,
+        programId: program,
+        startDate: d(-30),
+      });
+      const undatedQ = await qualification(undated.person, typeId, {
+        issuedOn: null,
+        verify: null,
+      });
+      const before = await prisma.personQualification.findUniqueOrThrow({
+        where: { id: undatedQ },
+      });
+      const settingsBefore = await prisma.$queryRaw<{ v: number }[]>`
+        SELECT version AS v FROM scheduling_settings`;
+      const report = s.ok(
+        await s.call(owner, 'get', '/organization/eligibility-requirements/classification-report'),
+        200,
+      ).body as { issueDatesUnknown: number | null };
+      expect(report.issueDatesUnknown).toBeGreaterThanOrEqual(1);
+      const needsDates = await activate(owner, (await state(owner)).pendingCounts as object);
+      s.problem(needsDates, 409, 'ISSUE_DATES_REQUIRED');
+      const unknown = (
+        needsDates.body as {
+          unknownIssueDates: {
+            count: number;
+            qualifications: {
+              qualificationId: string;
+              personId: string;
+              requirementIds: string[];
+            }[];
+          };
+        }
+      ).unknownIssueDates;
+      expect(unknown.count).toBeGreaterThanOrEqual(1);
+      expect(unknown.qualifications).toContainEqual(
+        expect.objectContaining({ qualificationId: undatedQ, personId: undated.person }),
+      );
+      expect(String((needsDates.body as { detail?: string }).detail)).toMatch(
+        /Record the issue date/,
+      );
+      // Read-only: the record, the settings and the state are unchanged.
+      expect(
+        await prisma.personQualification.findUniqueOrThrow({ where: { id: undatedQ } }),
+      ).toEqual(before);
+      expect(
+        await prisma.$queryRaw<{ v: number }[]>`SELECT version AS v FROM scheduling_settings`,
+      ).toEqual(settingsBefore);
+      expect(await state(owner)).toMatchObject({ state: 'NOT_ACTIVE' });
+      // Remediation: record the issue date (an ordinary qualification correction).
+      s.ok(
+        await s.call(admin, 'patch', `/qualifications/${undatedQ}`, {
+          version: before.version,
+          reason: 'Synthetic: issue date recorded',
+          issuedOn: d(-30),
+        }),
+        200,
+      );
       const active = schedulingEligibilitySchema.parse(
-        s.ok(await activate(owner, counts), 200).body,
+        s.ok(await activate(owner, (await state(owner)).pendingCounts as object), 200).body,
       );
       expect(active).toMatchObject({ state: 'ACTIVE', activatedById: owner.user.id });
       s.problem(await activate(owner, counts), 409, 'CONFLICT');
@@ -1134,6 +1205,7 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
                 .version,
               toAssignmentId: target,
               fromDate: date,
+              previewToken: await movePreviewToken(app, owner, assignment, target, date),
               reason: 'Synthetic move',
             },
             randomUUID(),

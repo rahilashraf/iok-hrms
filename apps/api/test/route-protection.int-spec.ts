@@ -100,6 +100,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/schedules/occurrences/:id/discard-change': 'resource:schedules.manage',
   'GET /api/v1/assignments/:id/schedule-impact': 'resource:assignments.manage',
   'POST /api/v1/schedules/assignments/:id/move-future-duties': 'resource:schedules.manage',
+  'GET /api/v1/schedules/assignments/:id/move-future-duties/preview': 'resource:schedules.manage',
   // Phase 3, Batch 3.3: overlap detection and authorization (S9, S10, S29).
   'GET /api/v1/schedules/overlaps': 'resource:schedules.read',
   'GET /api/v1/schedules/overlap-authorizations': 'resource:schedules.read',
