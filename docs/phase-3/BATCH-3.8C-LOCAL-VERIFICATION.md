@@ -77,7 +77,7 @@ Before each run:
   - Earlier runs also vary (`impactSuccessors` 6–8).
   - The END path is not affected by the correction: the demotion acts only on `*_AND_COPY` actions, and the shift runs only for MOVE transfers.
 
-**The RM3-C rerun.** Pending: it can run once its slot no longer crosses Toronto midnight.
+**The RM3-C rerun.** Passed. On `b3156c7`, at 00:10 Toronto time on 2026-11-17, `test/schedules-slot-protection-corrections.int-spec.ts` ran 9 tests: 9 passed, none skipped. RM3-C itself ("a later JOINT holder duty in a started slot is cancelled only as the organization exception") passed. Its skip in run 3 came from its existing time-of-day guard, not from a failure.
 
 ## Run 2 (`checks-38c2`, on `daf5266`): the verification before the P38C-T1 correction (preserved)
 

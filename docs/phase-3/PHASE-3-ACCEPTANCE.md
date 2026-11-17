@@ -27,7 +27,7 @@ Batch 3.8C carried out the Owner's dispositions of D-G13 and D-1 to D-11 (OPEN-D
   - The independent review **accepts** it, after two Medium findings (M1, N1) were found and fixed during the review (BATCH-3.8C-NOTES §3; BATCH-3.8C-REVIEWS §3).
 - **Final verification on `b3156c7`** ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md), run 3):
   - unit 808/808;
-  - integration 1,186 passed, 0 failed, 1 skipped by its pre-existing time-of-day guard (see the report);
+  - integration 1,186 passed, 0 failed, 1 skipped by its pre-existing time-of-day guard. That test (RM3-C) was rerun after midnight Toronto time and passed (its file: 9 of 9);
   - perf stage 14/14;
   - browser 157/157, and 157/157 on the second pass after build-gate retries. Two retries each failed one test, both test-harness defects in untouched suites (P38C-T4);
   - **S31 10/10, clean;**
