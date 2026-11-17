@@ -2,7 +2,52 @@
 
 **Status: evidence for the Owner's decision. This report does not accept Phase 3.** Phase 3 is accepted only by the Owner (TEST-AND-ACCEPTANCE-PLAN §7). Merge, deployment, production migrations, safeguarding activation and Phase 4 all need separate authorization.
 
-## 0. Batch 3.8C update (2026-11-17): read this first
+## 0. Batch 3.8D update (2026-11-17): read this first
+
+Batch 3.8D reconciled the transfer resolution and prepared the final functional acceptance decision ([`BATCH-3.8D-NOTES.md`](BATCH-3.8D-NOTES.md)). **It changes no production code, schema, migration, contract or threshold.** Its executable changes are tests only.
+
+**A. Batch 3.8D code readiness**
+
+- **P38C-T5:** done. 25 deterministic integration tests (`transfer-resolution-matrix.int-spec.ts`), with 7 of 7 mutants killed and 3 stability runs. Every assertion is labelled policy-neutral or P38C-T2-dependent.
+- **P38C-T4:** done. Two test-only browser corrections; the affected suites passed 165/165 with five repeats.
+- **Independent review:** no Critical or High findings. Three Medium findings, all part of P38C-T2. Six Low residuals in total, P38D-R1 to R6: R1–R5 from the review, and R6 found during verification.
+- **Final verification** ([`BATCH-3.8D-LOCAL-VERIFICATION.md`](BATCH-3.8D-LOCAL-VERIFICATION.md)):
+  - unit 808/808;
+  - integration **1,212/1,212** (0 skipped);
+  - perf smoke 14/14;
+  - browser 157/157, and 157/157 on the same database after retries (6 build-gate refusals, 1 interrupted attempt, and 1 focus-race failure, P38D-R6);
+  - audit: 2 moderate (Next.js, D-10);
+  - secrets: no leaks;
+  - backup 11/11;
+  - **S31 10/10**.
+
+**B. Phase 3 functional acceptance**
+
+- **Matrix:** unchanged at **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Each remaining PARTIAL row was assessed and found to be either test depth, an approved deferral or a pre-activation item (NOTES §4.1).
+- **Open decision blocking formal functional acceptance: P38C-T2** (decision memo [`BATCH-3.8D-T2-DECISION-MEMO.md`](BATCH-3.8D-T2-DECISION-MEMO.md); recommendation: Option B). **Phase 3 is not functionally accepted while it is open.**
+
+**C. Production readiness**
+
+These remain outstanding (NOTES §6):
+
+- **Security and privacy:** F8, F3, D-5, P38C-L2;
+- **Safeguarding, before activation:** D-G13, D-8, the D-4 remediation;
+- **Performance:** D-7;
+- **Dependency:** D-10 (Next.js, 2 moderate advisories, intermittent build-gate refusals);
+- **Operations:** the operator procedures and the Railway deployment.
+
+**Proposed Owner acceptance statement (for the Owner's use; not approved):**
+
+> "I accept Phase 3 (Scheduling and Supply Coverage) as functionally complete on `main` at [SHA], with:
+>
+> - P38C-T2 decided as Option [A/B] and implemented and verified as such;
+> - 75 PASS scenarios;
+> - the approved deferrals SA24 (D-1), SA61–SA62 (D-3), SA79 (D-9), SA86 (D-G13) and SA88 (D-8);
+> - the test-depth residuals listed in BATCH-3.8D-NOTES §4.1 accepted as non-blocking.
+>
+> Production use remains subject to the pre-production controls F8, F3, D-5, D-7, D-8, D-10, D-G13 and P38C-L2. Safeguarding enforcement stays inactive until D-G13 is completed. This acceptance does not authorize deployment, production migrations or Phase 4."
+
+## 0a. Batch 3.8C update (2026-11-17)
 
 Batch 3.8C carried out the Owner's dispositions of D-G13 and D-1 to D-11 (OPEN-DECISIONS §19). Sections 1–20 below are the Batch 3.8 report, kept as history. Where they differ from this section, this section is current.
 
