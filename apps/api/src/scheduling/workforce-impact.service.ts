@@ -427,15 +427,9 @@ export class WorkforceImpactService {
       } else if (f.transferTo !== undefined) {
         action = t.status === 'ACTIVE' && start <= today ? 'END_AND_COPY' : 'CANCEL_AND_COPY';
         cut = today;
-        // Batch 3.8C correction P38C-T1: dates up to the last materialized one already exist
-        // as duties. The resolution moves them (MOVE_WITH_ASSIGNMENT), or they have started, or
-        // were cancelled. The DRAFT copy starts after them, so a later activation can never
-        // create them a second time. The recurrence (anchor, weekdays, interval) is unchanged.
-        const mt = t.materialized_through ? fromDbDate(t.materialized_through) : null;
-        copyFrom =
-          [start, addDays(today, 1), f.startLater ?? start, mt !== null ? addDays(mt, 1) : start]
-            .sort()
-            .reverse()[0] ?? start;
+        // P32-13: copied as a draft from tomorrow (at the earliest). When the resolution moves
+        // the duties, `afterMovedDuties` starts the copy after the materialized dates (P38C-T1).
+        copyFrom = [start, addDays(today, 1), f.startLater ?? start].sort().reverse()[0] ?? start;
       } else if (f.startLater && start < f.startLater) {
         if (t.status === 'ACTIVE') {
           unresolvableTemplates += 1;
@@ -449,8 +443,8 @@ export class WorkforceImpactService {
         cut = f.endDate;
       }
       if (action === null) continue;
-      // P38C-T1: nothing left to copy (every remaining date already exists as a duty, or the
-      // dates end first): no copy is made, and the action says so (END or CANCEL).
+      // P38C-T1: nothing left to copy (the dates end first): no copy is made, and the action
+      // says so (END or CANCEL), so the counts and the resolution record are truthful.
       if (
         (action === 'END_AND_COPY' || action === 'CANCEL_AND_COPY') &&
         until !== null &&
@@ -1128,7 +1122,14 @@ export class WorkforceImpactService {
     }
     // Batch 3.4B (S1): coverage the changed assignments provide.
     const provided = await this.applyProvided(ctx, s, r, note);
-    await this.applyTemplates(ctx, s.templates, actor, note);
+    // Batch 3.8C correction P38C-T1: a transfer resolved with MOVE_WITH_ASSIGNMENT moves the
+    // template's materialized future duties as one-off successors in the new program. Its DRAFT
+    // copy then starts after the last materialized date, so activating it can never create those
+    // dates a second time. Other resolutions keep the approved copy dates (P32-13).
+    const templates = r.transfer
+      ? s.templates.map((t) => WorkforceImpactService.afterMovedDuties(t))
+      : s.templates;
+    await this.applyTemplates(ctx, templates, actor, note);
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
     const publishOriginals = s.duties.filter((d) => d.published_revision !== null).map((d) => d.id);
@@ -1179,12 +1180,12 @@ export class WorkforceImpactService {
       pendingCancellationsPublished: pendingCancellations.length,
       successorsPublished: publishSuccessors.length,
       successorsLeftPending: created.length - publishSuccessors.length,
-      templatesEnded: s.templates.filter((t) => t.action === 'END' || t.action === 'END_AND_COPY')
+      templatesEnded: templates.filter((t) => t.action === 'END' || t.action === 'END_AND_COPY')
         .length,
-      templatesCancelled: s.templates.filter(
+      templatesCancelled: templates.filter(
         (t) => t.action === 'CANCEL' || t.action === 'CANCEL_AND_COPY',
       ).length,
-      templatesCopied: s.templates.filter(
+      templatesCopied: templates.filter(
         (t) => t.action === 'END_AND_COPY' || t.action === 'CANCEL_AND_COPY',
       ).length,
       published: toPublish.length,
@@ -1225,7 +1226,7 @@ export class WorkforceImpactService {
                   .map((x, i) => ({ coverage: x.coverageId, to: createdParts[i]?.id ?? null }))
                   .filter((x) => x.coverage !== null),
                 providedCoverage: provided.records,
-                templates: s.templates.map((t) => ({ id: t.id, action: t.action })),
+                templates: templates.map((t) => ({ id: t.id, action: t.action })),
                 idempotencyKey: ctx.key ?? null,
               })}::jsonb,
               ${JSON.stringify(counts)}::jsonb, ${publicationId}::uuid, ${actor}::uuid,
@@ -1653,6 +1654,27 @@ export class WorkforceImpactService {
         },
       },
     );
+  }
+
+  /**
+   * Batch 3.8C correction P38C-T1: a template's copy when its materialized future duties are
+   * moved by the resolution. The copy starts after the last materialized date (those dates exist
+   * as moved, started or cancelled duties); with nothing left, there is no copy and the action
+   * becomes END or CANCEL. The recurrence and wall times are unchanged. Pure.
+   */
+  static afterMovedDuties(t: TemplateRow): TemplateRow {
+    if (t.copy_from === null || t.materialized_through === null) return t;
+    const after = addDays(fromDbDate(t.materialized_through), 1);
+    const from = after > t.copy_from ? after : t.copy_from;
+    if (t.copy_until !== null && t.copy_until < from) {
+      return {
+        ...t,
+        action: t.action === 'END_AND_COPY' ? 'END' : 'CANCEL',
+        copy_from: null,
+        copy_until: null,
+      };
+    }
+    return { ...t, copy_from: from };
   }
 
   /** T: end at the cut-off, or cancel; on a transfer, copy as a DRAFT into the new program. */

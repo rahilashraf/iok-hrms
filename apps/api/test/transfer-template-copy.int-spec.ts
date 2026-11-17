@@ -373,6 +373,54 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
     ).toBe(w.from);
   });
 
+  it('4b: a transfer resolved without moving the duties (uncovered: CANCEL) keeps the approved copy dates (P32-13): nothing is dropped or duplicated', async () => {
+    const w = await world();
+    const source = await activeTemplate(w.assignment, {
+      weekdays: [1, 2, 3, 4, 5, 6, 7],
+      startDate: d(-7),
+      localStartTime: '03:00',
+      localEndTime: '03:30',
+    });
+    const materialized = await prisma.shiftOccurrence.count({
+      where: { templateId: source.id, status: { not: 'CANCELLED' } },
+    });
+    s.ok(
+      await patch(
+        owner,
+        w.assignment,
+        w.to,
+        {
+          version: await assignmentVersion(app, w.assignment),
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: await impactToken(owner, w.assignment, w.to),
+            uncovered: { action: 'CANCEL' },
+          },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    // The future duties were cancelled, not moved; the copy starts tomorrow, as approved.
+    expect(
+      await prisma.shiftOccurrence.count({
+        where: { templateId: source.id, status: { not: 'CANCELLED' } },
+      }),
+    ).toBe(0);
+    const [copy] = await copiesOf(w.assignment, w.to);
+    expect(iso(copy?.startDate)).toBe(d(1));
+    // Activating it schedules the recurrence in the new program again, once per date.
+    const activated = s.ok(
+      await s.call(owner, 'post', `/schedules/templates/${copy?.id}/activate`, {
+        version: copy?.version,
+      }),
+      200,
+    ).body as { materialized: number };
+    expect(activated.materialized).toBe(materialized);
+    expect(await duplicates(w.person)).toEqual([]);
+    expect(await s.violations()).toEqual([]);
+  });
+
   it('5: idempotency: the same key replays the stored result and creates no second copy', async () => {
     const w = await world();
     await activeTemplate(w.assignment, {
@@ -427,7 +475,7 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
       return pending;
     }
 
-    it('a template materialized further while the transfer waits for its locks makes the impact token stale; nothing is written', async () => {
+    it('a template changed while the transfer waits for its locks makes the impact token stale; nothing is written; a fresh transfer succeeds', async () => {
       const c = await connectForRaces(scratch.url);
       try {
         const w = await world();
@@ -457,7 +505,8 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
               },
               randomUUID(),
             ),
-          // A concurrent schedule change commits under the shared lock: the template's version.
+          // A concurrent schedule change commits under the shared lock (the template's label and
+          // version; its materialized dates are unchanged).
           () =>
             c.query(
               `UPDATE schedule_templates SET label = 'Synthetic concurrent edit',
