@@ -142,6 +142,8 @@ interface TemplateRow {
   status: 'DRAFT' | 'ACTIVE' | 'ENDED' | 'CANCELLED';
   start_date: Date;
   end_date: Date | null;
+  /** The last date already created as duties (P38C-T1: a copy starts after it). */
+  materialized_through: Date | null;
   version: number;
   action: TemplateAction | null;
   /** END / START_LATER cut, or the transfer's program. */
@@ -390,7 +392,7 @@ export class WorkforceImpactService {
         Omit<TemplateRow, 'action' | 'cut' | 'to_program_id' | 'copy_from' | 'copy_until'>[]
       >`
         SELECT t.id, t.assignment_id, t.status::text AS status, t.start_date, t.end_date,
-               t.version
+               t.materialized_through, t.version
         FROM schedule_templates t
         WHERE t.assignment_id = ${c.assignmentId}::uuid AND t.status IN ('DRAFT', 'ACTIVE')
         ORDER BY t.id`;
@@ -425,7 +427,15 @@ export class WorkforceImpactService {
       } else if (f.transferTo !== undefined) {
         action = t.status === 'ACTIVE' && start <= today ? 'END_AND_COPY' : 'CANCEL_AND_COPY';
         cut = today;
-        copyFrom = [start, addDays(today, 1), f.startLater ?? start].sort().reverse()[0] ?? start;
+        // Batch 3.8C correction P38C-T1: dates up to the last materialized one already exist
+        // as duties. The resolution moves them (MOVE_WITH_ASSIGNMENT), or they have started, or
+        // were cancelled. The DRAFT copy starts after them, so a later activation can never
+        // create them a second time. The recurrence (anchor, weekdays, interval) is unchanged.
+        const mt = t.materialized_through ? fromDbDate(t.materialized_through) : null;
+        copyFrom =
+          [start, addDays(today, 1), f.startLater ?? start, mt !== null ? addDays(mt, 1) : start]
+            .sort()
+            .reverse()[0] ?? start;
       } else if (f.startLater && start < f.startLater) {
         if (t.status === 'ACTIVE') {
           unresolvableTemplates += 1;
@@ -439,6 +449,16 @@ export class WorkforceImpactService {
         cut = f.endDate;
       }
       if (action === null) continue;
+      // P38C-T1: nothing left to copy (every remaining date already exists as a duty, or the
+      // dates end first): no copy is made, and the action says so (END or CANCEL).
+      if (
+        (action === 'END_AND_COPY' || action === 'CANCEL_AND_COPY') &&
+        until !== null &&
+        copyFrom !== null &&
+        until < copyFrom
+      ) {
+        action = action === 'END_AND_COPY' ? 'END' : 'CANCEL';
+      }
       const copies = action === 'END_AND_COPY' || action === 'CANCEL_AND_COPY';
       templates.set(t.id, {
         ...t,
