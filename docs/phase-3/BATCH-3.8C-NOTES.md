@@ -124,3 +124,62 @@ Successor ids are random and are excluded; successors are keyed by their origina
   - **UX:** D1–D6 fixed.
 - **Verification:** [`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md). Executable code `daf5266`. The full run, the doubled browser run and the dedicated S31 gate all pass. Five Next.js build-gate refusals are documented, each passing on retry.
 - **Residuals:** P38C-L2, P38C-T1 and P38C-UX (OPEN-DECISIONS §19).
+
+## 3. Final correction: P38C-T1 (Owner authorization of 2026-11-17)
+
+### 3.1 The defect
+
+- A program transfer's DRAFT template copy (R4.5; P32-13) started at `max(template start, today + 1, the new start date)`.
+- When the transfer is resolved with `MOVE_WITH_ASSIGNMENT`, the template's materialized future duties move as one-off successors in the new program. Activating the copy later therefore either:
+  - **was refused:** the moved one-offs overlap on the same assignment; or
+  - **silently recreated** dates that had been individually cancelled (exceptions).
+
+### 3.2 The correction
+
+The correction is in `workforce-impact.service.ts`. There is no migration, no contract change and no new policy.
+
+- **When the transfer moves the duties,** the copy starts the day after the source's `materialized_through`. The pure `afterMovedDuties` does this in `apply`, before `applyTemplates`, the counts and the resolution record.
+  - "Moves the duties" means `transfer` is sent and `uncovered` is not. This is exactly the duty loop's own MOVE condition (review N1).
+  - If nothing remains, no copy is made and the action is recorded as END or CANCEL.
+- **When the transfer does not move them** (`uncovered: CANCEL/REASSIGN`, alone or together with `transfer`), the copy keeps the approved P32-13 dates. The duties were cancelled or reassigned, so nothing can be duplicated, and nothing is dropped (review M1).
+- **Counting:** an empty copy range (the dates end first) is now counted and recorded as END or CANCEL, not as "copied".
+
+**Unchanged:**
+
+- the recurrence (anchor, weekdays, interval), the wall times and DST resolution at activation;
+- history, provenance, exceptions and publication rules;
+- the impact token, which still binds template `id:version` (every change to `materialized_through` bumps `version`);
+- authorization, idempotency, atomicity and locks.
+
+### 3.3 Evidence
+
+- **`test/transfer-template-copy.int-spec.ts`:** 10 tests on a scratch database with a manual clock.
+  1. A transfer with materialized future duties: the copy starts after the last materialized date, the duties move once, and activating the copy now creates 0 duties.
+  2. Several templates at once: an open-ended materialized template, one fully materialized, a draft, and a later draft. Each is handled, and the counts are checked.
+  3. Assignment date boundaries: no copy when every remaining date was materialized; a copy limited to the end date otherwise.
+  4. Rollback: a refusal after the template writes (the acknowledgement is missing) changes nothing.
+  5. `uncovered: CANCEL` (4b): the approved copy dates are kept, activation recreates the recurrence once, and nothing is duplicated.
+  6. `transfer` and `uncovered` sent together (4c): nothing moves, and the copy keeps its approved dates.
+  7. Idempotent replay (5).
+  8. Concurrency: a template changed while the transfer waits for its locks gives a stale token (a deterministic barrier), and a fresh transfer then succeeds.
+  9. Concurrency: a transfer racing the activation of a draft template, over 4 laps. There are no duplicates whichever request wins.
+  10. With the clock advanced (7): a DST transition and an exception. Activated copies create only dates that were never materialized, at the same wall times, and the cancelled exception is not recreated.
+
+  The suite passed three consecutive times.
+
+- **Unit:** `src/scheduling/workforce-impact-copy.spec.ts` (4 tests) for the pure function.
+- **Mutants on the final code (`b3156c7`): 4 of 4 killed:**
+  1. no shift (6 tests fail);
+  2. no demotion (2 fail);
+  3. shift for every resolution (4b and 4c fail);
+  4. `r.transfer` alone, without `!r.uncovered` (4c fails).
+
+  The mutants run on the earlier forms (`de3157d`, `ca6eb6e`) were also all killed. Each time the sources were restored from a backup copy and checked with `cmp`.
+
+- **Independent review** (BATCH-3.8C-REVIEWS §3): **accept**. M1 and N1 were found and fixed during the review. The remaining Low items are residuals (OPEN-DECISIONS §19).
+
+### 3.4 Observations recorded for the Owner (not changed)
+
+- **P38C-T2:** with `uncovered` present, the duty loop applies `uncovered` to every duty, including those affected only by the transfer. The contract comment says transfer-only duties use `MOVE_WITH_ASSIGNMENT`. If that behaviour is ever changed to follow the contract, the copy condition must change with it.
+- **P38C-T3:** the workforce-impact preview shows only template counts. It does not show the copy dates, or that a template will not be copied. Showing them would be a contract addition.
+- **I1:** dates in (today, `materialized_through`] that materialization skipped (for example, a work location that was unavailable on that date) are not carried by the copy after a MOVE transfer. The source template would not have created them either.

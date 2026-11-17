@@ -465,3 +465,9 @@ See [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md) §0 (reconciliation) and OPEN-D
 - `GET /organization/eligibility-requirements/classification-report` gains `issueDatesUnknown`. It is a count, or `null` when counts are withheld from the caller.
 - No issue date becomes mandatory anywhere else. Enforcement is not activated by this batch.
 - **New error code:** `ISSUE_DATES_REQUIRED` (409).
+
+### Program transfer template copies (P38C-T1 correction, 2026-11-17)
+
+- **No contract change.** When a transfer resolution moves the duties (`transfer: MOVE_WITH_ASSIGNMENT` without `uncovered`), each template's DRAFT copy starts the day after the source template's last materialized date. Those dates already exist as moved duties, so a later activation cannot create them twice.
+- **No copy is left:** the resolution's counts and record show END or CANCEL instead of a copy.
+- **Other resolutions** keep the approved copy dates (P32-13).

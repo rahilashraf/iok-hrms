@@ -150,3 +150,6 @@ Set `S31_PERF_OUT=<file>` to write the JSON report and `S31_RUNS=<n>` to change 
   - **Stage 10b (run 2, `daf5266`, undisturbed):** 14/14. Program-month preview 650/706 ms.
   - **One earlier trial: failed, and disturbed.** It ran concurrently with builds and other test suites: 13/14, preview p95 3,429 ms. It is not classified as environmental. It is recorded as disturbed, not used as evidence, and the threshold is unchanged.
   - **S31 (`daf5266`):** 10/10, clean, 391 s. See BATCH-3.8C-LOCAL-VERIFICATION.
+- **After the P38C-T1 correction (`b3156c7`):**
+  - stage 10b: 14/14, preview 616/694 ms;
+  - S31 r2: 10/10, clean, 406 s. Every target is met; the overlaps page (D-7) took 2.0–2.1 s.
