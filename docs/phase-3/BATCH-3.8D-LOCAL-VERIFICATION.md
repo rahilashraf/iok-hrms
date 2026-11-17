@@ -1,6 +1,8 @@
 # Phase 3, Batch 3.8D: local verification
 
-**Executable code verified: `d7bb6e3`.** The branch head at the time of the run, `69517d4`, differs only in documentation. Batch 3.8D changes no production code, so the code under test equals `main` (`71f40ec`) plus the new and corrected tests.
+**Final executable code verified: `62887ae`** (P38C-T2 = Option B, run 2 below). Branch head at the time of the run: `40c7913`, which differs from `62887ae` only in documentation.
+
+Run 1 below verified the pre-decision code (`d7bb6e3`, test-only changes) and is kept as history.
 
 **Environment:**
 
@@ -14,7 +16,49 @@ GitHub Actions were not triggered.
 
 Every failed attempt, refusal, retry and interruption is recorded below; nothing is omitted.
 
-## Run 1: the 15-check suite (`checks-38d1`)
+## Run 2 (final): the 15-check suite on Option B (`checks-38d2`, HEAD `40c7913`, clean tree)
+
+| #     | Check                                    | Result                                                                                              |
+| ----- | ---------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| 01    | Format                                   | Pass                                                                                                |
+| 02    | Lint                                     | Pass                                                                                                |
+| 03    | Typecheck                                | Pass                                                                                                |
+| 04    | Unit                                     | Pass: contracts 155, web 137, API 527 (**819/819**)                                                 |
+| 05–09 | Prisma, fresh DB, migrate, drift, status | Pass (no new migration)                                                                             |
+| 10    | Integration                              | **1,224/1,224 passed, 0 failed, 0 skipped** (741 s)                                                 |
+| 10b   | Performance smoke                        | **14/14** (246 s). Thresholds unchanged. Program-month publication preview: p50 660 ms, p95 760 ms. |
+| 11    | Build                                    | **Refused** (Next.js build gate; refusal 9). **Retry 1: pass.**                                     |
+| 12    | Browser, first pass                      | **159/159** (6.5 min) on a freshly created e2e database                                             |
+| 12b   | Browser, second pass                     | Same database. Build refused (refusal 10); retry 1 refused again (refusal 11); **retry 2: 159/159** |
+| 13    | Dependency audit                         | Pass at `--audit-level high`. 2 moderate, both `next` (D-10)                                        |
+| 14    | Secret scan                              | Pass: 349 commits, no leaks                                                                         |
+| 15    | Backup and restore                       | Pass: 11/11                                                                                         |
+
+**S31 full volume (run `38d-r2`, on `40c7913`, executable code `62887ae`): 10/10 passed, 383 s, exit 0.** Seed base 100 s; final invariant-view scan 6.4 s; thresholds unchanged.
+
+### Targeted evidence for Option B
+
+| Item                                                                                                                                                            | Result                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Affected API suites (matrix, Option B, template copy, impact, coverage, move-future-duties, notifications, timetable, acceptance gaps) after the routing change | 176 passed; only the four pre-decision T2-dependent tests failed, as expected, and were then rewritten                                                                                                                                                                                                                  |
+| `transfer-resolution-option-b.int-spec.ts`                                                                                                                      | 11/11                                                                                                                                                                                                                                                                                                                   |
+| `transfer-resolution-matrix.int-spec.ts` + `transfer-template-copy.int-spec.ts`                                                                                 | 36/36 (26 + 10)                                                                                                                                                                                                                                                                                                         |
+| Mutation checks (temporary, restored with `cmp`)                                                                                                                | **8 of 8 killed:** N1 uncovered wins (8 tests), N2 dates ignored (14), N3 old copy condition (3), N4 slotDuties without transfer allowed (O4), N5 unused fields accepted (A4, O3, 4c), N6 old slot requirement (O4), N7 single cancellation category (A4b, O1, O6), N8 old transfer requirement for covered duties (O3) |
+| P38D-R6 browser mutant                                                                                                                                          | The previous `requestAnimationFrame` focus fails the new deterministic test, verified with a successful build. A first attempt hit a build-gate refusal (refusal 7); its result was discarded.                                                                                                                          |
+| Affected browser suites (`coverage-schedule`, `scheduling`, `phase3-lifecycle`), `--repeat-each=5`                                                              | **145/145** on `a69710a`'s build (after refusal 8 on the first build try); **145/145** on `e28ad43`'s build. No retries, no flaky tests.                                                                                                                                                                                |
+
+### Next.js build gate in this batch
+
+There were **11 refusals** in total, all `SecurityFatalError`, all recorded in `gate38d.log`:
+
+- **1–6:** run 1 and before (below);
+- **7:** the R6 mutant build (result discarded);
+- **8:** the first stability build;
+- **9–11:** run 2.
+
+Each passed on a later attempt. No upgrade or bypass (D-10).
+
+## Run 1 (history): the 15-check suite before the Owner's decision (`checks-38d1`)
 
 | #   | Check                        | Result                                                                                                                                                                                                                                                           |
 | --- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

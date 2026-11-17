@@ -4,27 +4,35 @@
 
 ## 0. Batch 3.8D update (2026-11-17): read this first
 
-Batch 3.8D reconciled the transfer resolution and prepared the final functional acceptance decision ([`BATCH-3.8D-NOTES.md`](BATCH-3.8D-NOTES.md)). **It changes no production code, schema, migration, contract or threshold.** Its executable changes are tests only.
+Batch 3.8D reconciled the transfer resolution and, after the Owner approved **Option B for P38C-T2** (2026-11-17), implemented and verified it ([`BATCH-3.8D-NOTES.md`](BATCH-3.8D-NOTES.md) §7). No schema, migration, permission or threshold changed.
 
 **A. Batch 3.8D code readiness**
 
-- **P38C-T5:** done. 25 deterministic integration tests (`transfer-resolution-matrix.int-spec.ts`), with 7 of 7 mutants killed and 3 stability runs. Every assertion is labelled policy-neutral or P38C-T2-dependent.
-- **P38C-T4:** done. Two test-only browser corrections; the affected suites passed 165/165 with five repeats.
-- **Independent review:** no Critical or High findings. Three Medium findings, all part of P38C-T2. Six Low residuals in total, P38D-R1 to R6: R1–R5 from the review, and R6 found during verification.
-- **Final verification** ([`BATCH-3.8D-LOCAL-VERIFICATION.md`](BATCH-3.8D-LOCAL-VERIFICATION.md)):
-  - unit 808/808;
-  - integration **1,212/1,212** (0 skipped);
+- **P38C-T2 = Option B (implemented):**
+  - one routing rule decides which field resolves each duty: transfer-only duties move with `transfer`, duties outside the new dates use their coverage field, and slot duties use `slotDuties`;
+  - with `transfer`, a field that would resolve nothing is refused, and `slotDuties` is accepted only with `transfer` (the Owner's "no silent override" rule);
+  - cancellations carry a per-duty category;
+  - the template copy shifts whenever `transfer` is sent;
+  - the web dialog completes combined changes, labelling each choice's duties;
+  - tests: 11 new API tests, rewritten T2 tests, unit and browser tests; 8 of 8 mutants killed.
+- **P38C-T5:** done, 26 matrix tests. **P38C-T4:** done.
+- **P38D-R6 (focus race):** fixed. A deterministic browser test fails against the previous code.
+- **Reviews:** security (two rounds) found F1, F2 and F3 resolved, and no open finding of Medium or higher. UX approves. The remaining Low items are recorded (P38D-R2, R5, R7, R8; P38C-T3, UX; P38D-F1).
+- **Final verification on `62887ae`** ([`BATCH-3.8D-LOCAL-VERIFICATION.md`](BATCH-3.8D-LOCAL-VERIFICATION.md), run 2):
+  - unit 819/819;
+  - integration **1,224/1,224** (0 skipped);
   - perf smoke 14/14;
-  - browser 157/157, and 157/157 on the same database after retries (6 build-gate refusals, 1 interrupted attempt, and 1 focus-race failure, P38D-R6);
+  - browser **159/159**, and **159/159** on the same database after build-gate retries;
   - audit: 2 moderate (Next.js, D-10);
   - secrets: no leaks;
   - backup 11/11;
   - **S31 10/10**.
+  - The Next.js build gate refused 11 builds in the batch, each documented and each passing on retry.
 
 **B. Phase 3 functional acceptance**
 
-- **Matrix:** unchanged at **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Each remaining PARTIAL row was assessed and found to be either test depth, an approved deferral or a pre-activation item (NOTES §4.1).
-- **Open decision blocking formal functional acceptance: P38C-T2** (decision memo [`BATCH-3.8D-T2-DECISION-MEMO.md`](BATCH-3.8D-T2-DECISION-MEMO.md); recommendation: Option B). **Phase 3 is not functionally accepted while it is open.**
+- **Matrix:** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**, unchanged. SA46 and SA75 stay PASS, with stronger evidence: combined transfers, coverage, slots, notifications. No deferred or unbuilt scenario is counted as PASS (NOTES §4.1).
+- **P38C-T2 is decided (Option B) and implemented.** It no longer blocks functional acceptance. **No open decision blocks it**; formal acceptance still needs the Owner's separate authorization.
 
 **C. Production readiness**
 
@@ -33,14 +41,14 @@ These remain outstanding (NOTES §6):
 - **Security and privacy:** F8, F3, D-5, P38C-L2;
 - **Safeguarding, before activation:** D-G13, D-8, the D-4 remediation;
 - **Performance:** D-7;
-- **Dependency:** D-10 (Next.js, 2 moderate advisories, intermittent build-gate refusals);
+- **Dependency:** D-10 (Next.js: 2 moderate advisories, and the build gate refused 11 builds in this batch);
 - **Operations:** the operator procedures and the Railway deployment.
 
 **Proposed Owner acceptance statement (for the Owner's use; not approved):**
 
 > "I accept Phase 3 (Scheduling and Supply Coverage) as functionally complete on `main` at [SHA], with:
 >
-> - P38C-T2 decided as Option [A/B] and implemented and verified as such;
+> - P38C-T2 decided as Option B (2026-11-17) and implemented and verified as such;
 > - 75 PASS scenarios;
 > - the approved deferrals SA24 (D-1), SA61–SA62 (D-3), SA79 (D-9), SA86 (D-G13) and SA88 (D-8);
 > - the test-depth residuals listed in BATCH-3.8D-NOTES §4.1 accepted as non-blocking.
