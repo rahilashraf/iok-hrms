@@ -82,16 +82,24 @@ export function impactGroups(previews: readonly ScheduleImpactPreview[]): Impact
       H2: sum(ps, 'partlyCovered'),
       H3: sum(ps, 'fullyCovered'),
     });
+    // UX review #3: the TRANSFER preview also counts the duties outside the new dates, so they
+    // are subtracted; how many slot duties fall inside the dates is unknown, so the slot choice
+    // is asked only when the API requires it (a forced need).
     const t = count(transfers);
+    const dated = count(dates);
+    const total = (x: { H1: number; H2: number; H3: number }) => x.H1 + x.H2 + x.H3;
     return {
-      transferOnly: t.H1 + t.H2 + t.H3,
-      transferOnlySlot: sum(transfers, 'slotDuties'),
-      dated: count(dates),
-      all: count(previews),
+      transferOnly: Math.max(0, total(t) - total(dated)),
+      transferOnlySlot: dates.length > 0 ? 0 : sum(transfers, 'slotDuties'),
+      dated,
+      all: transfers.length > 0 && dates.length > 0 ? t : count(previews),
     };
   }
+  // Security re-review N1: a duty whose cancellation is already pending is rewritten by the
+  // resolution, never resolved by a choice (the API excludes it), so it is not counted.
+  const live = (d: { status: string }) => d.status !== 'CANCELLED';
   const ids = (ps: readonly ScheduleImpactPreview[], k: (typeof KEYS)[number]) =>
-    new Set(ps.flatMap((p) => p.categories[k].map((d) => d.occurrenceId)));
+    new Set(ps.flatMap((p) => p.categories[k].filter(live).map((d) => d.occurrenceId)));
   const dated = Object.fromEntries(KEYS.map((k) => [k, ids(dates, k)])) as Record<
     (typeof KEYS)[number],
     Set<string>
@@ -100,7 +108,7 @@ export function impactGroups(previews: readonly ScheduleImpactPreview[]): Impact
   const only = new Map(
     transfers
       .flatMap((p) => KEYS.flatMap((k) => p.categories[k]))
-      .filter((d) => !outside.has(d.occurrenceId))
+      .filter((d) => live(d) && !outside.has(d.occurrenceId))
       .map((d) => [d.occurrenceId, d] as const),
   );
   return {
@@ -125,14 +133,20 @@ export function needsOf(
   summary: ScheduleImpact | null,
   forced: Partial<ImpactNeeds>,
   transferChoice: ImpactChoices['transfer'] = null,
+  /** The change also moves the dates (END, START_LATER): duties outside them may exist. */
+  datedChange = false,
 ): ImpactNeeds {
   const transfer = previews.some((p) => p.change === 'TRANSFER') || summary?.change === 'TRANSFER';
   const g = impactGroups(previews);
   const moving = transfer && transferChoice === 'MOVE';
   const by = moving ? g.dated : g.all;
   return {
+    // UX review #1: without previews (failed), Move needs `uncovered` only for a dated change.
     uncovered:
-      forced.uncovered ?? (previews.length === 0 ? (summary?.occurrences ?? 0) > 0 : by.H1 > 0),
+      forced.uncovered ??
+      (previews.length === 0
+        ? (summary?.occurrences ?? 0) > 0 && (!moving || datedChange)
+        : by.H1 > 0),
     partly: forced.partly ?? by.H2 > 0,
     fully: forced.fully ?? by.H3 > 0,
     provided: forced.provided ?? previews.reduce((n, p) => n + p.counts.providedCoverage, 0) > 0,

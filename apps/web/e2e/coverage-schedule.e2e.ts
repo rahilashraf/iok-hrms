@@ -519,17 +519,24 @@ test('22b (P38C-T2 = B): a transfer combined with an end date moves the duties w
   ).toBeVisible();
   // Each choice names the duties it affects.
   const transfer = dialog.getByRole('group', {
-    name: 'Duties within the new dates (affected only by the transfer) (1)',
+    name: 'Duties within the new dates, affected only by the transfer (1)',
   });
   await transfer.getByLabel('Move them with the assignment').check();
   const outsideChoice = dialog.getByRole('group', { name: 'Duties outside the new dates (1)' });
   await expect(outsideChoice).toBeVisible();
+  await expect(
+    dialog.getByText('The choices below apply only to the duties outside the new dates.', {
+      exact: false,
+    }),
+  ).toBeVisible();
   // A missing choice is explained and focused, not sent.
   await dialog.getByLabel(/will not see the in-app notice/).check();
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(
     dialog.getByText('Choose what happens to the duties outside the new dates.'),
   ).toBeVisible();
+  // The missing choice moves focus to the panel that explains it.
+  await expect(dialog.locator('section[aria-labelledby="impact-title"]')).toBeFocused();
   await outsideChoice.getByLabel('Cancel them').check();
   await axe(page);
   await dialog.getByRole('button', { name: 'Save' }).click();

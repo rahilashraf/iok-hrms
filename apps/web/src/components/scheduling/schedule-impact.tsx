@@ -107,9 +107,10 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
         setToken(impact.impactToken);
         setBoundKey(targetsKey);
         setBlocked(null);
+        // UX review #2: a new impact starts without needs forced by an earlier refusal.
+        setForced({});
         if (error.code === 'SCHEDULE_IMPACT_CHANGED') {
           setChoices(EMPTY_CHOICES);
-          setForced({});
           setNotice(
             'The affected duties changed since the preview. Review the new impact and choose again.',
           );
@@ -120,12 +121,18 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
         return true;
       }
       if (token && error.code === 'VALIDATION_FAILED') {
-        const paths = error.fieldErrors
-          .map((e) => PATHS[e.path])
-          .filter((k): k is keyof ImpactNeeds => !!k);
-        if (paths.length > 0) {
-          setForced((f) => ({ ...f, ...Object.fromEntries(paths.map((k) => [k, true])) }));
-          setNotice('The schedule needs one more choice below.');
+        // UX review #2 (P38C-T2): "not used" and "only with transfer" mean the choice does not
+        // apply and is removed; anything else means a choice is missing.
+        const entries = error.fieldErrors
+          .map((e) => [PATHS[e.path], !/^(not used|only with transfer)/.test(e.message)] as const)
+          .filter((x): x is readonly [keyof ImpactNeeds, boolean] => !!x[0]);
+        if (entries.length > 0) {
+          setForced((f) => ({ ...f, ...Object.fromEntries(entries) }));
+          setNotice(
+            entries.some(([, needed]) => !needed)
+              ? 'A choice does not apply to these duties and was removed. Check the choices below.'
+              : 'The schedule needs one more choice below.',
+          );
           return true;
         }
       }
@@ -141,7 +148,8 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
 
   const current = boundKey === targetsKey;
   const live = current ? token : null;
-  const needs = needsOf(previews ?? [], summary, forced, choices.transfer);
+  const datedChange = targets.some((t) => t.change !== 'TRANSFER');
+  const needs = needsOf(previews ?? [], summary, forced, choices.transfer, datedChange);
   const groups = impactGroups(previews ?? []);
   return {
     active: live !== null,
@@ -152,12 +160,25 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
     previews,
     previewFailed,
     choices,
-    setChoices,
+    // UX review #2: changing the transfer choice changes which duties each choice covers, so
+    // needs forced by an earlier refusal are set aside (the acknowledgement is kept).
+    setChoices: (next: ImpactChoices) => {
+      if (next.transfer !== choices.transfer) {
+        setForced((f) => (f.undeliverable ? { undeliverable: true } : {}));
+      }
+      setChoices(next);
+    },
     needs,
     groups,
     notice,
     handle,
-    build: () => (live ? buildResolution(live, needs, choices) : null),
+    // UX review #1: no resolution is assembled while the affected duties are still loading.
+    build: () =>
+      live
+        ? previews === null
+          ? { missing: 'Wait until the affected duties have loaded.' }
+          : buildResolution(live, needs, choices)
+        : null,
   };
 }
 
@@ -332,7 +353,15 @@ export function ScheduleImpactPanel({
   const moving = needs.transfer && c.transfer === 'MOVE';
   const previews = impact.previews ?? [];
   const combined = needs.transfer && previews.some((p) => p.change !== 'TRANSFER');
-  const n = (x: number) => (previews.length > 0 ? ` (${x})` : '');
+  const n = (x: number) => (previews.length > 0 && x > 0 ? ` (${x})` : '');
+  // UX review #7: slot duties are handed over within their own program.
+  const slotProgram = onlyProgram(
+    previews.flatMap((p) =>
+      [...p.categories.H1, ...p.categories.H2, ...p.categories.H3]
+        .filter((d) => d.slotId !== null)
+        .map((d) => d.programId),
+    ),
+  );
   const set = (patch: Partial<ImpactChoices>) => setChoices({ ...c, ...patch });
   const all = previews.flatMap((p) => [...p.categories.H1, ...p.categories.H2, ...p.categories.H3]);
   const h1 = onlyProgram(previews.flatMap((p) => p.categories.H1.map((d) => d.programId)));
@@ -394,7 +423,18 @@ export function ScheduleImpactPanel({
                 ].filter((x): x is string => x !== null);
                 return (
                   <li key={i}>
-                    <span className="font-medium">{impact.targets[i]?.label ?? 'Assignment'}:</span>{' '}
+                    <span className="font-medium">
+                      {impact.targets[i]?.label ?? 'Assignment'}
+                      {/* UX review #4: which change each line is about. */}
+                      {p.change === 'TRANSFER'
+                        ? ' (program transfer)'
+                        : p.change === 'END' && p.date
+                          ? ` (after the new end, ${formatLongDate(p.date)})`
+                          : p.change === 'START_LATER' && p.date
+                            ? ` (before the new start, ${formatLongDate(p.date)})`
+                            : ''}
+                      :
+                    </span>{' '}
                     {parts.length > 0 ? parts.join(', ') : 'nothing affected'}
                   </li>
                 );
@@ -420,7 +460,7 @@ export function ScheduleImpactPanel({
           name="impact-transfer"
           legend={`${
             combined
-              ? 'Duties within the new dates (affected only by the transfer)'
+              ? 'Duties within the new dates, affected only by the transfer'
               : 'Duties of the transferred assignment'
           }${n(groups.transferOnly)}`}
           value={c.transfer}
@@ -436,8 +476,8 @@ export function ScheduleImpactPanel({
               value: 'UNCOVERED',
               label: 'Cancel or reassign them',
               help: combined
-                ? 'They stay in the old program, with the duties outside the new dates.'
-                : 'They stay in the old program.',
+                ? 'They stay in the old program; the choices below decide what happens to them, as for the duties outside the new dates.'
+                : 'They stay in the old program; the choices below decide what happens to them.',
             },
           ]}
         />
@@ -452,10 +492,17 @@ export function ScheduleImpactPanel({
           onChange={(v) => set({ slot: v as DutyAction })}
           target={c.slotTarget}
           onTarget={(v) => set({ slotTarget: v })}
-          programId={h1}
+          programId={slotProgram ?? h1}
           exclude={exclude}
           options={DUTY_OPTIONS}
         />
+      ) : null}
+      {moving && combined ? (
+        // UX review #5: say that the remaining choices now cover fewer duties.
+        <p role="status" className="text-sm text-ink-muted">
+          The duties within the new dates move with the assignment. The choices below apply only to
+          the duties outside the new dates.
+        </p>
       ) : null}
       {needs.uncovered ? (
         <ActionChoice

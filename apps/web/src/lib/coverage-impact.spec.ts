@@ -503,6 +503,40 @@ describe('notification wording (P37-8)', () => {
       });
     });
 
+    it('a duty whose cancellation is already pending is not counted (security re-review N1)', () => {
+      const pending = { ...item(7, true), status: 'CANCELLED' as const };
+      const t = preview(
+        { uncovered: 2, slotDuties: 1 },
+        {
+          change: 'TRANSFER',
+          categories: { H1: [item(1), pending], H2: [], H3: [], S1: [], T: [] },
+        },
+      );
+      expect(impactGroups([t])).toMatchObject({ transferOnly: 1, transferOnlySlot: 0 });
+      expect(needsOf([t], null, {}, 'MOVE').slot).toBe(false);
+    });
+
+    it('counts-only previews: duties after the end are not counted twice; slot needs come from the API', () => {
+      const t = preview({ uncovered: 5, slotDuties: 1 }, { change: 'TRANSFER' });
+      const e = preview({ uncovered: 2 }, { change: 'END' });
+      expect(impactGroups([t, e])).toMatchObject({
+        transferOnly: 3,
+        transferOnlySlot: 0,
+        dated: { H1: 2, H2: 0, H3: 0 },
+        all: { H1: 5, H2: 0, H3: 0 },
+      });
+      expect(needsOf([t, e], null, { slot: true }, 'MOVE').slot).toBe(true);
+    });
+
+    it('no previews (failed): Move needs uncovered only when the dates change too (UX review #1)', () => {
+      const summary = { occurrences: 3, change: 'TRANSFER' } as Parameters<typeof needsOf>[1];
+      expect(needsOf([], summary, {}, 'MOVE', false).uncovered).toBe(false);
+      expect(needsOf([], summary, {}, 'MOVE', true).uncovered).toBe(true);
+      expect(needsOf([], summary, {}, 'UNCOVERED', false).uncovered).toBe(true);
+      // A field the API refused as "not used" is forced off.
+      expect(needsOf([], summary, { uncovered: false }, 'MOVE', true).uncovered).toBe(false);
+    });
+
     it('no transfer choice when every affected duty is outside the new dates', () => {
       const all = preview({ uncovered: 2 }, { change: 'TRANSFER', categories: categories([4, 5]) });
       expect(needsOf([all, end], null, {}).transfer).toBe(false);

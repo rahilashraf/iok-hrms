@@ -499,6 +499,43 @@ describe('transfer resolution, Option B (P38C-T2; PostgreSQL, scratch database)'
     expect(await s.violations()).toEqual([]);
   });
 
+  it('O11 pending cancellations (security re-review N1): a published duty with an unpublished cancellation is rewritten, not routed; MOVE alone resolves the rest; a field only it would need is refused as unused', async () => {
+    const w = await world();
+    const moving = await duty(w.assignment, d(14));
+    const pending = await duty(w.assignment, d(15));
+    await publish(w.from, d(14));
+    await publish(w.from, d(15));
+    s.ok(
+      await s.call(owner, 'post', `/schedules/occurrences/${pending.id}/cancel`, {
+        reasonCategory: 'SCHEDULE_CHANGE',
+        version: (await row(pending.id)).version,
+        reason: 'Synthetic pending cancellation',
+      }),
+      200,
+    );
+    const p0 = await row(pending.id);
+    expect(p0).toMatchObject({ status: 'CANCELLED', publishedLive: true });
+    // Nothing but the moving duty needs a choice: uncovered would resolve nothing.
+    const unused = await resolve(
+      owner,
+      w.assignment,
+      { programId: w.to },
+      {
+        ...MOVE,
+        uncovered: CANCEL,
+      },
+    );
+    s.problem(unused, 400, 'VALIDATION_FAILED');
+    expect(unused.text).toMatch(/scheduleResolution\.uncovered/);
+    s.ok(await resolve(owner, w.assignment, { programId: w.to }, MOVE), 200);
+    expect((await successors(moving.id)).map((o) => o.programId)).toEqual([w.to]);
+    expect(await successors(pending.id)).toEqual([]);
+    const p1 = await row(pending.id);
+    expect(p1).toMatchObject({ status: 'CANCELLED', publishedLive: false });
+    expect(p1.publishedRevision).toBe(p1.revision);
+    expect(await s.violations()).toEqual([]);
+  });
+
   // Enforcement is activated in this scratch database only (one-way), so this runs last.
   it('O10 eligibility (scratch database only): an ineligible uncovered REASSIGN target for the duties after the end is NOT_ELIGIBLE; nothing changes', async () => {
     const admin = await actorWith(app, ['ADMIN']);
