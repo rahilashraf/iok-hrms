@@ -1039,5 +1039,50 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
       expect(await live({ assignmentId: ineligible.assignment })).toEqual([]);
       expect(await s.violations()).toEqual([]);
     });
+
+    it('A6 [neutral]: MOVE into a program whose BLOCKING requirement the holder fails: the published original’s cancellation is published; its successor stays a draft', async () => {
+      const w = await world();
+      const published = await s.duty(owner, {
+        assignmentId: w.assignment,
+        localDate: d(6),
+        localStartTime: '14:00',
+        localEndTime: '15:00',
+      });
+      await publishDate(w.from, d(6));
+      const typeId = (
+        s.ok(
+          await s.call(owner, 'post', '/organization/qualification-types', {
+            name: `Synthetic check ${s.letters()}`,
+            requiresExpiry: false,
+          }),
+          201,
+        ).body as { id: string }
+      ).id;
+      // Only the destination program requires it; enforcement is already active (A5).
+      s.ok(
+        await s.call(owner, 'post', '/organization/eligibility-requirements', {
+          qualificationTypeId: typeId,
+          programId: w.to,
+          startDate: d(-60),
+          enforcement: 'BLOCKING',
+        }),
+        201,
+      );
+      s.ok(await resolve(owner, w.assignment, { programId: w.to }, MOVE), 200);
+      const original = await prisma.shiftOccurrence.findUniqueOrThrow({
+        where: { id: published.id },
+      });
+      expect(original).toMatchObject({
+        status: 'CANCELLED',
+        publishedRevision: original.revision,
+      });
+      const [successor] = await live({ succeedsOccurrenceId: published.id });
+      expect(successor).toMatchObject({
+        programId: w.to,
+        publishedRevision: null,
+        publishedLive: false,
+      });
+      expect(await s.violations()).toEqual([]);
+    });
   });
 });
