@@ -217,8 +217,8 @@ test('7–9, 24: editing a published duty shows working and published values and
   // 24: publishing in the Publication Centre updates the calendar (working = published again).
   await open(page, w.admin, '/scheduling/publication');
   await page.getByLabel('Program').selectOption(w.programs.school.id);
-  await page.getByLabel('From').fill(date);
-  await page.getByLabel('To').fill(date);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
   await page.getByRole('button', { name: 'Preview changes' }).click();
   await expect(page.getByRole('heading', { name: 'Changed (1)' })).toBeVisible();
   await page.getByRole('button', { name: 'Show the published values' }).click();
@@ -372,8 +372,8 @@ test('15–18: the timetable grid: paste, malformed paste, edit, diff preview an
   const to = addDays(from, 6);
   await open(page, w.admin, '/scheduling/timetables');
   await page.getByLabel('Program').selectOption(w.programs.masjid.id);
-  await page.getByLabel('From').fill(from);
-  await page.getByLabel('To').fill(to);
+  await page.getByLabel('From', { exact: true }).fill(from);
+  await page.getByLabel('To', { exact: true }).fill(to);
   for (const name of ['Fajr', 'Maghrib', 'Isha']) {
     await page.getByRole('checkbox', { name, exact: true }).uncheck();
   }
@@ -502,8 +502,8 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   await publish(w.admin, w.programs.masjid.id, date, date);
   await open(page, w.admin, '/scheduling/publication');
   await page.getByLabel('Program').selectOption(w.programs.school.id);
-  await page.getByLabel('From').fill(date);
-  await page.getByLabel('To').fill(date);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
   await page.getByRole('button', { name: 'Preview changes' }).click();
   await expect(page.getByRole('heading', { name: 'Added (1)' })).toBeVisible();
   const blocked = page.getByRole('alert').filter({ hasText: 'Publishing is blocked' });
@@ -519,8 +519,8 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   // 21: a program with only warnings publishes once each is acknowledged.
   const date2 = nextDate();
   await duty(w.admin, asg(w.people.H, 'school'), date2, '09:00', '10:00', `Warn only ${tag()}`);
-  await page.getByLabel('From').fill(date2);
-  await page.getByLabel('To').fill(date2);
+  await page.getByLabel('From', { exact: true }).fill(date2);
+  await page.getByLabel('To', { exact: true }).fill(date2);
   await page.getByRole('button', { name: 'Preview changes' }).click();
   // The warning is listed separately from blocks, with its own acknowledgement.
   await expect(page.getByText('Publishing is blocked')).toHaveCount(0);
@@ -530,12 +530,12 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
   await expect(publishButton).toBeEnabled();
 
   // G7: changing the program or dates without previewing again disables publishing.
-  await page.getByLabel('To').fill(addDays(date2, 1));
+  await page.getByLabel('To', { exact: true }).fill(addDays(date2, 1));
   await expect(publishButton).toBeDisabled();
   await expect(
     page.getByText('The program or dates changed. Preview the changes again before publishing.'),
   ).toBeVisible();
-  await page.getByLabel('To').fill(date2);
+  await page.getByLabel('To', { exact: true }).fill(date2);
   await expect(publishButton).toBeEnabled();
 
   // G7 (security review M1): someone adds a duty after the review. The server recomputes the
@@ -599,8 +599,8 @@ test('22–23: self-prepared changes need a different publisher; self-publicatio
 
   await open(page, w.selfManager, '/scheduling/publication');
   await page.getByLabel('Program').selectOption(w.programs.school.id);
-  await page.getByLabel('From').fill(date);
-  await page.getByLabel('To').fill(date);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
   await page.getByRole('button', { name: 'Preview changes' }).click();
   await expect(page.getByText('Some changes involve you')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Publish 1 change/ })).toBeDisabled();
@@ -624,8 +624,8 @@ test('22–23: self-prepared changes need a different publisher; self-publicatio
   // A different authorized publisher confirms it, acknowledging SELF_PREPARED.
   await open(page, w.admin, '/scheduling/publication');
   await page.getByLabel('Program').selectOption(w.programs.school.id);
-  await page.getByLabel('From').fill(date);
-  await page.getByLabel('To').fill(date);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
   await page.getByRole('button', { name: 'Preview changes' }).click();
   await page.getByRole('checkbox', { name: /Prepared by the person it concerns/ }).check();
   // T is linked to an account that can sign in: nobody is undeliverable, so no such warning.

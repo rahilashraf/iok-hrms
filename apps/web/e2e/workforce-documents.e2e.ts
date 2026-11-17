@@ -270,11 +270,11 @@ test.describe('upload, versions, verification, archive', () => {
         page.getByText(`“Upload ${name}” was uploaded. It starts unverified.`),
       ).toBeVisible();
     }
-    expect(await listedTitles(page)).toEqual([
-      'Upload contract.pdf',
-      'Upload photo.jpg',
-      'Upload scan.png',
-    ]);
+    // P38C-T4: the list refetches after the last upload; retry the read until it settles
+    // (the same expected titles; a missing or extra row still fails after the timeout).
+    await expect
+      .poll(() => listedTitles(page))
+      .toEqual(['Upload contract.pdf', 'Upload photo.jpg', 'Upload scan.png']);
     const stored = await db().query<{ n: string }>(
       `SELECT count(*) AS n FROM workforce_documents WHERE person_id = $1`,
       [w.people.S.id],
