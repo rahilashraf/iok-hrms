@@ -30,16 +30,16 @@
 
 ## 1. Scope and outcome by workstream
 
-| Workstream                                 | Outcome                                                                                                                                                                                                                                                             |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **P38C-T2** (transfer resolution conflict) | Investigated. **Decision memo:** [`BATCH-3.8D-T2-DECISION-MEMO.md`](BATCH-3.8D-T2-DECISION-MEMO.md). No approved record settles it, so the **implementation workstream is stopped** for the Owner's decision. No policy-dependent production behaviour was changed. |
-| **P38C-T5** (regression coverage)          | **Done, tests only.** `apps/api/test/transfer-resolution-matrix.int-spec.ts` has 25 tests (§2).                                                                                                                                                                     |
-| **P38C-T4** (browser-test reliability)     | **Done, test-only corrections** (§3).                                                                                                                                                                                                                               |
-| **Acceptance matrix**                      | Re-evaluated (§4). No classification changes; the counts stay **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**.                                                                                                                                                   |
-| **Independent review**                     | **No Critical or High findings.** Three Medium findings (F1–F3) are all part of P38C-T2 and were added to the memo. Five Low findings are recorded as residuals P38D-R1 to R5. See [`BATCH-3.8D-REVIEWS.md`](BATCH-3.8D-REVIEWS.md).                                |
-| **Verification**                           | See [`BATCH-3.8D-LOCAL-VERIFICATION.md`](BATCH-3.8D-LOCAL-VERIFICATION.md).                                                                                                                                                                                         |
+| Workstream                                 | Outcome                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **P38C-T2** (transfer resolution conflict) | Investigated, then **decided by the Owner: Option B** (2026-11-17). **Implemented and verified** in this batch (§7). Decision memo: [`BATCH-3.8D-T2-DECISION-MEMO.md`](BATCH-3.8D-T2-DECISION-MEMO.md) §10.                                                                                                |
+| **P38C-T5** (regression coverage)          | **Done, tests only.** `apps/api/test/transfer-resolution-matrix.int-spec.ts` has 25 tests (§2).                                                                                                                                                                                                            |
+| **P38C-T4** (browser-test reliability)     | **Done, test-only corrections** (§3).                                                                                                                                                                                                                                                                      |
+| **Acceptance matrix**                      | Re-evaluated (§4). No classification changes; the counts stay **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**.                                                                                                                                                                                          |
+| **Independent review**                     | **First review:** no Critical or High findings; F1–F3 (Medium) were the P38C-T2 question. **Option B reviews** (security and UX, two rounds each): F1–F3 are resolved; Sec N1 (Medium) and UX #1–#4 were fixed; no open finding of Medium or higher. See [`BATCH-3.8D-REVIEWS.md`](BATCH-3.8D-REVIEWS.md). |
+| **Verification**                           | See [`BATCH-3.8D-LOCAL-VERIFICATION.md`](BATCH-3.8D-LOCAL-VERIFICATION.md).                                                                                                                                                                                                                                |
 
-**No production code, schema, migration, contract, permission or threshold changed in this batch.** The only executable changes are tests.
+**Before the Owner's decision, the batch's executable changes were tests only.** After the decision, Option B changed the API routing (`workforce-impact.service.ts`), the web impact dialog and one Publication Centre focus handler (P38D-R6). The contract doc comment was clarified. **No schema, migration, permission or threshold changed.**
 
 ## 2. P38C-T5: the transfer resolution matrix
 
@@ -151,13 +151,13 @@ The questions asked of each row:
 
 ## 5. Final Owner acceptance register (proposed; not approved)
 
-| Group                                                  | Items                                                                                                                                                                                                             | Status                                                        |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| **Complete**                                           | 75 PASS scenarios                                                                                                                                                                                                 | Evidence in the matrix, re-executed in this batch's final run |
-| **Approved deferrals**                                 | SA24 totals (D-1, Phase 4); SA61, SA62 duty groups (D-3); SA79 home-page warning (D-9); SA86 report UI (D-G13 Option A); SA88 explanatory message (D-8)                                                           | Deferred by Owner decision; not PASS                          |
-| **Accepted test-depth residuals (non-blocking)**       | SA2, SA32, SA34, SA40, SA42, SA51, SA52, SA67, SA76, SA81, SA84, SA85, SA90, SA93, SA94                                                                                                                           | Behaviour exists; the residual is the depth of evidence       |
-| **Open decision: blocks formal functional acceptance** | **P38C-T2**                                                                                                                                                                                                       | Memo; one decision requested                                  |
-| **Other open, non-blocking items**                     | P38C-T3 (copy dates in the preview), P38C-UX, P38D-F1 (transfer copy provenance link), P38D-R1 to R5 (review findings F4–F8; see the reviews), P38D-R6 (Publication Centre focus race, seen once in verification) | Need approval to implement                                    |
+| Group                                            | Items                                                                                                                                                                                                                                          | Status                                                        |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| **Complete**                                     | 75 PASS scenarios                                                                                                                                                                                                                              | Evidence in the matrix, re-executed in this batch's final run |
+| **Approved deferrals**                           | SA24 totals (D-1, Phase 4); SA61, SA62 duty groups (D-3); SA79 home-page warning (D-9); SA86 report UI (D-G13 Option A); SA88 explanatory message (D-8)                                                                                        | Deferred by Owner decision; not PASS                          |
+| **Accepted test-depth residuals (non-blocking)** | SA2, SA32, SA34, SA40, SA42, SA51, SA52, SA67, SA76, SA81, SA84, SA85, SA90, SA93, SA94                                                                                                                                                        | Behaviour exists; the residual is the depth of evidence       |
+| **Decided and implemented**                      | **P38C-T2 = Option B**                                                                                                                                                                                                                         | Owner approval 2026-11-17; implemented and verified (§7)      |
+| **Other open, non-blocking items**               | P38C-T3 (copy dates in the preview), P38C-UX, P38D-F1 (transfer copy provenance link), P38D-R1 to R5 (review findings F4–F8; see the reviews), P38D-R7, P38D-R8 (Option B review residuals; P38D-R1, R4 and R6 are resolved, R2 and R5 partly) | Need approval to implement                                    |
 
 ## 6. Production readiness (separate from functional acceptance)
 
@@ -179,3 +179,41 @@ These must be done before production. None is in this batch's scope.
   - the outstanding operator procedures in the deployment, backup and security-operations runbooks;
   - Railway deployment;
   - secrets provisioning.
+
+## 7. P38C-T2 = Option B: implementation (Owner approval of 2026-11-17)
+
+**API** (`apps/api/src/scheduling/workforce-impact.service.ts`): one routing rule, `WorkforceImpactService.route`, is used by `assertComplete`, `assertTargets`, the duty loop and the template-copy condition. Its effects:
+
+- **Duties outside the new dates** use their coverage field.
+- **Duties affected only by the transfer**, when `transfer` is sent, move with the assignment; slot duties use `slotDuties`, which is now required whenever they move.
+- **Refusals, under the Owner's "no silent override" rule:**
+  - with `transfer`, any field that would resolve no duty is refused with `400`;
+  - `slotDuties` without `transfer` is refused.
+- **Covered transfer-only duties without `transfer`** need only their coverage field (review F4).
+- **REASSIGN targets** are checked only against the duties that field resolves (F7).
+- **Cancellation categories** are set per duty: `PROGRAM_CHANGE` for transfer-only duties, `ASSIGNMENT_ENDED` for duties outside the dates (F8).
+- **The P38C-T1 copy shift** applies whenever `transfer` is sent.
+
+**Web:**
+
+- `impactGroups` groups the previewed duties by id the way the API routes them, leaving out duties whose cancellation is already pending.
+- The dialog offers Move for the transfer-only duties and a separate cancel or reassign choice for the duties outside the new dates.
+- Each preview line and legend names its duties and how many there are, and a status line announces the narrower choices.
+- A "not used" refusal removes that choice instead of forcing it.
+- Failed or loading previews cannot produce a request the API refuses.
+
+**Publication Centre (P38D-R6):** the stale-preview explanation is focused in an effect after it renders.
+
+**Tests:**
+
+- `transfer-resolution-matrix.int-spec.ts`: A4, B3 and C5 rewritten, A4b added (26 tests).
+- `transfer-template-copy.int-spec.ts`: 4c rewritten.
+- New `transfer-resolution-option-b.int-spec.ts` (11): partly and fully covered duties, unused coverage fields, slot duties, overlap refusal, publication and notifications with history, idempotency, a lock-barrier stale preview, cross-program authorization, eligibility, pending cancellations.
+- `route` unit tests.
+- 9 web unit tests.
+- Browser 22b (a combined transfer and end through the dialog, with the status line, focus after a missing choice, and axe).
+- Browser P38D-R6: deterministic; a synchronous animation frame. It fails against the previous code, verified with a successful build.
+
+**Mutation checks:** 8 of 8 Option B mutants killed (N1–N8 in the verification report), plus the R6 browser mutant.
+
+**Not changed:** published history (original revisions immutable; tests O6 and B2), authorization, eligibility, overlap and safeguarding rules, the impact token, idempotency and locks. No migration and no permission.
