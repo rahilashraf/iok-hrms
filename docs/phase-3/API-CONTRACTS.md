@@ -466,8 +466,23 @@ See [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md) §0 (reconciliation) and OPEN-D
 - No issue date becomes mandatory anywhere else. Enforcement is not activated by this batch.
 - **New error code:** `ISSUE_DATES_REQUIRED` (409).
 
+### Transfer resolutions: one field per duty (P38C-T2 = Option B, Owner approval 2026-11-17)
+
+**No schema change.** The resolution rule is clarified as the Owner approved it:
+
+- A duty outside the new dates, or any duty when `transfer` is not sent, uses its coverage field: `uncovered` (H1), `partlyCovered` (H2) or `fullyCovered` (H3).
+- A duty affected only by a transfer, when `transfer: MOVE_WITH_ASSIGNMENT` is sent, is recreated on the same assignment in the new program, and its coverage is superseded. A responsibility-slot duty uses `slotDuties` instead, which is then required, even when `uncovered` is also sent.
+- **Stricter validation (`400 VALIDATION_FAILED`):**
+  - with `transfer`, a field that would resolve no duty is refused (`uncovered`, `partlyCovered`, `fullyCovered`, `slotDuties`);
+  - `slotDuties` is accepted only with `transfer`.
+
+  Such fields were previously ignored.
+
+- **Cancellation categories:** `PROGRAM_CHANGE` for transfer-only duties, `ASSIGNMENT_ENDED` for duties outside the new dates.
+- **The DRAFT template copy** starts after the last materialized date whenever `transfer` is sent (P38C-T1).
+
 ### Program transfer template copies (P38C-T1 correction, 2026-11-17)
 
-- **No contract change.** When a transfer resolution moves the duties (`transfer: MOVE_WITH_ASSIGNMENT` without `uncovered`), each template's DRAFT copy starts the day after the source template's last materialized date. Those dates already exist as moved duties, so a later activation cannot create them twice.
+- **No contract change.** When a transfer resolution moves the duties (since P38C-T2 = Option B: whenever `transfer: MOVE_WITH_ASSIGNMENT` is sent), each template's DRAFT copy starts the day after the source template's last materialized date. Those dates already exist as moved duties, so a later activation cannot create them twice.
 - **No copy is left:** the resolution's counts and record show END or CANCEL instead of a copy.
 - **Other resolutions** keep the approved copy dates (P32-13).

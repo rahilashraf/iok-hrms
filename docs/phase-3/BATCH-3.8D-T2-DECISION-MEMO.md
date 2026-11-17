@@ -1,6 +1,6 @@
 # P38C-T2 decision memo: transfer resolution when `transfer` and `uncovered` are both sent
 
-**Batch 3.8D, 2026-11-17. Status: awaiting an Owner decision. No production behaviour was changed.**
+**Batch 3.8D, 2026-11-17. Status: DECIDED. The Owner approved Option B on 2026-11-17 ("IOK-HRMS — Batch 3.8D: P38C-T2 Final Resolution").** It is implemented in this batch: see §10. Sections 1–9 below are the memo as submitted for the decision, kept unchanged as the record of the analysis; "today" in them means before the change.
 
 The Owner's Batch 3.8D authorization says: "If the approved records do not establish an unambiguous resolution, stop only the P38C-T2 implementation workstream and request my decision." They do not (§3), so this memo asks for one decision (§9). Everything here comes from the code at `71f40ec` (merged Batch 3.8C) and from tests run on this branch. Where something comes from code reading only, it says so.
 
@@ -179,3 +179,51 @@ Option A is also safe in the sense that nothing is duplicated, because every can
 > **P38C-T2:** When a transfer resolution carries both `transfer: MOVE_WITH_ASSIGNMENT` and `uncovered`, do duties affected **only** by the transfer move with the assignment (**Option B**, the documented contract), or take the `uncovered` action like every other duty (**Option A**, today's behaviour)?
 
 On **B**, a follow-up batch would make the API change (three lines and their tests) and the web change, with the full verification. On **A**, it would change the contract wording and, if authorized, the dialog. Either follow-up is a separate authorization.
+
+## 10. Owner decision and implementation (2026-11-17)
+
+**Decision: Option B**, with these requirements from the Owner:
+
+- Duties affected only by the transfer use `MOVE_WITH_ASSIGNMENT` when `transfer` is chosen.
+- Duties outside the new dates use the explicit `uncovered` resolution.
+- Transfer-only duties may use `uncovered` when `transfer` is not chosen.
+- Responsibility-slot duties still require `slotDuties`.
+- Partly and fully covered duties keep their coverage-specific treatment.
+- **No resolution field may silently override an unrelated, explicitly selected resolution.**
+
+**Implementation** (`workforce-impact.service.ts`): one routing rule, `WorkforceImpactService.route`, decides which field resolves each affected duty. Validation, the REASSIGN target checks, the duty loop and the template copy all use it.
+
+| Duty                                                          | `transfer` sent                                                                 | `transfer` not sent                            |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------- |
+| Outside the new dates, H1 / H2 / H3                           | `uncovered` / `partlyCovered` / `fullyCovered`                                  | `uncovered` / `partlyCovered` / `fullyCovered` |
+| Affected only by the transfer, not a slot duty (any coverage) | **MOVE** (coverage superseded, R4.5 and the existing single-transfer behaviour) | `uncovered` / `partlyCovered` / `fullyCovered` |
+| Affected only by the transfer, slot duty                      | **`slotDuties`** (required)                                                     | `uncovered`                                    |
+
+**How the Owner's "no silent override" rule is applied:**
+
+- With `transfer`, a field that would resolve no duty is refused with `400 VALIDATION_FAILED`: `uncovered`, `partlyCovered`, `fullyCovered` and `slotDuties`. The error is on that field's path, with "not used: …".
+- `slotDuties` without `transfer` is refused with "only with transfer: MOVE_WITH_ASSIGNMENT". Without `transfer`, slot duties take `uncovered`, so a `slotDuties` choice would otherwise be overridden.
+- **This is a stricter validation, not a new scheduling policy.** It refuses requests that previously succeeded while one of their fields was silently ignored:
+  - a single transfer sending `transfer` together with `uncovered`;
+  - a single transfer sending `transfer` together with `partlyCovered`, where all covered duties move.
+
+  The web client no longer sends such fields. The Owner may still decide whether these requests should instead be accepted and ignored, which the rule above would not allow.
+
+**Related corrections included:**
+
+- **Review F4 (P38D-R1):** covered transfer-only duties without `transfer` need only `partlyCovered`/`fullyCovered`, not `transfer` or `uncovered`.
+- **Review F8 (P38D-R5, category part):** each cancellation carries its own category. Transfer-only duties get `PROGRAM_CHANGE`; duties outside the dates get `ASSIGNMENT_ENDED`.
+- **Review F7 (P38D-R4):** REASSIGN targets are checked only against the duties the field actually resolves.
+- **The P38C-T1 copy shift** now applies whenever `transfer` is sent, because every transfer-only duty then moves.
+
+**Web:** `impactGroups` groups the previewed duties by id the way the API routes them. With "Move", the remaining choices apply only to duties outside the new dates, and each legend names those duties and their count.
+
+**Tests (§8 carried out):**
+
+- Matrix A4, B3 and C5 and 3.8C test 4c were rewritten; A4b was added.
+- New `transfer-resolution-option-b.int-spec.ts` (10 tests): partly and fully covered duties, slot duties, refused unused fields, overlap, publication and notifications, idempotency, a lock-barrier stale preview, cross-program authorization, eligibility.
+- `route` unit tests and 5 web unit tests.
+- Browser 22b.
+- **8 of 8 mutants killed.**
+
+No migration, permission or schema change.
