@@ -20,18 +20,17 @@ import { addDays, torontoToday } from './support/work.js';
  * 2026-11-17). Real API, PostgreSQL 17, its own scratch database, synthetic data only.
  *
  * P38C-T2 (which resolution applies to duties affected ONLY by the transfer when a request
- * carries both `transfer` and `uncovered`) is unresolved. Per the Owner's instruction, every
- * test and assertion is labelled:
+ * carries both `transfer` and `uncovered`) was decided by the Owner on 2026-11-17: Option B.
+ * Labels:
  *
- * - **[neutral]**: valid whichever option (A: keep today's behaviour; B: follow the contract
- *   comment) the Owner selects. These shapes send only one of the two fields, or have no
- *   transfer-only duties, so the options do not differ.
- * - **[T2: current]**: describes today's implementation (`uncovered` wins for every duty). It
- *   is NOT evidence that this is the approved policy. Under Option A it stays; under Option B
- *   it must be rewritten (the expected Option B result is noted beside it).
+ * - **[neutral]**: valid under either option. These shapes send only one of the two fields, or
+ *   have no transfer-only duties, so the options did not differ. Unchanged by the decision.
+ * - **[P38C-T2 = B]**: the approved behaviour. A4, A4b, B3 and C5 were rewritten from the
+ *   pre-decision "T2-dependent" tests, which pinned the superseded behaviour (`uncovered` won
+ *   for every duty).
  *
- * Tests whose titles start with "T2-dependent" must be updated after the Owner's decision;
- * the decision memo (BATCH-3.8D-NOTES §2) lists them.
+ * The coverage, slot, eligibility, notification and authorization cases of Option B are in
+ * `transfer-resolution-option-b.int-spec.ts`.
  */
 describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', () => {
   let scratch: ScratchDatabase;
@@ -348,7 +347,34 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
       expect(await copiesOf(w.assignment, w.to)).toEqual([]);
     });
 
-    it('T2-dependent A4: transfer and uncovered REASSIGN together: [T2: current] every duty is reassigned and none moves', async () => {
+    it('A4 [P38C-T2 = B]: a single transfer with both transfer and uncovered: uncovered would resolve no duty, so it is refused (never silently ignored); nothing changes', async () => {
+      const w = await world();
+      const target = await colleague(w.from);
+      await activeTemplate(w.assignment, {
+        weekdays: [2, 4],
+        startDate: d(-7),
+        localStartTime: '13:00',
+        localEndTime: '14:00',
+      });
+      const before = await fingerprint();
+      const res = await resolve(
+        owner,
+        w.assignment,
+        { programId: w.to },
+        { ...MOVE, ...reassign(target.assignment) },
+      );
+      s.problem(res, 400, 'VALIDATION_FAILED');
+      expect(res.text).toMatch(/scheduleResolution\.uncovered/);
+      expect(res.text).toMatch(/not used/);
+      expect(await fingerprint()).toBe(before);
+      // [neutral] The same transfer with MOVE alone succeeds and moves every duty once.
+      s.ok(await resolve(owner, w.assignment, { programId: w.to }, MOVE), 200);
+      expect(await live({ assignmentId: target.assignment })).toEqual([]);
+      expect(await duplicates(w.person)).toEqual([]);
+      expect(await s.violations()).toEqual([]);
+    });
+
+    it('A4b [P38C-T2 = B]: transfer and END with MOVE and uncovered REASSIGN: duties up to the end move; those after it go to the target in the old program; nothing is duplicated', async () => {
       const w = await world();
       const target = await colleague(w.from);
       const source = await activeTemplate(w.assignment, {
@@ -358,27 +384,46 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
         localEndTime: '14:00',
       });
       const future = await live({ templateId: source.id, localDate: after(today) });
+      const within = future.filter((o) => (iso(o.localDate) as string) <= d(60));
+      const outside = future.filter((o) => (iso(o.localDate) as string) > d(60));
+      expect(within.length).toBeGreaterThan(5);
+      expect(outside.length).toBeGreaterThan(5);
       s.ok(
         await resolve(
           owner,
           w.assignment,
-          { programId: w.to },
+          { programId: w.to, endDate: d(60) },
           { ...MOVE, ...reassign(target.assignment) },
         ),
         200,
       );
-      // [T2: current] uncovered wins: the target gets every duty; nothing is in the new program.
-      // Option B would instead MOVE these transfer-only duties to the new program (same
-      // assignment), leave the target with none, and shift the copy after materialized_through.
+      const moved = await live({ succeedsOccurrenceId: { in: within.map((o) => o.id) } });
+      expect(moved).toHaveLength(within.length);
+      expect(moved.every((o) => o.assignmentId === w.assignment && o.programId === w.to)).toBe(
+        true,
+      );
+      const reassigned = await live({ succeedsOccurrenceId: { in: outside.map((o) => o.id) } });
+      expect(reassigned).toHaveLength(outside.length);
       expect(
-        (await live({ succeedsOccurrenceId: { in: future.map((o) => o.id) } })).every(
-          (o) => o.assignmentId === target.assignment,
-        ),
+        reassigned.every((o) => o.assignmentId === target.assignment && o.programId === w.from),
       ).toBe(true);
-      expect(await live({ assignmentId: w.assignment, programId: w.to })).toEqual([]);
-      const [copy] = await copiesOf(w.assignment, w.to);
-      expect(iso(copy?.startDate)).toBe(d(1));
-      // [neutral] No duplicates either way; the invariants hold.
+      // The moved duties reach the end: the copy has nothing left (demoted to END).
+      expect(await copiesOf(w.assignment, w.to)).toEqual([]);
+      expect((await lastResolution(w.assignment))[0]?.counts).toMatchObject({
+        templatesEnded: 1,
+        templatesCopied: 0,
+      });
+      // Cancellation categories: a program change for the moved duties, the end for the rest.
+      const categories = await prisma.$queryRaw<{ c: string; n: bigint }[]>`
+        SELECT r.cancellation_category::text AS c, count(*) AS n
+        FROM shift_occurrence_revisions r
+        WHERE r.occurrence_id = ANY(${future.map((o) => o.id)}::uuid[])
+          AND r.cancellation_category IS NOT NULL
+        GROUP BY 1 ORDER BY 1`;
+      expect(categories).toEqual([
+        { c: 'ASSIGNMENT_ENDED', n: BigInt(outside.length) },
+        { c: 'PROGRAM_CHANGE', n: BigInt(within.length) },
+      ]);
       expect(await duplicates(w.person)).toEqual([]);
       expect(await duplicates(target.person)).toEqual([]);
       expect(await s.violations()).toEqual([]);
@@ -463,20 +508,31 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
       expect(await s.violations()).toEqual([]);
     });
 
-    it('T2-dependent B3: MOVE and uncovered CANCEL together: [T2: current] every duty is cancelled, including those on or after the new start', async () => {
+    it('B3 [P38C-T2 = B]: MOVE and uncovered CANCEL together: duties before the new start are cancelled; those on or after it move once; the copy starts after the last materialized date', async () => {
       const w = await setup();
       const all = await live({ templateId: w.source.id });
       const kept = all.filter((o) => (iso(o.localDate) as string) >= d(10));
+      const dropped = all.filter((o) => (iso(o.localDate) as string) < d(10));
       expect(kept.length).toBeGreaterThan(100);
       s.ok(await resolve(owner, w.assignment, w.change, { ...MOVE, ...CANCEL }), 200);
-      // [neutral] Duties before the new start are cancelled under both options.
+      // [neutral] Every original is cancelled.
       expect(await live({ templateId: w.source.id })).toEqual([]);
-      // [T2: current] The transfer-only duties (on or after the new start) were cancelled too,
-      // and nothing moved. Option B: they would be live in the new program (same assignment),
-      // and the copy would start after materialized_through instead of at the new start.
-      expect(await live({ assignmentId: w.assignment })).toEqual([]);
+      // Duties on or after the new start moved to the new program, once each.
+      const moved = await live({ assignmentId: w.assignment });
+      expect(moved.map((o) => iso(o.localDate))).toEqual(kept.map((o) => iso(o.localDate)));
+      expect(moved.every((o) => o.programId === w.to && o.origin === 'SUCCESSION')).toBe(true);
+      expect(await live({ succeedsOccurrenceId: { in: dropped.map((o) => o.id) } })).toEqual([]);
       const [copy] = await copiesOf(w.assignment, w.to);
-      expect(iso(copy?.startDate)).toBe(d(10));
+      expect(iso(copy?.startDate)).toBe(addDays(iso(w.source.materializedThrough) as string, 1));
+      // Activating the copy creates nothing that already exists.
+      expect(
+        s.ok(
+          await s.call(owner, 'post', `/schedules/templates/${copy?.id}/activate`, {
+            version: copy?.version,
+          }),
+          200,
+        ).body,
+      ).toMatchObject({ materialized: 0 });
       // [neutral] Never before the new start; no duplicates.
       expect((iso(copy?.startDate) as string) >= d(10)).toBe(true);
       expect(await duplicates(w.person)).toEqual([]);
@@ -566,8 +622,10 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
       expect(await s.violations()).toEqual([]);
     });
 
-    it('T2-dependent C5: END before the last materialized date with MOVE and uncovered CANCEL: [T2: current] the duties up to the end are cancelled, not moved, and the copy keeps tomorrow to the end', async () => {
+    it('C5 [P38C-T2 = B]: END before the last materialized date with MOVE and uncovered CANCEL: duties up to the end move once; those after it are cancelled; no copy is left', async () => {
       const w = await setup('Synthetic C5');
+      const future = await live({ templateId: w.source.id, localDate: after(today) });
+      const within = future.filter((o) => (iso(o.localDate) as string) <= d(60));
       s.ok(
         await resolve(
           owner,
@@ -582,12 +640,10 @@ describe('transfer resolution matrix (P38C-T5; PostgreSQL, scratch database)', (
       );
       // [neutral] Nothing after the end remains.
       expect(await live({ assignmentId: w.assignment, localDate: after(d(60)) })).toEqual([]);
-      // [T2: current] Nothing moved (the duties up to the end are cancelled), and the copy is
-      // tomorrow..end. Option B: the duties up to the end would be live in the new program, and
-      // the copy would be demoted to END (materialized_through + 1 is after the end): no copy.
-      expect(await live({ assignmentId: w.assignment, localDate: after(today) })).toEqual([]);
-      const [copy] = await copiesOf(w.assignment, w.to);
-      expect([iso(copy?.startDate), iso(copy?.endDate)]).toEqual([d(1), d(60)]);
+      const moved = await live({ assignmentId: w.assignment, localDate: after(today) });
+      expect(moved.map((o) => iso(o.localDate))).toEqual(within.map((o) => iso(o.localDate)));
+      expect(moved.every((o) => o.programId === w.to)).toBe(true);
+      expect(await copiesOf(w.assignment, w.to)).toEqual([]);
       expect(await duplicates(w.person)).toEqual([]);
       expect(await s.violations()).toEqual([]);
     });

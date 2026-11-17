@@ -124,6 +124,13 @@ interface CoverageItem {
 /** R4.2 category of an affected duty. */
 type DutyCategory = 'H1' | 'H2' | 'H3';
 
+/**
+ * Batch 3.8D, P38C-T2 (Owner approval of Option B, 2026-11-17): the `scheduleResolution` field
+ * that governs one affected duty. Every resolution path (validation, targets, the duty loop and
+ * the template copy) uses this one rule, so no field is applied to another field's duties.
+ */
+type DutyRoute = 'uncovered' | 'partlyCovered' | 'fullyCovered' | 'transfer' | 'slotDuties';
+
 /** Batch 3.4B: a part of a duty that becomes a successor on another assignment. */
 interface Part {
   duty: DutyRow;
@@ -808,27 +815,52 @@ export class WorkforceImpactService {
     }
   }
 
+  /**
+   * Batch 3.8D, P38C-T2 (Option B): the field that governs a duty.
+   *
+   * - A duty outside the new dates (`dates`), or any duty when no `transfer` is chosen, uses its
+   *   coverage category: H1 `uncovered`, H2 `partlyCovered`, H3 `fullyCovered`.
+   * - A duty affected only by the transfer, when `transfer: MOVE_WITH_ASSIGNMENT` is chosen,
+   *   moves with the assignment (its coverage superseded, R4.5); a responsibility-slot duty uses
+   *   `slotDuties` instead (owner decision SL). Pure.
+   */
+  static route(d: DutyRow, category: DutyCategory, r: ScheduleResolution): DutyRoute {
+    if (d.dates || !r.transfer) {
+      return category === 'H2' ? 'partlyCovered' : category === 'H3' ? 'fullyCovered' : 'uncovered';
+    }
+    return d.slot_id !== null ? 'slotDuties' : 'transfer';
+  }
+
   private assertComplete(s: ImpactState, r: ScheduleResolution): void {
     const live = s.duties.filter((d) => d.status !== 'CANCELLED');
     const missing = (path: string, message: string) =>
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
         errors: [{ location: 'body', path: `scheduleResolution.${path}`, code: 'custom', message }],
       });
-    const cat = (d: DutyRow) => s.categories.get(d.id) ?? 'H1';
-    const byCategory = (d: DutyRow) => d.dates || !r.transfer;
-    const datesDuties = live.filter((d) => d.dates && cat(d) === 'H1');
-    const transferDuties = live.filter((d) => !d.dates);
-    if (datesDuties.length > 0 && !r.uncovered) {
+    const routed = live.map((d) => ({
+      d,
+      route: WorkforceImpactService.route(d, s.categories.get(d.id) ?? 'H1', r),
+    }));
+    const uses = (route: DutyRoute) => routed.filter((x) => x.route === route);
+    if (r.transfer && !s.changes.some((c) => c.change === 'TRANSFER')) {
+      throw missing('transfer', 'only for a program transfer');
+    }
+    // P38C-T2: `slotDuties` resolves slot duties that move with the transfer; without `transfer`
+    // they use `uncovered`, so a `slotDuties` choice would be silently overridden.
+    if (r.slotDuties && !r.transfer) {
+      throw missing('slotDuties', 'only with transfer: MOVE_WITH_ASSIGNMENT');
+    }
+    if (uses('uncovered').some((x) => x.d.dates) && !r.uncovered) {
       throw missing('uncovered', 'required: choose CANCEL or REASSIGN for the affected duties');
     }
     // Batch 3.4B (R4.3): partly and fully covered duties, and coverage the assignment provides.
-    if (live.some((d) => byCategory(d) && cat(d) === 'H2') && !r.partlyCovered) {
+    if (uses('partlyCovered').length > 0 && !r.partlyCovered) {
       throw missing(
         'partlyCovered',
         'required: the covered parts go to their substitutes (ATTRIBUTE_TO_SUBSTITUTE); choose CANCEL or REASSIGN for the rest',
       );
     }
-    if (live.some((d) => byCategory(d) && cat(d) === 'H3') && !r.fullyCovered) {
+    if (uses('fullyCovered').length > 0 && !r.fullyCovered) {
       throw missing('fullyCovered', 'required: choose ATTRIBUTE_TO_SUBSTITUTE or CANCEL');
     }
     if (s.provided.length > 0 && !r.providedCoverage) {
@@ -837,23 +869,35 @@ export class WorkforceImpactService {
         'required: coverage this assignment provides must be released or reassigned (RELEASE or REASSIGN_COVERAGE)',
       );
     }
-    if (transferDuties.length > 0 && !r.uncovered && !r.transfer) {
+    // Duties affected only by the transfer, with no transfer choice: MOVE or uncovered.
+    if (uses('uncovered').some((x) => !x.d.dates) && !r.uncovered) {
       throw missing('transfer', 'required: choose MOVE_WITH_ASSIGNMENT, or uncovered');
     }
-    if (r.transfer && !s.changes.some((c) => c.change === 'TRANSFER')) {
-      throw missing('transfer', 'only for a program transfer');
-    }
-    if (
-      r.transfer &&
-      !r.uncovered &&
-      transferDuties.some((d) => d.slot_id !== null) &&
-      !r.slotDuties
-    ) {
+    if (uses('slotDuties').length > 0 && !r.slotDuties) {
       // Owner decision SL (2026-11-10): a slot belongs to its program.
       throw missing(
         'slotDuties',
         'required: responsibility-slot duties stay in their program; choose CANCEL or REASSIGN',
       );
+    }
+    // P38C-T2 (Owner rule: no field silently overrides an explicit choice). With `transfer`, the
+    // duties it moves are not resolved by `uncovered`, `partlyCovered`, `fullyCovered` or
+    // `slotDuties`; a field that would apply to no duty is refused instead of ignored.
+    if (r.transfer) {
+      const unused: [DutyRoute, unknown, string][] = [
+        ['uncovered', r.uncovered, 'duties outside the new dates'],
+        ['partlyCovered', r.partlyCovered, 'partly covered duties outside the new dates'],
+        ['fullyCovered', r.fullyCovered, 'fully covered duties outside the new dates'],
+        ['slotDuties', r.slotDuties, 'responsibility-slot duties that move with the transfer'],
+      ];
+      for (const [route, value, what] of unused) {
+        if (value !== undefined && uses(route).length === 0) {
+          throw missing(
+            route,
+            `not used: with transfer: MOVE_WITH_ASSIGNMENT this applies only to ${what}, and there are none`,
+          );
+        }
+      }
     }
   }
 
@@ -893,8 +937,13 @@ export class WorkforceImpactService {
       if (s.changes.some((c) => c.assignmentId === action.toAssignmentId)) {
         throw invalid('the target is one of the changed assignments');
       }
-      const affected = s.duties.filter((d) =>
-        path === 'slotDuties' ? d.slot_id !== null && !d.dates : true,
+      // P38C-T2: only the duties this field actually resolves (pending cancellations are
+      // rewritten, never reassigned; H2 uncovered parts go to `partlyCovered`'s target).
+      const route: DutyRoute = path === 'partlyCovered.uncovered' ? 'partlyCovered' : path;
+      const affected = s.duties.filter(
+        (d) =>
+          d.status !== 'CANCELLED' &&
+          WorkforceImpactService.route(d, s.categories.get(d.id) ?? 'H1', r) === route,
       );
       if (affected.some((d) => d.program_id !== t.program_id)) {
         throw invalid('a reassigned duty stays in its program: choose an assignment there');
@@ -1011,7 +1060,8 @@ export class WorkforceImpactService {
       if (d.status === 'CANCELLED') continue; // a pending cancellation: rewritten below
       cancelled.push(d);
       const category = s.categories.get(d.id) ?? 'H1';
-      if ((d.dates || !r.transfer) && category !== 'H1') {
+      const route = WorkforceImpactService.route(d, category, r);
+      if (route === 'partlyCovered' || route === 'fullyCovered') {
         const mine = s.confirmed.filter((c) => c.occurrence_id === d.id);
         const attribute =
           category === 'H3'
@@ -1045,10 +1095,11 @@ export class WorkforceImpactService {
         }
         continue;
       }
+      // P38C-T2 (Option B): each duty takes the action of the field that governs it.
       const action: ImpactAction | 'MOVE' =
-        d.dates || r.uncovered
+        route === 'uncovered'
           ? (r.uncovered as ImpactAction)
-          : d.slot_id !== null
+          : route === 'slotDuties'
             ? (r.slotDuties as ImpactAction)
             : 'MOVE';
       if (action === 'MOVE') {
@@ -1059,7 +1110,10 @@ export class WorkforceImpactService {
     }
     const rewritten = [...cancelled, ...pendingCancellations];
     if (rewritten.length > 0) {
-      const category = CATEGORY[transfer && !rewritten.some((d) => d.dates) ? 'TRANSFER' : 'END'];
+      // Batch 3.8D (review F8): a duty affected only by the transfer is cancelled as a program
+      // change; a duty outside the new dates as the assignment's end (as before).
+      const category = CATEGORY.END;
+      const programChangeIds = transfer ? rewritten.filter((d) => !d.dates).map((d) => d.id) : [];
       const cancelIds = rewritten.map((d) => d.id);
       await ctx.tx.$executeRaw`
         WITH u AS (
@@ -1089,7 +1143,9 @@ export class WorkforceImpactService {
                u.work_location_id, u.template_id, u.slot_id, u.succeeds_occurrence_id, u.origin,
                u.local_date, u.local_start_time, u.local_end_time, u.end_day_offset, u.start_at,
                u.end_at, u.dst_flags, u.label, u.detached, u.status, u.self_prepared,
-               'ASSIGNMENT_IMPACT', ${category}::schedule_cancellation_category, ${note},
+               'ASSIGNMENT_IMPACT',
+               (CASE WHEN u.id = ANY(${programChangeIds}::uuid[]) THEN ${CATEGORY.TRANSFER}
+                     ELSE ${category} END)::schedule_cancellation_category, ${note},
                ${actor}::uuid, ${correlationId}
         FROM u`;
     }
@@ -1126,13 +1182,12 @@ export class WorkforceImpactService {
     // template's materialized future duties as one-off successors in the new program. Its DRAFT
     // copy then starts after the last materialized date, so activating it can never create those
     // dates a second time. Other resolutions keep the approved copy dates (P32-13).
-    // The condition is exactly the duty loop's MOVE predicate above: with `uncovered`, every
-    // duty takes that action instead, and none is moved (review N1). Templates create no slot
-    // duties, so `slotDuties` does not matter here.
-    const templates =
-      r.transfer && !r.uncovered
-        ? s.templates.map((t) => WorkforceImpactService.afterMovedDuties(t))
-        : s.templates;
+    // Batch 3.8D, P38C-T2 (Option B): with `transfer`, every duty affected only by the transfer
+    // moves (`route`), whatever else is sent; duties outside the new dates lie outside the copy's
+    // window. Templates create no slot duties, so `slotDuties` does not matter here.
+    const templates = r.transfer
+      ? s.templates.map((t) => WorkforceImpactService.afterMovedDuties(t))
+      : s.templates;
     await this.applyTemplates(ctx, templates, actor, note);
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
