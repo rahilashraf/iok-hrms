@@ -105,7 +105,7 @@ No application behaviour changed. The stability evidence is in the verification 
 **New evidence in this batch** touches the transfer and impact scenarios: SA43–SA46, SA72 and SA75.
 
 - **SA46 and SA75** are PASS and stay PASS. The matrix strengthens them with REASSIGN, START_LATER and END combinations, preview integrity, and activation after transfer.
-- **P38C-T2** concerns a request shape that their wording does not cover: a correction that both transfers and narrows the dates. It does not change their classification. It is listed in the Owner register as an **open decision that blocks formal functional acceptance**, per the Owner's instruction.
+- **P38C-T2** concerns a request shape that their wording does not cover: a correction that both transfers and narrows the dates. It does not change their classification. It was listed as an open decision blocking formal functional acceptance until the Owner chose **Option B** (2026-11-17). It is now implemented and verified (§7), and no longer blocks.
 
 No PARTIAL row gained evidence that closes its gap, so **no classification changes**. The numbering SA1–SA96 is unchanged.
 
