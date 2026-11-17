@@ -46,23 +46,98 @@ export interface ImpactNeeds {
   undeliverable: boolean;
 }
 
+/**
+ * Batch 3.8D, P38C-T2 = Option B (Owner approval of 2026-11-17): the affected duties grouped the
+ * way the API resolves them. A duty listed in an END, START_LATER or CANCEL preview lies outside
+ * the new dates; a duty listed only in the TRANSFER preview is affected only by the transfer.
+ * Duties appear in several previews, so they are counted once by id. When a preview gives counts
+ * only, the counts are used as they are.
+ */
+export interface ImpactGroups {
+  /** Duties affected only by the transfer (not outside the new dates). */
+  transferOnly: number;
+  /** Of those, responsibility-slot duties (they need `slotDuties` when moved). */
+  transferOnlySlot: number;
+  /** Duties outside the new dates, by category (H1 uncovered, H2 partly, H3 fully covered). */
+  dated: { H1: number; H2: number; H3: number };
+  /** Every affected duty, by category. */
+  all: { H1: number; H2: number; H3: number };
+}
+
+export function impactGroups(previews: readonly ScheduleImpactPreview[]): ImpactGroups {
+  const KEYS = ['H1', 'H2', 'H3'] as const;
+  const dates = previews.filter((p) => p.change !== 'TRANSFER');
+  const transfers = previews.filter((p) => p.change === 'TRANSFER');
+  const listed = previews.every(
+    (p) =>
+      p.categories.H1.length === p.counts.uncovered &&
+      p.categories.H2.length === p.counts.partlyCovered &&
+      p.categories.H3.length === p.counts.fullyCovered,
+  );
+  if (!listed) {
+    const sum = (ps: readonly ScheduleImpactPreview[], k: keyof ScheduleImpactPreview['counts']) =>
+      ps.reduce((n, p) => n + p.counts[k], 0);
+    const count = (ps: readonly ScheduleImpactPreview[]) => ({
+      H1: sum(ps, 'uncovered'),
+      H2: sum(ps, 'partlyCovered'),
+      H3: sum(ps, 'fullyCovered'),
+    });
+    const t = count(transfers);
+    return {
+      transferOnly: t.H1 + t.H2 + t.H3,
+      transferOnlySlot: sum(transfers, 'slotDuties'),
+      dated: count(dates),
+      all: count(previews),
+    };
+  }
+  const ids = (ps: readonly ScheduleImpactPreview[], k: (typeof KEYS)[number]) =>
+    new Set(ps.flatMap((p) => p.categories[k].map((d) => d.occurrenceId)));
+  const dated = Object.fromEntries(KEYS.map((k) => [k, ids(dates, k)])) as Record<
+    (typeof KEYS)[number],
+    Set<string>
+  >;
+  const outside = new Set(KEYS.flatMap((k) => [...dated[k]]));
+  const only = new Map(
+    transfers
+      .flatMap((p) => KEYS.flatMap((k) => p.categories[k]))
+      .filter((d) => !outside.has(d.occurrenceId))
+      .map((d) => [d.occurrenceId, d] as const),
+  );
+  return {
+    transferOnly: only.size,
+    transferOnlySlot: [...only.values()].filter((d) => d.slotId !== null).length,
+    dated: { H1: dated.H1.size, H2: dated.H2.size, H3: dated.H3.size },
+    all: {
+      H1: ids(previews, 'H1').size,
+      H2: ids(previews, 'H2').size,
+      H3: ids(previews, 'H3').size,
+    },
+  };
+}
+
+/**
+ * The choices to offer. With a transfer, the API resolves duties affected only by the transfer
+ * with `transfer` (MOVE) when it is chosen, and every other duty with its coverage field
+ * (P38C-T2 = Option B), so the categories depend on the transfer choice.
+ */
 export function needsOf(
   previews: readonly ScheduleImpactPreview[],
   summary: ScheduleImpact | null,
   forced: Partial<ImpactNeeds>,
+  transferChoice: ImpactChoices['transfer'] = null,
 ): ImpactNeeds {
-  const sum = (k: keyof ScheduleImpactPreview['counts']) =>
-    previews.reduce((n, p) => n + p.counts[k], 0);
   const transfer = previews.some((p) => p.change === 'TRANSFER') || summary?.change === 'TRANSFER';
+  const g = impactGroups(previews);
+  const moving = transfer && transferChoice === 'MOVE';
+  const by = moving ? g.dated : g.all;
   return {
     uncovered:
-      forced.uncovered ??
-      (previews.length === 0 ? (summary?.occurrences ?? 0) > 0 : sum('uncovered') > 0),
-    partly: forced.partly ?? sum('partlyCovered') > 0,
-    fully: forced.fully ?? sum('fullyCovered') > 0,
-    provided: forced.provided ?? sum('providedCoverage') > 0,
-    transfer: forced.transfer ?? transfer,
-    slot: forced.slot ?? (transfer && sum('slotDuties') > 0),
+      forced.uncovered ?? (previews.length === 0 ? (summary?.occurrences ?? 0) > 0 : by.H1 > 0),
+    partly: forced.partly ?? by.H2 > 0,
+    fully: forced.fully ?? by.H3 > 0,
+    provided: forced.provided ?? previews.reduce((n, p) => n + p.counts.providedCoverage, 0) > 0,
+    transfer: forced.transfer ?? (transfer && (previews.length === 0 || g.transferOnly > 0)),
+    slot: forced.slot ?? (moving && g.transferOnlySlot > 0),
     undeliverable: forced.undeliverable ?? previews.some((p) => p.undeliverable.count > 0),
   };
 }
@@ -90,8 +165,13 @@ export function buildResolution(
   const moving = needs.transfer && c.transfer === 'MOVE';
   if (needs.transfer && c.transfer === null)
     return { missing: 'Choose whether the duties move with the assignment.' };
-  if (needs.uncovered && !moving) {
-    const a = action(c.uncovered, c.uncoveredTarget, 'the affected duties');
+  // P38C-T2 = Option B: with Move, `uncovered` resolves only the duties outside the new dates.
+  if (needs.uncovered) {
+    const a = action(
+      c.uncovered,
+      c.uncoveredTarget,
+      moving ? 'the duties outside the new dates' : 'the affected duties',
+    );
     if ('missing' in a) return a;
     r.uncovered = a.value;
   }

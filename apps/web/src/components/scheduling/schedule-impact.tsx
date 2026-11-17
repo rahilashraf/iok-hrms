@@ -14,6 +14,7 @@ import { ApiError, apiRequest } from '@/lib/api-client';
 import { formatLongDate } from '@/lib/scheduling';
 import {
   buildResolution,
+  impactGroups,
   type DutyAction,
   EMPTY_CHOICES,
   type ImpactChoices,
@@ -140,7 +141,8 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
 
   const current = boundKey === targetsKey;
   const live = current ? token : null;
-  const needs = needsOf(previews ?? [], summary, forced);
+  const needs = needsOf(previews ?? [], summary, forced, choices.transfer);
+  const groups = impactGroups(previews ?? []);
   return {
     active: live !== null,
     blocked: current ? blocked : null,
@@ -152,6 +154,7 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
     choices,
     setChoices,
     needs,
+    groups,
     notice,
     handle,
     build: () => (live ? buildResolution(live, needs, choices) : null),
@@ -324,8 +327,12 @@ export function ScheduleImpactPanel({
     );
   }
   if (!impact.active) return null;
-  const { needs, choices: c, setChoices } = impact;
+  const { needs, groups, choices: c, setChoices } = impact;
+  // P38C-T2 = Option B: with Move, the other choices apply only to duties outside the new dates.
+  const moving = needs.transfer && c.transfer === 'MOVE';
   const previews = impact.previews ?? [];
+  const combined = needs.transfer && previews.some((p) => p.change !== 'TRANSFER');
+  const n = (x: number) => (previews.length > 0 ? ` (${x})` : '');
   const set = (patch: Partial<ImpactChoices>) => setChoices({ ...c, ...patch });
   const all = previews.flatMap((p) => [...p.categories.H1, ...p.categories.H2, ...p.categories.H3]);
   const h1 = onlyProgram(previews.flatMap((p) => p.categories.H1.map((d) => d.programId)));
@@ -411,7 +418,11 @@ export function ScheduleImpactPanel({
       {needs.transfer ? (
         <ActionChoice
           name="impact-transfer"
-          legend="Duties of the transferred assignment"
+          legend={`${
+            combined
+              ? 'Duties within the new dates (affected only by the transfer)'
+              : 'Duties of the transferred assignment'
+          }${n(groups.transferOnly)}`}
           value={c.transfer}
           onChange={(v) => set({ transfer: v as 'MOVE' | 'UNCOVERED' })}
           exclude={exclude}
@@ -419,12 +430,14 @@ export function ScheduleImpactPanel({
             {
               value: 'MOVE',
               label: 'Move them with the assignment',
-              help: 'The same duties, in the new program.',
+              help: 'The same duties, in the new program. Cover arranged for them ends; request it again in the new program.',
             },
             {
               value: 'UNCOVERED',
               label: 'Cancel or reassign them',
-              help: 'They stay in the old program.',
+              help: combined
+                ? 'They stay in the old program, with the duties outside the new dates.'
+                : 'They stay in the old program.',
             },
           ]}
         />
@@ -432,7 +445,9 @@ export function ScheduleImpactPanel({
       {needs.transfer && c.transfer === 'MOVE' && needs.slot ? (
         <ActionChoice
           name="impact-slot"
-          legend="Timetable (slot) duties stay in their program"
+          legend={`Timetable (slot) duties within the new dates stay in their program${n(
+            groups.transferOnlySlot,
+          )}`}
           value={c.slot}
           onChange={(v) => set({ slot: v as DutyAction })}
           target={c.slotTarget}
@@ -442,10 +457,14 @@ export function ScheduleImpactPanel({
           options={DUTY_OPTIONS}
         />
       ) : null}
-      {needs.uncovered && !(needs.transfer && c.transfer === 'MOVE') ? (
+      {needs.uncovered ? (
         <ActionChoice
           name="impact-uncovered"
-          legend="Duties nobody covers"
+          legend={
+            moving
+              ? `Duties outside the new dates${n(groups.dated.H1)}`
+              : `Duties nobody covers${n(groups.all.H1)}`
+          }
           value={c.uncovered}
           onChange={(v) => set({ uncovered: v as DutyAction })}
           target={c.uncoveredTarget}
@@ -458,7 +477,9 @@ export function ScheduleImpactPanel({
       {needs.partly ? (
         <ActionChoice
           name="impact-partly"
-          legend="Partly covered duties: the covered parts go to their substitutes. The rest:"
+          legend={`Partly covered duties${
+            moving ? ' outside the new dates' : ''
+          }${n(moving ? groups.dated.H2 : groups.all.H2)}: the covered parts go to their substitutes. The rest:`}
           value={c.partly}
           onChange={(v) => set({ partly: v as DutyAction })}
           target={c.partlyTarget}
@@ -471,7 +492,9 @@ export function ScheduleImpactPanel({
       {needs.fully ? (
         <ActionChoice
           name="impact-fully"
-          legend="Fully covered duties"
+          legend={`Fully covered duties${moving ? ' outside the new dates' : ''}${n(
+            moving ? groups.dated.H3 : groups.all.H3,
+          )}`}
           value={c.fully}
           onChange={(v) => set({ fully: v as 'ATTRIBUTE_TO_SUBSTITUTE' | 'CANCEL' })}
           exclude={exclude}

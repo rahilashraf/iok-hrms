@@ -491,6 +491,113 @@ test('19–22: ending an assignment with published duties needs a resolution; a 
   expect(remaining.items.every((o) => o.status === 'CANCELLED')).toBe(true);
 });
 
+test('22b (P38C-T2 = B): a transfer combined with an end date moves the duties within the dates and cancels those after it', async ({
+  page,
+}) => {
+  const school = w.programs.school.id;
+  const X = await person('Xavi', 'EMPLOYMENT', [
+    { key: 'school', program: school, position: w.positions.teacher },
+  ]);
+  const inside = nextDate();
+  const end = addDays(inside, 3);
+  const outside = addDays(end, 4);
+  const a = await duty(w.owner, as(X, 'school'), inside, '09:00', '10:00', `Within ${tag()}`);
+  const b = await duty(w.owner, as(X, 'school'), outside, '09:00', '10:00', `After ${tag()}`);
+  await publish(w.owner, school, inside, outside);
+
+  await open(page, w.owner, `/workforce/people/${X.id}`);
+  await page
+    .getByRole('button', { name: new RegExp(`^Correct or transfer ${w.programs.school.name}`) })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Correct or transfer assignment' });
+  await dialog.getByLabel('Program (required)').selectOption(w.programs.masjid.id);
+  await dialog.getByLabel('End date (optional)').fill(end);
+  await dialog.getByLabel('Reason (required)').fill('Synthetic transfer for the rest of term');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(
+    dialog.getByRole('heading', { name: 'This change affects scheduled duties' }),
+  ).toBeVisible();
+  // Each choice names the duties it affects.
+  const transfer = dialog.getByRole('group', {
+    name: 'Duties within the new dates (affected only by the transfer) (1)',
+  });
+  await transfer.getByLabel('Move them with the assignment').check();
+  const outsideChoice = dialog.getByRole('group', { name: 'Duties outside the new dates (1)' });
+  await expect(outsideChoice).toBeVisible();
+  // A missing choice is explained and focused, not sent.
+  await dialog.getByLabel(/will not see the in-app notice/).check();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(
+    dialog.getByText('Choose what happens to the duties outside the new dates.'),
+  ).toBeVisible();
+  await outsideChoice.getByLabel('Cancel them').check();
+  await axe(page);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Assignment transferred.')).toBeVisible();
+  const rows = await db().query<{
+    id: string;
+    status: string;
+    program_id: string;
+    succeeds: string | null;
+  }>(
+    `SELECT id, status::text AS status, program_id, succeeds_occurrence_id AS succeeds
+       FROM shift_occurrences WHERE succeeds_occurrence_id = ANY($1::uuid[]) OR id = ANY($1::uuid[])`,
+    [[a.id, b.id]],
+  );
+  const byId = (id: string) => rows.rows.find((r) => r.id === id);
+  expect(byId(a.id)?.status).toBe('CANCELLED');
+  expect(byId(b.id)?.status).toBe('CANCELLED');
+  const successors = rows.rows.filter((r) => r.succeeds !== null);
+  expect(successors.map((r) => [r.succeeds, r.program_id])).toEqual([[a.id, w.programs.masjid.id]]);
+});
+
+test('P38D-R6: after a stale-preview refusal, focus reaches the explanation even when the next frame runs before React renders it', async ({
+  page,
+}) => {
+  const school = w.programs.school.id;
+  const date = nextDate();
+  await duty(w.owner, as(w.people.H, 'school'), date, '15:00', '16:00', `Focus ${tag()}`);
+  await open(page, w.owner, '/scheduling/publication');
+  await page.getByLabel('Program').selectOption(school);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
+  await page.getByRole('button', { name: 'Preview changes' }).click();
+  const publishButton = page.getByRole('button', { name: /^Publish \d+ change/ });
+  await expect(publishButton).toBeVisible();
+  for (const box of await page.getByRole('checkbox').all()) {
+    if (!(await box.isChecked())) await box.check();
+  }
+  // Deterministic: the API answers 409 PUBLICATION_PREVIEW_STALE, and an animation-frame callback
+  // runs at once (before React commits), which is when the earlier implementation lost focus.
+  await page.route('**/api/v1/schedules/publications', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 409,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({
+            type: 'about:blank',
+            title: 'Conflict',
+            status: 409,
+            code: 'PUBLICATION_PREVIEW_STALE',
+            detail: 'The pending changes changed since the preview.',
+            correlationId: 'synthetic-e2e-stale',
+          }),
+        })
+      : route.continue(),
+  );
+  await page.evaluate(() => {
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(performance.now());
+      return 0;
+    };
+  });
+  await publishButton.click();
+  await expect(page.getByText('The pending changes changed since you reviewed them')).toBeVisible();
+  await expect(page.locator(':focus')).toContainText('Nothing was published');
+  await expect(publishButton).toBeDisabled();
+  await page.unroute('**/api/v1/schedules/publications');
+});
+
 // ---------------------------------------------------------------------------------------
 // Awaiting other publisher; G7
 // ---------------------------------------------------------------------------------------

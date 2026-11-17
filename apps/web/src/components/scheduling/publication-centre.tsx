@@ -505,6 +505,11 @@ function PreviewPanel({
   const [changedSince, setChangedSince] = useState(false);
   const total = p.added.length + p.changed.length + p.cancelled.length;
   const staleRef = useRef<HTMLDivElement>(null);
+  // Batch 3.8D (P38D-R6): focus the stale-preview explanation once it has rendered. Focusing in
+  // the next animation frame could run before React committed the alert, losing focus.
+  useEffect(() => {
+    if (changedSince) staleRef.current?.focus();
+  }, [changedSince]);
   // UX review M2: which rows a block or warning concerns.
   const marks = useMemo(() => {
     const map = new Map<string, { blocked: string[]; warned: string[] }>();
@@ -565,7 +570,6 @@ function PreviewPanel({
       } catch (e) {
         if (e instanceof ApiError && e.code === 'PUBLICATION_PREVIEW_STALE') {
           setChangedSince(true);
-          requestAnimationFrame(() => staleRef.current?.focus());
           return;
         }
         throw e;
