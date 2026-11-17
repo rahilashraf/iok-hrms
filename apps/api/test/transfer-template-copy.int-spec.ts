@@ -381,8 +381,13 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
       localStartTime: '03:00',
       localEndTime: '03:30',
     });
+    // Dates after today only: the copy starts tomorrow (review N2: independent of the hour).
     const materialized = await prisma.shiftOccurrence.count({
-      where: { templateId: source.id, status: { not: 'CANCELLED' } },
+      where: {
+        templateId: source.id,
+        status: { not: 'CANCELLED' },
+        localDate: { gt: new Date(`${today}T00:00:00Z`) },
+      },
     });
     s.ok(
       await patch(
@@ -419,6 +424,49 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
     expect(activated.materialized).toBe(materialized);
     expect(await duplicates(w.person)).toEqual([]);
     expect(await s.violations()).toEqual([]);
+  });
+
+  it('4c: transfer and uncovered sent together: uncovered wins for every duty, so nothing moves and the copy keeps its approved dates', async () => {
+    const w = await world();
+    const source = await activeTemplate(w.assignment, {
+      weekdays: [2, 4, 6],
+      startDate: d(-7),
+      localStartTime: '02:00',
+      localEndTime: '02:30',
+    });
+    s.ok(
+      await patch(
+        owner,
+        w.assignment,
+        w.to,
+        {
+          version: await assignmentVersion(app, w.assignment),
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: await impactToken(owner, w.assignment, w.to),
+            transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+            uncovered: { action: 'CANCEL' },
+          },
+        },
+        randomUUID(),
+      ),
+      200,
+    );
+    // No duty was moved: none is live in the new program.
+    expect(
+      await prisma.shiftOccurrence.count({
+        where: { assignmentId: w.assignment, programId: w.to, status: { not: 'CANCELLED' } },
+      }),
+    ).toBe(0);
+    expect(
+      await prisma.shiftOccurrence.count({
+        where: { templateId: source.id, status: { not: 'CANCELLED' } },
+      }),
+    ).toBe(0);
+    // So the copy is not shifted past the materialized (now cancelled) dates.
+    const [copy] = await copiesOf(w.assignment, w.to);
+    expect(iso(copy?.startDate)).toBe(d(1));
+    expect(await duplicates(w.person)).toEqual([]);
   });
 
   it('5: idempotency: the same key replays the stored result and creates no second copy', async () => {

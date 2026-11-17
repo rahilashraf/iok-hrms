@@ -1126,9 +1126,13 @@ export class WorkforceImpactService {
     // template's materialized future duties as one-off successors in the new program. Its DRAFT
     // copy then starts after the last materialized date, so activating it can never create those
     // dates a second time. Other resolutions keep the approved copy dates (P32-13).
-    const templates = r.transfer
-      ? s.templates.map((t) => WorkforceImpactService.afterMovedDuties(t))
-      : s.templates;
+    // The condition is exactly the duty loop's MOVE predicate above: with `uncovered`, every
+    // duty takes that action instead, and none is moved (review N1). Templates create no slot
+    // duties, so `slotDuties` does not matter here.
+    const templates =
+      r.transfer && !r.uncovered
+        ? s.templates.map((t) => WorkforceImpactService.afterMovedDuties(t))
+        : s.templates;
     await this.applyTemplates(ctx, templates, actor, note);
     // Publish what employees could see: the published originals (their cancellation) and the
     // successors of published originals. Drafts stay drafts.
