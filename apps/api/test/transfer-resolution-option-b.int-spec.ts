@@ -272,7 +272,8 @@ describe('transfer resolution, Option B (P38C-T2; PostgreSQL, scratch database)'
     );
     s.problem(res, 400, 'VALIDATION_FAILED');
     expect(res.text).toMatch(/scheduleResolution\.partlyCovered/);
-    expect(res.text).toMatch(/not used/);
+    // The web dialog relies on this message prefix to remove the choice (P38C-T2 re-review).
+    expect(res.text).toMatch(/"message":"not used: /);
     expect(await fingerprint()).toBe(before);
     // Without transfer, the transfer-only covered duty takes partlyCovered (no MOVE needed).
     s.ok(
@@ -316,7 +317,7 @@ describe('transfer resolution, Option B (P38C-T2; PostgreSQL, scratch database)'
       slotDuties: CANCEL,
     });
     s.problem(noTransfer, 400, 'VALIDATION_FAILED');
-    expect(noTransfer.text).toMatch(/only with transfer/);
+    expect(noTransfer.text).toMatch(/"message":"only with transfer: /);
     expect(await fingerprint()).toBe(before);
     s.ok(
       await resolve(owner, w.assignment, change(w), {

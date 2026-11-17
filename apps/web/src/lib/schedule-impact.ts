@@ -135,8 +135,13 @@ export function needsOf(
   transferChoice: ImpactChoices['transfer'] = null,
   /** The change also moves the dates (END, START_LATER): duties outside them may exist. */
   datedChange = false,
+  /** The change includes a program transfer (from the dialog's own targets). */
+  transferChange = false,
 ): ImpactNeeds {
-  const transfer = previews.some((p) => p.change === 'TRANSFER') || summary?.change === 'TRANSFER';
+  const transfer =
+    transferChange ||
+    previews.some((p) => p.change === 'TRANSFER') ||
+    summary?.change === 'TRANSFER';
   const g = impactGroups(previews);
   const moving = transfer && transferChoice === 'MOVE';
   const by = moving ? g.dated : g.all;

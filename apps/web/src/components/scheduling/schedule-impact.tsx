@@ -149,7 +149,15 @@ export function useScheduleImpact(targets: readonly ImpactTarget[]) {
   const current = boundKey === targetsKey;
   const live = current ? token : null;
   const datedChange = targets.some((t) => t.change !== 'TRANSFER');
-  const needs = needsOf(previews ?? [], summary, forced, choices.transfer, datedChange);
+  const transferChange = targets.some((t) => t.change === 'TRANSFER');
+  const needs = needsOf(
+    previews ?? [],
+    summary,
+    forced,
+    choices.transfer,
+    datedChange,
+    transferChange,
+  );
   const groups = impactGroups(previews ?? []);
   return {
     active: live !== null,
@@ -389,7 +397,14 @@ export function ScheduleImpactPanel({
       )}
       {impact.notice ? <Alert tone="info">{impact.notice}</Alert> : null}
       {error ? (
-        <Alert tone="danger" title="One more choice is needed">
+        <Alert
+          tone="danger"
+          title={
+            error.startsWith('Wait until')
+              ? 'The affected duties are still loading'
+              : 'One more choice is needed'
+          }
+        >
           {error}
         </Alert>
       ) : null}
@@ -497,13 +512,12 @@ export function ScheduleImpactPanel({
           options={DUTY_OPTIONS}
         />
       ) : null}
-      {moving && combined ? (
-        // UX review #5: say that the remaining choices now cover fewer duties.
-        <p role="status" className="text-sm text-ink-muted">
-          The duties within the new dates move with the assignment. The choices below apply only to
-          the duties outside the new dates.
-        </p>
-      ) : null}
+      {/* UX review #5 (re-review): the live region stays mounted, so its text is announced. */}
+      <p role="status" className="text-sm text-ink-muted">
+        {moving && combined
+          ? 'The duties within the new dates move with the assignment. The choices below apply only to the duties outside the new dates.'
+          : ''}
+      </p>
       {needs.uncovered ? (
         <ActionChoice
           name="impact-uncovered"
