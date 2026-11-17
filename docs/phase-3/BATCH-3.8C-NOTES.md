@@ -116,3 +116,11 @@ Successor ids are random and are excluded; successors are keyed by their origina
   - `pnpm test:perf:s31` runs only the S31 acceptance run.
 - **CI:** a dedicated step, "Scheduling performance smoke (dedicated stage)", runs after the integration tests. A failure still fails the job.
 - **Local verification:** stage **10b** of the run script.
+
+## 2. Reviews, verification and residuals
+
+- **Reviews:** [`BATCH-3.8C-REVIEWS.md`](BATCH-3.8C-REVIEWS.md).
+  - **Security:** no High or Medium findings. L1 fixed (the preview runs deferred checks). L2 recorded as P38C-L2.
+  - **UX:** D1–D6 fixed.
+- **Verification:** [`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md). Executable code `daf5266`. The full run, the doubled browser run and the dedicated S31 gate all pass. Five Next.js build-gate refusals are documented, each passing on retry.
+- **Residuals:** P38C-L2, P38C-T1 and P38C-UX (OPEN-DECISIONS §19).

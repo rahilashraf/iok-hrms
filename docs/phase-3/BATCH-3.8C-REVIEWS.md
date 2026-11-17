@@ -1,0 +1,59 @@
+# Phase 3, Batch 3.8C — Independent security and UX reviews
+
+Two independent, read-only reviewers examined the batch. Each read the code and the diff from `91936d3`, not the author's conclusions. Neither changed any file. Both were static reviews, and neither ran the suites.
+
+## 1. Security review (D-2, D-4, D-6 code)
+
+**Verdict: no High or Medium findings.** The reviewer found the D-2 and D-4 requirements met in the code as written.
+
+### Findings and dispositions
+
+| ID  | Severity | Finding                                                                                                                                                                                                                                                                                       | Disposition                                                                                                                                                                                                                                                                             |
+| --- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Low      | The preview rolls back before commit. Its deferred, commit-time constraint triggers (containment, revision) therefore never run, and it could issue a token for a move that would then fail at commit. That failure would be a clean, complete rollback; nothing would be bypassed.           | **Fixed.** The preview runs `SET CONSTRAINTS ALL IMMEDIATE` before rolling back, so such a move is refused at preview time. The existing suites passed with it. There is no dedicated test: no reachable state was found that the explicit blockers do not already catch.               |
+| L2  | Low      | A GET now takes the organization-wide exclusive access lock and runs the move's writes before rolling back. Repeated previews by a program-scoped schedule manager could keep the lock busy. The POST already has the same lock profile. The attacker can read nothing, and nothing persists. | **Recorded as a pre-production residual (P38C-L2).** The API has a global rate limit (`RATE_LIMIT_MAX`) but no per-route limiter for authenticated routes. Adding one is a new policy and was not done. It is recommended before production, together with the existing impact preview. |
+| I1  | Info     | The idempotent replay is checked after `authorizeMove`. A retry after the caller has lost permission, or after the destination has ended, is refused instead of replayed. This ordering is unchanged from before this batch.                                                                  | Kept. Re-checking authority before revealing a stored result is intended.                                                                                                                                                                                                               |
+| I2  | Info     | `OVERLAP_UNAUTHORIZED` and `OVERLAP_DIFFERENT_LOCATIONS` held reasons can hint that the Person has an overlapping duty on an assignment the caller cannot see. No ids or details are given. Publication already reveals the same yes/no signal.                                               | Kept. Recorded.                                                                                                                                                                                                                                                                         |
+| I3  | Info     | The D-4 query also flags undated records that are expired or unverified, or that belong to people who also hold a valid dated one.                                                                                                                                                            | Kept. It is conservative, and consistent with the Owner's "relevant BLOCKING qualification records with unknown issue dates" and the report's "applicable" definition (P38C-6). Narrowing it would be a policy choice for the Owner.                                                    |
+| I4  | Info     | The `ISSUE_DATES_REQUIRED` extension lists up to 200 Person and qualification ids. Some may belong to minors (ids only, no names).                                                                                                                                                            | Kept. It is shown only after the Owner-only `organization.manage_safeguarding` check. The report shows a count only, and only to callers with organization-wide `documents.read`.                                                                                                       |
+
+### Confirmed as sound by the reviewer
+
+- **Authorization:** the shared `authorizeMove` keeps the earlier lock order and checks, including scope, age protection and the R6 rule against moving one's own duties.
+- **The token:** a keyed hash with its own derived key. Its binding is complete, the comparison is timing-safe, and a token from one caller fails for another (test 10).
+- **Stale previews:** the outcome is recomputed under the locks and the move rolls back on any difference.
+- **The preview leaves nothing behind:** every write is inside the rolled-back transaction, there are no sequences, nothing external is called, and no notices or success audit events survive.
+- **The rollback sentinel** cannot leak out of the preview.
+- **Idempotency semantics** are as specified.
+- **Atomicity**, and DRAFT successors that are never materialized.
+- **Disclosure:** `undeliverableView` filters the people shown in the preview as before.
+- **No SQL injection**, and no change to secrets or the CI workflow beyond the new stage.
+
+## 2. UX and accessibility review (the Move Future Duties dialog)
+
+**Verdict: approve with changes.** The flow meets the structural requirements: a preview before any change, an explicit confirmation, a refusal of stale previews with "nothing was moved", and DRAFT successors explained. All defects listed below were fixed in `f3bfd61`.
+
+| ID     | Severity     | Finding                                                                                                                               | Fix                                                                                                                                                                                                                         |
+| ------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1     | High         | A blocked preview showed every duty as "Draft", without saying which duties were blocked.                                             | A blocked preview is headed "Duties in this range (n)". Each row says "Cannot move: …" (for its blocker) or "Would move once the blockers are resolved". Browser test 7b asserts this.                                      |
+| D2     | Medium       | Focus was lost after "Change destination or day".                                                                                     | Focus returns to "Move to". Test 7b asserts this.                                                                                                                                                                           |
+| D3     | Medium       | Validation on Confirm was not noticeable: errors could be off-screen, and the acknowledgement error was part of the checkbox's label. | Focus moves to the first invalid control (test 7 asserts the reason). The checkbox has `aria-invalid`, `aria-describedby` and a separate error element, and `size-4`.                                                       |
+| D4     | Medium       | The scrolling duty list could not be reached by keyboard.                                                                             | It is a focusable, labelled region with a focus ring. Its inner height limit applies only from `sm` up.                                                                                                                     |
+| D5     | Medium       | Labels assumed duties: "move 0 duties", and a success message that ignored templates. A no-op could be confirmed.                     | The label counts both ("Confirm: move 1 duty and 1 template"). The success message reports template ends and cancellations, successors, and duties left as drafts. "Nothing to move" is shown and confirmation is disabled. |
+| D6     | Low/Medium   | "No draft copy" gave one reason in every case.                                                                                        | The reason now depends on the case: dates outside the new assignment, or dates already created. Periods not carried over now say that no duties will exist for them on either assignment.                                   |
+| S1     | (suggestion) | A published duty that becomes a draft was not called out.                                                                             | Rows show "Published → draft". A warning says how many duties the person stops seeing until a publisher publishes them. This was confirmed against the code: published originals are always cancelled and published.        |
+| S2     | (suggestion) | Eligibility findings had no date, wording that differed from the Publication Centre, and a list key that could collide.               | Each finding shows its date. The wording is shared ("blocking", "advisory", "not classified"), and the key is stable.                                                                                                       |
+| S3     | (suggestion) | The acknowledgement omitted people the caller cannot see.                                                                             | It adds "and N other(s)", or the count alone.                                                                                                                                                                               |
+| S5     | (suggestion) | An error carried over to the choose step.                                                                                             | The error is cleared when going back.                                                                                                                                                                                       |
+| S6, S7 | (suggestion) | Copy and small-screen details.                                                                                                        | "→" replaced by "to", and long labels wrap (`break-words`). The remaining S4 and S6 polish is recorded and not done: dimming the old preview while stale, extra headings, and step numbering.                               |
+
+### Test gaps the reviewer noted
+
+- **Now covered:** the blocked-state table, focus after going back, and the validation focus.
+- **Still open:**
+  - 320 px width (7b checks 390 px; 3.7's test 34–36 covers 320 px for other views);
+  - keyboard-only submission;
+  - a long list;
+  - axe in the stale state.
+
+  These are recorded as residuals.

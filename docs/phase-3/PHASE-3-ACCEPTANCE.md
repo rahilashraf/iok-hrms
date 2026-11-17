@@ -2,6 +2,41 @@
 
 **Status: evidence for the Owner's decision. This report does not accept Phase 3.** Phase 3 is accepted only by the Owner (TEST-AND-ACCEPTANCE-PLAN §7). Merge, deployment, production migrations, safeguarding activation and Phase 4 all need separate authorization.
 
+## 0. Batch 3.8C update (2026-11-17): read this first
+
+Batch 3.8C carried out the Owner's dispositions of D-G13 and D-1 to D-11 (OPEN-DECISIONS §19). Sections 1–20 below are the Batch 3.8 report, kept as history. Where they differ from this section, this section is current.
+
+- **D-2 implemented.** Move future duties now has:
+  - a non-mutating preview;
+  - a token checked under the move's locks (`409 MOVE_PREVIEW_STALE`, nothing changed);
+  - recurring templates re-homed as DRAFT successors, never materialized, with provenance;
+  - unchanged P35-11 publish-on-move behaviour;
+  - a two-step UI: review, then confirm.
+
+  Tests: 24 integration tests including lock barriers, browser tests 7 and 7b, and 8 of 8 mutants killed. **SA47 is now PASS.**
+
+- **D-4 implemented.** Owner activation is refused (`409 ISSUE_DATES_REQUIRED`, with the records) while relevant BLOCKING-requirement qualifications have no issue date. Nothing changes automatically, and enforcement stays **not activated**.
+- **D-6 implemented.** The performance smoke is its own stage (10b, and a CI step), with thresholds unchanged. **S31 remains a mandatory gate:** on the executable SHA it gave **10/10, clean**.
+- **Matrix:** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL.**
+  - SA24 is a residual explicitly deferred to Phase 4 (D-1).
+  - SA61–SA62 are deferred (D-3).
+  - No other classification changed ([`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md), "Batch 3.8C reconciliation").
+- **Verification on `daf5266`** ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md)):
+  - unit 804/804; integration 1,177/1,177; perf stage 14/14; browser 157/157, twice;
+  - audit: 1 moderate (D-10); secrets: no leaks; backup 11/11.
+  - The Next.js build gate refused 5 attempts in this batch. Each passed on retry; all are documented.
+- **Reviews** ([`BATCH-3.8C-REVIEWS.md`](BATCH-3.8C-REVIEWS.md)):
+  - **Security:** no High or Medium findings. L1 fixed. L2 (no per-route rate limit on the preview) is a pre-production residual.
+  - **UX:** approve with changes; every defect is fixed.
+
+**The three outcomes, kept separate:**
+
+| Outcome                           | Recommendation                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Batch 3.8C code acceptance**    | **Accept** (merge after the Owner's review). The full verification, the S31 gate, the mutation checks and both independent reviews show no blocking issue.                                                                                                                                                                                                                                                                                                                       |
+| **Phase 3 functional acceptance** | **Ready for the Owner's decision; not declared here.** All Owner decisions requested in Batch 3.8 now have dispositions. What remains:<br>• the 19 PARTIAL residuals, each named in the matrix (test depth, plus D-8 and D-9 items);<br>• the deferred items: SA24 (Phase 4), SA61–SA62 (D-3) and the safeguarding screens (D-G13 Option A).                                                                                                                                     |
+| **Production readiness**          | **Not ready.** Required first:<br>• F8 role split and privilege verification;<br>• F3 (4) sign-off;<br>• D-5 (BUSY audit), D-7 (overlaps query), D-8 (message before activation), D-10 (Next.js ≥ 16.4.5, separately verified);<br>• P38C-L2 (a rate limit on move and impact previews);<br>• the safeguarding screens before any activation (D-G13);<br>• the operator procedures and deployment gate.<br>Safeguarding enforcement stays inactive until the Owner activates it. |
+
 ## 1. Executive summary
 
 - **Built and verified.** Phase 3 delivers the following:
