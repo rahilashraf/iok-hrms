@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: all 33 decisions recorded by the Owner on 2026-11-18.** The architecture is approved for planning; **no implementation batch is authorized** (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: all 33 decisions recorded by the Owner on 2026-11-18.** One item, P4-O1, found by the re-review, awaits Owner confirmation; it blocks only Batch 4.2. The architecture is approved for planning; **no implementation batch is authorized** (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -143,7 +143,7 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 - **Owner decision (2026-11-18):** **APPROVED.** Identity confirmation ("Yes, it's me") is required before any attendance action.
 
-- **Recommended:** yes. Show the first name and last initial, and require "Yes, it's me".
+- **Recommended:** yes. Show the first name and last initial (first name only for age-protected Persons, P4-D10), and require "Yes, it's me".
 - **Trade-off:** about one second per interaction; fewer mistakes and less casual buddy-punching.
 
 ### P4-D10 — How should the kiosk display age-protected Persons, and how do safeguarding restrictions apply? (Blocks: 4.2, 4.7)
@@ -376,6 +376,17 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Operational:** none.
 - **Security:** none.
 - **Database and API:** the read-model formula only.
+
+## 1a. Open item for Owner confirmation (non-blocking for architecture)
+
+### P4-O1 — Do kiosk credentials need their own effective dates? (Blocks: 4.2)
+
+- **Question:** HRMS-SPEC's KioskCredential lists "effectiveDates". The design instead makes a PIN usable only while the Person has a current assignment whose policy allows kiosk recording (KIOSK-SECURITY §4.6; REQUIREMENTS N4). No Owner decision addresses this explicitly (re-review finding 15).
+- **Options:**
+  - **(a)** no separate credential dates: eligibility follows assignments and policy; administrators can still suspend a PIN by resetting or unlocking;
+  - **(b)** add optional `valid_from` and `valid_to` on the identity, checked in addition to (a).
+- **Recommended:** (a). It cannot drift from assignment dates. (b) is additive and can be added later without migration risk.
+- **Operational, security, database and API:** (b) adds two nullable columns and one check in identification; no other change.
 
 ## 2. Carried-forward Phase 3 restrictions (deadlines unchanged)
 

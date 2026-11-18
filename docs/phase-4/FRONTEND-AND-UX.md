@@ -85,29 +85,30 @@ flowchart TD
   E & F & G & H --> I[Sending… no success shown yet]
   I -->|server confirmed| J[Done ✓ 'Clocked in at 08:31' → auto-return]
   I -->|409 state changed| K[Show current state, offer valid actions]
-  I -->|network failure| L[Not recorded — try again]
-  L -->|retry same key| I
+  I -->|no answer| L[Not confirmed — try again]
+  L -->|retry same key: stored result or new attempt| I
+  I -->|refused or unreachable| L2[Not recorded]
 ```
 
 **Identity confirmation** (P4-D9, approved, required before every attendance action): one tap on "Yes, it's me", showing first name and last initial, or first name only for age-protected Persons (P4-D10; KIOSK-SECURITY §4.7). It costs about one second, and it limits mistakes and casual buddy-punching.
 
 ### 4.3 States and messages
 
-| State                                  | Screen                                                                                                                   |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Not clocked in                         | Primary button "Clock in"; secondary "Confirm a responsibility" (if PRESENCE choices exist)                              |
-| Already clocked in                     | "You're clocked in since 08:31." Buttons: Clock out, Start break, Confirm a responsibility                               |
-| On break                               | "On break since 12:02." End break, Confirm a responsibility                                                              |
-| Multiple eligible responsibilities     | A list of large cards: "Dhuhr — 13:15", "Jumu'ah (congregation 2) — 13:30". Select one; each needs its own confirmation. |
-| No scheduled duty                      | Clock in is still allowed; the confirmation says "Recorded. No scheduled duty was found; a supervisor will review it."   |
-| Missing prior punch (stale session)    | As in flow H. "Clock out now" appears only within the maximum length.                                                    |
-| Revoked or suspended device            | Full screen: "This device is not registered for attendance." No PIN pad.                                                 |
-| Invalid PIN or number                  | "Number or PIN not recognised." The same for every cause.                                                                |
-| Throttled device                       | "Please wait a moment and try again." (with no count)                                                                    |
-| Network interruption                   | "Not recorded. Check the connection and try again." The retry reuses the idempotency key.                                |
-| Duplicate request (replay)             | Shows the original result: "Already recorded at 08:31."                                                                  |
-| Presence outside window (flag mode)    | "Recorded for review: this is outside the usual time."                                                                   |
-| No longer eligible, session still open | Only "Clock out" (and "End break") are offered, so an open session can always be closed (KIOSK-SECURITY §4.6)            |
+| State                                  | Screen                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not clocked in                         | Primary button "Clock in"; secondary "Confirm a responsibility" (if PRESENCE choices exist)                                                                                                                                                                                                                                                                          |
+| Already clocked in                     | "You're clocked in since 08:31." Buttons: Clock out, Start break, Confirm a responsibility                                                                                                                                                                                                                                                                           |
+| On break                               | "On break since 12:02." End break, Confirm a responsibility                                                                                                                                                                                                                                                                                                          |
+| Multiple eligible responsibilities     | A list of large cards: "Dhuhr — 13:15", "Jumu'ah (congregation 2) — 13:30". Select one; each needs its own confirmation.                                                                                                                                                                                                                                             |
+| No scheduled duty                      | Clock in is still allowed; the confirmation says "Recorded. No scheduled duty was found; a supervisor will review it."                                                                                                                                                                                                                                               |
+| Missing prior punch (stale session)    | As in flow H. "Clock out now" appears only within the maximum length.                                                                                                                                                                                                                                                                                                |
+| Revoked or suspended device            | Full screen: "This device is not registered for attendance." No PIN pad.                                                                                                                                                                                                                                                                                             |
+| Invalid PIN or number                  | "Number or PIN not recognised." The same for every cause.                                                                                                                                                                                                                                                                                                            |
+| Throttled device                       | "Please wait a moment and try again." (with no count)                                                                                                                                                                                                                                                                                                                |
+| Network interruption                   | No answer from the server: "Not confirmed — please tap Try again." The retry reuses the idempotency key and shows the stored result if the first attempt committed. A definite refusal or an unreachable server before sending shows "Not recorded" (P4-D8). Supervisors check the day view before entering a manual punch, so a committed punch is never duplicated |
+| Duplicate request (replay)             | Shows the original result: "Already recorded at 08:31."                                                                                                                                                                                                                                                                                                              |
+| Presence outside window (flag mode)    | "Recorded for review: this is outside the usual time."                                                                                                                                                                                                                                                                                                               |
+| No longer eligible, session still open | Only "Clock out" (and "End break") are offered, so an open session can always be closed (KIOSK-SECURITY §4.6)                                                                                                                                                                                                                                                        |
 
 ### 4.4 Wireframes
 

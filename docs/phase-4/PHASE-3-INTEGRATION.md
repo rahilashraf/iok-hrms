@@ -34,16 +34,16 @@
 
 ## 2. Mapping to attendance
 
-| Phase 3 fact                                    | Phase 4 use                                                                                                                             |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Published duty (ORIGINAL) of a TIMED assignment | Allocation target for the holder's session                                                                                              |
-| Published confirmed coverage (COVERAGE)         | Allocation target or presence choice for the **substitute**, under the substitute's assignment                                          |
-| Released holder interval                        | Not expected from the holder, so no allocation and no `PRESENCE_NOT_CONFIRMED` for that interval                                        |
-| EXPLORING request (`coverSought`)               | Ignored for expectation: the holder remains responsible (approved)                                                                      |
-| Responsibility slot occurrence (Salah)          | One presence choice per Imam's own occurrence. Slot series and congregation are used for labels only. JOINT holders confirm separately. |
-| Overlap authorization ids                       | Overlapping allocations are AUTHORIZED only when both segments share an active authorization id (ARCHITECTURE §7.2)                     |
-| Assignment effective dates                      | Capture eligibility (KIOSK-SECURITY §4.6) and manual-entry validation                                                                   |
-| Attribution date (S6), half-open instants, DST  | Used unchanged: sessions take the start date; durations are instant differences                                                         |
+| Phase 3 fact                                    | Phase 4 use                                                                                                                                                                                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Published duty (ORIGINAL) of a TIMED assignment | Allocation target for the holder's session                                                                                                                                                                   |
+| Published confirmed coverage (COVERAGE)         | Allocation target or presence choice for the **substitute**, under the substitute's assignment                                                                                                               |
+| Released holder interval                        | Not expected from the holder, so no allocation and no `PRESENCE_NOT_CONFIRMED` for that interval                                                                                                             |
+| EXPLORING request (`coverSought`)               | Ignored for expectation: the holder remains responsible (approved)                                                                                                                                           |
+| Responsibility slot occurrence (Salah)          | One presence choice per Imam's own occurrence. Slot series and congregation are used for labels only. JOINT holders confirm separately.                                                                      |
+| Overlap authorization ids                       | Overlapping allocations are AUTHORIZED only by an authorization **in force at the overlapping instant**, read by Phase 4's own as-of query; the segment ids (ACTIVE only) are a hint (ARCHITECTURE §7.1–7.2) |
+| Assignment effective dates                      | Capture eligibility (KIOSK-SECURITY §4.6) and manual-entry validation                                                                                                                                        |
+| Attribution date (S6), half-open instants, DST  | Used unchanged: sessions take the start date; durations are instant differences                                                                                                                              |
 
 **Notes:**
 

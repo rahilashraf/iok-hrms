@@ -7,7 +7,7 @@ Approved requirements are cited from [`REQUIREMENTS.md`](REQUIREMENTS.md). Open 
 ## 0. Principles
 
 1. **Evidence, derivation and review are separate layers.**
-   - Evidence is append-only and is never deleted.
+   - Evidence is append-only and is never deleted automatically; its retention follows the IOK records and privacy policy required before production (P4-D24, P4-R1).
    - Derived state (sessions, breaks, presence confirmations, allocations, durations) can always be rebuilt from evidence, the published schedule and the policy revision it used.
    - Review records (exceptions, corrections, approvals) refer to both.
 2. **The server is the clock.** Kiosk-supplied timestamps are stored as untrusted metadata only (§3.3).
@@ -63,7 +63,7 @@ flowchart LR
 **Transaction boundaries** [Proposed]. Detail is in [`CONCURRENCY-AND-INVARIANTS.md`](CONCURRENCY-AND-INVARIANTS.md).
 
 - **Capture:**
-  - one transaction per kiosk action: verify the device, consume the interaction token, take the Person lock, check idempotency;
+  - one transaction per kiosk action, in the lock order of CONCURRENCY §3 and §5: verify the device signature and nonce, look up the idempotency replay, lock the device row `FOR SHARE`, lock the Person, then validate and consume the interaction token;
   - then append the event, apply the timeline transition, and upsert the Person-day derivation (allocations and exceptions for the affected dates);
   - then write the audit record.
 - **Administrative correction:** one transaction with the same steps, plus invalidation of any approval affected.
@@ -87,7 +87,7 @@ flowchart LR
 **Rules:**
 
 - A `MANUAL` event is an administrator's entry of a fact that was not captured at a kiosk: a recording method, not a mode (approved).
-- **Rejected requests are not events.** A wrong PIN, a revoked device or a duplicate clock-in creates no attendance event. It is recorded in the kiosk security log (KIOSK-SECURITY §6) and, where relevant, in the audit log.
+- **Rejected requests are not events.** A wrong PIN, a revoked device or a duplicate clock-in creates no attendance event. It is recorded in the kiosk security log (KIOSK-SECURITY §7) and, where relevant, in the audit log.
 - **Captured evidence that needs review is an event plus an exception.** Examples: an unscheduled clock-in, a clock-out with no open session that the employee chose to record, or a presence outside its window.
 
 ### 3.2 Event fields [Proposed]
@@ -112,7 +112,7 @@ Rows are protected against update and delete by a trigger, as for `audit_events`
 
 Derived state is a pure function of the Person's live events, so it can be rebuilt after restore or a derivation-version change:
 
-1. **Live events:** an event is live unless a `VOID` targets it. A `CORRECTION` replaces the asserted fields of its target; a correction of a correction replaces the latest link, so each chain has exactly one effective head. A `VOID` of a `CORRECTION` restores the previous link. Chains cannot branch: a second correction of the same superseded event is refused (`409 ALREADY_SUPERSEDED`), enforced by a partial unique index on `supersedes_event_id`.
+1. **Chains** (re-review findings 2 and 3): every `CORRECTION` or `VOID` supersedes the **current head** of its chain (the original event, or the latest correction or void appended to it), so each chain is linear and its head is unique. Superseding anything but the head is refused (`409 ALREADY_SUPERSEDED`), enforced by a unique index on `supersedes_event_id`. The effective value is obtained by replaying the chain: a `CORRECTION` replaces asserted fields; a `VOID` with `void_scope = LAST_CORRECTION` reverts to the value before the most recent effective correction; a `VOID` with `void_scope = EVENT` voids the original evidence. A later correction simply supersedes the VOID, which is now the head, so a voided correction never blocks a new one. Allocations of unscheduled time are **not** chain events; they are separate allocation decisions (§7.2, DATA-MODEL §6).
 2. **Order:** effective events are replayed by `(occurred_at, received_at, id)`. Manual events asserted in the past therefore replay at their asserted instant, not at their entry time.
 3. **State transitions** follow §4.3. `SESSION_ABANDONED` and `SESSION_UNRESOLVED` are replayed as the transitions to UNRESOLVED, so a replay never depends on the wall clock at replay time.
 4. A replayed event that is invalid for the replayed state (for example a corrected clock-out now earlier than its clock-in) produces no transition and an exception (`INCONSISTENT_EVIDENCE`, BLOCKS_APPROVAL). Evidence is never discarded.
@@ -157,7 +157,7 @@ stateDiagram-v2
 
 The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** record, not to the session (§10). This keeps evidence-derived state separate from the review decision.
 
-**Mapping from the approved state machines** (HRMS-SPEC; review F17). The approved machines are split across records here; no approved state is dropped:
+**Mapping from the approved state machines** (HRMS-SPEC; review F17). The approved machines are split across records here. Every proposed record state maps back to an approved state, and no approved state is dropped:
 
 | Approved state                             | Proposed representation                                                      |
 | ------------------------------------------ | ---------------------------------------------------------------------------- |
@@ -168,6 +168,8 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 | TIMED: approved / rejected                 | Approval APPROVED / REJECTED                                                 |
 | PRESENCE: EXPECTED                         | A published PRESENCE segment with no live confirmation (derived, not stored) |
 | PRESENCE: RECORDED                         | `presence_confirmations` CONFIRMED                                           |
+| PRESENCE: confirmation later rejected      | `presence_confirmations` REJECTED (reviewer decision, with reason)           |
+| PRESENCE: confirmation replaced            | `presence_confirmations` SUPERSEDED (by a correction or re-link)             |
 | PRESENCE: FLAGGED                          | `presence_confirmations` FLAGGED + exception                                 |
 | Fulfilment EXPECTED → EVIDENCED            | Segment with no allocation or confirmation → with one                        |
 | Fulfilment APPROVED / EXCEPTION / REJECTED | Approval APPROVED / open exception on the segment / approval REJECTED        |
@@ -218,7 +220,7 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 - **Substitute Imams:** a published CONFIRMED coverage creates a COVERAGE segment for the substitute, who confirms it under his own assignment. For the released interval, the original holder has no ORIGINAL segment, so he is offered nothing to confirm for it (R12.3).
 - **Duplicate confirmation:** the same occurrence already confirmed gives `409 ALREADY_CONFIRMED`, with the existing confirmation time. No new event.
 - **Outside the window** (P4-D11, approved): recorded as `FLAGGED` with a `PRESENCE_OUTSIDE_WINDOW` exception, so evidence is never lost.
-- **Unscheduled presence** (no matching segment), where the policy permits: recorded as `FLAGGED`, with no occurrence and an `UNSCHEDULED_PRESENCE` exception. A reviewer links it to an occurrence or rejects it.
+- **Unscheduled presence** (no matching segment): always recorded as `FLAGGED` (P4-D11), with no occurrence and an `UNSCHEDULED_PRESENCE` exception. A reviewer links it to an occurrence or rejects it.
 - **Cancelled duties:** never offered. If a duty is cancelled **after** confirmation, the confirmation is kept and a `SCHEDULE_CHANGED_AFTER_CAPTURE` exception is raised (PHASE-3-INTEGRATION §4).
 - **Unconfirmed responsibilities:** after the window closes, the detection job (P4-D22) raises `PRESENCE_NOT_CONFIRMED`. This is a review prompt, not misconduct.
 - **No duration:** presence contributes zero to worked duration (approved). Daily views show it as "confirmed".
@@ -230,7 +232,7 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 - **Timed sessions** (minus breaks for net attribution) and **presence confirmations** of the Person.
 - **Published `ExpectedWorkSegment`s** of the Person for the dates touched, from the internal `ExpectedWorkService.forPerson`. These are published-only and unaffected by drafts or EXPLORING coverage.
 - **The policy revision** resolved per assignment and date, which gives the mode. Only TIMED segments receive timed allocations, and only PRESENCE segments receive confirmations.
-- **Overlap authorization ids** carried on segments.
+- **Overlap authorizations, as of each instant:** read by a separate attendance query over `overlap_authorizations` of any status, using their approval and revocation instants and validity dates (re-review finding 1). The `overlapAuthorizationIds` on segments are used only as a hint: Phase 3 returns only currently ACTIVE authorizations, one per pair.
 
 ### 7.2 Allocation algorithm [Proposed]
 
@@ -239,9 +241,10 @@ For one Person and one attribution date window:
 1. `S` = the physical session intervals (half-open); `B` = the unpaid break intervals inside `S`.
 2. `T` = the TIMED segments (ORIGINAL or COVERAGE) of the Person. UNCOVERED segments belong to nobody and are never allocated (approved).
 3. For each segment `t` in `T`, the **allocation** is `t ∩ S`, with net attributed time `(t ∩ S) − B`, if non-empty. It records `segment_role`, `occurrence_id`, `occurrence_revision`, `coverage_assignment_id`, `assignment_id` and `policy_revision_id`.
-4. **Authorization status of overlapping allocations:** if two allocations of the same Person overlap, the overlap is `AUTHORIZED` when both segments carry a common overlap authorization id that was **in force at the overlapping instant** (approved and not yet revoked at that time, review F3). It is not classified from the authorization's live status, which Phase 3 uses for its own warnings (`overlap-detection.ts`). Otherwise it is `UNAUTHORIZED`, with an exception. A later revocation is a recompute trigger (§7.4) that affects only days after the revocation instant, and the reviewer sees a preview. The evidence and both allocations are kept; nothing is silently attributed (approved).
+4. **Authorization status of overlapping allocations:** if two allocations of the same Person overlap, the overlap is `AUTHORIZED` when both segments carry a common overlap authorization id that was **in force at the overlapping instant** (approved and not yet revoked at that time, review F3). It is not classified from the authorization's live status, which Phase 3 uses for its own warnings (`overlap-detection.ts`). Otherwise it is `UNAUTHORIZED`, with an exception. A later revocation is a recompute trigger (§7.4) that affects only overlapping instants at or after the revocation instant, and the reviewer sees a preview. The evidence and both allocations are kept; nothing is silently attributed (approved).
 5. **Unallocated time:** `S − ⋃T` (and time matched only by NONE or PRESENCE assignments) is an **unscheduled interval**. It gets an `UNSCHEDULED_ATTENDANCE` exception and no assignment until a reviewer allocates it (P4-D15).
-   - The employee's optional kiosk declaration is stored on the event as `declared_assignment_id`. It pre-fills the reviewer's choice but is never applied automatically.
+   - The employee's optional kiosk declaration is stored on the event as `declared_assignment_id`. It pre-fills the reviewer's choice but is never applied automatically (P4-D15).
+   - A reviewer's allocation of an unscheduled interval is an append-only **allocation decision** (session, interval, assignment, reason, decider), not a correction event. A later decision for the same interval supersedes it. Decisions are derivation inputs and part of the hash (re-review finding 2).
    - **Ambiguity** (review F20): an unscheduled interval is `AMBIGUOUS_ALLOCATION` instead of `UNSCHEDULED_ATTENDANCE` when the Person has two or more active TIMED assignments that could receive it on that date. The derivation never picks one.
 6. **Durations** (minutes, computed from instants):
 
@@ -282,7 +285,7 @@ For one Person and one attribution date window:
 
 ## 8. Attendance exceptions
 
-**Model** (DATA-MODEL §8): `type`, `severity`, `status`, `person_id`, `local_date`, the subject references (event, session, confirmation, allocation, occurrence), `owner_program_id` (the program whose reviewers own it, or null for organization), a `dedupe_key` (unique while open), and the resolution fields (actor, reason, time).
+**Model** (DATA-MODEL §7): `type`, `severity`, `status`, `person_id`, `local_date`, the subject references (event, session, confirmation, allocation, occurrence), `owner_program_id` (the program whose reviewers own it, or null for organization), a `dedupe_key` (unique across OPEN, RESOLVED and DISMISSED, AI9), and the resolution fields (actor, reason, time).
 
 | Type                                               | Raised when                                                                 | Default severity (P4-D16)                                            |
 | -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------- |
@@ -334,7 +337,7 @@ stateDiagram-v2
 - **Separation of duties:**
   - a reviewer cannot accept a correction request for his own attendance;
   - a correction's author cannot approve the resulting day (P4-D28);
-  - organization-level administrators may override with a recorded reason (the volunteer override pattern, approved for Phase 5).
+  - the **only** override is of the author-versus-approver rule (P4-D28): an approver holding `attendance.approve` at ORGANIZATION scope may approve a day containing their own correction by setting an explicit override with a documented reason, audited. Self-approval of one's own attendance and self-acceptance of one's own correction request have **no** override.
 
 ## 10. Attendance approvals
 
@@ -375,7 +378,7 @@ stateDiagram-v2
 
 **Administrative daily view:** a program and date, listing the Persons covered by the caller's scope, with their status (expected, clocked in, on break, clocked out, unresolved), exceptions and approval state. Bulk actions are limited to approvals and exception dismissals, each item checked individually.
 
-**My Attendance** (P4-D19): the same daily and timesheet views, restricted to SELF. It includes correction requests if approved.
+**My Attendance** (P4-D19): the same daily and timesheet views, restricted to SELF. It includes correction requests (P4-D19).
 
 **Rules:**
 
@@ -416,7 +419,7 @@ The full threat model is in KIOSK-SECURITY §6.
 
 ## 15. Operations
 
-- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock, or an external scheduled HTTP trigger. It drains the recompute queue (§7.4) and detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
+- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock (P4-D22 option a). It drains the recompute queue (§7.4) and detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
 - **Lock isolation** (review F19): attendance capture and recomputation never take program, timetable or access-control locks. They read published state under ordinary snapshot isolation. A capture can wait only on the Person row a publication in progress has locked, bounded by that publication and measured (AT80; CONCURRENCY §3).
 - **Device outage:** an offline kiosk records nothing (P4-D8). Administrators enter missed punches as MANUAL events, with reasons. The kiosk management page shows last-seen times so that outages are noticed.
 - **Network interruption mid-request:** the kiosk retries with the same idempotency key. The server replays the stored result, and success is shown only after the server confirms persistence (FRONTEND §4).

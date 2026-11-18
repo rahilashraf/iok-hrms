@@ -17,7 +17,7 @@ Sources: DECISIONS, HRMS-SPEC §3 and §10, CLAUDE.md.
 A kiosk attendance action needs **all** of the following:
 
 1. **A registered, active device:** a device credential, verified on every request (§2).
-2. **On-site controls** in the combination the Owner approves (§3, P4-D7).
+2. **On-site controls** as approved: a network allowlist in flag mode (§3, P4-D7).
 3. **Employee identification and PIN verification** (§4), which yield a short-lived **interaction token** (§4.5).
 4. **Attendance eligibility** of the Person (§4.6) and **authorization of the specific action** under the policy (ARCHITECTURE §6–7).
 
@@ -43,9 +43,9 @@ sequenceDiagram
 
 **Enrollment rules:**
 
-- **The code:** 10 characters from an unambiguous alphabet (about 50 bits). Stored as SHA-256 only. Single use; expires after 15 minutes; at most 5 attempts per device record.
+- **The code:** 10 characters from an unambiguous alphabet (about 50 bits). Stored as SHA-256 only. Single use; expires after 15 minutes.
 - **Enrollment request limits** (review F14): `POST /kiosk/enroll` carries only the code, so a failed attempt cannot always be tied to one device record. Failed enrollments are therefore also limited per source IP (5 per 15 minutes) and globally (30 per hour, with a security notice), database-backed.
-- **On failure:** after 5 failed attempts the pending device is cancelled.
+- **On failure:** a failed attempt cannot be tied to a device record, so a pending device is cancelled only on expiry or by an administrator; failures count toward the per-IP and global limits.
 - **Who enrols:** only `kiosks.manage` (ORGANIZATION scope, restricted; approved), with MFA (existing rule for access beyond one's own data).
 - **Device naming and location:** each device has a unique name, for example "School entrance tablet", and exactly one WorkLocation. Its **permitted actions** are a subset of CLOCK, BREAK and PRESENCE; a masjid-office tablet might be PRESENCE plus CLOCK.
 
@@ -88,12 +88,12 @@ sequenceDiagram
 
 ### 4.1 Identification (P4-D3)
 
-| Option                  | Flow                                                                                         | Assessment                                                                                                                                                                                                |
-| ----------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Approved (P4-D3)** | Attendance number (non-secret, 4–6 digits, unique, assigned per Person), then PIN (6 digits) | Lockout is per Person and does not need PIN uniqueness. PINs may repeat across people, so setting a PIN never reveals that it is taken. Guessing must target one number at a time.                        |
-| B                       | PIN only (unique 6–8 digit PIN identifies the Person)                                        | Fast, but every guess is tried against everyone: with 400 people and 6 digits, about 1 in 2,500 random guesses succeeds. Enforcing uniqueness leaks other people's PINs at creation. **Not recommended.** |
-| C                       | Choose name from a list, then PIN                                                            | Exposes the workforce directory on a public device. **Rejected** (privacy).                                                                                                                               |
-| D                       | Badge or NFC card plus PIN                                                                   | Stronger and faster; needs hardware and card issuance. Possible later.                                                                                                                                    |
+| Option                  | Flow                                                                                         | Assessment                                                                                                                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **A. Approved (P4-D3)** | Attendance number (non-secret, 4–6 digits, unique, assigned per Person), then PIN (6 digits) | Lockout is per (device, Person) and then per Person (§4.4), and does not need PIN uniqueness. PINs may repeat across people, so setting a PIN never reveals that it is taken. Guessing must target one number at a time. |
+| B                       | PIN only (unique 6–8 digit PIN identifies the Person)                                        | Fast, but every guess is tried against everyone: with 400 people and 6 digits, about 1 in 2,500 random guesses succeeds. Enforcing uniqueness leaks other people's PINs at creation. **Not recommended.**                |
+| C                       | Choose name from a list, then PIN                                                            | Exposes the workforce directory on a public device. **Rejected** (privacy).                                                                                                                                              |
+| D                       | Badge or NFC card plus PIN                                                                   | Stronger and faster; needs hardware and card issuance. Possible later.                                                                                                                                                   |
 
 ### 4.2 Issuance and reset (P4-D4)
 
@@ -118,14 +118,14 @@ sequenceDiagram
 
 The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person counters), not in-memory, so it survives restarts and multiple instances.
 
-| Control           | Approved default (P4-D5)                                                                                                                                                                                                                                                                                                                                        |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Per Person        | 5 consecutive failures **on one device** lock that Person on that device for 15 minutes; 10 failures across devices lock the Person on every device, doubling up to 4 h (review F15). Scoping the first lock to the device stops a stranger at one tablet from locking a Person out everywhere. An alert goes to administrators after the second lock in a day. |
-| Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                                                                                                                                                                                                                                             |
-| Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                                                                                                                                                                                                                                         |
-| Unknown number    | Counts toward the device limit only                                                                                                                                                                                                                                                                                                                             |
+| Control           | Approved default (P4-D5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per Person        | 5 consecutive failures **on one device** lock that Person on that device for 15 minutes; 10 failures across **at least 3 distinct devices** within 24 h lock the Person on every device, doubling up to 4 h (review F15). Scoping the first lock to the device stops a stranger at one tablet from locking a Person out everywhere. An alert goes to administrators on every Person-wide lock and after the second device lock in a day. Attempts made while locked are refused without verification and count only toward the device throttle, so they neither extend the lock nor accumulate. |
+| Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Unknown number    | Counts toward the device limit only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
-**Targeted-lockout abuse** (P4-D5 condition): someone who knows a colleague's attendance number can, at one tablet, only lock that colleague on that tablet. A Person-wide lock needs failures on several devices, raises an administrator alert, and a PIN manager can unlock with a reason. AT81 verifies this.
+**Targeted-lockout abuse** (P4-D5 condition): someone who knows a colleague's attendance number can, at one tablet, only lock that colleague on that tablet. A Person-wide lock needs failures on at least three devices, raises an administrator alert, and a PIN manager can unlock with a reason. AT81 verifies this.
 
 **Enumeration resistance:**
 
@@ -146,7 +146,7 @@ The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person 
 
 ### 4.6 Eligibility and revocation when access changes
 
-- A PIN works only while the Person has at least one **current** ACTIVE assignment whose resolved policy allows KIOSK recording. This needs no separate "effective dates"; it is **proposed** as the resolution of REQUIREMENTS N4, subject to Owner review (review F21).
+- A PIN works only while the Person has at least one **current** ACTIVE assignment whose resolved policy allows KIOSK recording. This needs no separate "effective dates"; it is part of the approved architecture baseline, but no decision addresses HRMS-SPEC's credential "effectiveDates" explicitly, so it is listed for Owner confirmation as **P4-O1** (OPEN-DECISIONS §1a; REQUIREMENTS N4).
 - **An open session can always be closed** (review F21): if eligibility lapses while a session is OPEN (for example the assignment ended at midnight), the Person can still identify to clock out or end a break of that session. No other action is offered.
 - **When eligibility ends**, PIN verification fails with the same generic response, and the administrator view shows "not eligible". Causes: an engagement or assignment ends, the Person becomes inactive or merged, or the policy changes to NONE or manual-only.
 

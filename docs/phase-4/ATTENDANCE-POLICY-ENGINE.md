@@ -21,14 +21,14 @@ A **policy** is a named, versioned set of rules. Each change creates a new immut
 | `timed.max_session_minutes`                                       | int, 60–1440                                        | Default 960 (16 h), P4-D12. A **session rule**: read from the source P4-D29 chooses, not from each assignment |
 | `timed.long_session_minutes`                                      | int or null                                         | `LONG_SESSION` review threshold; a session rule (P4-D29)                                                      |
 | `timed.grace_late_minutes`, `timed.grace_early_departure_minutes` | int or null                                         | Exception classification only (P4-D13). Never changes evidence or durations.                                  |
-| `timed.early_arrival_counts_as`                                   | UNSCHEDULED (default) or ATTRIBUTE_TO_NEXT_SEGMENT  | P4-D13. The default never attributes early time automatically.                                                |
+| `timed.early_arrival_counts_as`                                   | UNSCHEDULED (only value)                            | P4-D13, P4-D15: early time is never attributed automatically. Any other value needs a new Owner decision      |
 | `rounding`                                                        | NONE (only value in Phase 4)                        | Rounding is not proposed (P4-D13)                                                                             |
 | `breaks.kiosk_breaks_enabled`                                     | bool                                                |                                                                                                               |
 | `breaks.classification`                                           | PAID or UNPAID for kiosk breaks                     | Applied **per allocation** from that allocation's revision (ARCHITECTURE §5)                                  |
 | `breaks.required_rules[]`                                         | e.g. `{after_minutes: 300, min_unpaid_minutes: 30}` | Produces only `REQUIRED_BREAK_NOT_TAKEN` exceptions (P4-D14); no automatic deduction; a session rule (P4-D29) |
 | `presence.window_before_minutes`, `presence.window_after_minutes` | int                                                 | Default 30 / 60 (P4-D11)                                                                                      |
-| `presence.outside_window`                                         | FLAG (default) or REFUSE                            | P4-D11                                                                                                        |
-| `presence.unscheduled_allowed`                                    | bool                                                | Default true (flag for review)                                                                                |
+| `presence.outside_window`                                         | FLAG (only value)                                   | P4-D11: record and flag. Refusal is not approved                                                              |
+| `presence.unscheduled_allowed`                                    | FLAG (only value)                                   | P4-D11: always recorded and flagged                                                                           |
 | `presence.not_confirmed_exception`                                | bool                                                | Default true                                                                                                  |
 | `unscheduled_timed`                                               | FLAG (only value)                                   | Approved: record and flag, never discard                                                                      |
 | `approval.required`                                               | bool                                                | Default true for TIMED and PRESENCE                                                                           |
@@ -46,7 +46,7 @@ A **binding** attaches one policy to a **target**, for an effective date range. 
 | ASSIGNMENT   | one assignment                                                           | Approved (override)                                                                              |
 | POSITION     | one position                                                             | Approved                                                                                         |
 | DEPARTMENT   | —                                                                        | Approved but **inactive**: no departments exist (P35). Reserved enum value; resolution skips it. |
-| PROGRAM      | one program                                                              | **Not in the approved chain: P4-D1**                                                             |
+| PROGRAM      | one program                                                              | **Approved** (P4-D1 option b), below POSITION                                                    |
 | ORGANIZATION | the organization (stored as the organization id, never null, review F11) | Approved (default)                                                                               |
 
 **Resolution order for an assignment on a date.** The Owner approved option (b) on 2026-11-18; (a) and (c) are kept as the record of the alternatives:
@@ -74,7 +74,7 @@ So "two position policies for one assignment" cannot happen, because an assignme
 **Whole-policy resolution:** the most specific effective binding wins entirely. Fields are not merged across levels.
 
 - **Rationale:** merged fields make the effective rule hard to explain and to reproduce.
-- **Convenience:** an administrator creates a policy by **copying** another and editing it, and the UI shows the effective resolution with its source level (FRONTEND §3.6).
+- **Convenience:** an administrator creates a policy by **copying** another and editing it, and the UI shows the effective resolution with its source level (FRONTEND-AND-UX §2, item 7).
 
 ## 5. Revisions, history and reproducibility
 
@@ -110,10 +110,10 @@ resolveForPerson(personId, dateRange) -> Map<(assignmentId, date), resolution>
 
 ## 8. Examples
 
-| Assignment                                                      | Bindings in force                                            | Result                                                |
-| --------------------------------------------------------------- | ------------------------------------------------------------ | ----------------------------------------------------- |
-| Teacher, Islamic School                                         | ORG: TIMED (default); POSITION Teacher: TIMED, breaks UNPAID | Teacher policy                                        |
-| Imam, Masjid                                                    | POSITION Imam: PRESENCE, window 30/60                        | Imam policy                                           |
-| Imam's second assignment: Administrator, Administration program | POSITION Administrator: TIMED                                | TIMED: office session and Salah confirmations coexist |
-| Teacher with a special arrangement                              | ASSIGNMENT override: TIMED with a different max session      | Override                                              |
-| Volunteer helper, Weekend School (Phase 5)                      | PROGRAM Weekend School: TIMED (P4-D1 b)                      | Program default                                       |
+| Assignment                                                      | Bindings in force                                                               | Result                                                |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Teacher, Islamic School                                         | ORG: TIMED (default); POSITION Teacher: TIMED, breaks UNPAID                    | Teacher policy                                        |
+| Imam, Masjid                                                    | POSITION Imam: PRESENCE, window 30/60                                           | Imam policy                                           |
+| Imam's second assignment: Administrator, Administration program | POSITION Administrator: TIMED                                                   | TIMED: office session and Salah confirmations coexist |
+| Teacher with a special arrangement                              | ASSIGNMENT override: TIMED with a different late grace and break classification | Override                                              |
+| Volunteer helper, Weekend School (Phase 5)                      | PROGRAM Weekend School: TIMED (P4-D1 b)                                         | Program default                                       |

@@ -38,13 +38,14 @@
 
 ## 3. Scope rules
 
-- **Program attribution:** attendance records are attributed by **assignment**. A grant at PROGRAM P covers attendance whose assignment is in P, for Persons whose assignment in P is current or upcoming (the existing resolver).
+- **Program attribution:** attendance records are attributed by **assignment**. A grant at PROGRAM P covers attendance attributed to an assignment in P **for the dates of that attendance**, whether or not the assignment is still current (re-review finding 12). Otherwise an approver would lose a day of an assignment that ended the next day, contradicting the duty-date model of P4-D17. Workforce reads keep the existing resolver (current or upcoming); this rule applies only to attendance records.
 - **Person-level data of multi-program Persons:**
   - physical sessions and unique totals are Person-level;
   - a PROGRAM-scoped reader sees a session's times and unique totals **only** for the Person's attributed day where they hold a covered assignment, with session and break times **clipped** to the covered allocations (review F6);
   - **cross-program aggregate** (P4-D17, approved with a condition): other programs' attendance appears only as one number, "other assignments: N minutes", for a **completed** day. It never shows intervals, start or end times, live status, program, position, location or device names, so a reader cannot infer where the Person was or when.
   - the aggregate is **omitted** for age-protected Persons, and whenever it could reveal protected status; showing it never requires or implies `workforce.read_minors` in another program;
   - a reader's live view ("clocked in now") shows a status only while the Person is inside one of the reader's covered allocations.
+  - **exceptions** of a multi-program Person are shown to a program reader with their times clipped to that reader's covered allocations; times outside them read "outside your program's time".
 - **Exceptions** are owned by `owner_program_id` when they relate to one assignment. Person-level exceptions (MISSING_CLOCK_OUT, UNSCHEDULED_ATTENDANCE) are owned by **every** program in which the Person has a TIMED assignment that day. Resolving one needs `attendance.manage` covering every affected assignment, or ORG (P4-D17; review F6).
 - **ASSIGNED_PEOPLE** (supervisors): the supervised Persons and assignments. **For approval**, the relationship in force on the duty date applies (P4-D17, approved; review F16), so that a supervisor who has since left cannot approve, and a new supervisor does not approve days they did not supervise. Read access follows the existing resolver (current or upcoming relationship). This is aligned with ARCHITECTURE §10 and OPEN-DECISIONS P4-D17.
 - **SELF:** own records only. Whether the employee also sees who approved or corrected a record follows P4-D19 (approved): role labels such as "your supervisor", not names.
