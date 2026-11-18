@@ -1,0 +1,75 @@
+# Phase 4 — Proposed Implementation Roadmap
+
+**Status: PROPOSED. Not approved. No batch is authorized.**
+
+**The gate pattern** (as in Phase 3) applies to every batch:
+
+1. the Owner authorizes the batch;
+2. backend first;
+3. one feature branch and one Draft PR;
+4. the 15-check local verification, the perf smoke and (from 4.5) the attendance perf stage;
+5. an independent security review, plus a UX review for UI batches;
+6. separate merge approval.
+
+No batch starts before the previous one is merged, unless the Owner authorizes parallel work where the dependencies allow it.
+
+## 0. Before Batch 4.1: decisions needed
+
+**Architecture approval** of this package needs these decisions (OPEN-DECISIONS §1):
+
+- P4-D1: a program level in the precedence;
+- P4-D3: kiosk identification;
+- P4-D6: the device credential;
+- P4-D7: on-site enforcement;
+- P4-D8: offline submission;
+- P4-D17: the approval unit;
+- P4-D20: an occurrence lock once evidence exists.
+
+**No Phase 3 restriction must be completed before Phase 4 development** (§3). Development uses synthetic data and disposable databases only.
+
+## 1. Batches
+
+| Batch                                            | Scope                                                                                                                                                                                                                                                                                 | Depends on              | Key acceptance                                                   |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------------- |
+| **4.1 Attendance domain and policy foundation**  | Activate permissions; add the new permissions (P4-D2, P4-D18); policy tables, revisions and bindings with exclusion constraints; resolution service; contracts (`attendance.ts`); DEVICE audit actor; invariant view skeleton; ORGANIZATION default onboarding (values chosen by IOK) | Decisions D1, D2        | AT32, AT33 (resolution only), AT40 (partial), Phase 3 regression |
+| **4.2 Registered kiosks and PIN authentication** | Devices (enrol, rotate, suspend, revoke), signature verification, nonces, network allowlist, health; attendance numbers, PIN hashing (pepper), issuance and reset, database-backed lockout and throttles; interaction tokens; generic errors; administrative API                      | 4.1; D3–D7, D10         | AT1–AT7, AT3b, AT46–AT51                                         |
+| **4.3 Raw events, timed sessions and breaks**    | Append-only events; device-scoped idempotency; session and break state machine; Person lock; stale-session handling; manual events (admin API); missing clock-out detection job (P4-D22); Phase 2 assignment mutations take the Person lock                                           | 4.2; D8, D12, D14, D22  | AT8–AT19, AT12/12b, AT13, AT54, AT57                             |
+| **4.4 Presence confirmations**                   | Eligible presence choices from published PRESENCE segments; windows; duplicates; flags; unscheduled presence; substitute and JOINT handling; not-confirmed detection                                                                                                                  | 4.3; D11                | AT22–AT26b, AT25b, AT52                                          |
+| **4.5 Expected work and shared allocations**     | Derivation (allocations, unique and attributed durations, SA24 scheduled totals); overlap authorization classification; unscheduled intervals; derivation hash; recomputation on publication; publication warning (P4-D20 B); impact preview count                                    | 4.3, 4.4; D13, D15, D20 | AT14, AT20–AT21b, AT27–AT31, AT60, AT61                          |
+| **4.6 Exceptions, corrections and approvals**    | Exception model and lifecycle; corrections and voids; correction requests; approvals bound to the hash; invalidation; reopen; recalculation (preview and commit); separation-of-duties rules                                                                                          | 4.5; D16–D19, D28       | AT33b, AT34–AT39, AT53, AT55, AT56, AT58                         |
+| **4.7 Kiosk frontend**                           | Kiosk app: enrollment screen, PIN pad, identity confirmation, actions, presence list, all states, offline banner, idle reset, WebCrypto signing, wireframe layouts                                                                                                                    | 4.2–4.4 (API); D9, D10  | AT41, AT62, AT3 (B)                                              |
+| **4.8 Administration and employee frontend**     | Dashboard, daily view and timeline, timesheets, exceptions, approvals, policies, kiosks, PINs, My Attendance, correction requests, profile section                                                                                                                                    | 4.5, 4.6                | AT43, AT63, AT64, AT34/35 (B)                                    |
+| **4.9 Integration and final acceptance**         | Full matrix; stress and invariant view; mutation checks; attendance S31-scale perf; backup and restore; cross-module browser lifecycle; Phase 5 and 6 contracts; final security, privacy and UX reviews                                                                               | All                     | AT1–AT70                                                         |
+
+**Sequencing notes:**
+
+- **4.7 can be authorized in parallel with 4.5 and 4.6** once 4.4 is merged. It needs only the kiosk API, so an early pilot on test tablets with synthetic data becomes possible. A pilot on real premises would be a deployment, which is not approved.
+- **Batch sizes:** 4.3 and 4.5 are the largest. If either exceeds one reviewable PR, it splits into an a/b pair, as Phase 3 did with 3.1A/B and 3.4A/B.
+
+## 2. Gates per batch
+
+- **4.1:** policy precedence approved (D1); permission set approved (D2, D18, D21).
+- **4.2:** kiosk security decisions approved (D3–D7, D10); a threat-model review of the implemented controls.
+- **4.3:** a race suite (barriers) green; the invariant view empty after stress.
+- **4.5:** the derivation reproducibility test (hash) and AT21 green; Phase 3 publish and S31 unchanged.
+- **4.6:** separation-of-duties tests green.
+- **4.7 and 4.8:** UX review and accessibility; the doubled browser pass.
+- **4.9:** Owner acceptance of the full matrix.
+
+## 3. Phase 3 restrictions: required timing
+
+The deadlines below are the approved Phase 3 deadlines, unchanged. The table only shows how each applies to Phase 4.
+
+| Restriction                                            | Approved deadline | Before Phase 4 development?                                            | Before attendance production?                                                                              | Before safeguarding activation? |
+| ------------------------------------------------------ | ----------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| F8 database role separation and privilege verification | Before production | No                                                                     | **Yes**, and extended to attendance tables (the application role cannot bypass append-only triggers)       | —                               |
+| F3 privacy sign-off                                    | Before production | No                                                                     | **Yes**, extended to attendance and kiosk data (proposed scope)                                            | —                               |
+| D-5 BUSY disclosure audit                              | Before production | No                                                                     | **Yes**                                                                                                    | —                               |
+| D-7 overlaps query optimization                        | Before production | No                                                                     | **Yes** (the attendance derivation reads overlaps per Person, not organization-wide, so it is not blocked) | —                               |
+| D-8 unclassified-requirement explanation               | Before activation | No                                                                     | —                                                                                                          | **Yes**                         |
+| D-10 patched Next.js                                   | Before production | No; recommended before 4.7 if the kiosk app will be piloted on devices | **Yes**: the kiosk is a public-facing app                                                                  | —                               |
+| D-G13 safeguarding screens                             | Before activation | No                                                                     | —                                                                                                          | **Yes**                         |
+| P38C-L2 preview rate limiting                          | Before production | No                                                                     | **Yes** (the attendance recalculation preview follows the same rule)                                       | —                               |
+| D-4 issue-date cleanup                                 | Before activation | No                                                                     | —                                                                                                          | **Yes**                         |
+| Accepted residuals (P38D-*, P38C-T3, UX)               | As recorded       | No                                                                     | No                                                                                                         | No                              |
+| Operational restrictions (runbooks, Railway, secrets)  | Before production | No                                                                     | **Yes**, plus kiosk secrets: the PIN pepper and the device-key policy                                      | —                               |
