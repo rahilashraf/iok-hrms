@@ -1,6 +1,29 @@
 # Phase 3 — Scheduling and Supply Coverage: Final Acceptance Report
 
-**Status: evidence for the Owner's decision. This report does not accept Phase 3.** Phase 3 is accepted only by the Owner (TEST-AND-ACCEPTANCE-PLAN §7). Merge, deployment, production migrations, safeguarding activation and Phase 4 all need separate authorization.
+**Status: Phase 3 functionality ACCEPTED by the Owner on 2026-11-18 (§00).** Production deployment, safeguarding activation and Phase 4 implementation are **not** approved. The sections below are the evidence the Owner reviewed, kept as written.
+
+## 00. Formal Owner acceptance of Phase 3 functionality (2026-11-18)
+
+**The Owner formally accepted Phase 3 functionality on 2026-11-18**, after the verified squash merge of rahilashraf/iok-hrms#38. This was recorded by the Phase 4 planning brief.
+
+| Item                                                         | Value                                                                                                                                                                                            |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Accepted `main` (PR #38 merge SHA)                           | `f64d9bba881ec9183b82c45b0f82ef01a61c8078`                                                                                                                                                       |
+| Git tree                                                     | `df7b817910f9ee63a91785667e591ca174c285d0`                                                                                                                                                       |
+| Previous `main`                                              | `71f40eccbb9b7fd009fc3ee02f9afd0bc9a14f23` (rahilashraf/iok-hrms#37)                                                                                                                             |
+| Executable code verified before the merge                    | `62887ae` (Batch 3.8D, run 2: unit 819/819, integration 1,224/1,224, browser 159/159 twice, perf smoke 14/14, S31 10/10)                                                                         |
+| SA1–SA96 classifications accepted                            | **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**, as in [`PHASE-3-ACCEPTANCE-MATRIX.md`](PHASE-3-ACCEPTANCE-MATRIX.md). No PARTIAL or NOT IMPLEMENTED scenario is reclassified.                |
+| P38C-T2                                                      | **Option B** confirmed                                                                                                                                                                           |
+| Unused resolution fields                                     | The `400 VALIDATION_FAILED` refusal of unused fields is **approved**                                                                                                                             |
+| Residuals accepted                                           | The documented Low findings, including P38D-R2 (part), R5 (part), R7, R8, P38D-F1, P38C-T3 and P38C-UX, and the test-evidence residuals of the PARTIAL rows (BATCH-3.8D-NOTES §4.1)              |
+| Deferred scheduling features (approved deferrals, not built) | SA24 daily totals (D-1, now in Phase 4); SA61–SA62 duty groups and co-teaching (D-3); SA79 home-page warning (D-9); SA86 safeguarding report UI (D-G13 Option A); SA88 explanatory message (D-8) |
+
+**Four separate states. Only the first is approved:**
+
+1. **Phase 3 functional acceptance:** **approved** (2026-11-18).
+2. **Production deployment readiness:** **not approved.** The outstanding controls are F8, F3, D-5, D-7, D-10 and P38C-L2, plus the operational deployment restrictions.
+3. **Safeguarding activation readiness:** **not approved.** The outstanding items are D-G13, D-8 and the D-4 issue-date cleanup. Enforcement stays inactive.
+4. **Phase 4 implementation authorization:** **not approved.** Only Phase 4 architecture and planning is authorized ([`../phase-4/README.md`](../phase-4/README.md)).
 
 ## 0. Batch 3.8D update (2026-11-17): read this first
 

@@ -19,7 +19,7 @@ This matrix belongs to [`PHASE-3-ACCEPTANCE.md`](PHASE-3-ACCEPTANCE.md) (Batch 3
 | NOT IMPLEMENTED | The feature is absent.                                                                                   |
 | FAIL            | A test contradicts the requirement. None found.                                                          |
 
-**Result (revised in Batch 3.8C; re-evaluated without change in Batch 3.8D):** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Batch 3.8 gave 74 PASS, 20 PARTIAL and 2 NOT IMPLEMENTED; SA47 moved from PARTIAL to PASS (see "Batch 3.8C reconciliation" at the end). Execution results: the Batch 3.8 runs ([`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md)), and for SA47 the Batch 3.8C run ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md)). In the 3.8C final run every pre-existing test also passed again (1,177/1,177 integration; 157/157 browser, twice).
+**Result (revised in Batch 3.8C; re-evaluated without change in Batch 3.8D; ACCEPTED by the Owner on 2026-11-18, see PHASE-3-ACCEPTANCE §00):** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Batch 3.8 gave 74 PASS, 20 PARTIAL and 2 NOT IMPLEMENTED; SA47 moved from PARTIAL to PASS (see "Batch 3.8C reconciliation" at the end). Execution results: the Batch 3.8 runs ([`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md)), and for SA47 the Batch 3.8C run ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md)). In the 3.8C final run every pre-existing test also passed again (1,177/1,177 integration; 157/157 browser, twice).
 
 **Abbreviations used in the test locations below:**
 

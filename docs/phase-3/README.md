@@ -1,6 +1,6 @@
 # IOK-HRMS — Phase 3 Planning Package: Scheduling & Supply Coverage
 
-Status: **Architecture APPROVED by the owner on 2026-11-08 (Revision 3, `a2b5257`; decision record: [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0). Implementation, migrations, merging, deployment and Batch 3.1 are not authorized.** Revision 3 is the approved baseline. Nothing is implemented.
+Status: **Phase 3 functionality ACCEPTED by the Owner on 2026-11-18** (`main` `f64d9bb`, rahilashraf/iok-hrms#38; record: [`PHASE-3-ACCEPTANCE.md`](PHASE-3-ACCEPTANCE.md) §00). Production deployment and safeguarding activation are not approved. The planning text below is the historical record of the approved architecture (Revision 3, 2026-11-08).
 
 - No migration, endpoint, page, permission activation or background process exists for
   Phase 3.
