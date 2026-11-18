@@ -1,6 +1,6 @@
 # Phase 4 — Architecture
 
-**Status: PROPOSED for Owner review. Not approved; nothing is implemented.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 Approved requirements are cited from [`REQUIREMENTS.md`](REQUIREMENTS.md). Open questions are cited as `P4-D*` from [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
 
@@ -15,7 +15,7 @@ Approved requirements are cited from [`REQUIREMENTS.md`](REQUIREMENTS.md). Open 
 4. **One physical timeline per Person.** Durations are interval unions. Assignment attribution is an overlay and never adds physical time (approved).
 5. **Attendance is not pay.** No rates, overtime, deductions or payable amounts exist in Phase 4 (approved).
 6. **The API is authoritative.** Validation, authorization, idempotency and invariants are enforced in the API and the database. The kiosk and web clients are untrusted.
-7. **Modular monolith.** There is one new NestJS module, `attendance`, with internal sub-areas. There are no new services or infrastructure such as Redis, unless P4-D22 decides otherwise.
+7. **Modular monolith.** There is one new NestJS module, `attendance`, with internal sub-areas. There are no new services or infrastructure such as Redis, consistent with P4-D22 (approved: in-process scheduling).
 
 ## 1. Module structure
 
@@ -123,8 +123,9 @@ Derived state is a pure function of the Person's live events, so it can be rebui
 - **Untrusted:** `client_reported_at` from the kiosk. It is stored for diagnostics only and never drives attendance. If it differs from server time by more than a threshold (default 5 minutes, configurable), a `DEVICE_CLOCK_SKEW` health warning is raised on the device, not on the employee.
 - **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL.
 - **Offline or delayed submission** (P4-D8):
-  - **Recommended:** the kiosk never queues attendance. When it cannot reach the server it shows "Not recorded — try again or tell your supervisor", and nothing is saved locally.
-  - **Alternative:** queue on the device and submit later with `client_reported_at`, recorded with `occurred_at = received_at` and a `DELAYED_SUBMISSION` exception carrying the claimed time for a reviewer.
+  - **Approved (option a):** the kiosk never queues attendance. When it cannot reach the server, or the server refuses, it clearly shows "Not recorded — try again or tell your supervisor", and nothing is saved locally.
+  - **Recovery:** a supervisor or administrator records the missed punch as an audited MANUAL event with a reason (§9), or the employee files a correction request.
+  - Device-side queuing (option b, with a `DELAYED_SUBMISSION` exception) was **not** approved and is not built.
 
   A kiosk-supplied time is never used as `occurred_at` without review.
 
@@ -173,22 +174,22 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 
 ### 4.3 Transitions
 
-| Request                                  | Current state                                                             | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Clock-in                                 | No open session                                                           | `CLOCK_IN` event; session `OPEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Clock-in                                 | Open session, started today, within the maximum length                    | **Refused** `409 ALREADY_CLOCKED_IN` with the current state ("Clocked in since 08:31"). No event. The kiosk offers clock-out.                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Clock-in                                 | Open session older than the maximum length, or started on an earlier date | P4-D12, recommended: the kiosk shows "You are still clocked in since Tue 08:30" with two choices. **Clock out now** records a `CLOCK_OUT` at the current time, but only when within the maximum length; otherwise it is not offered. **Start a new session** appends `SESSION_ABANDONED`, marks the old session `UNRESOLVED` with a `MISSING_CLOCK_OUT` exception, sets its `horizon_at` to the new clock-in instant, and opens a new session. No end time is ever invented; a reviewer's later end must not pass the horizon. |
-| Clock-out                                | Open session                                                              | `CLOCK_OUT` event; session `CLOSED`. An open break is closed at the same instant, with a `BREAK_END_MISSING` exception.                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Clock-out                                | No open session                                                           | **Refused** `409 NOT_CLOCKED_IN`. The kiosk offers "Record a clock-out anyway". That is a `CLOCK_OUT` event with no session, recorded as an orphan, with a `MISSING_CLOCK_IN` exception for review.                                                                                                                                                                                                                                                                                                                            |
-| Duplicate request (same idempotency key) | Any                                                                       | The stored response is replayed. Nothing new is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Two kiosks, simultaneous clock-in        | No open session                                                           | Serialized by the Person lock. The first opens the session; the second gets `409 ALREADY_CLOCKED_IN` (CONCURRENCY §4.1).                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Request                                  | Current state                                                             | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Clock-in                                 | No open session                                                           | `CLOCK_IN` event; session `OPEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Clock-in                                 | Open session, started today, within the maximum length                    | **Refused** `409 ALREADY_CLOCKED_IN` with the current state ("Clocked in since 08:31"). No event. The kiosk offers clock-out.                                                                                                                                                                                                                                                                                                                                                                                                |
+| Clock-in                                 | Open session older than the maximum length, or started on an earlier date | P4-D12 (approved): the kiosk shows "You are still clocked in since Tue 08:30" with two choices. **Clock out now** records a `CLOCK_OUT` at the current time, but only when within the maximum length; otherwise it is not offered. **Start a new session** appends `SESSION_ABANDONED`, marks the old session `UNRESOLVED` with a `MISSING_CLOCK_OUT` exception, sets its `horizon_at` to the new clock-in instant, and opens a new session. No end time is ever invented; a reviewer's later end must not pass the horizon. |
+| Clock-out                                | Open session                                                              | `CLOCK_OUT` event; session `CLOSED`. An open break is closed at the same instant, with a `BREAK_END_MISSING` exception.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Clock-out                                | No open session                                                           | **Refused** `409 NOT_CLOCKED_IN`. The kiosk offers "Record a clock-out anyway". That is a `CLOCK_OUT` event with no session, recorded as an orphan, with a `MISSING_CLOCK_IN` exception for review.                                                                                                                                                                                                                                                                                                                          |
+| Duplicate request (same idempotency key) | Any                                                                       | The stored response is replayed. Nothing new is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Two kiosks, simultaneous clock-in        | No open session                                                           | Serialized by the Person lock. The first opens the session; the second gets `409 ALREADY_CLOCKED_IN` (CONCURRENCY §4.1).                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ### 4.4 Overnight and DST
 
 - Durations are always `end_instant − start_instant`, so a session across a DST change is 1 h shorter (spring) or longer (autumn) than its wall-clock span. This is consistent with Phase 3 (`DST_DURATION_CHANGED`).
 - A session crossing midnight belongs to its start date (S6). Its allocations are computed per segment, and each segment keeps its own `localDate`.
-- The maximum session length is a **session rule** (P4-D29), recommended at 16 h (P4-D12). It is never longer than 24 h, the Phase 3 maximum occurrence length (S4).
-- **Session rules** (review F2): a session can span assignments with different policies, so settings that apply to the session as a whole (maximum length, long-session threshold, break-required rule) cannot come from one assignment's policy. P4-D29 decides where they come from; recommended: the ORGANIZATION default revision in force at the session start, recorded on the session.
+- The maximum session length is a **session rule** (P4-D29), with an approved default of 16 h (P4-D12). It is never longer than 24 h, the Phase 3 maximum occurrence length (S4).
+- **Session rules** (review F2): a session can span assignments with different policies, so settings that apply to the session as a whole (maximum length, long-session threshold, break-required rule) cannot come from one assignment's policy. Approved (P4-D29): they come from the ORGANIZATION policy revision in force at the session start, recorded on the session. Break classification stays assignment-specific.
 
 ## 5. Breaks
 
@@ -202,7 +203,7 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 - **A break with no end:**
   - at clock-out, it closes at the clock-out instant, with a `BREAK_END_MISSING` exception;
   - at the maximum length, the session is UNRESOLVED.
-- **A presence confirmation during a break** is allowed; presence is independent. Whether it ends the break is P4-D14, recommended: no, and the employee ends the break separately.
+- **A presence confirmation during a break** is allowed; presence is independent. It never ends the break (P4-D14, approved); the employee ends the break separately.
 - **Policy-required breaks** (for example, an unpaid break expected for shifts over 5 h) produce only a `REQUIRED_BREAK_NOT_TAKEN` **exception** in Phase 4. Automatic deductions are **not** proposed as policy (P4-D14). Any future automatic deduction would be a derived, labelled adjustment that never alters evidence, and would need Owner approval.
 
 ## 6. Presence confirmations
@@ -211,12 +212,12 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 - **Record:** a `presence_confirmations` row derived from the `PRESENCE_CONFIRM` event. It has `status` CONFIRMED, FLAGGED, REJECTED or SUPERSEDED, the `occurrence_id`, the `occurrence_revision` seen at confirmation, `segment_role`, `coverage_assignment_id` and the assignment.
 - **Uniqueness:** a partial unique index allows one live (CONFIRMED or FLAGGED) confirmation per (person, occurrence).
 - **Independence:** confirming presence never reads or writes `timed_sessions`. An Imam clocked into an office session who confirms Dhuhr keeps the office session open and unchanged. No second session is created and no time is added (approved; AT23).
-- **Eligible choices at the kiosk:** the published PRESENCE segments for the Person within the confirmation window (P4-D11; recommended default from 30 minutes before the start to 60 minutes after it, configurable per policy). Each choice is labelled with the occurrence label, slot series and congregation (for example "Jumu'ah — congregation 2, 13:30") and the time.
+- **Eligible choices at the kiosk:** the published PRESENCE segments for the Person within the confirmation window (P4-D11, approved: configurable per policy, initially from 30 minutes before the scheduled start to 60 minutes after it). Each choice is labelled with the occurrence label, slot series and congregation (for example "Jumu'ah — congregation 2, 13:30") and the time.
 - **Multiple Jumu'ah congregations** are separate occurrences and separate choices; confirming one never confirms another (approved).
 - **JOINT slots:** each Imam confirms his own occurrence. A co-Imam's confirmation never satisfies another's.
 - **Substitute Imams:** a published CONFIRMED coverage creates a COVERAGE segment for the substitute, who confirms it under his own assignment. For the released interval, the original holder has no ORIGINAL segment, so he is offered nothing to confirm for it (R12.3).
 - **Duplicate confirmation:** the same occurrence already confirmed gives `409 ALREADY_CONFIRMED`, with the existing confirmation time. No new event.
-- **Outside the window** (P4-D11): either refused, or recorded as `FLAGGED` with a `PRESENCE_OUTSIDE_WINDOW` exception. Recommended: flagged, so evidence is never lost.
+- **Outside the window** (P4-D11, approved): recorded as `FLAGGED` with a `PRESENCE_OUTSIDE_WINDOW` exception, so evidence is never lost.
 - **Unscheduled presence** (no matching segment), where the policy permits: recorded as `FLAGGED`, with no occurrence and an `UNSCHEDULED_PRESENCE` exception. A reviewer links it to an occurrence or rejects it.
 - **Cancelled duties:** never offered. If a duty is cancelled **after** confirmation, the confirmation is kept and a `SCHEDULE_CHANGED_AFTER_CAPTURE` exception is raised (PHASE-3-INTEGRATION §4).
 - **Unconfirmed responsibilities:** after the window closes, the detection job (P4-D22) raises `PRESENCE_NOT_CONFIRMED`. This is a review prompt, not misconduct.
@@ -244,13 +245,13 @@ For one Person and one attribution date window:
    - **Ambiguity** (review F20): an unscheduled interval is `AMBIGUOUS_ALLOCATION` instead of `UNSCHEDULED_ATTENDANCE` when the Person has two or more active TIMED assignments that could receive it on that date. The derivation never picks one.
 6. **Durations** (minutes, computed from instants):
 
-| Measure                                    | Formula                                                                                               | Notes                                               |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Physical                                   | `measure(⋃S)`                                                                                         | Person level                                        |
-| Net unique worked                          | `measure(⋃S − ⋃B)`                                                                                    | Person level; never summed across assignments       |
-| Attributed per assignment                  | `measure(⋃(t ∩ S) − B)` over that assignment's segments                                               | Can sum to more than unique time across assignments |
-| Unique scheduled (SA24)                    | `measure(⋃T_all)` over all published segments of any mode (whether PRESENCE segments count is P4-D33) | Labelled "scheduled, not worked"                    |
-| Attributed scheduled per assignment (SA24) | `measure(⋃ segments of the assignment)`                                                               | Labelled "scheduled, not worked"                    |
+| Measure                                    | Formula                                                                                                                   | Notes                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Physical                                   | `measure(⋃S)`                                                                                                             | Person level                                        |
+| Net unique worked                          | `measure(⋃S − ⋃B)`                                                                                                        | Person level; never summed across assignments       |
+| Attributed per assignment                  | `measure(⋃(t ∩ S) − B)` over that assignment's segments                                                                   | Can sum to more than unique time across assignments |
+| Unique scheduled (SA24)                    | `measure(⋃T_all)` over the published **TIMED** segments only (P4-D33); PRESENCE duties are reported separately as a count | Labelled "scheduled, not worked"                    |
+| Attributed scheduled per assignment (SA24) | `measure(⋃ TIMED segments of the assignment)`                                                                             | Labelled "scheduled, not worked"                    |
 
 **Worked example (approved):**
 
@@ -298,12 +299,12 @@ For one Person and one attribution date window:
 | `AMBIGUOUS_ALLOCATION`                             | More than one candidate assignment and no rule decides it                   | BLOCKS_APPROVAL                                                      |
 | `UNAUTHORIZED_OVERLAP`                             | Overlapping allocations without a common authorization                      | BLOCKS_APPROVAL                                                      |
 | `SCHEDULE_CHANGED_AFTER_CAPTURE`                   | Published change to a segment with evidence                                 | REVIEW (BLOCKS if the day was approved: the approval is invalidated) |
-| `DELAYED_SUBMISSION`                               | Only if P4-D8 allows queuing                                                | BLOCKS_APPROVAL                                                      |
+| `DELAYED_SUBMISSION`                               | Not used: offline queuing was not approved (P4-D8). Reserved, never raised  | BLOCKS_APPROVAL                                                      |
 | `LOCATION_MISMATCH`                                | Device location differs from the assignment's work location (P4-D27)        | INFO                                                                 |
 | `NETWORK_UNEXPECTED`                               | Event accepted from an unregistered network in flag mode (P4-D7, review F7) | BLOCKS_APPROVAL                                                      |
 | `INCONSISTENT_EVIDENCE`                            | Replay found an event invalid for its state (§3.2a)                         | BLOCKS_APPROVAL                                                      |
 
-**Device problems are not attendance exceptions:** `DEVICE_REVOKED_ATTEMPT`, `DEVICE_CLOCK_SKEW` and `PIN_LOCKOUT` are device or security events, shown in kiosk management and the security log, never on an employee's record (P4-D16).
+**General device and security incidents are not attendance exceptions:** `DEVICE_REVOKED_ATTEMPT`, `DEVICE_CLOCK_SKEW` and `PIN_LOCKOUT` are device or security events, shown in kiosk management and the security log, never on an employee's record (P4-D16, approved). The only exception is an **event-specific** attendance exception about a captured event, such as `NETWORK_UNEXPECTED` (P4-D7), which is worded neutrally and concerns that evidence, not the employee.
 
 **Deduplication** (review F10): the `dedupe_key` is the cause plus a fingerprint of its inputs (for example the session id and its horizon for `MISSING_CLOCK_OUT`). It is unique across OPEN, RESOLVED and DISMISSED rows, so a re-derivation with the same inputs never re-raises a dismissed exception; a changed fingerprint raises a new one.
 
@@ -337,7 +338,7 @@ stateDiagram-v2
 
 ## 10. Attendance approvals
 
-- **Unit** (P4-D17, recommended): one Person, one assignment, one attribution date. That is the assignment's allocations and confirmations for the day, plus the Person-level unique time shown as context.
+- **Unit** (P4-D17, approved): one Person, one assignment, one attribution date. That is the assignment's allocations and confirmations for the day, plus the Person-level unique time shown as context.
   - Multi-program Persons are approved per program. Each program approves only its own assignment's attribution, so no reviewer sees another program's details beyond the Person-level totals P4-D17 allows.
 - **States:**
 
@@ -355,7 +356,7 @@ stateDiagram-v2
 - **Approval binding:** an approval stores the assignment-day `derivation_hash` (§7.4) and the row version. Approving checks the hash against the current derivation and that no recompute request is pending, under the Person lock (CONCURRENCY §4.6).
 - **Partial approval** (review F18): a Person-day is "fully approved" only when every assignment-day with allocations or confirmations is APPROVED. Phase 6 reads per assignment-day; it never infers a full day from a partial set.
 - **Approvers:** `attendance.approve` covering the assignment's program, or ASSIGNED_PEOPLE for supervisors. Never one's own record (approved), and never the author of a correction in the same derivation (P4-D28).
-  - Which supervisor applies, the one current on the duty's date or the one current now, is P4-D17 (recommended: the relationship in force on the duty date, review F16). Phase 3 left this "to be confirmed in Phase 4".
+  - Which supervisor applies, the one current on the duty's date or the one current now, is decided by P4-D17: the relationship **in force on the duty date** (approved; review F16). Phase 3 left this "to be confirmed in Phase 4".
 - **Independent of payroll:** this machine is separate from Phase 6 payroll-run states. Phase 6 consumes APPROVED attendance and may lock it with its own run snapshots later.
 
 ## 11. Daily attendance and timesheets (read models)
@@ -364,13 +365,13 @@ stateDiagram-v2
 
 - Expected duties: published segments with role, mode and program.
 - Timed sessions with breaks; presence confirmations.
-- Durations: unique scheduled and attributed scheduled ("scheduled, not worked", SA24), and physical, net unique worked and attributed worked.
+- Durations: unique scheduled and attributed scheduled ("scheduled, not worked", SA24, TIMED only), the number of PRESENCE responsibilities (expected and confirmed), and physical, net unique worked and attributed worked.
 - Unscheduled intervals; exceptions; correction history; approval status per assignment.
 
 **Timesheet, Person × period:**
 
 - One row per date, with totals and per-assignment columns.
-- The period is a calendar week, or a custom range up to 31 days (P4-D23). Pay periods are Phase 6.
+- The period is a Monday–Sunday week, or a custom range up to 31 days (P4-D23, approved). Pay periods are Phase 6.
 
 **Administrative daily view:** a program and date, listing the Persons covered by the caller's scope, with their status (expected, clocked in, on break, clocked out, unresolved), exceptions and approval state. Bulk actions are limited to approvals and exception dismissals, each item checked individually.
 
@@ -385,7 +386,7 @@ stateDiagram-v2
 
 See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
 
-- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17). Session and break times are **clipped** to the reader's covered allocations (review F6), so a reader does not learn when the Person worked for another program.
+- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17). Session and break times are **clipped** to the reader's covered allocations (review F6), so a reader does not learn when the Person worked for another program. **Condition of P4-D17:** cross-program aggregates never expose protected Persons or permit whereabouts inference (PERMISSIONS-AND-SCOPES §3).
 - **Protected Persons:** attendance about an age-protected Person is visible only with `workforce.read_minors` (existing pattern).
 - **Kiosk privacy:** the kiosk shows no directory, schedule details beyond the Person's own eligible actions, history, or protected data, and it clears itself after each interaction (KIOSK-SECURITY §5).
 
@@ -395,7 +396,7 @@ See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
   - the evidence and timeline layers are Person-based, so a volunteer engagement's assignment can use the same kiosk flow when its policy is TIMED;
   - Phase 5 adds `volunteer_service_records` referencing `attendance_events` and sessions (`attendanceRef`, HRMS-SPEC), with its own supervisor approval and certification;
   - Phase 4 reserves the source value `VOLUNTEER_MANUAL` and keeps allocations assignment-agnostic.
-  - **One approval path** (P4-D32, review F18): recommended, a volunteer engagement's time is approved **only** through the Phase 5 volunteer service record; Phase 4 attendance approvals are not created for volunteer assignments, so the same time is never approved twice. Walk-in volunteers with no assignment are Phase 5 records, not unscheduled attendance.
+  - **One approval path** (P4-D32, approved; review F18): a volunteer engagement's time is approved **only** through the Phase 5 volunteer service record; Phase 4 attendance approvals are not created for volunteer assignments, so the same time is never approved twice, and Phase 6 never receives a duplicate payroll attribution for it. Walk-in volunteers with no assignment are Phase 5 records, not unscheduled attendance.
   - No volunteer approval or certification is built in Phase 4.
 - **Phase 6, compensation:**
   - consumes APPROVED attendance through a read contract (`ApprovedAttendanceDay`, per assignment-day): Person, assignment, date, net attributed minutes, presence confirmations, segments with coverage pay category, and the approval id and hash;
@@ -408,7 +409,7 @@ See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
 
 The full threat model is in KIOSK-SECURITY §6.
 
-- **Kiosk trust:** an enrolled device credential (P4-D6), optional network controls (P4-D7), and the employee's number and PIN (P4-D3). This yields an interaction token: 60 seconds, bound to the device and Person, attendance actions only.
+- **Kiosk trust:** an enrolled device credential (P4-D6), a network allowlist in flag mode (P4-D7; refuse mode needs separate authorization), and the employee's number and PIN (P4-D3). This yields an interaction token: 60 seconds, bound to the device and Person, attendance actions only.
 - **Database-enforced invariants:** append-only evidence, one open session per Person, one open break per session, one live confirmation per occurrence and Person, unique idempotency keys, approval and derivation binding, and audit append-only (CONCURRENCY §2).
 - **API-enforced rules:** scope, self-approval, correction and approval separation, policy windows, published-only matching.
 - **Monitoring:** PIN failure rates per device and Person, revoked-device attempts, device last-seen, exception backlog.
@@ -420,5 +421,5 @@ The full threat model is in KIOSK-SECURITY §6.
 - **Device outage:** an offline kiosk records nothing (P4-D8). Administrators enter missed punches as MANUAL events, with reasons. The kiosk management page shows last-seen times so that outages are noticed.
 - **Network interruption mid-request:** the kiosk retries with the same idempotency key. The server replays the stored result, and success is shown only after the server confirms persistence (FRONTEND §4).
 - **Backup and restore:** the existing rehearsal is extended with attendance invariants: one open session per Person, append-only counts, and derivation hashes recomputable after restore.
-- **Audit retention** follows the existing policy. Kiosk attempt logs are retained 90 days, recommended (P4-D24).
+- **Retention** (P4-D24): short-lived data has approved periods (kiosk authentication attempts 90 days, nonces 5 minutes, request keys 24 h, interaction tokens until expiry) and is purged by the job. **Attendance evidence and its audit are never deleted automatically**; their retention follows a documented IOK records and privacy policy that must be approved before production (ROADMAP §3, P4-R1). Indefinite retention is not declared as final policy.
 - **Monitoring:** device health (last seen, credential age, skew), lockouts, exception backlog per program, job last-run.

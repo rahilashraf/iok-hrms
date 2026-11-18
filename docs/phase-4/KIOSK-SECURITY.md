@@ -1,6 +1,6 @@
 # Phase 4 — Kiosk Security
 
-**Status: PROPOSED for Owner review.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 ## Approved constraints
 
@@ -51,11 +51,11 @@ sequenceDiagram
 
 ### 2.2 Device credential (P4-D6)
 
-| Option             | Mechanism                                                                                                                                                                                                                                                                          | Strengths                                                                                                                                                                                                                                 | Limits                                                                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Recommended** | WebCrypto ECDSA P-256 key pair generated in the browser with `extractable: false`, kept in IndexedDB. Every API request is signed over method, path, body hash, a single-use server-issued nonce (no timestamp window, review F14), and deviceId. The server holds the public key. | The private key cannot be exported by script; copying site data to another browser does not copy a usable key. Replay is defeated by the single-use nonce; device clock skew therefore never refuses a request. Rotation means re-keying. | A compromised, unlocked device can still be used in place. Some browser storage resets would require re-enrollment, which is acceptable. |
-| B                  | A long random device secret (256-bit) in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/kiosk`, with a server-side hash and rotation on use                                                                                                                           | Simple                                                                                                                                                                                                                                    | The cookie can be exported and replayed from another machine (for example via devtools or a backup). Weaker against cloning.             |
-| C                  | MDM-managed client certificate (mutual TLS)                                                                                                                                                                                                                                        | Strong device binding                                                                                                                                                                                                                     | Railway's edge TLS termination makes mutual TLS impractical without extra infrastructure; operational burden                             |
+| Option                  | Mechanism                                                                                                                                                                                                                                                                          | Strengths                                                                                                                                                                                                                                 | Limits                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Approved (P4-D6)** | WebCrypto ECDSA P-256 key pair generated in the browser with `extractable: false`, kept in IndexedDB. Every API request is signed over method, path, body hash, a single-use server-issued nonce (no timestamp window, review F14), and deviceId. The server holds the public key. | The private key cannot be exported by script; copying site data to another browser does not copy a usable key. Replay is defeated by the single-use nonce; device clock skew therefore never refuses a request. Rotation means re-keying. | A compromised, unlocked device can still be used in place. Some browser storage resets would require re-enrollment, which is acceptable. |
+| B                       | A long random device secret (256-bit) in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/kiosk`, with a server-side hash and rotation on use                                                                                                                           | Simple                                                                                                                                                                                                                                    | The cookie can be exported and replayed from another machine (for example via devtools or a backup). Weaker against cloning.             |
+| C                       | MDM-managed client certificate (mutual TLS)                                                                                                                                                                                                                                        | Strong device binding                                                                                                                                                                                                                     | Railway's edge TLS termination makes mutual TLS impractical without extra infrastructure; operational burden                             |
 
 **Operational controls** recommended with any option: Samsung tablets in a locked kiosk mode (Android screen pinning, or Samsung Knox / MDM kiosk mode if IOK has it), a dedicated browser profile, screen lock disabled only while pinned, and physical mounting.
 
@@ -76,10 +76,10 @@ sequenceDiagram
 | Browser geolocation                                                                  | Approximate position                      | Spoofable, inaccurate indoors, needs permission. **Not proposed as proof.**                                                                                                            |
 | Wi-Fi SSID or BSSID                                                                  | —                                         | Not available to web apps                                                                                                                                                              |
 
-**Recommendation:**
+**Approved (P4-D7 option b):**
 
 - device possession (A) **plus** a per-location network allowlist in **flag** mode: requests from outside the list are accepted, with a `NETWORK_UNEXPECTED` device event, a security notice **and** a `NETWORK_UNEXPECTED` attendance exception on the captured event that blocks approval (review F7). Trade-off: flag mode never loses evidence but adds reviewer work for every off-network capture; refuse mode loses evidence that must then be entered manually (P4-D7);
-- the Owner may choose **refuse** mode once IOK's egress IPs are stable;
+- **refuse** mode is not enabled by any batch; moving to it requires separate Owner authorization;
 - physical controls: mounting, kiosk mode, revoke on loss.
 
 **No combination proves physical presence.** The design treats a kiosk event as "captured on an enrolled IOK device", nothing more.
@@ -88,16 +88,16 @@ sequenceDiagram
 
 ### 4.1 Identification (P4-D3)
 
-| Option             | Flow                                                                                         | Assessment                                                                                                                                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Recommended** | Attendance number (non-secret, 4–6 digits, unique, assigned per Person), then PIN (6 digits) | Lockout is per Person and does not need PIN uniqueness. PINs may repeat across people, so setting a PIN never reveals that it is taken. Guessing must target one number at a time.                        |
-| B                  | PIN only (unique 6–8 digit PIN identifies the Person)                                        | Fast, but every guess is tried against everyone: with 400 people and 6 digits, about 1 in 2,500 random guesses succeeds. Enforcing uniqueness leaks other people's PINs at creation. **Not recommended.** |
-| C                  | Choose name from a list, then PIN                                                            | Exposes the workforce directory on a public device. **Rejected** (privacy).                                                                                                                               |
-| D                  | Badge or NFC card plus PIN                                                                   | Stronger and faster; needs hardware and card issuance. Possible later.                                                                                                                                    |
+| Option                  | Flow                                                                                         | Assessment                                                                                                                                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Approved (P4-D3)** | Attendance number (non-secret, 4–6 digits, unique, assigned per Person), then PIN (6 digits) | Lockout is per Person and does not need PIN uniqueness. PINs may repeat across people, so setting a PIN never reveals that it is taken. Guessing must target one number at a time.                        |
+| B                       | PIN only (unique 6–8 digit PIN identifies the Person)                                        | Fast, but every guess is tried against everyone: with 400 people and 6 digits, about 1 in 2,500 random guesses succeeds. Enforcing uniqueness leaks other people's PINs at creation. **Not recommended.** |
+| C                       | Choose name from a list, then PIN                                                            | Exposes the workforce directory on a public device. **Rejected** (privacy).                                                                                                                               |
+| D                       | Badge or NFC card plus PIN                                                                   | Stronger and faster; needs hardware and card issuance. Possible later.                                                                                                                                    |
 
 ### 4.2 Issuance and reset (P4-D4)
 
-- **Recommended:** a user with `attendance.manage_pins` covering **every** current assignment of the Person, or ORGANIZATION scope, issues a **random** 6-digit PIN (review F15). The PIN unlocks kiosk actions for all of the Person's programs, so a single-program manager cannot issue it for a multi-program Person; alternatively, a PIN issued with partial coverage is marked "must change" and works only after the Person sets their own PIN in My Attendance. It is shown once on screen to be handed over privately, and is never emailed or logged.
+- **Approved (P4-D4 option c):** a user with `attendance.manage_pins` covering **every** current assignment of the Person, or ORGANIZATION scope, issues a **random** 6-digit PIN (review F15). The PIN unlocks kiosk actions for all of the Person's programs, so a single-program manager cannot issue it for a multi-program Person (P4-D4, P4-D5 as corrected). It is shown once on screen to be handed over privately, and is never emailed or logged.
 - **Self-service:** Persons with a linked web account and MFA may also set or reset their own PIN in My Attendance. **Step-up** (review F15): the request carries the current password and a fresh TOTP code, verified server-side in the same request; a session alone is not enough.
 - **Rules:**
   - no PIN equal to the attendance number, or with a trivial pattern (000000, 123456, repeated or sequential digits);
@@ -118,12 +118,14 @@ sequenceDiagram
 
 The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person counters), not in-memory, so it survives restarts and multiple instances.
 
-| Control           | Recommended default                                                                                                                                                                                                                                                                                                                                             |
+| Control           | Approved default (P4-D5)                                                                                                                                                                                                                                                                                                                                        |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Per Person        | 5 consecutive failures **on one device** lock that Person on that device for 15 minutes; 10 failures across devices lock the Person on every device, doubling up to 4 h (review F15). Scoping the first lock to the device stops a stranger at one tablet from locking a Person out everywhere. An alert goes to administrators after the second lock in a day. |
 | Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                                                                                                                                                                                                                                             |
 | Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                                                                                                                                                                                                                                         |
 | Unknown number    | Counts toward the device limit only                                                                                                                                                                                                                                                                                                                             |
+
+**Targeted-lockout abuse** (P4-D5 condition): someone who knows a colleague's attendance number can, at one tablet, only lock that colleague on that tablet. A Person-wide lock needs failures on several devices, raises an administrator alert, and a PIN manager can unlock with a reason. AT81 verifies this.
 
 **Enumeration resistance:**
 
@@ -152,8 +154,8 @@ The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person 
 
 - The kiosk never displays age, protection status or reasons.
 - **Identity confirmation display:**
-  - recommended: preferred first name plus last-name initial;
-  - for age-protected Persons: first name only, or initials only (the Owner chooses);
+  - approved (P4-D10): preferred first name plus last-name initial;
+  - for age-protected Persons: **first name only** (approved, P4-D10);
   - never a photo (P9 excludes photos).
 - **Safeguarding-based kiosk restrictions:** a requirement such as "this Person may not use the school-entrance kiosk" would be expressed as device permitted-actions plus assignment policy (`recording_methods` without KIOSK). The kiosk then simply shows no actions for that Person, with no reason on screen; the reason lives only in administration.
 - Safeguarding **enforcement** (Phase 3 eligibility) stays inactive, and Phase 4 does not activate it.
@@ -204,7 +206,7 @@ It **never** shows:
 
 ## 7. Audit and security log
 
-- **Audit events**, new DEVICE actor type (proposed):
+- **Audit events**, new DEVICE actor type:
   - device lifecycle: created, enrolled, rotated, suspended, revoked;
   - PIN issued or reset (never the value);
   - lockouts;

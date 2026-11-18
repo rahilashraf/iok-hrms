@@ -1,6 +1,6 @@
 # Phase 4 — Permissions and Scopes
 
-**Status: PROPOSED for Owner review.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 ## 1. Approved basis
 
@@ -10,31 +10,31 @@
   - `attendance.approve`: same scopes, sensitive, never one's own;
   - `kiosks.manage`: ORG only, restricted.
 - **Role defaults:** ADMIN holds all four; EMPLOYEE holds `attendance.read` at SELF; PAYROLL_STAFF holds none.
-- **Reserved descriptions** (Phase 1 catalogue): `attendance.manage` "propose corrections" and `attendance.approve` "approve corrections". This package proposes a different split (manage = record and correct evidence directly; approve = approve attendance days). That semantic change is **P4-D31** (review F16); the alternative keeps the reserved meaning, so that a manager's correction is only a proposal until an approver accepts it.
+- **Reserved descriptions** (Phase 1 catalogue): `attendance.manage` "propose corrections" and `attendance.approve` "approve corrections". This package proposes a different split (manage = record and correct evidence directly; approve = approve attendance days). The Owner approved this semantic change (**P4-D31** option a, review F16), with the separation-of-duties controls in §4. The catalogue descriptions are updated in Batch 4.1, not before.
 - **Rules that continue:** MFA for access beyond one's own data; age protection through `workforce.read_minors`; DEPARTMENT scope is inert.
 
 ## 2. Proposed permission matrix
 
-| Permission                   | Status   | Scopes                              | Sensitivity           | Depends on                     | Covers                                                                                                                                                                                                             |
-| ---------------------------- | -------- | ----------------------------------- | --------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `attendance.read`            | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE, SELF | —                     | `workforce.read` (except SELF) | Daily views, timesheets, events, exceptions, approvals in scope                                                                                                                                                    |
-| `attendance.manage`          | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE       | Sensitive             | `attendance.read`              | Manual entries, corrections, voids, exception resolution, correction-request decisions (if P4-D31 approves the new meaning). Person-level evidence needs coverage of every affected assignment, or ORG (review F6) |
-| `attendance.approve`         | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE       | Sensitive; never self | `attendance.read`              | Approve or reject Person-assignment-days                                                                                                                                                                           |
-| `attendance.reopen`          | **New**  | ORG (recommended; P4-D18)           | Restricted            | `attendance.approve`           | Reopen approved days and resolved exceptions                                                                                                                                                                       |
-| `attendance.manage_pins`     | **New**  | ORG, PROGRAM                        | Sensitive             | `attendance.read`              | Attendance numbers, PIN issue and reset, unlock                                                                                                                                                                    |
-| `attendance.policies.manage` | **New**  | ORG (P4-D2)                         | Restricted            | `attendance.read`              | Policies, revisions, bindings, recalculation                                                                                                                                                                       |
-| `kiosks.manage`              | Activate | ORG                                 | Restricted            | —                              | Device lifecycle, networks, health                                                                                                                                                                                 |
+| Permission                   | Status   | Scopes                              | Sensitivity           | Depends on                     | Covers                                                                                                                                                                                 |
+| ---------------------------- | -------- | ----------------------------------- | --------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attendance.read`            | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE, SELF | —                     | `workforce.read` (except SELF) | Daily views, timesheets, events, exceptions, approvals in scope                                                                                                                        |
+| `attendance.manage`          | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE       | Sensitive             | `attendance.read`              | Manual entries, corrections, voids, exception resolution, correction-request decisions (P4-D31). Person-level evidence needs coverage of every affected assignment, or ORG (review F6) |
+| `attendance.approve`         | Activate | ORG, PROGRAM, ASSIGNED_PEOPLE       | Sensitive; never self | `attendance.read`              | Approve or reject Person-assignment-days                                                                                                                                               |
+| `attendance.reopen`          | **New**  | ORG (P4-D18, approved)              | Restricted            | `attendance.approve`           | Reopen approved days and resolved exceptions                                                                                                                                           |
+| `attendance.manage_pins`     | **New**  | ORG, PROGRAM                        | Sensitive             | `attendance.read`              | Attendance numbers, PIN issue and reset, unlock                                                                                                                                        |
+| `attendance.policies.manage` | **New**  | ORG (P4-D2)                         | Restricted            | `attendance.read`              | Policies, revisions, bindings, recalculation                                                                                                                                           |
+| `kiosks.manage`              | Activate | ORG                                 | Restricted            | —                              | Device lifecycle, networks, health                                                                                                                                                     |
 
 **Proposed role defaults:**
 
-| Role                                | Permissions                                                                                                                                                          |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OWNER                               | All, at ORGANIZATION                                                                                                                                                 |
-| ADMIN                               | read, manage, approve, manage_pins, kiosks.manage (approved), and policies.manage (proposed). `attendance.reopen` **not** by default (Owner only, or a custom role). |
-| EMPLOYEE                            | `attendance.read` SELF (approved)                                                                                                                                    |
-| PAYROLL_STAFF                       | **None** in Phase 4 (P4-D21)                                                                                                                                         |
-| Custom "Program Attendance Manager" | read, manage, approve, manage_pins at PROGRAM (example, not seeded)                                                                                                  |
-| Custom "Supervisor"                 | read, approve at ASSIGNED_PEOPLE (example)                                                                                                                           |
+| Role                                | Permissions                                                                                                                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OWNER                               | All, at ORGANIZATION                                                                                                                                                        |
+| ADMIN                               | read, manage, approve, manage_pins, kiosks.manage (approved), and policies.manage (P4-D2: ORG only). `attendance.reopen` **not** by default (Owner only, or a custom role). |
+| EMPLOYEE                            | `attendance.read` SELF (approved)                                                                                                                                           |
+| PAYROLL_STAFF                       | **None** in Phase 4 (P4-D21)                                                                                                                                                |
+| Custom "Program Attendance Manager" | read, manage, approve, manage_pins at PROGRAM (example, not seeded)                                                                                                         |
+| Custom "Supervisor"                 | read, approve at ASSIGNED_PEOPLE (example)                                                                                                                                  |
 
 ## 3. Scope rules
 
@@ -42,10 +42,12 @@
 - **Person-level data of multi-program Persons:**
   - physical sessions and unique totals are Person-level;
   - a PROGRAM-scoped reader sees a session's times and unique totals **only** for the Person's attributed day where they hold a covered assignment, with session and break times **clipped** to the covered allocations (review F6);
-  - other programs' allocations appear only as a summary ("other assignments") with no program names. P4-D17 decides whether even that is shown.
-- **Exceptions** are owned by `owner_program_id` when they relate to one assignment. Person-level exceptions (MISSING_CLOCK_OUT, UNSCHEDULED_ATTENDANCE) are owned by **every** program in which the Person has a TIMED assignment that day, and resolved by any one of them.
-- **ASSIGNED_PEOPLE** (supervisors): the supervised Persons and assignments. **For approval**, the relationship in force on the duty date is recommended (P4-D17, review F16), so that a supervisor who has since left cannot approve, and a new supervisor does not approve days they did not supervise. Read access follows the existing resolver (current or upcoming relationship). This is aligned with ARCHITECTURE §10 and OPEN-DECISIONS P4-D17.
-- **SELF:** own records only. Whether the employee also sees who approved or corrected a record is part of P4-D19 (recommended: role labels such as "your supervisor", not names).
+  - **cross-program aggregate** (P4-D17, approved with a condition): other programs' attendance appears only as one number, "other assignments: N minutes", for a **completed** day. It never shows intervals, start or end times, live status, program, position, location or device names, so a reader cannot infer where the Person was or when.
+  - the aggregate is **omitted** for age-protected Persons, and whenever it could reveal protected status; showing it never requires or implies `workforce.read_minors` in another program;
+  - a reader's live view ("clocked in now") shows a status only while the Person is inside one of the reader's covered allocations.
+- **Exceptions** are owned by `owner_program_id` when they relate to one assignment. Person-level exceptions (MISSING_CLOCK_OUT, UNSCHEDULED_ATTENDANCE) are owned by **every** program in which the Person has a TIMED assignment that day. Resolving one needs `attendance.manage` covering every affected assignment, or ORG (P4-D17; review F6).
+- **ASSIGNED_PEOPLE** (supervisors): the supervised Persons and assignments. **For approval**, the relationship in force on the duty date applies (P4-D17, approved; review F16), so that a supervisor who has since left cannot approve, and a new supervisor does not approve days they did not supervise. Read access follows the existing resolver (current or upcoming relationship). This is aligned with ARCHITECTURE §10 and OPEN-DECISIONS P4-D17.
+- **SELF:** own records only. Whether the employee also sees who approved or corrected a record follows P4-D19 (approved): role labels such as "your supervisor", not names.
 - **Protected Persons:**
   - any attendance read about an age-protected Person requires `workforce.read_minors` in the same scope (existing `minorOkSql`);
   - device locations and kiosk logs are visible only to `kiosks.manage`;
@@ -54,16 +56,16 @@
 
 ## 4. Separation of duties (API-enforced)
 
-| Rule                                                | Enforcement                                                                                          |
-| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| No self-approval                                    | `attendance.approve` refused when the actor's linked Person is the subject (`403 SELF_APPROVAL`)     |
-| No self-correction acceptance                       | Correction-request decider ≠ requester's Person                                                      |
-| Correction author ≠ approver of the same derivation | P4-D28 (recommended on; ORG override with reason)                                                    |
-| Manual entry of one's own attendance                | Refused for `attendance.manage` on oneself (`403 SELF_ENTRY`); allowed only via a correction request |
-| PIN issuance to oneself                             | Refused; self-service PIN uses the SELF route with password plus TOTP step-up (review F15)           |
-| PIN issuance for a multi-program Person             | Needs `attendance.manage_pins` covering every current assignment, or ORG (review F15)                |
-| Correcting Person-level evidence                    | Needs `attendance.manage` covering every affected assignment, or ORG (review F6)                     |
-| Reopen                                              | Restricted permission, reason, audit                                                                 |
+| Rule                                                | Enforcement                                                                                                                      |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| No self-approval                                    | `attendance.approve` refused when the actor's linked Person is the subject (`403 SELF_APPROVAL`)                                 |
+| No self-correction acceptance                       | Correction-request decider ≠ requester's Person                                                                                  |
+| Correction author ≠ approver of the same derivation | P4-D28 (approved): refused, except an explicitly authorized ORG override with a documented reason. Self-approval has no override |
+| Manual entry of one's own attendance                | Refused for `attendance.manage` on oneself (`403 SELF_ENTRY`); allowed only via a correction request                             |
+| PIN issuance to oneself                             | Refused; self-service PIN uses the SELF route with password plus TOTP step-up (review F15)                                       |
+| PIN issuance for a multi-program Person             | Needs `attendance.manage_pins` covering every current assignment, or ORG (review F15)                                            |
+| Correcting Person-level evidence                    | Needs `attendance.manage` covering every affected assignment, or ORG (review F6)                                                 |
+| Reopen                                              | Restricted permission, reason, audit                                                                                             |
 
 ## 5. Audit
 

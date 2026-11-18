@@ -1,6 +1,6 @@
 # Phase 4 — Attendance Policy Engine
 
-**Status: PROPOSED for Owner review.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 ## 1. Approved constraints
 
@@ -37,7 +37,7 @@ A **policy** is a named, versioned set of rules. Each change creates a new immut
 
 **NONE** means no kiosk actions, no expected attendance and no missing-attendance exceptions. MANUAL entry is still possible if IOK wants to record something.
 
-## 3. Bindings and precedence [Proposed; P4-D1]
+## 3. Bindings and precedence [Approved: P4-D1 option b]
 
 A **binding** attaches one policy to a **target**, for an effective date range. The policy's content on a date is the **revision effective on that date** (§5), not its latest revision (review F12):
 
@@ -49,13 +49,13 @@ A **binding** attaches one policy to a **target**, for an effective date range. 
 | PROGRAM      | one program                                                              | **Not in the approved chain: P4-D1**                                                             |
 | ORGANIZATION | the organization (stored as the organization id, never null, review F11) | Approved (default)                                                                               |
 
-**Resolution order for an assignment on a date, with P4-D1 options:**
+**Resolution order for an assignment on a date.** The Owner approved option (b) on 2026-11-18; (a) and (c) are kept as the record of the alternatives:
 
 - **(a) No program level** (strict approved chain): ASSIGNMENT → POSITION → ORGANIZATION.
-- **(b) Recommended:** ASSIGNMENT → POSITION → PROGRAM → ORGANIZATION. "Teacher" or "Imam" decides the mode wherever they work, and a program supplies defaults (for example Weekend School windows) for positions without their own binding. This keeps the approved order (position before the broader default) and adds program only as a broader default below position.
+- **(b) Approved:** ASSIGNMENT → POSITION → PROGRAM → ORGANIZATION (DEPARTMENT is skipped while inactive; where it would sit relative to PROGRAM, if departments are introduced, is a future Owner decision). "Teacher" or "Imam" decides the mode wherever they work, and a program supplies defaults (for example Weekend School windows) for positions without their own binding. This keeps the approved order (position before the broader default) and adds program only as a broader default below position.
 - **(c)** ASSIGNMENT → PROGRAM → POSITION → ORGANIZATION. Program rules would override position rules, so an "Imam" policy would be overridden by a "Masjid" program policy. More surprising, and it contradicts "position before department" by analogy.
 
-**A consequence of whole-policy resolution for option (b)** (review F12): because the most specific binding wins entirely (§4), a POSITION binding hides every PROGRAM default for that position, including program-specific windows. For example, if "Teacher" has a POSITION binding, a Weekend School PROGRAM binding never applies to a Weekend School teacher; a different Weekend School rule needs an ASSIGNMENT override or a dedicated position. The Owner should weigh this when choosing between (a) and (b); field-level merge is not proposed (§4).
+**A consequence of whole-policy resolution for option (b)** (review F12): because the most specific binding wins entirely (§4), a POSITION binding hides every PROGRAM default for that position, including program-specific windows. For example, if "Teacher" has a POSITION binding, a Weekend School PROGRAM binding never applies to a Weekend School teacher; a different Weekend School rule needs an ASSIGNMENT override or a dedicated position. The Owner approved (b) with this consequence: program-specific exceptions use ASSIGNMENT overrides, and no field-level merging is implemented (P4-D1).
 
 **Combined position-and-program targets** (for example "Teacher in Weekend School") are **not** proposed. Use assignment overrides, or a dedicated position.
 
@@ -82,7 +82,7 @@ So "two position policies for one assignment" cannot happen, because an assignme
 - **The policy in force** for an assignment on date D is the revision of the winning binding's policy whose effective range contains D.
 - **Snapshots:** every derived record (sessions for their date, confirmations, allocations, exceptions, day summaries) stores the `policy_revision_id` used. An approval stores the derivation hash, which includes these ids. Historical attendance is therefore reproducible: re-running the derivation with the stored revisions yields the same hash (AT33).
 - **No retroactive application:** a new revision's or binding's `effective_from` must be **after today** (organization-local, review F11), because today may already have evidence. A change effective today or earlier goes through **recalculation** (§6).
-- **Session rules** (P4-D29): the settings marked as session rules in §2 apply to a whole physical session, which may span assignments with different policies. They come from one source per session, recorded on the session; recommended, the ORGANIZATION default revision in force at the session start.
+- **Session rules** (P4-D29): the settings marked as session rules in §2 apply to a whole physical session, which may span assignments with different policies. They come from one source per session, recorded on the session: the ORGANIZATION policy revision in force at the session start (approved).
 
 ## 6. Recalculation procedure (for past dates) [Proposed]
 
@@ -116,4 +116,4 @@ resolveForPerson(personId, dateRange) -> Map<(assignmentId, date), resolution>
 | Imam, Masjid                                                    | POSITION Imam: PRESENCE, window 30/60                        | Imam policy                                           |
 | Imam's second assignment: Administrator, Administration program | POSITION Administrator: TIMED                                | TIMED: office session and Salah confirmations coexist |
 | Teacher with a special arrangement                              | ASSIGNMENT override: TIMED with a different max session      | Override                                              |
-| Volunteer helper, Weekend School (Phase 5)                      | PROGRAM Weekend School: TIMED, if P4-D1 (b)                  | Program default                                       |
+| Volunteer helper, Weekend School (Phase 5)                      | PROGRAM Weekend School: TIMED (P4-D1 b)                      | Program default                                       |

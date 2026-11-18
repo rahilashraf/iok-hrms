@@ -1,6 +1,6 @@
 # Phase 4 — Requirements and Reconciliation
 
-**Status: PROPOSED for Owner review.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 - §1 and §2 list **approved** requirements, with sources.
 - §3 describes the IOK operating model the design must serve.
@@ -119,28 +119,15 @@
   - **persistent** (database-backed) rate-limit and lockout state for PINs and devices. The current limiter is in-memory and per instance, which is insufficient for brute-force protection across restarts or instances.
 - **Background processing:** a minimal scheduled-job mechanism to detect missing clock-outs and unconfirmed presence. Today there is none, and no Redis by design (P4-D22).
 
-### 4.3 Decisions requiring Owner approval
+### 4.3 Owner decisions
 
-See [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §1.
+All decisions are recorded in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0 (2026-11-18). The architecture-blocking ones were P4-D1, D3, D6, D7, D8, D17, D20 and D29; all are approved.
 
-**Blocking architecture approval:**
+### 4.4 Noted inconsistencies and their treatment
 
-- P4-D1: a program level in the precedence;
-- P4-D3: how employees identify themselves at the kiosk;
-- P4-D6: the device credential mechanism;
-- P4-D7: on-site enforcement;
-- P4-D8: offline submission;
-- P4-D17: the approval unit and approvers;
-- P4-D20: an occurrence lock once evidence exists;
-- P4-D29: the source of session-wide rules (added by the architecture review).
-
-**The rest block only later batches.**
-
-### 4.4 Noted inconsistencies (flagged, not resolved here)
-
-| #   | Observation                                                                                                                             | Treatment                                                                                                                                                                                                 |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| N1  | IMPLEMENTATION-PLAN places "self-service … timesheets" in Phase 8, while this brief asks for My Attendance in Phase 4.                  | Phase 4 proposes **read-only** My Attendance; Phase 8 keeps leave and wider self-service. Owner to confirm (P4-D19).                                                                                      |
-| N2  | Phase 3 §14.1 says Phase 4 "will add an occurrence lock once evidence exists". A hard lock would block legitimate schedule corrections. | P4-D20 offers a hard lock or acknowledge-and-reconcile.                                                                                                                                                   |
-| N3  | Phase 3 DATA-MODEL:203 and REFINEMENTS R4.1 still state the superseded expected-work formula.                                           | R12.3 governs, as implemented in `expected-work.ts`. Phase 4 consumes the implementation, not the stale text.                                                                                             |
-| N4  | HRMS-SPEC's KioskCredential has "effectiveDates". PIN eligibility should follow assignments rather than separate dates.                 | Proposal: no separate PIN dates. The PIN is usable only while the Person has a current assignment whose policy allows kiosk capture (KIOSK-SECURITY §4.6). A proposal for Owner review, not a resolution. |
+| #   | Observation                                                                                                                             | Treatment                                                                                                                                                                                                                                                                                                |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| N1  | IMPLEMENTATION-PLAN places "self-service … timesheets" in Phase 8, while this brief asks for My Attendance in Phase 4.                  | Phase 4 proposes **read-only** My Attendance; Phase 8 keeps leave and wider self-service. **Resolved by P4-D19** (approved).                                                                                                                                                                             |
+| N2  | Phase 3 §14.1 says Phase 4 "will add an occurrence lock once evidence exists". A hard lock would block legitimate schedule corrections. | **Resolved by P4-D20 (B)**: acknowledge and reconcile.                                                                                                                                                                                                                                                   |
+| N3  | Phase 3 DATA-MODEL:203 and REFINEMENTS R4.1 still state the superseded expected-work formula.                                           | R12.3 governs, as implemented in `expected-work.ts`. Phase 4 consumes the implementation, not the stale text.                                                                                                                                                                                            |
+| N4  | HRMS-SPEC's KioskCredential has "effectiveDates". PIN eligibility should follow assignments rather than separate dates.                 | Proposal: no separate PIN dates. The PIN is usable only while the Person has a current assignment whose policy allows kiosk capture (KIOSK-SECURITY §4.6). Adopted in the architecture approved on 2026-11-18 (KIOSK-SECURITY §4.6). It is recorded here because it departs from HRMS-SPEC's field list. |

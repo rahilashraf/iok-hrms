@@ -1,12 +1,12 @@
 # IOK-HRMS — Phase 4 Planning Package: Attendance, Policy Engine and Kiosks
 
-**Status: PROPOSED architecture for Owner review (2026-11-18). Nothing in this folder is approved.** Implementation, migrations, endpoints, pages, permission activation, operational configuration and Batch 4.1 are **not authorized**.
+**Status: architecture and roadmap APPROVED by the Owner on 2026-11-18 (all 33 decisions recorded in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0).** Implementation, migrations, endpoints, pages, permission activation, operational configuration and Batch 4.1 are **not authorized**; each batch needs separate authorization.
 
 |               |                                                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Baseline      | `main` at `f64d9bba881ec9183b82c45b0f82ef01a61c8078` (tree `df7b817910f9ee63a91785667e591ca174c285d0`, rahilashraf/iok-hrms#38)        |
 | Phase 3       | Functionality **accepted** by the Owner on 2026-11-18 ([`../phase-3/PHASE-3-ACCEPTANCE.md`](../phase-3/PHASE-3-ACCEPTANCE.md) §00)     |
-| Authorization | Phase 4 architecture and implementation planning only                                                                                  |
+| Authorization | Phase 4 architecture approved; implementation not authorized                                                                           |
 | Production    | Not approved. Every Phase 3 pre-production and safeguarding restriction remains in force ([`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §2) |
 
 ## How to read this package
@@ -15,9 +15,9 @@ Each document separates three kinds of statement:
 
 - **[Approved]**: an Owner requirement or decision already on record, with its source (CLAUDE.md, HRMS-SPEC, DECISIONS, IMPLEMENTATION-PLAN, the Phase 2/3 decision registers). These are not reopened.
 - **[Existing]**: something already built in Phases 1–3 that Phase 4 reuses.
-- **[Proposed]**: this package's design. It becomes binding only when the Owner approves it.
+- **[Proposed]**: this package's design. Since the Owner's approval of 2026-11-18, every [Proposed] item is the **approved design baseline**, as decided in OPEN-DECISIONS §0. Exact table, column and route names remain candidates until each batch's review.
 
-Questions that need an Owner decision are listed once, in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md), as `P4-D*`. Other documents refer to them by id instead of choosing an answer.
+Owner decisions are recorded once, in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md), as `P4-D*`. Other documents refer to them by id.
 
 ## Documents
 
@@ -33,7 +33,7 @@ Questions that need an Owner decision are listed once, in [`OPEN-DECISIONS.md`](
 | 8   | [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md)         | The permission matrix, role defaults, scopes, protected data, separation of duties                                                                                                                               |
 | 9   | [`FRONTEND-AND-UX.md`](FRONTEND-AND-UX.md)                       | Navigation, pages, kiosk flows and wireframes (portrait and landscape), states, accessibility                                                                                                                    |
 | 10  | [`CONCURRENCY-AND-INVARIANTS.md`](CONCURRENCY-AND-INVARIANTS.md) | Invariants (database and API), lock ordering, races, idempotency and replay, deterministic concurrency tests                                                                                                     |
-| 11  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md)     | The numbered acceptance matrix (AT1–AT80) with assertions and verification layers; performance targets                                                                                                           |
+| 11  | [`TEST-AND-ACCEPTANCE-PLAN.md`](TEST-AND-ACCEPTANCE-PLAN.md)     | The numbered acceptance matrix (AT1–AT84) with assertions and verification layers; performance targets                                                                                                           |
 | 12  | [`ROADMAP.md`](ROADMAP.md)                                       | The proposed batches, dependencies and authorization gates                                                                                                                                                       |
 | 13  | [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md)                         | The consolidated Owner decision register; carried-forward Phase 3 restrictions                                                                                                                                   |
 | 14  | [`PHASE-3-INTEGRATION.md`](PHASE-3-INTEGRATION.md)               | How Phase 4 consumes the accepted scheduling contract (`ExpectedWorkSegment`), schedule changes after capture, SA24                                                                                              |
@@ -69,5 +69,5 @@ See [`ROADMAP.md`](ROADMAP.md) for dependencies and gates.
 ## What this package does not do
 
 - It does not implement anything, create migrations or change configuration.
-- It does not settle unresolved business policy. These are listed in OPEN-DECISIONS: grace periods, rounding, break rules, presence windows, approval units, PIN identification and on-site enforcement.
+- It does not invent business policy. The policies it relies on are Owner decisions (OPEN-DECISIONS §0). The values IOK chooses for its policies (grace periods, break rules, presence windows per policy) are configuration set by IOK, and attendance-evidence retention awaits an IOK records and privacy policy (P4-R1).
 - It does not change any Phase 3 behaviour, threshold or restriction.

@@ -1,6 +1,6 @@
 # Phase 4 — Proposed API Contracts
 
-**Status: PROPOSED. No endpoint is implemented.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** No endpoint is implemented.
 
 **Existing conventions apply** (`docs/API-CONVENTIONS.md`):
 
@@ -114,14 +114,14 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 
 ## 10. Policies
 
-| Method and path                                                               | Authorization                                                               | Notes                                                                                                                                           |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /attendance/policies`, `GET /attendance/policies/:id` (with revisions)   | `attendance.read` (ORG) or `attendance.policies.manage`                     |                                                                                                                                                 |
-| `POST /attendance/policies`                                                   | `attendance.policies.manage` (ORG, P4-D2)                                   | `{name, revision: {mode, rules, effectiveFrom}}`                                                                                                |
-| `POST /attendance/policies/:id/revisions`                                     | same                                                                        | `effectiveFrom > today` (review F11), else `400 RETROACTIVE_CHANGE_REQUIRES_RECALCULATION`                                                      |
-| `POST /attendance/policy-bindings`, `PATCH …/:id`                             | same (P4-D2 may allow PROGRAM-scoped managers to bind within their program) | `409 POLICY_BINDING_CONFLICT`. A change closes the current binding row and inserts a new one (append-only, review F11); `effectiveFrom > today` |
-| `GET /attendance/policy-resolution?assignmentId&date`                         | `attendance.read` covering                                                  | `{revisionId, policyId, level, targetId}`                                                                                                       |
-| `POST /attendance/recalculations/preview` / `POST /attendance/recalculations` | `attendance.policies.manage` (ORG)                                          | Preview token; chunked commit (POLICY §6)                                                                                                       |
+| Method and path                                                               | Authorization                                           | Notes                                                                                                                                           |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /attendance/policies`, `GET /attendance/policies/:id` (with revisions)   | `attendance.read` (ORG) or `attendance.policies.manage` |                                                                                                                                                 |
+| `POST /attendance/policies`                                                   | `attendance.policies.manage` (ORG, P4-D2)               | `{name, revision: {mode, rules, effectiveFrom}}`                                                                                                |
+| `POST /attendance/policies/:id/revisions`                                     | same                                                    | `effectiveFrom > today` (review F11), else `400 RETROACTIVE_CHANGE_REQUIRES_RECALCULATION`                                                      |
+| `POST /attendance/policy-bindings`, `PATCH …/:id`                             | same: ORG only (P4-D2)                                  | `409 POLICY_BINDING_CONFLICT`. A change closes the current binding row and inserts a new one (append-only, review F11); `effectiveFrom > today` |
+| `GET /attendance/policy-resolution?assignmentId&date`                         | `attendance.read` covering                              | `{revisionId, policyId, level, targetId}`                                                                                                       |
+| `POST /attendance/recalculations/preview` / `POST /attendance/recalculations` | `attendance.policies.manage` (ORG)                      | Preview token; chunked commit (POLICY §6)                                                                                                       |
 
 ## 11. Phase 6 read contract (defined now, built in 4.9 as an internal service)
 

@@ -1,6 +1,30 @@
 # Phase 4 — Owner Decision Register
 
-**Status: decisions requested. None is decided.**
+**Status: all 33 decisions recorded by the Owner on 2026-11-18.** The architecture is approved for planning; **no implementation batch is authorized** (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+
+The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
+
+## 0. Owner decisions at a glance (2026-11-18)
+
+| Decision                 | Outcome                                                                                                 | Decision                 | Outcome                                                                        |
+| ------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------ |
+| D1 precedence            | (b) A → P → Program → Org, whole policy                                                                 | D18 reopen               | ORG, reason                                                                    |
+| D2 policy management     | (a) ORG                                                                                                 | D19 self-service         | Read-only + correction requests                                                |
+| D3 identification        | (A) number + PIN                                                                                        | D20 schedule changes     | (B) acknowledge and reconcile, durable queue                                   |
+| D4 PINs                  | (c) admin random + secured self-selection                                                               | D21 Payroll Staff        | None in Phase 4                                                                |
+| D5 lockout               | Per device and Person, then global                                                                      | D22 jobs                 | (a) in-process, leader lock                                                    |
+| D6 device credential     | (A) WebCrypto key                                                                                       | D23 timesheets           | Mon–Sun weeks; ≤ 31-day ranges                                                 |
+| D7 on-site               | (b) flag mode; refuse needs authorization                                                               | D24 retention            | Short-lived data approved; evidence retention per IOK policy before production |
+| D8 offline               | (a) none; "not recorded" + audited manual path                                                          | D25 slot corrections     | Restrictions kept                                                              |
+| D9 identity confirmation | Required                                                                                                | D26 performance          | Targets approved; Phase 3 thresholds kept                                      |
+| D10 kiosk display        | First name (protected); first name + initial (others)                                                   | D27 location mismatch    | INFO only                                                                      |
+| D11 presence windows     | 30/60, flag outside                                                                                     | D28 author ≠ approver    | Yes; ORG override with reason                                                  |
+| D12 max session          | 16 h; never invent an end                                                                               | D29 session rules        | (a) ORG revision at session start                                              |
+| D13 grace and rounding   | Classification only; no rounding                                                                        | D30 Phase 2 Person lock  | (a) in 4.3 with lock analysis and tests                                        |
+| D14 breaks               | Explicit; no auto-deduction; presence never ends a break                                                | D31 permission semantics | (a) proposed semantics                                                         |
+| D15 declarations         | Assist review only                                                                                      | D32 volunteers           | (a) Phase 5 single approval path                                               |
+| D16 severities           | As proposed; event-specific exceptions only                                                             | D33 SA24                 | (a) TIMED only; PRESENCE separate                                              |
+| D17 approval             | Assignment-day; duty-date supervisor; clipped; per-assignment hash; no protected or whereabouts leakage |                          |                                                                                |
 
 Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For each decision:
 
@@ -12,6 +36,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (b).** Whole-policy precedence ASSIGNMENT → POSITION → PROGRAM → ORGANIZATION (DEPARTMENT skipped while inactive). Assignment overrides remain available for program-specific exceptions. No field-level merging.
 
 - **Evidence:**
   - the approved precedence is assignment, then position, then department, then organization;
@@ -29,6 +55,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D2 — Who manages policies and bindings? (Blocks: 4.1)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** Organization-level policy management only.
+
 - **Options:**
   - **(a)** the organization only (`attendance.policies.manage` at ORG);
   - **(b)** organization for policies, with program managers allowed to bind existing policies to positions and assignments within their program.
@@ -36,6 +64,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Database and API:** the permission scopes.
 
 ### P4-D3 — How do employees identify themselves at the kiosk? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (A).** Attendance number plus PIN.
 
 - **Evidence:** the approved method is a "PIN"; identification is unspecified.
 - **Options:**
@@ -52,6 +82,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D4 — How are PINs issued and reset, and how long are they? (Blocks: 4.2)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (c).** Administrator-issued random six-digit PINs, and employee PIN selection through appropriately secured linked accounts (password plus TOTP step-up). Plaintext PINs are never stored, emailed or logged.
+
 - **Options:**
   - **(a)** an administrator issues a random 6-digit PIN, shown once;
   - **(b)** employees set their own PIN through a web account;
@@ -62,14 +94,18 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D5 — What are the lockout and throttle values? (Blocks: 4.2)
 
-- **Recommended:**
-  - 5 failures per Person lock 15 minutes, doubling up to 4 h;
+- **Owner decision (2026-11-18):** **APPROVED** as corrected by review F15: lockout per (device, Person) first, then per Person across devices, then device and organization limits. Targeted-lockout abuse protections must be verified (AT6, AT81).
+
+- **Recommended** (as corrected by review F15; KIOSK-SECURITY §4.4):
+  - 5 consecutive failures for one Person on one device lock that Person on that device for 15 minutes; 10 across devices lock the Person on every device, doubling up to 4 h;
   - 20 failures per device in 10 minutes throttle the device;
   - more than 100 failures an hour organization-wide trigger an alert.
 - **Operational:** a locked employee asks a PIN manager to unlock.
 - **Security:** database-backed limits. The current in-memory limiter is insufficient.
 
 ### P4-D6 — What is the device credential mechanism? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (A).** Non-extractable WebCrypto device keys, signed requests with single-use server nonces, and server-side revocation.
 
 - **Options:**
   - **(A)** a WebCrypto non-extractable key with signed requests;
@@ -82,6 +118,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D7 — How is on-site use enforced? (Blocks: A)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (b).** Registered-device possession plus a network allowlist in **flag** mode initially. Off-network evidence raises the approval-blocking `NETWORK_UNEXPECTED` exception. Moving to refuse mode (c) requires **separate Owner authorization**.
+
 - **Options:**
   - **(a)** device possession only;
   - **(b)** possession plus an IOK network allowlist in **flag** mode;
@@ -93,6 +131,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D8 — What happens to offline or delayed kiosk submissions? (Blocks: A)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** No offline attendance submission. The kiosk clearly shows that an unsuccessful punch was **not recorded**; the recovery path is an audited manual entry or correction.
+
 - **Options:**
   - **(a)** refuse while offline (show "not recorded") and rely on manual entry;
   - **(b)** queue on the device and submit later with the client time, flagged `DELAYED_SUBMISSION` for review.
@@ -101,16 +141,22 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D9 — Should identity be confirmed before an action commits? (Blocks: 4.7)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Identity confirmation ("Yes, it's me") is required before any attendance action.
+
 - **Recommended:** yes. Show the first name and last initial, and require "Yes, it's me".
 - **Trade-off:** about one second per interaction; fewer mistakes and less casual buddy-punching.
 
 ### P4-D10 — How should the kiosk display age-protected Persons, and how do safeguarding restrictions apply? (Blocks: 4.2, 4.7)
+
+- **Owner decision (2026-11-18):** **APPROVED.** First name only for age-protected Persons; first name and last initial for others. Restrictions are expressed through policy and device actions; reasons are never shown at the kiosk.
 
 - **Options for the display:** (a) first name and initial; (b) first name only; (c) initials only.
 - **Recommended:** (b) for protected Persons, (a) for others.
 - **Restrictions:** safeguarding restrictions are expressed through policy and device actions, and the kiosk never displays reasons.
 
 ### P4-D11 — What are the presence windows, and what happens outside them? (Blocks: 4.4)
+
+- **Owner decision (2026-11-18):** **APPROVED.** Configurable presence windows, initially 30 minutes before and 60 minutes after the scheduled start. Out-of-window and unscheduled confirmations are recorded and flagged.
 
 - **Recommended:**
   - the window opens 30 minutes before the start and closes 60 minutes after it, configurable per policy;
@@ -120,11 +166,15 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D12 — How long can a session last, and what happens at the next clock-in after a stale one? (Blocks: 4.3)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Default maximum session length 16 h. No end time is ever invented; unresolved evidence is preserved and recovered through audited correction.
+
 - **Recommended:**
   - a maximum length of 16 h. Over it, the session is UNRESOLVED with an exception, and no end time is invented;
   - at the next clock-in, the kiosk offers "Clock out now" (only within the maximum length) or "Start new session".
 
 ### P4-D13 — Grace periods, rounding and early arrival (Blocks: 4.5)
+
+- **Owner decision (2026-11-18):** **APPROVED.** Grace periods affect exception classification only. No rounding in Phase 4.
 
 - **Recommended:**
   - grace periods affect exception classification only;
@@ -132,6 +182,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
   - early arrival is unscheduled time, never attributed automatically.
 
 ### P4-D14 — How should breaks work? (Blocks: 4.3)
+
+- **Owner decision (2026-11-18):** **APPROVED.** Explicit breaks classified as paid or unpaid (per allocation, P4-D29). No automatic deduction for missing breaks. A presence confirmation never ends a break.
 
 - **Recommended:**
   - kiosk breaks are a single "Start break" / "End break" action, classified as paid or unpaid by policy;
@@ -141,6 +193,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D15 — May employees declare which assignment unscheduled time belongs to? (Blocks: 4.5)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Employee assignment declarations may assist review but never allocate unscheduled time automatically.
+
 - **Recommended:**
   - the kiosk may ask "Which work is this for?" when the time is ambiguous or unscheduled;
   - the answer is stored as a declaration that pre-fills the reviewer's choice;
@@ -148,10 +202,14 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D16 — What severities should exceptions have, and which block approval? (Blocks: 4.6)
 
+- **Owner decision (2026-11-18):** **APPROVED.** The proposed severities and approval-blocking rules (ARCHITECTURE §8). General device and security incidents stay out of employee attendance records, except event-specific attendance exceptions such as `NETWORK_UNEXPECTED`.
+
 - **Recommended:** the defaults in ARCHITECTURE §8.
 - **Device and security events** are never placed on an employee's record.
 
 ### P4-D17 — What is the approval unit, who approves, and what do they see? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED.** Assignment-day approval unit; the supervisor relationship in force on the duty date; clipped program visibility; per-assignment-day derivation hash; correction authority covering all affected programs. **Condition:** cross-program aggregate visibility must not expose protected Persons or permit sensitive whereabouts inference (PERMISSIONS-AND-SCOPES §3).
 
 - **Approval unit:** recommended (Person, assignment, date). Alternatives: (Person, date) for all assignments; or a period.
 - **Approvers:**
@@ -164,10 +222,14 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D18 — Who may reopen approved records? (Blocks: 4.6)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Reopening at ORGANIZATION level only, with a required reason.
+
 - **Recommended:** `attendance.reopen` at ORGANIZATION only, not part of ADMIN by default, and always with a reason.
 - **Automatic invalidation** after any change to the derivation is not a decision; it is required for correctness.
 
 ### P4-D19 — How much employee self-service is in Phase 4? (Blocks: 4.6, 4.8)
+
+- **Owner decision (2026-11-18):** **APPROVED.** Read-only My Attendance plus employee correction requests. Leave and wider self-service remain Phase 8.
 
 - **Evidence:** IMPLEMENTATION-PLAN places self-service timesheets in Phase 8 (REQUIREMENTS N1).
 - **Recommended:**
@@ -176,6 +238,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
   - Phase 8 keeps leave and wider self-service.
 
 ### P4-D20 — Should occurrences be locked once attendance evidence exists? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (B).** Acknowledge and reconcile, with durable transactional recompute requests; approval is refused while recomputation is pending.
 
 - **Evidence:** Phase 3 §14.1 says Phase 4 "will add an occurrence lock once evidence exists".
 - **Options:**
@@ -187,9 +251,13 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D21 — Do Payroll Staff get attendance access in Phase 4? (Blocks: 4.1)
 
+- **Owner decision (2026-11-18):** **APPROVED.** No Payroll Staff attendance access in Phase 4; read access is decided separately in Phase 6.
+
 - **Recommended:** none in Phase 4. Read access to approved attendance is decided in Phase 6, together with P25 (minors).
 
 ### P4-D22 — How do background jobs run? (Blocks: 4.3)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** In-process scheduling with a database leader lock, durable job state (the recompute queue and detection records) and idempotent processing.
 
 - **Options:**
   - **(a)** an in-process scheduler with a database leader lock;
@@ -199,17 +267,24 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D23 — What periods do timesheets use? (Blocks: 4.8)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Monday–Sunday weekly timesheets and custom ranges up to 31 days. Pay periods remain Phase 6.
+
 - **Recommended:** a calendar week (Monday to Sunday) and custom ranges of up to 31 days. Pay periods come with Phase 6 pay groups.
 
 ### P4-D24 — How long is attendance data kept? (Blocks: 4.2, 4.3)
 
+- **Owner decision (2026-11-18):** **APPROVED in part.** The short-lived authentication and replay data periods are approved (kiosk authentication attempts 90 days; nonces 5 minutes; interaction tokens until expiry; kiosk request keys 24 h). **Attendance-evidence retention is not decided:** it must follow a documented IOK records and privacy policy approved before production. Phase 4 neither declares indefinite retention as final policy nor deletes evidence automatically (ROADMAP §3).
+
 - **Recommended:**
-  - attendance evidence and audit: indefinitely, or per the IOK records policy;
+  - attendance evidence and audit: per a documented IOK records and privacy policy, approved before production (not decided here, and never deleted automatically);
+  - kiosk request keys (replay): 24 hours;
   - kiosk authentication attempts: 90 days;
   - nonces: 5 minutes;
   - interaction tokens: until expiry.
 
 ### P4-D25 — Should direct time corrections of slot duties (SM5, "revisit before Phase 4") be built? (Blocks: 4.4)
+
+- **Owner decision (2026-11-18):** **APPROVED.** The existing direct slot-duty correction restrictions are kept.
 
 - **Recommended:**
   - keep direct edits refused. Corrections use cancel-and-create, handled by P4-D20 (B);
@@ -217,17 +292,25 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D26 — Are the performance targets acceptable? (Blocks: 4.9)
 
+- **Owner decision (2026-11-18):** **APPROVED.** The Phase 4 performance targets in TEST-AND-ACCEPTANCE-PLAN §3. Every Phase 3 threshold is preserved.
+
 - See TEST-AND-ACCEPTANCE-PLAN §3. No Phase 3 threshold changes.
 
 ### P4-D27 — What happens when a device's location differs from the assignment's work location? (Blocks: 4.5)
+
+- **Owner decision (2026-11-18):** **APPROVED.** A work-location mismatch creates an INFO exception only.
 
 - **Recommended:** an INFO exception only. Work locations are informational, and IOK staff move between buildings.
 
 ### P4-D28 — Must the author of a correction be different from the approver? (Blocks: 4.6)
 
+- **Owner decision (2026-11-18):** **APPROVED.** Correction authors cannot approve the affected attendance, except through an explicitly authorized organization-level override with a documented reason. Employee self-approval remains prohibited without exception.
+
 - **Recommended:** yes. The author of a manual entry or correction cannot approve the affected day, with an Owner or organization-level override that requires a reason.
 
 ### P4-D29 — Where do session-wide rules come from when a session spans different policies? (Blocks: A)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** Whole-session rules use the ORGANIZATION policy revision in force at the session start. Break classification remains assignment-specific.
 
 - **Question:** maximum session length, the long-session threshold and required-break rules apply to one physical session, but a session can cover assignments with different policies (review F2).
 - **Evidence:** the approved single-clock-in rule (one session for several assignments); whole-policy resolution is per assignment (ATTENDANCE-POLICY-ENGINE §4).
@@ -242,6 +325,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D30 — May Phase 2 assignment mutations take the Person row lock? (Blocks: 4.3)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (a)**, in Batch 4.3, subject to lock-order analysis, deterministic concurrency tests and Phase 2 regression verification.
+
 - **Question:** race 4.4 (CONCURRENCY) is cleanest if ending, transferring or cancelling an assignment locks the Person row, but that changes accepted Phase 2 code (review F13).
 - **Evidence:** Phase 3 publication already locks Persons `FOR UPDATE` ascending; Phase 2 paths lock assignment and engagement rows.
 - **Options:**
@@ -254,6 +339,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 ### P4-D31 — Do `attendance.manage` and `attendance.approve` keep their reserved meanings? (Blocks: 4.1)
 
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** The proposed `attendance.manage` and `attendance.approve` semantics, with the approved separation-of-duties controls. The catalogue descriptions change in Batch 4.1, not before.
+
 - **Question:** the reserved catalogue says manage = "propose corrections" and approve = "approve corrections". This package proposes manage = record and correct evidence directly, and approve = approve attendance days (review F16).
 - **Options:**
   - **(a)** adopt the proposed meanings and update the catalogue descriptions;
@@ -264,6 +351,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Database and API:** catalogue description text; under (b), a correction-proposal state.
 
 ### P4-D32 — How do volunteer hours avoid two approval paths? (Blocks: 4.6)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** Phase 5 volunteer-service approval is the single approval path for volunteer hours. No duplicate attendance approval or payroll attribution.
 
 - **Question:** Phase 5 adds volunteer service records with supervisor approval; Phase 4 approves attendance days. The same time must not be approved twice (review F18).
 - **Evidence:** approved: designated supervisor approves volunteer service; prevent self-approval and double counting; walk-ins supported.
@@ -276,6 +365,8 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Database and API:** an engagement-type check in the approval service; the Phase 6 read objects exclude volunteer assignments.
 
 ### P4-D33 — Does PRESENCE scheduled time count in SA24's "unique scheduled" total? (Blocks: 4.5)
+
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** SA24 scheduled-hour totals include TIMED segments only; PRESENCE responsibilities are reported separately, as counts.
 
 - **Question:** SA24 reports scheduled time; PRESENCE duties (Salah) have no worked duration (review F20).
 - **Options:**
@@ -293,7 +384,7 @@ The Phase 3 restrictions are preserved: F8, F3, D-5, D-7, D-8, D-10, D-G13, P38C
 How each applies to Phase 4 is mapped in [`ROADMAP.md`](ROADMAP.md) §3:
 
 - **before Phase 4 development:** none;
-- **before attendance production:** F8, F3, D-5, D-7, D-10, P38C-L2 and the operational restrictions, plus the kiosk secrets;
+- **before attendance production:** F8, F3, D-5, D-7, D-10, P38C-L2 and the operational restrictions, plus the kiosk secrets and the Phase 4 production prerequisites P4-R1 to P4-R3 (ROADMAP §3);
 - **before safeguarding activation:** D-G13, D-8 and D-4.
 
 Safeguarding enforcement stays inactive. Phase 4 does not activate it.

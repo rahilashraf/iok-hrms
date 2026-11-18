@@ -1,6 +1,6 @@
 # Phase 4 — Frontend and UX
 
-**Status: PROPOSED for Owner review. No UI is implemented.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** No UI is implemented.
 
 **Existing conventions** (`docs/FRONTEND.md`):
 
@@ -32,10 +32,10 @@
    - a row expands to the day detail.
 3. **Day detail** (Person, date):
    - a horizontal timeline with three lanes: published expected segments by assignment, physical sessions with breaks, and presence markers. Overlaps are shaded; unscheduled intervals are hatched.
-   - Totals table with "scheduled, not worked" and "worked" in separate, labelled columns (SA24).
+   - Totals table with "scheduled, not worked" (TIMED only) and "worked" in separate, labelled columns (SA24, P4-D33), and PRESENCE responsibilities as a separate count.
    - Evidence list, with superseding chains and a "Correct" action.
    - Exceptions; approval per assignment.
-4. **Timesheets:** Person × period grid with per-assignment columns and unique totals. Export is **not** in Phase 4 (Phase 6).
+4. **Timesheets:** Person × period grid (Monday–Sunday weeks, or a custom range up to 31 days, P4-D23) with per-assignment columns and unique totals. Export is **not** in Phase 4 (Phase 6).
 5. **Exceptions:** a queue by program, type and date; resolve, dismiss or link; bulk dismiss of INFO items with a reason.
 6. **Approvals:** a queue of PENDING Person-assignment-days in scope, with blocking exceptions shown inline. Approve with a hash check: on `409 ATTENDANCE_CHANGED` the row refreshes with an explanation, and nothing is approved silently.
 7. **Policies:**
@@ -89,7 +89,7 @@ flowchart TD
   L -->|retry same key| I
 ```
 
-**Identity confirmation** (P4-D9, recommended): one tap on "Yes, it's me", showing first name and last initial (KIOSK-SECURITY §4.7). It costs about one second, and it limits mistakes and casual buddy-punching.
+**Identity confirmation** (P4-D9, approved, required before every attendance action): one tap on "Yes, it's me", showing first name and last initial, or first name only for age-protected Persons (P4-D10; KIOSK-SECURITY §4.7). It costs about one second, and it limits mistakes and casual buddy-punching.
 
 ### 4.3 States and messages
 

@@ -1,6 +1,6 @@
 # Phase 4 — Integration with the Accepted Phase 3 Scheduling Contract
 
-**Status: PROPOSED for Owner review.**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
 **The accepted contract** is Phase 3 ARCHITECTURE §14, CLARIFICATIONS R12.3, and the implementation in `apps/api/src/scheduling/expected-work.ts` and `expected-work.service.ts` (Batch 3.5). It was accepted with Phase 3 on 2026-11-18.
 
@@ -64,15 +64,15 @@
   - If the day was APPROVED, the approval becomes INVALIDATED and a `SCHEDULE_CHANGED_AFTER_CAPTURE` exception records both revisions.
   - Attendance never rewrites Phase 3 history, and Phase 3 never edits attendance evidence.
 
-## 4. Schedule changes after capture (P4-D20)
+## 4. Schedule changes after capture (P4-D20: option B approved)
 
 Phase 3 §14.1 says Phase 4 "will add, not change: an occurrence lock once evidence exists". The options:
 
-| Option                                         | Behaviour                                                                                                                                                                                                                                                           | Trade-off                                                                                                                                                          |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A. Hard lock                                   | Publishing a change, cancellation or coverage that alters a segment with attendance evidence is **refused** until the evidence is voided or corrected                                                                                                               | Strong consistency, but it blocks legitimate corrections, for example a duty recorded at the wrong time. Needs a new attendance-aware unlock workflow.             |
-| **B. Acknowledge and reconcile (recommended)** | The publication preview lists `ATTENDANCE_EVIDENCE_AFFECTED` as a **warning** (a new code in the existing warnings mechanism) that requires acknowledgement. After publication, the affected Person-days are recomputed and flagged; approved days are invalidated. | Keeps Phase 3 flows working; history is preserved on both sides; reviewers see the change. Needs only an additive warning code, consistent with "add, not change". |
-| C. Silent recompute                            | No warning                                                                                                                                                                                                                                                          | Not proposed: the person publishing would not know attendance was affected                                                                                         |
+| Option                                      | Behaviour                                                                                                                                                                                                                                                           | Trade-off                                                                                                                                                          |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A. Hard lock                                | Publishing a change, cancellation or coverage that alters a segment with attendance evidence is **refused** until the evidence is voided or corrected                                                                                                               | Strong consistency, but it blocks legitimate corrections, for example a duty recorded at the wrong time. Needs a new attendance-aware unlock workflow.             |
+| **B. Acknowledge and reconcile (approved)** | The publication preview lists `ATTENDANCE_EVIDENCE_AFFECTED` as a **warning** (a new code in the existing warnings mechanism) that requires acknowledgement. After publication, the affected Person-days are recomputed and flagged; approved days are invalidated. | Keeps Phase 3 flows working; history is preserved on both sides; reviewers see the change. Needs only an additive warning code, consistent with "add, not change". |
+| C. Silent recompute                         | No warning                                                                                                                                                                                                                                                          | Not proposed: the person publishing would not know attendance was affected                                                                                         |
 
 **Further effects:**
 
@@ -84,8 +84,9 @@ Phase 3 §14.1 says Phase 4 "will add, not change: an occurrence lock once evide
 ## 5. SA24: scheduled totals (deferred from Phase 3, D-1)
 
 - Computed in Phase 4 read models from the same segments:
-  - **unique scheduled time** = the union of the Person's published segments for the date (all modes, excluding UNCOVERED);
-  - **attributed scheduled time** = the union per assignment.
+  - **unique scheduled time** = the union of the Person's published **TIMED** segments for the date (P4-D33; UNCOVERED never counts);
+  - **attributed scheduled time** = the union per assignment of its TIMED segments;
+  - **PRESENCE responsibilities** are reported separately, as counts expected and confirmed, never as hours.
 - **Labels:** both are "scheduled, not worked", shown next to the worked totals and visibly distinct (ARCHITECTURE §11).
 - **Acceptance:** SA24's original scenario (7 h unique and 9 h attributed, with the authorization ids) becomes Phase 4 acceptance scenario AT21b. The Phase 3 matrix classification of SA24 is not changed retroactively. It remains "PARTIAL: deferred residual (D-1)" in the Phase 3 record, with its completion evidenced in Phase 4.
 
