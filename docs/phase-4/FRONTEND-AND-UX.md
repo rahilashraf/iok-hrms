@@ -47,7 +47,7 @@
    - "Enrol device" shows the one-time code in large type with a countdown;
    - revoke or suspend with a reason;
    - network CIDRs per location.
-9. **PINs:** search a Person within scope, assign a number, issue a PIN (shown once in a dialog with a "I have handed this over" confirmation), unlock.
+9. **PINs:** search a Person within scope, assign a number, issue a PIN (only with coverage of all the Person's current assignments, or ORG; otherwise the action is disabled with an explanation, KIOSK-SECURITY §4.2) (shown once in a dialog with a "I have handed this over" confirmation), unlock.
 
 ## 3. Employee pages
 
@@ -55,7 +55,7 @@
   - The web never captures attendance (approved: kiosk only for self-service punches).
 - **History:** a week view with daily totals (scheduled versus worked, clearly labelled), exceptions phrased neutrally ("Clock-out not recorded"), and approval state.
 - **Correction request** (P4-D19): from a day, "Something's wrong" opens a form (kind, proposed time or assignment, reason).
-- **Kiosk PIN** (P4-D4): set or change after re-authentication. The PIN rules are shown in plain language.
+- **Kiosk PIN** (P4-D4): set or change with the current password and an authenticator code in the same form. The PIN rules are shown in plain language.
 
 ## 4. Kiosk application
 
@@ -93,20 +93,21 @@ flowchart TD
 
 ### 4.3 States and messages
 
-| State                               | Screen                                                                                                                   |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Not clocked in                      | Primary button "Clock in"; secondary "Confirm a responsibility" (if PRESENCE choices exist)                              |
-| Already clocked in                  | "You're clocked in since 08:31." Buttons: Clock out, Start break, Confirm a responsibility                               |
-| On break                            | "On break since 12:02." End break, Confirm a responsibility                                                              |
-| Multiple eligible responsibilities  | A list of large cards: "Dhuhr — 13:15", "Jumu'ah (congregation 2) — 13:30". Select one; each needs its own confirmation. |
-| No scheduled duty                   | Clock in is still allowed; the confirmation says "Recorded. No scheduled duty was found; a supervisor will review it."   |
-| Missing prior punch (stale session) | As in flow H. "Clock out now" appears only within the maximum length.                                                    |
-| Revoked or suspended device         | Full screen: "This device is not registered for attendance." No PIN pad.                                                 |
-| Invalid PIN or number               | "Number or PIN not recognised." The same for every cause.                                                                |
-| Throttled device                    | "Please wait a moment and try again." (with no count)                                                                    |
-| Network interruption                | "Not recorded. Check the connection and try again." The retry reuses the idempotency key.                                |
-| Duplicate request (replay)          | Shows the original result: "Already recorded at 08:31."                                                                  |
-| Presence outside window (flag mode) | "Recorded for review: this is outside the usual time."                                                                   |
+| State                                  | Screen                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Not clocked in                         | Primary button "Clock in"; secondary "Confirm a responsibility" (if PRESENCE choices exist)                              |
+| Already clocked in                     | "You're clocked in since 08:31." Buttons: Clock out, Start break, Confirm a responsibility                               |
+| On break                               | "On break since 12:02." End break, Confirm a responsibility                                                              |
+| Multiple eligible responsibilities     | A list of large cards: "Dhuhr — 13:15", "Jumu'ah (congregation 2) — 13:30". Select one; each needs its own confirmation. |
+| No scheduled duty                      | Clock in is still allowed; the confirmation says "Recorded. No scheduled duty was found; a supervisor will review it."   |
+| Missing prior punch (stale session)    | As in flow H. "Clock out now" appears only within the maximum length.                                                    |
+| Revoked or suspended device            | Full screen: "This device is not registered for attendance." No PIN pad.                                                 |
+| Invalid PIN or number                  | "Number or PIN not recognised." The same for every cause.                                                                |
+| Throttled device                       | "Please wait a moment and try again." (with no count)                                                                    |
+| Network interruption                   | "Not recorded. Check the connection and try again." The retry reuses the idempotency key.                                |
+| Duplicate request (replay)             | Shows the original result: "Already recorded at 08:31."                                                                  |
+| Presence outside window (flag mode)    | "Recorded for review: this is outside the usual time."                                                                   |
+| No longer eligible, session still open | Only "Clock out" (and "End break") are offered, so an open session can always be closed (KIOSK-SECURITY §4.6)            |
 
 ### 4.4 Wireframes
 

@@ -13,41 +13,41 @@
 
 A **policy** is a named, versioned set of rules. Each change creates a new immutable **revision**.
 
-| Field                                                             | Type                                                | Notes                                                                                          |
-| ----------------------------------------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `mode`                                                            | TIMED, PRESENCE, NONE                               | Required                                                                                       |
-| `recording_methods`                                               | set of KIOSK, MANUAL                                | KIOSK means kiosk capture is allowed. MANUAL is always available to authorized administrators. |
-| `kiosk_actions`                                                   | set of CLOCK, BREAK, PRESENCE                       | Derived from the mode by default; can be narrowed                                              |
-| `timed.max_session_minutes`                                       | int, 60–1440                                        | Default 960 (16 h), P4-D12. Over it, the session is UNRESOLVED.                                |
-| `timed.long_session_minutes`                                      | int or null                                         | `LONG_SESSION` review threshold                                                                |
-| `timed.grace_late_minutes`, `timed.grace_early_departure_minutes` | int or null                                         | Exception classification only (P4-D13). Never changes evidence or durations.                   |
-| `timed.early_arrival_counts_as`                                   | UNSCHEDULED (default) or ATTRIBUTE_TO_NEXT_SEGMENT  | P4-D13. The default never attributes early time automatically.                                 |
-| `rounding`                                                        | NONE (only value in Phase 4)                        | Rounding is not proposed (P4-D13)                                                              |
-| `breaks.kiosk_breaks_enabled`                                     | bool                                                |                                                                                                |
-| `breaks.classification`                                           | PAID or UNPAID for kiosk breaks                     | Applied at derivation from the revision in force                                               |
-| `breaks.required_rules[]`                                         | e.g. `{after_minutes: 300, min_unpaid_minutes: 30}` | Produces only `REQUIRED_BREAK_NOT_TAKEN` exceptions (P4-D14); no automatic deduction           |
-| `presence.window_before_minutes`, `presence.window_after_minutes` | int                                                 | Default 30 / 60 (P4-D11)                                                                       |
-| `presence.outside_window`                                         | FLAG (default) or REFUSE                            | P4-D11                                                                                         |
-| `presence.unscheduled_allowed`                                    | bool                                                | Default true (flag for review)                                                                 |
-| `presence.not_confirmed_exception`                                | bool                                                | Default true                                                                                   |
-| `unscheduled_timed`                                               | FLAG (only value)                                   | Approved: record and flag, never discard                                                       |
-| `approval.required`                                               | bool                                                | Default true for TIMED and PRESENCE                                                            |
-| `approval.blocking_exception_types[]`                             | list                                                | Defaults in ARCHITECTURE §8 (P4-D16)                                                           |
-| `corrections.employee_requests_enabled`                           | bool                                                | P4-D19                                                                                         |
+| Field                                                             | Type                                                | Notes                                                                                                         |
+| ----------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `mode`                                                            | TIMED, PRESENCE, NONE                               | Required                                                                                                      |
+| `recording_methods`                                               | set of KIOSK, MANUAL                                | KIOSK means kiosk capture is allowed. MANUAL is always available to authorized administrators.                |
+| `kiosk_actions`                                                   | set of CLOCK, BREAK, PRESENCE                       | Derived from the mode by default; can be narrowed                                                             |
+| `timed.max_session_minutes`                                       | int, 60–1440                                        | Default 960 (16 h), P4-D12. A **session rule**: read from the source P4-D29 chooses, not from each assignment |
+| `timed.long_session_minutes`                                      | int or null                                         | `LONG_SESSION` review threshold; a session rule (P4-D29)                                                      |
+| `timed.grace_late_minutes`, `timed.grace_early_departure_minutes` | int or null                                         | Exception classification only (P4-D13). Never changes evidence or durations.                                  |
+| `timed.early_arrival_counts_as`                                   | UNSCHEDULED (default) or ATTRIBUTE_TO_NEXT_SEGMENT  | P4-D13. The default never attributes early time automatically.                                                |
+| `rounding`                                                        | NONE (only value in Phase 4)                        | Rounding is not proposed (P4-D13)                                                                             |
+| `breaks.kiosk_breaks_enabled`                                     | bool                                                |                                                                                                               |
+| `breaks.classification`                                           | PAID or UNPAID for kiosk breaks                     | Applied **per allocation** from that allocation's revision (ARCHITECTURE §5)                                  |
+| `breaks.required_rules[]`                                         | e.g. `{after_minutes: 300, min_unpaid_minutes: 30}` | Produces only `REQUIRED_BREAK_NOT_TAKEN` exceptions (P4-D14); no automatic deduction; a session rule (P4-D29) |
+| `presence.window_before_minutes`, `presence.window_after_minutes` | int                                                 | Default 30 / 60 (P4-D11)                                                                                      |
+| `presence.outside_window`                                         | FLAG (default) or REFUSE                            | P4-D11                                                                                                        |
+| `presence.unscheduled_allowed`                                    | bool                                                | Default true (flag for review)                                                                                |
+| `presence.not_confirmed_exception`                                | bool                                                | Default true                                                                                                  |
+| `unscheduled_timed`                                               | FLAG (only value)                                   | Approved: record and flag, never discard                                                                      |
+| `approval.required`                                               | bool                                                | Default true for TIMED and PRESENCE                                                                           |
+| `approval.blocking_exception_types[]`                             | list                                                | Defaults in ARCHITECTURE §8 (P4-D16)                                                                          |
+| `corrections.employee_requests_enabled`                           | bool                                                | P4-D19                                                                                                        |
 
 **NONE** means no kiosk actions, no expected attendance and no missing-attendance exceptions. MANUAL entry is still possible if IOK wants to record something.
 
 ## 3. Bindings and precedence [Proposed; P4-D1]
 
-A **binding** attaches one policy (always its current revision at evaluation time, §5) to a **target**, for an effective date range:
+A **binding** attaches one policy to a **target**, for an effective date range. The policy's content on a date is the **revision effective on that date** (§5), not its latest revision (review F12):
 
-| Target level | Target           | Status                                                                                           |
-| ------------ | ---------------- | ------------------------------------------------------------------------------------------------ |
-| ASSIGNMENT   | one assignment   | Approved (override)                                                                              |
-| POSITION     | one position     | Approved                                                                                         |
-| DEPARTMENT   | —                | Approved but **inactive**: no departments exist (P35). Reserved enum value; resolution skips it. |
-| PROGRAM      | one program      | **Not in the approved chain: P4-D1**                                                             |
-| ORGANIZATION | the organization | Approved (default)                                                                               |
+| Target level | Target                                                                   | Status                                                                                           |
+| ------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| ASSIGNMENT   | one assignment                                                           | Approved (override)                                                                              |
+| POSITION     | one position                                                             | Approved                                                                                         |
+| DEPARTMENT   | —                                                                        | Approved but **inactive**: no departments exist (P35). Reserved enum value; resolution skips it. |
+| PROGRAM      | one program                                                              | **Not in the approved chain: P4-D1**                                                             |
+| ORGANIZATION | the organization (stored as the organization id, never null, review F11) | Approved (default)                                                                               |
 
 **Resolution order for an assignment on a date, with P4-D1 options:**
 
@@ -55,11 +55,14 @@ A **binding** attaches one policy (always its current revision at evaluation tim
 - **(b) Recommended:** ASSIGNMENT → POSITION → PROGRAM → ORGANIZATION. "Teacher" or "Imam" decides the mode wherever they work, and a program supplies defaults (for example Weekend School windows) for positions without their own binding. This keeps the approved order (position before the broader default) and adds program only as a broader default below position.
 - **(c)** ASSIGNMENT → PROGRAM → POSITION → ORGANIZATION. Program rules would override position rules, so an "Imam" policy would be overridden by a "Masjid" program policy. More surprising, and it contradicts "position before department" by analogy.
 
+**A consequence of whole-policy resolution for option (b)** (review F12): because the most specific binding wins entirely (§4), a POSITION binding hides every PROGRAM default for that position, including program-specific windows. For example, if "Teacher" has a POSITION binding, a Weekend School PROGRAM binding never applies to a Weekend School teacher; a different Weekend School rule needs an ASSIGNMENT override or a dedicated position. The Owner should weigh this when choosing between (a) and (b); field-level merge is not proposed (§4).
+
 **Combined position-and-program targets** (for example "Teacher in Weekend School") are **not** proposed. Use assignment overrides, or a dedicated position.
 
 **Equal-specificity conflicts** are prevented structurally:
 
 - at most one binding per (level, target) can be effective on a date, enforced by a database exclusion constraint on `(level, target_id, daterange)`;
+- binding changes are **append-only revisions** of a stable `binding_key`, with a contiguity trigger (DATA-MODEL §9);
 - overlapping bindings for the same target are refused with `409 POLICY_BINDING_CONFLICT`.
 
 So "two position policies for one assignment" cannot happen, because an assignment has exactly one position, one program and one organization. Nothing is resolved at random.
@@ -78,7 +81,8 @@ So "two position policies for one assignment" cannot happen, because an assignme
 - `attendance_policy_revisions` rows are immutable (trigger). Editing a policy creates revision n+1 with an `effective_from` date. The previous revision's effective range closes at the day before. The revision chain is gap-free.
 - **The policy in force** for an assignment on date D is the revision of the winning binding's policy whose effective range contains D.
 - **Snapshots:** every derived record (sessions for their date, confirmations, allocations, exceptions, day summaries) stores the `policy_revision_id` used. An approval stores the derivation hash, which includes these ids. Historical attendance is therefore reproducible: re-running the derivation with the stored revisions yields the same hash (AT33).
-- **No retroactive application:** a new revision's `effective_from` must be ≥ today (organization-local) unless it goes through **recalculation** (§6). Editing a binding's dates is subject to the same rule.
+- **No retroactive application:** a new revision's or binding's `effective_from` must be **after today** (organization-local, review F11), because today may already have evidence. A change effective today or earlier goes through **recalculation** (§6).
+- **Session rules** (P4-D29): the settings marked as session rules in §2 apply to a whole physical session, which may span assignments with different policies. They come from one source per session, recorded on the session; recommended, the ORGANIZATION default revision in force at the session start.
 
 ## 6. Recalculation procedure (for past dates) [Proposed]
 

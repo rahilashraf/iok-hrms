@@ -44,17 +44,18 @@ sequenceDiagram
 **Enrollment rules:**
 
 - **The code:** 10 characters from an unambiguous alphabet (about 50 bits). Stored as SHA-256 only. Single use; expires after 15 minutes; at most 5 attempts per device record.
+- **Enrollment request limits** (review F14): `POST /kiosk/enroll` carries only the code, so a failed attempt cannot always be tied to one device record. Failed enrollments are therefore also limited per source IP (5 per 15 minutes) and globally (30 per hour, with a security notice), database-backed.
 - **On failure:** after 5 failed attempts the pending device is cancelled.
 - **Who enrols:** only `kiosks.manage` (ORGANIZATION scope, restricted; approved), with MFA (existing rule for access beyond one's own data).
 - **Device naming and location:** each device has a unique name, for example "School entrance tablet", and exactly one WorkLocation. Its **permitted actions** are a subset of CLOCK, BREAK and PRESENCE; a masjid-office tablet might be PRESENCE plus CLOCK.
 
 ### 2.2 Device credential (P4-D6)
 
-| Option             | Mechanism                                                                                                                                                                                                                                        | Strengths                                                                                                                                                                                      | Limits                                                                                                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Recommended** | WebCrypto ECDSA P-256 key pair generated in the browser with `extractable: false`, kept in IndexedDB. Every API request is signed over method, path, body hash, server-issued nonce or timestamp, and deviceId. The server holds the public key. | The private key cannot be exported by script; copying site data to another browser does not copy a usable key. Replay is defeated by the nonce and timestamp window. Rotation means re-keying. | A compromised, unlocked device can still be used in place. Some browser storage resets would require re-enrollment, which is acceptable. |
-| B                  | A long random device secret (256-bit) in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/kiosk`, with a server-side hash and rotation on use                                                                                         | Simple                                                                                                                                                                                         | The cookie can be exported and replayed from another machine (for example via devtools or a backup). Weaker against cloning.             |
-| C                  | MDM-managed client certificate (mutual TLS)                                                                                                                                                                                                      | Strong device binding                                                                                                                                                                          | Railway's edge TLS termination makes mutual TLS impractical without extra infrastructure; operational burden                             |
+| Option             | Mechanism                                                                                                                                                                                                                                                                          | Strengths                                                                                                                                                                                                                                 | Limits                                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Recommended** | WebCrypto ECDSA P-256 key pair generated in the browser with `extractable: false`, kept in IndexedDB. Every API request is signed over method, path, body hash, a single-use server-issued nonce (no timestamp window, review F14), and deviceId. The server holds the public key. | The private key cannot be exported by script; copying site data to another browser does not copy a usable key. Replay is defeated by the single-use nonce; device clock skew therefore never refuses a request. Rotation means re-keying. | A compromised, unlocked device can still be used in place. Some browser storage resets would require re-enrollment, which is acceptable. |
+| B                  | A long random device secret (256-bit) in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/kiosk`, with a server-side hash and rotation on use                                                                                                                           | Simple                                                                                                                                                                                                                                    | The cookie can be exported and replayed from another machine (for example via devtools or a backup). Weaker against cloning.             |
+| C                  | MDM-managed client certificate (mutual TLS)                                                                                                                                                                                                                                        | Strong device binding                                                                                                                                                                                                                     | Railway's edge TLS termination makes mutual TLS impractical without extra infrastructure; operational burden                             |
 
 **Operational controls** recommended with any option: Samsung tablets in a locked kiosk mode (Android screen pinning, or Samsung Knox / MDM kiosk mode if IOK has it), a dedicated browser profile, screen lock disabled only while pinned, and physical mounting.
 
@@ -77,7 +78,7 @@ sequenceDiagram
 
 **Recommendation:**
 
-- device possession (A) **plus** a per-location network allowlist in **flag** mode: requests from outside the list are accepted, with a `NETWORK_UNEXPECTED` device event and a security notice;
+- device possession (A) **plus** a per-location network allowlist in **flag** mode: requests from outside the list are accepted, with a `NETWORK_UNEXPECTED` device event, a security notice **and** a `NETWORK_UNEXPECTED` attendance exception on the captured event that blocks approval (review F7). Trade-off: flag mode never loses evidence but adds reviewer work for every off-network capture; refuse mode loses evidence that must then be entered manually (P4-D7);
 - the Owner may choose **refuse** mode once IOK's egress IPs are stable;
 - physical controls: mounting, kiosk mode, revoke on loss.
 
@@ -96,8 +97,8 @@ sequenceDiagram
 
 ### 4.2 Issuance and reset (P4-D4)
 
-- **Recommended:** a user with `attendance.manage_pins` covering one of the Person's assignments issues a **random** 6-digit PIN. It is shown once on screen to be handed over privately, and is never emailed or logged.
-- **Self-service:** Persons with a linked web account and MFA may also set or reset their own PIN in My Attendance after re-authentication.
+- **Recommended:** a user with `attendance.manage_pins` covering **every** current assignment of the Person, or ORGANIZATION scope, issues a **random** 6-digit PIN (review F15). The PIN unlocks kiosk actions for all of the Person's programs, so a single-program manager cannot issue it for a multi-program Person; alternatively, a PIN issued with partial coverage is marked "must change" and works only after the Person sets their own PIN in My Attendance. It is shown once on screen to be handed over privately, and is never emailed or logged.
+- **Self-service:** Persons with a linked web account and MFA may also set or reset their own PIN in My Attendance. **Step-up** (review F15): the request carries the current password and a fresh TOTP code, verified server-side in the same request; a session alone is not enough.
 - **Rules:**
   - no PIN equal to the attendance number, or with a trivial pattern (000000, 123456, repeated or sequential digits);
   - optionally, a forced change at first kiosk use is **not** proposed, because kiosk PIN change flows lengthen queues.
@@ -117,32 +118,34 @@ sequenceDiagram
 
 The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person counters), not in-memory, so it survives restarts and multiple instances.
 
-| Control           | Recommended default                                                                                                                           |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Per Person        | 5 consecutive failures lock kiosk PIN use for 15 minutes, doubling up to 4 h. An alert goes to administrators after the second lock in a day. |
-| Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                           |
-| Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                       |
-| Unknown number    | Counts toward the device limit only                                                                                                           |
+| Control           | Recommended default                                                                                                                                                                                                                                                                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per Person        | 5 consecutive failures **on one device** lock that Person on that device for 15 minutes; 10 failures across devices lock the Person on every device, doubling up to 4 h (review F15). Scoping the first lock to the device stops a stranger at one tablet from locking a Person out everywhere. An alert goes to administrators after the second lock in a day. |
+| Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                                                                                                                                                                                                                                             |
+| Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                                                                                                                                                                                                                                         |
+| Unknown number    | Counts toward the device limit only                                                                                                                                                                                                                                                                                                                             |
 
 **Enumeration resistance:**
 
 - unknown number, wrong PIN and locked Person all return the **same** response, `401 KIOSK_IDENTIFICATION_FAILED` with the text "Number or PIN not recognised", in the same time;
 - a locked Person is told nothing different at the kiosk; lockouts are visible only to administrators;
-- the `kiosk_auth_attempts` rows store the device, a hashed attendance number, the outcome and the time, never the PIN.
+- the `kiosk_auth_attempts` rows store the device, an **HMAC** of the attendance number keyed with the pepper (review F21; a plain hash of a 4–6 digit number is trivially reversible), the outcome and the time, never the PIN.
 
 ### 4.5 The interaction token
 
 - After a successful PIN, the API returns an opaque **interaction token**:
   - 256-bit random, stored hashed;
   - bound to (device, Person, pin_version, credential_version);
-  - expires after 60 seconds, or immediately after one committed action, or 3 actions at most (for example "end break" then "confirm Dhuhr").
+  - **rule** (review F14): valid for up to **3 committed actions within 60 seconds** of issue (for example "end break" then "confirm Dhuhr"), whichever limit comes first. "End interaction" or the idle reset revokes it early.
+- **Check order:** device signature and nonce, then the idempotency replay lookup, then the token (CONCURRENCY §5). A replayed request returns its stored result without consuming the token.
 - It authorizes **only** the kiosk action endpoints for that Person on that device.
 - **It is not a session:** no cookie, no `/me` access, no profile, no schedule beyond the Person's eligible kiosk actions, and no web route accepts it (AT41).
 - **Revocation:** a PIN reset or device revocation invalidates outstanding tokens through the bound versions.
 
 ### 4.6 Eligibility and revocation when access changes
 
-- A PIN works only while the Person has at least one **current** ACTIVE assignment whose resolved policy allows KIOSK recording. This needs no separate "effective dates", which resolves REQUIREMENTS N4.
+- A PIN works only while the Person has at least one **current** ACTIVE assignment whose resolved policy allows KIOSK recording. This needs no separate "effective dates"; it is **proposed** as the resolution of REQUIREMENTS N4, subject to Owner review (review F21).
+- **An open session can always be closed** (review F21): if eligibility lapses while a session is OPEN (for example the assignment ended at midnight), the Person can still identify to clock out or end a break of that session. No other action is offered.
 - **When eligibility ends**, PIN verification fails with the same generic response, and the administrator view shows "not eligible". Causes: an engagement or assignment ends, the Person becomes inactive or merged, or the policy changes to NONE or manual-only.
 
 ### 4.7 Safeguarding and kiosks (P4-D10)
@@ -185,7 +188,7 @@ It **never** shows:
 | Kiosk impersonation (a fake client)        | Device signature (§2.2); the public URL is useless without a key                                                                                                                                                                                                                                                 |
 | Stolen or cloned device credential         | Non-extractable key (option A); revocation; network allowlist; last-seen anomalies                                                                                                                                                                                                                               |
 | Unauthorized remote attendance (from home) | Device possession; network allowlist (P4-D7); `NETWORK_UNEXPECTED` flag                                                                                                                                                                                                                                          |
-| Replay of a captured request               | Signed nonce or timestamp (±60 s); idempotency keys; interaction tokens single-use per action                                                                                                                                                                                                                    |
+| Replay of a captured request               | Signed single-use server nonce; idempotency keys; interaction tokens (≤ 3 actions within 60 s)                                                                                                                                                                                                                   |
 | Duplicate submissions                      | Device-scoped idempotency (24 h replay); session state machine                                                                                                                                                                                                                                                   |
 | Concurrent clock-in on two kiosks          | Person lock; one-open-session index (CONCURRENCY §4.1)                                                                                                                                                                                                                                                           |
 | Device revocation race                     | Device row `FOR SHARE` in capture versus `FOR UPDATE` in revocation                                                                                                                                                                                                                                              |

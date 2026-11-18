@@ -73,14 +73,16 @@ flowchart LR
 
 ### 3.1 Event types [Proposed]
 
-| Type                        | Source        | Meaning                                                                               |
-| --------------------------- | ------------- | ------------------------------------------------------------------------------------- |
-| `CLOCK_IN`                  | KIOSK, MANUAL | Start of physical timed work                                                          |
-| `CLOCK_OUT`                 | KIOSK, MANUAL | End of physical timed work                                                            |
-| `BREAK_START` / `BREAK_END` | KIOSK, MANUAL | A break within a timed session                                                        |
-| `PRESENCE_CONFIRM`          | KIOSK, MANUAL | Confirms one published occurrence (or an unscheduled presence, flagged)               |
-| `CORRECTION`                | MANUAL        | Replaces the asserted time or attributes of one earlier event (`supersedes_event_id`) |
-| `VOID`                      | MANUAL        | Invalidates one earlier event (`supersedes_event_id`), with a reason                  |
+| Type                        | Source        | Meaning                                                                                                             |
+| --------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `CLOCK_IN`                  | KIOSK, MANUAL | Start of physical timed work                                                                                        |
+| `CLOCK_OUT`                 | KIOSK, MANUAL | End of physical timed work                                                                                          |
+| `BREAK_START` / `BREAK_END` | KIOSK, MANUAL | A break within a timed session                                                                                      |
+| `PRESENCE_CONFIRM`          | KIOSK, MANUAL | Confirms one published occurrence (or an unscheduled presence, flagged)                                             |
+| `CORRECTION`                | MANUAL        | Replaces the asserted time or attributes of one earlier event (`supersedes_event_id`)                               |
+| `VOID`                      | MANUAL        | Invalidates one earlier event (`supersedes_event_id`), with a reason                                                |
+| `SESSION_ABANDONED`         | KIOSK, MANUAL | The employee chose "Start a new session" while an earlier session was open (§4.3); it marks that session UNRESOLVED |
+| `SESSION_UNRESOLVED`        | SYSTEM        | The detection job found an open session past its maximum length (§4.3)                                              |
 
 **Rules:**
 
@@ -106,6 +108,15 @@ The full definitions are in DATA-MODEL §3. Each event stores:
 
 Rows are protected against update and delete by a trigger, as for `audit_events`.
 
+### 3.2a Canonical replay [Proposed, review F8]
+
+Derived state is a pure function of the Person's live events, so it can be rebuilt after restore or a derivation-version change:
+
+1. **Live events:** an event is live unless a `VOID` targets it. A `CORRECTION` replaces the asserted fields of its target; a correction of a correction replaces the latest link, so each chain has exactly one effective head. A `VOID` of a `CORRECTION` restores the previous link. Chains cannot branch: a second correction of the same superseded event is refused (`409 ALREADY_SUPERSEDED`), enforced by a partial unique index on `supersedes_event_id`.
+2. **Order:** effective events are replayed by `(occurred_at, received_at, id)`. Manual events asserted in the past therefore replay at their asserted instant, not at their entry time.
+3. **State transitions** follow §4.3. `SESSION_ABANDONED` and `SESSION_UNRESOLVED` are replayed as the transitions to UNRESOLVED, so a replay never depends on the wall clock at replay time.
+4. A replayed event that is invalid for the replayed state (for example a corrected clock-out now earlier than its clock-in) produces no transition and an exception (`INCONSISTENT_EVIDENCE`, BLOCKS_APPROVAL). Evidence is never discarded.
+
 ### 3.3 Trusted and untrusted time [Proposed]
 
 - **Trusted:** the server clock (the injected `Clock`) at receipt of a kiosk request. `occurred_at = received_at` for kiosk events.
@@ -124,6 +135,7 @@ Rows are protected against update and delete by a trigger, as for `audit_events`
 A **timed session** is one Person's continuous physical timed work, from a `CLOCK_IN` to a `CLOCK_OUT`. It is derived from events.
 
 - **Approved single-clock-in rule:** at most one `OPEN` session per Person, whatever the location, device or number of assignments. This is enforced by a partial unique index (`UNIQUE (person_id) WHERE status = 'OPEN'`).
+- **Non-overlapping sessions** (review F1): every session stores `horizon_at`, the latest instant it can cover while it has no end. It is set to start + the maximum length when opened, and to the new clock-in instant when the employee chooses "Start a new session". An exclusion constraint over `tstzrange(start_at, coalesce(end_at, horizon_at))` prevents two non-void sessions of a Person from overlapping, without the database needing to read policy (DATA-MODEL §5).
 - Multiple open sessions per Person are **not** supported.
 - The session's attribution date is the local date of its start (S6), consistent with Phase 3.
 
@@ -144,28 +156,45 @@ stateDiagram-v2
 
 The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** record, not to the session (§10). This keeps evidence-derived state separate from the review decision.
 
+**Mapping from the approved state machines** (HRMS-SPEC; review F17). The approved machines are split across records here; no approved state is dropped:
+
+| Approved state                             | Proposed representation                                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------------- |
+| TIMED: open / closed                       | `timed_sessions.status` OPEN / CLOSED                                        |
+| TIMED: missing clock-out                   | Session UNRESOLVED + `MISSING_CLOCK_OUT` exception                           |
+| TIMED: PENDING_REVIEW                      | Assignment-day approval PENDING                                              |
+| TIMED: disputed                            | An open correction request or a BLOCKS_APPROVAL exception on the day         |
+| TIMED: approved / rejected                 | Approval APPROVED / REJECTED                                                 |
+| PRESENCE: EXPECTED                         | A published PRESENCE segment with no live confirmation (derived, not stored) |
+| PRESENCE: RECORDED                         | `presence_confirmations` CONFIRMED                                           |
+| PRESENCE: FLAGGED                          | `presence_confirmations` FLAGGED + exception                                 |
+| Fulfilment EXPECTED → EVIDENCED            | Segment with no allocation or confirmation → with one                        |
+| Fulfilment APPROVED / EXCEPTION / REJECTED | Approval APPROVED / open exception on the segment / approval REJECTED        |
+
 ### 4.3 Transitions
 
-| Request                                  | Current state                                                             | Outcome                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Clock-in                                 | No open session                                                           | `CLOCK_IN` event; session `OPEN`                                                                                                                                                                                                                                                                                                                                                            |
-| Clock-in                                 | Open session, started today, within the maximum length                    | **Refused** `409 ALREADY_CLOCKED_IN` with the current state ("Clocked in since 08:31"). No event. The kiosk offers clock-out.                                                                                                                                                                                                                                                               |
-| Clock-in                                 | Open session older than the maximum length, or started on an earlier date | P4-D12, recommended: the kiosk shows "You are still clocked in since Tue 08:30" with two choices. **Clock out now** records a `CLOCK_OUT` at the current time, but only when within the maximum length; otherwise it is not offered. **Start a new session** marks the old session `UNRESOLVED` with a `MISSING_CLOCK_OUT` exception and opens a new session. No end time is ever invented. |
-| Clock-out                                | Open session                                                              | `CLOCK_OUT` event; session `CLOSED`. An open break is closed at the same instant, with a `BREAK_END_MISSING` exception.                                                                                                                                                                                                                                                                     |
-| Clock-out                                | No open session                                                           | **Refused** `409 NOT_CLOCKED_IN`. The kiosk offers "Record a clock-out anyway". That is a `CLOCK_OUT` event with no session, recorded as an orphan, with a `MISSING_CLOCK_IN` exception for review.                                                                                                                                                                                         |
-| Duplicate request (same idempotency key) | Any                                                                       | The stored response is replayed. Nothing new is written.                                                                                                                                                                                                                                                                                                                                    |
-| Two kiosks, simultaneous clock-in        | No open session                                                           | Serialized by the Person lock. The first opens the session; the second gets `409 ALREADY_CLOCKED_IN` (CONCURRENCY §4.1).                                                                                                                                                                                                                                                                    |
+| Request                                  | Current state                                                             | Outcome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Clock-in                                 | No open session                                                           | `CLOCK_IN` event; session `OPEN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Clock-in                                 | Open session, started today, within the maximum length                    | **Refused** `409 ALREADY_CLOCKED_IN` with the current state ("Clocked in since 08:31"). No event. The kiosk offers clock-out.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Clock-in                                 | Open session older than the maximum length, or started on an earlier date | P4-D12, recommended: the kiosk shows "You are still clocked in since Tue 08:30" with two choices. **Clock out now** records a `CLOCK_OUT` at the current time, but only when within the maximum length; otherwise it is not offered. **Start a new session** appends `SESSION_ABANDONED`, marks the old session `UNRESOLVED` with a `MISSING_CLOCK_OUT` exception, sets its `horizon_at` to the new clock-in instant, and opens a new session. No end time is ever invented; a reviewer's later end must not pass the horizon. |
+| Clock-out                                | Open session                                                              | `CLOCK_OUT` event; session `CLOSED`. An open break is closed at the same instant, with a `BREAK_END_MISSING` exception.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Clock-out                                | No open session                                                           | **Refused** `409 NOT_CLOCKED_IN`. The kiosk offers "Record a clock-out anyway". That is a `CLOCK_OUT` event with no session, recorded as an orphan, with a `MISSING_CLOCK_IN` exception for review.                                                                                                                                                                                                                                                                                                                            |
+| Duplicate request (same idempotency key) | Any                                                                       | The stored response is replayed. Nothing new is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Two kiosks, simultaneous clock-in        | No open session                                                           | Serialized by the Person lock. The first opens the session; the second gets `409 ALREADY_CLOCKED_IN` (CONCURRENCY §4.1).                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### 4.4 Overnight and DST
 
 - Durations are always `end_instant − start_instant`, so a session across a DST change is 1 h shorter (spring) or longer (autumn) than its wall-clock span. This is consistent with Phase 3 (`DST_DURATION_CHANGED`).
 - A session crossing midnight belongs to its start date (S6). Its allocations are computed per segment, and each segment keeps its own `localDate`.
-- The maximum session length is a policy setting, recommended at 16 h (P4-D12). It is never longer than 24 h, the Phase 3 maximum occurrence length (S4).
+- The maximum session length is a **session rule** (P4-D29), recommended at 16 h (P4-D12). It is never longer than 24 h, the Phase 3 maximum occurrence length (S4).
+- **Session rules** (review F2): a session can span assignments with different policies, so settings that apply to the session as a whole (maximum length, long-session threshold, break-required rule) cannot come from one assignment's policy. P4-D29 decides where they come from; recommended: the ORGANIZATION default revision in force at the session start, recorded on the session.
 
 ## 5. Breaks
 
 - **Physical evidence:** `BREAK_START` and `BREAK_END` events inside an open session. A derived `session_breaks` row holds at most one open break per session (partial unique index).
-- **Classification** as paid or unpaid comes from the **policy** in force for the session, recorded as its revision. It is never entered at the kiosk. The kiosk's break action is a single "Start break" or "End break".
+- **Classification** as paid or unpaid is decided **per allocation** (review F2): each allocation's policy revision says whether a break inside it is paid. It is never entered at the kiosk. The kiosk's break action is a single "Start break" or "End break".
+- **Person-level net unique time** subtracts a break interval when it is unpaid under **every** allocation it overlaps, and the unpaid parts of a mixed break are reported per assignment. A break inside unallocated time follows the session rules (P4-D29). This keeps the single deduction rule explicit when policies differ.
 - **Unpaid break time** is subtracted **once**, at Person level, from the union of physical intervals: net unique worked time is the union of sessions minus the union of unpaid breaks (approved).
   - For assignment attribution, each allocation's attributed time is its intersection with the session minus the unpaid break intervals inside it. So a break during two simultaneous assignments reduces both attributions, which is correct because neither was being worked.
   - It reduces unique time only once, because unique time is computed separately as the union.
@@ -209,25 +238,26 @@ For one Person and one attribution date window:
 1. `S` = the physical session intervals (half-open); `B` = the unpaid break intervals inside `S`.
 2. `T` = the TIMED segments (ORIGINAL or COVERAGE) of the Person. UNCOVERED segments belong to nobody and are never allocated (approved).
 3. For each segment `t` in `T`, the **allocation** is `t ∩ S`, with net attributed time `(t ∩ S) − B`, if non-empty. It records `segment_role`, `occurrence_id`, `occurrence_revision`, `coverage_assignment_id`, `assignment_id` and `policy_revision_id`.
-4. **Authorization status of overlapping allocations:** if two allocations of the same Person overlap, the overlap is `AUTHORIZED` when both segments carry a common active overlap authorization id. Otherwise it is `UNAUTHORIZED`, with an exception. The evidence and both allocations are kept; nothing is silently attributed (approved).
+4. **Authorization status of overlapping allocations:** if two allocations of the same Person overlap, the overlap is `AUTHORIZED` when both segments carry a common overlap authorization id that was **in force at the overlapping instant** (approved and not yet revoked at that time, review F3). It is not classified from the authorization's live status, which Phase 3 uses for its own warnings (`overlap-detection.ts`). Otherwise it is `UNAUTHORIZED`, with an exception. A later revocation is a recompute trigger (§7.4) that affects only days after the revocation instant, and the reviewer sees a preview. The evidence and both allocations are kept; nothing is silently attributed (approved).
 5. **Unallocated time:** `S − ⋃T` (and time matched only by NONE or PRESENCE assignments) is an **unscheduled interval**. It gets an `UNSCHEDULED_ATTENDANCE` exception and no assignment until a reviewer allocates it (P4-D15).
    - The employee's optional kiosk declaration is stored on the event as `declared_assignment_id`. It pre-fills the reviewer's choice but is never applied automatically.
+   - **Ambiguity** (review F20): an unscheduled interval is `AMBIGUOUS_ALLOCATION` instead of `UNSCHEDULED_ATTENDANCE` when the Person has two or more active TIMED assignments that could receive it on that date. The derivation never picks one.
 6. **Durations** (minutes, computed from instants):
 
-| Measure                                    | Formula                                                   | Notes                                               |
-| ------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------- |
-| Physical                                   | `measure(⋃S)`                                             | Person level                                        |
-| Net unique worked                          | `measure(⋃S − ⋃B)`                                        | Person level; never summed across assignments       |
-| Attributed per assignment                  | `measure(⋃(t ∩ S) − B)` over that assignment's segments   | Can sum to more than unique time across assignments |
-| Unique scheduled (SA24)                    | `measure(⋃T_all)` over all published segments of any mode | Labelled "scheduled, not worked"                    |
-| Attributed scheduled per assignment (SA24) | `measure(⋃ segments of the assignment)`                   | Labelled "scheduled, not worked"                    |
+| Measure                                    | Formula                                                                                               | Notes                                               |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Physical                                   | `measure(⋃S)`                                                                                         | Person level                                        |
+| Net unique worked                          | `measure(⋃S − ⋃B)`                                                                                    | Person level; never summed across assignments       |
+| Attributed per assignment                  | `measure(⋃(t ∩ S) − B)` over that assignment's segments                                               | Can sum to more than unique time across assignments |
+| Unique scheduled (SA24)                    | `measure(⋃T_all)` over all published segments of any mode (whether PRESENCE segments count is P4-D33) | Labelled "scheduled, not worked"                    |
+| Attributed scheduled per assignment (SA24) | `measure(⋃ segments of the assignment)`                                                               | Labelled "scheduled, not worked"                    |
 
 **Worked example (approved):**
 
-- School 08:30–15:30 and Hifdh 10:00–12:00 (authorized), one session 08:30–15:30 with no break.
+- School 08:30–15:30 and Hifdh 11:00–13:00 (authorized), one session 08:30–15:30 with no break (HRMS-SPEC test case 1).
 - Physical 7 h, net unique 7 h, attributed School 7 h, Hifdh 2 h.
 - Unique scheduled 7 h, attributed scheduled 9 h.
-- With an unpaid break 12:00–12:30: net unique 6.5 h, School 6.5 h, Hifdh 2 h (the break is outside Hifdh).
+- With an unpaid break 12:00–12:30 under both policies: net unique 6.5 h, School 6.5 h, Hifdh 1.5 h. The break is subtracted once from unique time, and from each attribution it overlaps (§5).
 
 ### 7.3 Partial matches, adjacency, and paid versus unpaid
 
@@ -241,34 +271,41 @@ For one Person and one attribution date window:
 ### 7.4 Derivation storage and recalculation
 
 - **Storage:** allocations and per-day summaries are stored as rows, recomputed per Person-day whenever their inputs change: a new event, a correction, a schedule publication affecting the Person, or an approved policy recalculation. Each row records:
-  - a `derivation_hash` over its inputs: event ids, occurrence revisions and policy revision ids;
+  - a `derivation_hash` over the `derivation_version`, its inputs and its **canonical outputs** (review F9): the effective event ids, each segment's **fingerprint** (below), the policy revision ids, the overlap authorization states used, and the sorted allocation intervals and minutes;
   - the derivation version.
-- **Approved days:** an approval stores the hash of what it approved. A recomputation that changes the hash invalidates the approval (§10).
+- **Segment fingerprint** (review F4): `occurrenceRevision` alone does not change when a coverage or a release request changes the segment. The allocation therefore stores the segment's own interval, role and coverage assignment, and a fingerprint of them. Phase 4 additively extends the internal segment with the coverage and request revisions it was derived from (an internal, additive change to `ExpectedWorkService`, not to its HTTP contract). The exact expectation is reconstructable from the stored interval plus those revisions, not from the occurrence revision alone.
+- **Recompute queue** (review F5): every transaction that can change derivation inputs (an attendance event, a schedule publication, an overlap revocation, an assignment change, an approved recalculation) inserts `attendance_recompute_requests (person_id, local_date, reason, source_ref)` rows in the **same transaction**. The job (P4-D22) drains them idempotently, and attendance writes drain their own Person-day synchronously. A Person-day with a pending request cannot be approved (`409 ATTENDANCE_RECOMPUTE_PENDING`). Consistency after publication is therefore **eventual but durable**: no change is lost if the process stops after commit.
+- **Overnight closure** (review F20): a session crossing midnight touches two attribution dates. Recomputing either date recomputes the session's start date and every date its allocations reach.
+- **Approved days:** an approval stores the hash of what it approved, **per assignment-day** (review F6). The assignment-day hash covers that assignment's allocations and confirmations **and** the Person-level inputs they depend on (the session and break intervals they intersect). A recomputation that changes the hash invalidates the approval (§10).
 - **Schedule changes after capture** follow [`PHASE-3-INTEGRATION.md`](PHASE-3-INTEGRATION.md) §4.
 
 ## 8. Attendance exceptions
 
 **Model** (DATA-MODEL §8): `type`, `severity`, `status`, `person_id`, `local_date`, the subject references (event, session, confirmation, allocation, occurrence), `owner_program_id` (the program whose reviewers own it, or null for organization), a `dedupe_key` (unique while open), and the resolution fields (actor, reason, time).
 
-| Type                                               | Raised when                                                            | Default severity (P4-D16)                                            |
-| -------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `MISSING_CLOCK_IN`                                 | Orphan clock-out recorded                                              | REVIEW                                                               |
-| `MISSING_CLOCK_OUT`                                | Session UNRESOLVED (maximum length exceeded, or a new session started) | BLOCKS_APPROVAL                                                      |
-| `DUPLICATE_ATTEMPT`                                | Repeated non-idempotent attempts (informational aggregate)             | INFO                                                                 |
-| `UNSCHEDULED_ATTENDANCE`                           | Unallocated timed interval                                             | BLOCKS_APPROVAL (of that interval)                                   |
-| `LATE_START` / `EARLY_DEPARTURE`                   | Beyond the policy grace (P4-D13)                                       | INFO                                                                 |
-| `LONG_SESSION`                                     | Over the policy threshold but under the maximum length                 | REVIEW                                                               |
-| `REQUIRED_BREAK_NOT_TAKEN`                         | Policy break rule not met                                              | REVIEW                                                               |
-| `BREAK_END_MISSING`                                | Break closed at clock-out                                              | REVIEW                                                               |
-| `PRESENCE_NOT_CONFIRMED`                           | PRESENCE segment window ended without confirmation                     | REVIEW                                                               |
-| `PRESENCE_OUTSIDE_WINDOW` / `UNSCHEDULED_PRESENCE` | Flagged confirmation                                                   | BLOCKS_APPROVAL (of that confirmation)                               |
-| `AMBIGUOUS_ALLOCATION`                             | More than one candidate assignment and no rule decides it              | BLOCKS_APPROVAL                                                      |
-| `UNAUTHORIZED_OVERLAP`                             | Overlapping allocations without a common authorization                 | BLOCKS_APPROVAL                                                      |
-| `SCHEDULE_CHANGED_AFTER_CAPTURE`                   | Published change to a segment with evidence                            | REVIEW (BLOCKS if the day was approved: the approval is invalidated) |
-| `DELAYED_SUBMISSION`                               | Only if P4-D8 allows queuing                                           | BLOCKS_APPROVAL                                                      |
-| `LOCATION_MISMATCH`                                | Device location differs from the assignment's work location (P4-D27)   | INFO                                                                 |
+| Type                                               | Raised when                                                                 | Default severity (P4-D16)                                            |
+| -------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `MISSING_CLOCK_IN`                                 | Orphan clock-out recorded                                                   | REVIEW                                                               |
+| `MISSING_CLOCK_OUT`                                | Session UNRESOLVED (maximum length exceeded, or a new session started)      | BLOCKS_APPROVAL                                                      |
+| `DUPLICATE_ATTEMPT`                                | Repeated non-idempotent attempts (informational aggregate)                  | INFO                                                                 |
+| `UNSCHEDULED_ATTENDANCE`                           | Unallocated timed interval                                                  | BLOCKS_APPROVAL (of that interval)                                   |
+| `LATE_START` / `EARLY_DEPARTURE`                   | Beyond the policy grace (P4-D13)                                            | INFO                                                                 |
+| `LONG_SESSION`                                     | Over the policy threshold but under the maximum length                      | REVIEW                                                               |
+| `REQUIRED_BREAK_NOT_TAKEN`                         | Policy break rule not met                                                   | REVIEW                                                               |
+| `BREAK_END_MISSING`                                | Break closed at clock-out                                                   | REVIEW                                                               |
+| `PRESENCE_NOT_CONFIRMED`                           | PRESENCE segment window ended without confirmation                          | REVIEW                                                               |
+| `PRESENCE_OUTSIDE_WINDOW` / `UNSCHEDULED_PRESENCE` | Flagged confirmation                                                        | BLOCKS_APPROVAL (of that confirmation)                               |
+| `AMBIGUOUS_ALLOCATION`                             | More than one candidate assignment and no rule decides it                   | BLOCKS_APPROVAL                                                      |
+| `UNAUTHORIZED_OVERLAP`                             | Overlapping allocations without a common authorization                      | BLOCKS_APPROVAL                                                      |
+| `SCHEDULE_CHANGED_AFTER_CAPTURE`                   | Published change to a segment with evidence                                 | REVIEW (BLOCKS if the day was approved: the approval is invalidated) |
+| `DELAYED_SUBMISSION`                               | Only if P4-D8 allows queuing                                                | BLOCKS_APPROVAL                                                      |
+| `LOCATION_MISMATCH`                                | Device location differs from the assignment's work location (P4-D27)        | INFO                                                                 |
+| `NETWORK_UNEXPECTED`                               | Event accepted from an unregistered network in flag mode (P4-D7, review F7) | BLOCKS_APPROVAL                                                      |
+| `INCONSISTENT_EVIDENCE`                            | Replay found an event invalid for its state (§3.2a)                         | BLOCKS_APPROVAL                                                      |
 
 **Device problems are not attendance exceptions:** `DEVICE_REVOKED_ATTEMPT`, `DEVICE_CLOCK_SKEW` and `PIN_LOCKOUT` are device or security events, shown in kiosk management and the security log, never on an employee's record (P4-D16).
+
+**Deduplication** (review F10): the `dedupe_key` is the cause plus a fingerprint of its inputs (for example the session id and its horizon for `MISSING_CLOCK_OUT`). It is unique across OPEN, RESOLVED and DISMISSED rows, so a re-derivation with the same inputs never re-raises a dismissed exception; a changed fingerprint raises a new one.
 
 **Lifecycle:**
 
@@ -285,7 +322,8 @@ stateDiagram-v2
 
 ## 9. Corrections
 
-- **Administrative correction or entry:** users with `attendance.manage` covering the assignment (program-scoped) append `MANUAL`, `CORRECTION` or `VOID` events with a required reason. The derivation is recomputed; affected approvals are invalidated; everything is audited.
+- **Administrative correction or entry:** users with `attendance.manage` covering the assignment (program-scoped) append `MANUAL`, `CORRECTION` or `VOID` events with a required reason.
+  - **Person-level evidence** (review F6): a clock-in, clock-out or break belongs to the Person, not to one program. Correcting or voiding it, or resolving a Person-level exception, needs `attendance.manage` covering **every** assignment whose allocations it changes, or ORGANIZATION scope. A program manager without that coverage files a correction request instead. The derivation is recomputed; affected approvals are invalidated; everything is audited.
   - The original event is never changed or deleted, and the history shows both.
 - **Employee correction requests** (P4-D19, only for Persons with linked web accounts):
   - the employee submits a request (for example "I forgot to clock out at 15:30 on 12 Dec") with a reason;
@@ -314,9 +352,10 @@ stateDiagram-v2
   REOPENED --> PENDING
 ```
 
-- **Approval binding:** an approval stores `derivation_hash` and the row version. Approving checks the hash against the current derivation, under the Person lock (CONCURRENCY §4.6).
+- **Approval binding:** an approval stores the assignment-day `derivation_hash` (§7.4) and the row version. Approving checks the hash against the current derivation and that no recompute request is pending, under the Person lock (CONCURRENCY §4.6).
+- **Partial approval** (review F18): a Person-day is "fully approved" only when every assignment-day with allocations or confirmations is APPROVED. Phase 6 reads per assignment-day; it never infers a full day from a partial set.
 - **Approvers:** `attendance.approve` covering the assignment's program, or ASSIGNED_PEOPLE for supervisors. Never one's own record (approved), and never the author of a correction in the same derivation (P4-D28).
-  - Which supervisor applies, the one current on the duty's date or the one current now, is P4-D17. Phase 3 left this "to be confirmed in Phase 4".
+  - Which supervisor applies, the one current on the duty's date or the one current now, is P4-D17 (recommended: the relationship in force on the duty date, review F16). Phase 3 left this "to be confirmed in Phase 4".
 - **Independent of payroll:** this machine is separate from Phase 6 payroll-run states. Phase 6 consumes APPROVED attendance and may lock it with its own run snapshots later.
 
 ## 11. Daily attendance and timesheets (read models)
@@ -346,7 +385,7 @@ stateDiagram-v2
 
 See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
 
-- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17).
+- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17). Session and break times are **clipped** to the reader's covered allocations (review F6), so a reader does not learn when the Person worked for another program.
 - **Protected Persons:** attendance about an age-protected Person is visible only with `workforce.read_minors` (existing pattern).
 - **Kiosk privacy:** the kiosk shows no directory, schedule details beyond the Person's own eligible actions, history, or protected data, and it clears itself after each interaction (KIOSK-SECURITY §5).
 
@@ -356,9 +395,11 @@ See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
   - the evidence and timeline layers are Person-based, so a volunteer engagement's assignment can use the same kiosk flow when its policy is TIMED;
   - Phase 5 adds `volunteer_service_records` referencing `attendance_events` and sessions (`attendanceRef`, HRMS-SPEC), with its own supervisor approval and certification;
   - Phase 4 reserves the source value `VOLUNTEER_MANUAL` and keeps allocations assignment-agnostic.
+  - **One approval path** (P4-D32, review F18): recommended, a volunteer engagement's time is approved **only** through the Phase 5 volunteer service record; Phase 4 attendance approvals are not created for volunteer assignments, so the same time is never approved twice. Walk-in volunteers with no assignment are Phase 5 records, not unscheduled attendance.
   - No volunteer approval or certification is built in Phase 4.
 - **Phase 6, compensation:**
-  - consumes APPROVED attendance through a read contract (`ApprovedAttendanceDay`): Person, assignment, date, net attributed minutes, unique Person minutes, presence confirmations, segments with coverage pay category, and the approval id and hash;
+  - consumes APPROVED attendance through a read contract (`ApprovedAttendanceDay`, per assignment-day): Person, assignment, date, net attributed minutes, presence confirmations, segments with coverage pay category, and the approval id and hash;
+  - unique Person minutes are a separate `AttendancePersonDay` object (review F18), with a `fullyApproved` flag, so per-assignment rows are never summed into unique time;
   - never reads raw events directly.
   - No pay, overtime, deductions or exports in Phase 4.
 - **Phase 8, leave:** approved leave will appear as a reason that suppresses `PRESENCE_NOT_CONFIRMED` and missing-attendance prompts and annotates timesheets. Phase 4 reserves a nullable `absence_ref` on exceptions. No leave workflow is built.
@@ -374,7 +415,8 @@ The full threat model is in KIOSK-SECURITY §6.
 
 ## 15. Operations
 
-- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock, or an external scheduled HTTP trigger. It detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
+- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock, or an external scheduled HTTP trigger. It drains the recompute queue (§7.4) and detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
+- **Lock isolation** (review F19): attendance capture and recomputation never take program, timetable or access-control locks. They read published state under ordinary snapshot isolation. A capture can wait only on the Person row a publication in progress has locked, bounded by that publication and measured (AT80; CONCURRENCY §3).
 - **Device outage:** an offline kiosk records nothing (P4-D8). Administrators enter missed punches as MANUAL events, with reasons. The kiosk management page shows last-seen times so that outages are noticed.
 - **Network interruption mid-request:** the kiosk retries with the same idempotency key. The server replays the stored result, and success is shown only after the server confirms persistence (FRONTEND §4).
 - **Backup and restore:** the existing rehearsal is extended with attendance invariants: one open session per Person, append-only counts, and derivation hashes recomputable after restore.

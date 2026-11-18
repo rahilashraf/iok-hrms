@@ -24,6 +24,7 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Recommended:** (b). Positions such as Teacher or Imam decide the mode wherever they work, and programs give broader defaults.
 - **Operational:** a few bindings cover IOK (Teacher, Imam, Administrator and the program defaults).
 - **Security:** none.
+- **Consequence to weigh** (review F12): resolution is whole-policy (§4 of the policy engine), so under (b) any POSITION binding hides every PROGRAM default for that position. A program-specific rule for a position that already has a binding then needs an assignment override or a dedicated position. Field-level merge is not proposed.
 - **Database and API:** a PROGRAM level enum value and its resolution order (ATTENDANCE-POLICY-ENGINE §3).
 
 ### P4-D2 — Who manages policies and bindings? (Blocks: 4.1)
@@ -88,6 +89,7 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Recommended:** (b) at first, then (c) once IOK's egress IPs are confirmed stable.
 - **Operational:** IOK provides its public IPs, and must update them when the ISP changes.
 - **Security:** nothing proves physical presence. Geolocation and IP addresses are not proof.
+- **Flag-mode trade-off** (review F7): in (b), an off-network capture is accepted **and** raises a `NETWORK_UNEXPECTED` attendance exception that blocks approval of that day, so it is always reviewed. Evidence is never lost, at the cost of reviewer work. In (c) the capture is refused and must be entered manually.
 
 ### P4-D8 — What happens to offline or delayed kiosk submissions? (Blocks: A)
 
@@ -155,7 +157,10 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Approvers:**
   - `attendance.approve` covering the assignment, or ASSIGNED_PEOPLE supervisors;
   - for supervisors, use the relationship **current on the duty's date** (Phase 3 left this "to be confirmed in Phase 4"; recommended for auditability).
-- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs.
+- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs. Session and break times are clipped to the reviewer's covered allocations (review F6).
+- **Hash per assignment-day** (review F6): each approval binds the hash of its assignment-day, which includes the Person-level inputs (session and break intervals) it depends on. A change to a shared clock-in therefore invalidates every affected program's approval, and none other.
+- **Person-level corrections** (review F6): correcting a shared clock-in, clock-out or break, or resolving a Person-level exception, needs `attendance.manage` covering every affected assignment, or ORG. A single-program manager files a correction request instead.
+- **Partial approval** (review F18): a Person-day is fully approved only when all its assignment-days are; Phase 6 reads `fullyApproved`.
 
 ### P4-D18 — Who may reopen approved records? (Blocks: 4.6)
 
@@ -178,7 +183,7 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
   - **(B)** acknowledge and reconcile: a publication warning `ATTENDANCE_EVIDENCE_AFFECTED`, recomputation and approval invalidation;
   - **(C)** silent recomputation.
 - **Recommended:** (B). See PHASE-3-INTEGRATION §4.
-- **Database and API:** one additive warning code in Phase 3 publication.
+- **Database and API:** one additive warning code in Phase 3 publication, plus a same-transaction insert of recompute requests (review F5), so recomputation after commit is durable. Approval of an affected day is refused until its recompute completes.
 
 ### P4-D21 — Do Payroll Staff get attendance access in Phase 4? (Blocks: 4.1)
 
@@ -221,6 +226,65 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 ### P4-D28 — Must the author of a correction be different from the approver? (Blocks: 4.6)
 
 - **Recommended:** yes. The author of a manual entry or correction cannot approve the affected day, with an Owner or organization-level override that requires a reason.
+
+### P4-D29 — Where do session-wide rules come from when a session spans different policies? (Blocks: A)
+
+- **Question:** maximum session length, the long-session threshold and required-break rules apply to one physical session, but a session can cover assignments with different policies (review F2).
+- **Evidence:** the approved single-clock-in rule (one session for several assignments); whole-policy resolution is per assignment (ATTENDANCE-POLICY-ENGINE §4).
+- **Options:**
+  - **(a)** the ORGANIZATION default revision in force at the session start;
+  - **(b)** the most restrictive value among the assignments' policies on the session date;
+  - **(c)** the policy of the assignment whose segment contains the clock-in, falling back to (a).
+- **Recommended:** (a). One predictable rule for all sessions; it does not change when a schedule is published mid-session. Paid or unpaid break classification is still per allocation (ARCHITECTURE §5), so pay-relevant detail is not lost.
+- **Operational:** IOK sets these values once, in the organization default.
+- **Security:** none.
+- **Database and API:** `timed_sessions.session_rules_revision_id`; the detection job reads it.
+
+### P4-D30 — May Phase 2 assignment mutations take the Person row lock? (Blocks: 4.3)
+
+- **Question:** race 4.4 (CONCURRENCY) is cleanest if ending, transferring or cancelling an assignment locks the Person row, but that changes accepted Phase 2 code (review F13).
+- **Evidence:** Phase 3 publication already locks Persons `FOR UPDATE` ascending; Phase 2 paths lock assignment and engagement rows.
+- **Options:**
+  - **(a)** add `persons FOR UPDATE` (ascending, before assignment rows) to Phase 2 assignment mutations, with a lock-order audit and a barrier test;
+  - **(b)** no Phase 2 change: capture re-validates eligibility under its own lock, and the recompute request written by the assignment change reconciles afterwards (an event can briefly be captured for an assignment ending at the same instant, then flagged).
+- **Recommended:** (a), as a separately reviewed item in 4.3. It gives a deterministic outcome; the lock analysis finds no new cycle.
+- **Operational:** none.
+- **Security:** none.
+- **Database and API:** no schema change; a lock change in Phase 2 services, covered by the Phase 2 regression suites.
+
+### P4-D31 — Do `attendance.manage` and `attendance.approve` keep their reserved meanings? (Blocks: 4.1)
+
+- **Question:** the reserved catalogue says manage = "propose corrections" and approve = "approve corrections". This package proposes manage = record and correct evidence directly, and approve = approve attendance days (review F16).
+- **Options:**
+  - **(a)** adopt the proposed meanings and update the catalogue descriptions;
+  - **(b)** keep the reserved meanings: a manager's correction is a pending proposal until an approver accepts it, and day approval is a separate step.
+- **Recommended:** (a), with P4-D28 (the correction author cannot approve the day) supplying the four-eyes control. (b) doubles the review steps for every missed punch.
+- **Operational:** (b) adds a queue for supervisors.
+- **Security:** both keep separation of duties; (b) is stricter.
+- **Database and API:** catalogue description text; under (b), a correction-proposal state.
+
+### P4-D32 — How do volunteer hours avoid two approval paths? (Blocks: 4.6)
+
+- **Question:** Phase 5 adds volunteer service records with supervisor approval; Phase 4 approves attendance days. The same time must not be approved twice (review F18).
+- **Evidence:** approved: designated supervisor approves volunteer service; prevent self-approval and double counting; walk-ins supported.
+- **Options:**
+  - **(a)** volunteer assignments are excluded from Phase 4 approvals; the Phase 5 service record is the only approval, referencing Phase 4 events and sessions; walk-ins without an assignment are Phase 5 records;
+  - **(b)** Phase 4 approves the attendance and Phase 5 only certifies hours.
+- **Recommended:** (a). It keeps one approval per hour of volunteer service.
+- **Operational:** none in Phase 4.
+- **Security:** prevents a double path for self-approval avoidance.
+- **Database and API:** an engagement-type check in the approval service; the Phase 6 read objects exclude volunteer assignments.
+
+### P4-D33 — Does PRESENCE scheduled time count in SA24's "unique scheduled" total? (Blocks: 4.5)
+
+- **Question:** SA24 reports scheduled time; PRESENCE duties (Salah) have no worked duration (review F20).
+- **Options:**
+  - **(a)** count only TIMED segments in scheduled totals, and show PRESENCE duties as a count;
+  - **(b)** count all published segments of any mode, as Phase 3 SA24 described.
+- **Recommended:** (a). Scheduled and worked figures are then comparable, and an Imam's Salah duties do not inflate "scheduled hours". SA24's scenario (School and Hifdh) is unaffected.
+- **Operational:** none.
+- **Security:** none.
+- **Database and API:** the read-model formula only.
 
 ## 2. Carried-forward Phase 3 restrictions (deadlines unchanged)
 

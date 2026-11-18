@@ -53,10 +53,13 @@
 ## 3. Expected-work snapshot or audited recalculation? [Proposed]
 
 - **Snapshot by reference, not by copy.**
-  - Allocations and confirmations store `(occurrence_id, occurrence_revision)`. Published revisions are immutable (Phase 3 guarantee), so the exact expectation used is always readable.
-  - The `derivation_hash` includes these revision numbers.
+  - Allocations and confirmations store `(occurrence_id, occurrence_revision)` **and** the segment's own interval, role, coverage assignment, and the coverage and request revisions it was derived from, with a fingerprint (review F4).
+  - **Why not the occurrence revision alone:** confirming, withdrawing or releasing coverage changes a segment without creating a new occurrence revision. The earlier claim that the occurrence revision alone makes "the exact expectation always readable" was wrong and is corrected here.
+  - **Additive Phase 3 change:** the internal `ExpectedWorkSegment` gains the coverage and request revisions it was built from. The HTTP endpoint and its contract are unchanged.
+  - The `derivation_hash` includes the segment fingerprints.
 - **Recalculation on publication.**
-  - When a later publication changes a segment for a Person-day that already has evidence, the Person-day is **recomputed** against the new published state, after the publication commits (CONCURRENCY §3).
+  - When a later publication changes a segment for a Person-day that already has evidence, the publication transaction **inserts a recompute request** for that Person-day (review F5). The day is recomputed against the new published state after the commit, by the follow-up step or the job (CONCURRENCY §3). The request is durable, and the day cannot be approved until it is processed.
+  - The same applies to overlap-authorization revocations (review F3) and assignment changes.
   - The old allocation set is replaced. The previous hash, and the events and revisions it referenced, stay in history.
   - If the day was APPROVED, the approval becomes INVALIDATED and a `SCHEDULE_CHANGED_AFTER_CAPTURE` exception records both revisions.
   - Attendance never rewrites Phase 3 history, and Phase 3 never edits attendance evidence.
@@ -89,5 +92,6 @@ Phase 3 §14.1 says Phase 4 "will add, not change: an occurrence lock once evide
 ## 6. Performance interaction
 
 - **Expected segments per Person and day** are within the S31 target (≤ 30/80 ms; measured 5/7 ms at S31 volume). Attendance capture calls `forPerson` for at most two dates (today and an overnight start date).
-- **Recomputation after publication** is per affected Person-day, outside the publication transaction. The publish ≤ 5 s target is unchanged.
+- **Recomputation after publication** is per affected Person-day, outside the publication transaction; inside it, only recompute-request rows are inserted. The publish ≤ 5 s target is unchanged and is re-measured in 4.5.
+- **Locks:** attendance never takes program, timetable or access-control locks. A kiosk capture can wait on a Person row that a publication has locked; AT80 measures that wait.
 - **No Phase 3 threshold is modified.**
