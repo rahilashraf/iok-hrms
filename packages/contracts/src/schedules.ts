@@ -1204,13 +1204,19 @@ export const impactActionSchema = z.discriminatedUnion('action', [
 export type ImpactAction = z.infer<typeof impactActionSchema>;
 
 /**
- * `scheduleResolution` on the Phase 2 change (R4.3). `uncovered` resolves H1 (every affected
- * duty in 3.2: H2, H3 and S1 need coverage, Batch 3.4, and are always empty); duties outside
- * the new dates always use it. For duties affected only by a transfer,
- * `transfer: MOVE_WITH_ASSIGNMENT` recreates each future duty on the same assignment in the new
- * program instead; responsibility-slot duties then need `slotDuties` (owner decision SL,
- * 2026-11-10), because a slot belongs to its program. Templates (T) are always ended at the
- * cut-off (and copied as drafts into the new program on a transfer).
+ * `scheduleResolution` on the Phase 2 change (R4.3). Each affected duty is resolved by exactly
+ * one field (Batch 3.8D, P38C-T2 = Option B, Owner approval of 2026-11-17):
+ *
+ * - A duty outside the new dates, or any duty when `transfer` is not sent, uses its coverage
+ *   field: H1 `uncovered`, H2 `partlyCovered`, H3 `fullyCovered`.
+ * - A duty affected only by a transfer, when `transfer: MOVE_WITH_ASSIGNMENT` is sent, is
+ *   recreated on the same assignment in the new program (its coverage superseded, R4.5);
+ *   responsibility-slot duties use `slotDuties` instead (owner decision SL, 2026-11-10).
+ * - With `transfer`, a field that would resolve no duty is refused (`400`), never ignored;
+ *   `slotDuties` is accepted only with `transfer`.
+ *
+ * Templates (T) are always ended at the cut-off (and copied as drafts into the new program on
+ * a transfer; with `transfer`, the copy starts after the last materialized date, P38C-T1).
  */
 export const scheduleResolutionSchema = z.strictObject({
   impactToken: z.string().min(1).max(512),

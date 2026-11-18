@@ -19,7 +19,7 @@ import {
   selectable,
 } from './coverage';
 import { notificationHref, notificationText } from './notifications';
-import { buildResolution, EMPTY_CHOICES, needsOf } from './schedule-impact';
+import { buildResolution, EMPTY_CHOICES, impactGroups, needsOf } from './schedule-impact';
 
 const iv = {
   startAt: '2026-12-01T14:00:00.000Z',
@@ -297,6 +297,8 @@ describe('workforce-impact resolution (P37-5)', () => {
       [preview({ uncovered: 2, slotDuties: 1 }, { change: 'TRANSFER' })],
       null,
       {},
+      // P38C-T2 = Option B: the slot choice belongs to Move, so it appears once Move is chosen.
+      'MOVE',
     );
     expect(needs.transfer && needs.slot).toBe(true);
     expect(buildResolution('t', needs, { ...EMPTY_CHOICES, transfer: 'MOVE' })).toEqual({
@@ -369,5 +371,175 @@ describe('notification wording (P37-8)', () => {
     );
     expect(notificationText(withheld)).not.toMatch(/Synthetic/);
     expect(notificationHref({ ...base, link: null })).toBe('/my-schedule');
+  });
+
+  describe('P38C-T2 = Option B: a transfer combined with a date change', () => {
+    const preview = (
+      counts: Partial<ScheduleImpactPreview['counts']>,
+      extra: Partial<ScheduleImpactPreview> = {},
+    ): ScheduleImpactPreview => ({
+      assignmentId: '00000000-0000-4000-8000-000000000030',
+      change: 'END',
+      date: '2026-12-01',
+      toProgramId: null,
+      impactToken: 't',
+      detailed: true,
+      counts: {
+        uncovered: 0,
+        started: 0,
+        slotDuties: 0,
+        templates: 0,
+        partlyCovered: 0,
+        fullyCovered: 0,
+        providedCoverage: 0,
+        ...counts,
+      },
+      categories: { H1: [], H2: [], H3: [], S1: [], T: [] },
+      blockedByStartedDuties: false,
+      undeliverable: { count: 0, people: [] },
+      ...extra,
+    });
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const item = (n: number, slot = false) => ({
+      occurrenceId: id(n),
+      assignmentId: id(30),
+      programId: id(40),
+      slotId: slot ? id(50) : null,
+      localDate: '2026-12-01',
+      localStartTime: '09:00',
+      localEndTime: '10:00',
+      status: 'DRAFT' as const,
+      published: false,
+      pendingChange: false,
+      started: false,
+    });
+    const categories = (h1: number[], h2: number[] = [], slots: number[] = []) => ({
+      H1: [...h1.map((n) => item(n)), ...slots.map((n) => item(n, true))],
+      H2: h2.map((n) => item(n)),
+      H3: [],
+      S1: [],
+      T: [],
+    });
+    // Duties 1–3 and slot duty 9 are within the new dates; 4–5 are after the new end (listed in
+    // both previews); 6 is partly covered after the end.
+    const transfer = preview(
+      { uncovered: 6, partlyCovered: 1, slotDuties: 1 },
+      { change: 'TRANSFER', categories: categories([1, 2, 3, 4, 5], [6], [9]) },
+    );
+    const end = preview(
+      { uncovered: 2, partlyCovered: 1 },
+      { change: 'END', categories: categories([4, 5], [6]) },
+    );
+
+    it('groups each duty once: transfer-only versus outside the new dates', () => {
+      expect(impactGroups([transfer, end])).toEqual({
+        transferOnly: 4,
+        transferOnlySlot: 1,
+        dated: { H1: 2, H2: 1, H3: 0 },
+        all: { H1: 6, H2: 1, H3: 0 },
+      });
+    });
+
+    it('with Move, uncovered and partlyCovered cover only the duties outside the new dates; slot duties need slotDuties', () => {
+      const before = needsOf([transfer, end], null, {});
+      expect(before).toMatchObject({ transfer: true, uncovered: true, partly: true, slot: false });
+      expect(buildResolution('t', before, EMPTY_CHOICES)).toEqual({
+        missing: 'Choose whether the duties move with the assignment.',
+      });
+      const choices = { ...EMPTY_CHOICES, transfer: 'MOVE' as const };
+      const needs = needsOf([transfer, end], null, {}, 'MOVE');
+      expect(needs).toMatchObject({ uncovered: true, partly: true, slot: true });
+      expect(buildResolution('t', needs, choices)).toEqual({
+        missing: 'Choose what happens to the duties outside the new dates.',
+      });
+      expect(
+        buildResolution('t', needs, {
+          ...choices,
+          uncovered: 'REASSIGN',
+          uncoveredTarget: 'a2',
+          slot: 'CANCEL',
+          partly: 'CANCEL',
+        }),
+      ).toEqual({
+        resolution: {
+          impactToken: 't',
+          uncovered: { action: 'REASSIGN', toAssignmentId: 'a2' },
+          transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+          slotDuties: { action: 'CANCEL' },
+          partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE', uncovered: { action: 'CANCEL' } },
+        },
+      });
+    });
+
+    it('without Move, one choice covers every duty; slotDuties is never sent', () => {
+      const needs = needsOf([transfer, end], null, {}, 'UNCOVERED');
+      expect(needs).toMatchObject({ uncovered: true, partly: true, slot: false });
+      expect(
+        buildResolution('t', needs, {
+          ...EMPTY_CHOICES,
+          transfer: 'UNCOVERED',
+          uncovered: 'CANCEL',
+          partly: 'CANCEL',
+          slot: 'CANCEL',
+        }),
+      ).toEqual({
+        resolution: {
+          impactToken: 't',
+          uncovered: { action: 'CANCEL' },
+          partlyCovered: { covered: 'ATTRIBUTE_TO_SUBSTITUTE', uncovered: { action: 'CANCEL' } },
+        },
+      });
+    });
+
+    it('a single transfer with Move sends no unused field (the API refuses them)', () => {
+      const single = preview(
+        { uncovered: 2, partlyCovered: 1 },
+        { change: 'TRANSFER', categories: categories([1, 2], [6]) },
+      );
+      const needs = needsOf([single], null, {}, 'MOVE');
+      expect(needs).toMatchObject({ uncovered: false, partly: false, slot: false });
+      expect(buildResolution('t', needs, { ...EMPTY_CHOICES, transfer: 'MOVE' })).toEqual({
+        resolution: { impactToken: 't', transfer: { action: 'MOVE_WITH_ASSIGNMENT' } },
+      });
+    });
+
+    it('a duty whose cancellation is already pending is not counted (security re-review N1)', () => {
+      const pending = { ...item(7, true), status: 'CANCELLED' as const };
+      const t = preview(
+        { uncovered: 2, slotDuties: 1 },
+        {
+          change: 'TRANSFER',
+          categories: { H1: [item(1), pending], H2: [], H3: [], S1: [], T: [] },
+        },
+      );
+      expect(impactGroups([t])).toMatchObject({ transferOnly: 1, transferOnlySlot: 0 });
+      expect(needsOf([t], null, {}, 'MOVE').slot).toBe(false);
+    });
+
+    it('counts-only previews: duties after the end are not counted twice; slot needs come from the API', () => {
+      const t = preview({ uncovered: 5, slotDuties: 1 }, { change: 'TRANSFER' });
+      const e = preview({ uncovered: 2 }, { change: 'END' });
+      expect(impactGroups([t, e])).toMatchObject({
+        transferOnly: 3,
+        transferOnlySlot: 0,
+        dated: { H1: 2, H2: 0, H3: 0 },
+        all: { H1: 5, H2: 0, H3: 0 },
+      });
+      expect(needsOf([t, e], null, { slot: true }, 'MOVE').slot).toBe(true);
+    });
+
+    it('no previews (failed): Move needs uncovered only when the dates change too (UX review #1)', () => {
+      const summary = { occurrences: 3, change: 'TRANSFER' } as Parameters<typeof needsOf>[1];
+      expect(needsOf([], summary, {}, 'MOVE', false).uncovered).toBe(false);
+      expect(needsOf([], summary, {}, 'MOVE', true).uncovered).toBe(true);
+      expect(needsOf([], summary, {}, 'UNCOVERED', false).uncovered).toBe(true);
+      // A field the API refused as "not used" is forced off.
+      expect(needsOf([], summary, { uncovered: false }, 'MOVE', true).uncovered).toBe(false);
+    });
+
+    it('no transfer choice when every affected duty is outside the new dates', () => {
+      const all = preview({ uncovered: 2 }, { change: 'TRANSFER', categories: categories([4, 5]) });
+      expect(needsOf([all, end], null, {}).transfer).toBe(false);
+    });
   });
 });

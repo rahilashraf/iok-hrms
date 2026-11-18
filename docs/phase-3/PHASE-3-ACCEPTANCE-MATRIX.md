@@ -19,7 +19,7 @@ This matrix belongs to [`PHASE-3-ACCEPTANCE.md`](PHASE-3-ACCEPTANCE.md) (Batch 3
 | NOT IMPLEMENTED | The feature is absent.                                                                                   |
 | FAIL            | A test contradicts the requirement. None found.                                                          |
 
-**Result (revised in Batch 3.8C):** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Batch 3.8 gave 74 PASS, 20 PARTIAL and 2 NOT IMPLEMENTED; SA47 moved from PARTIAL to PASS (see "Batch 3.8C reconciliation" at the end). Execution results: the Batch 3.8 runs ([`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md)), and for SA47 the Batch 3.8C run ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md)). In the 3.8C final run every pre-existing test also passed again (1,177/1,177 integration; 157/157 browser, twice).
+**Result (revised in Batch 3.8C; re-evaluated without change in Batch 3.8D):** **75 PASS, 19 PARTIAL, 2 NOT IMPLEMENTED, 0 FAIL**. Batch 3.8 gave 74 PASS, 20 PARTIAL and 2 NOT IMPLEMENTED; SA47 moved from PARTIAL to PASS (see "Batch 3.8C reconciliation" at the end). Execution results: the Batch 3.8 runs ([`BATCH-3.8-LOCAL-VERIFICATION.md`](BATCH-3.8-LOCAL-VERIFICATION.md)), and for SA47 the Batch 3.8C run ([`BATCH-3.8C-LOCAL-VERIFICATION.md`](BATCH-3.8C-LOCAL-VERIFICATION.md)). In the 3.8C final run every pre-existing test also passed again (1,177/1,177 integration; 157/157 browser, twice).
 
 **Abbreviations used in the test locations below:**
 
@@ -159,3 +159,15 @@ Every row that was not PASS after Batch 3.8 was reviewed again. Only SA47 change
 | SA90      | PARTIAL         | PARTIAL                           | Unchanged. Report counts are checked in a one-person world. D-4's count is tested in the activation test.                                                                                                                                                                                                                           |
 | SA93      | PARTIAL         | PARTIAL                           | Unchanged.                                                                                                                                                                                                                                                                                                                          |
 | SA94      | PARTIAL         | PARTIAL                           | Unchanged.                                                                                                                                                                                                                                                                                                                          |
+
+## Batch 3.8D reconciliation (2026-11-17)
+
+- **Re-evaluated only where new evidence exists:** the transfer and impact scenarios SA43–SA46, SA72 and SA75.
+- **New evidence:** `apps/api/test/transfer-resolution-matrix.int-spec.ts`, 25 tests, 7 of 7 mutants killed (BATCH-3.8D-NOTES §2).
+- **SA46 and SA75 stay PASS, with stronger evidence:**
+  - REASSIGN targets, overlap and eligibility;
+  - transfer combined with START_LATER and with END;
+  - preview and token integrity;
+  - activation of transfer copies.
+- **No classification changed.** No PARTIAL gap was closed by the new evidence, and no deferred or unbuilt scenario is counted as PASS. Each remaining PARTIAL and NOT IMPLEMENTED row is assessed against the six questions of the 3.8D brief in BATCH-3.8D-NOTES §4.1.
+- **P38C-T2:** decided by the Owner as **Option B** (2026-11-17) and implemented. A correction that both transfers and narrows the dates now moves the transfer-only duties and resolves the others with their own fields. This is new executed evidence for SA46 and SA75, which stay **PASS**: `transfer-resolution-option-b.int-spec.ts` O1–O11, matrix A4b, B3 and C5, browser 22b; final run 1,224/1,224 integration and 159/159 browser, twice. No classification changes; the counts stay 75 / 19 / 2 / 0.

@@ -52,3 +52,40 @@ describe('WorkforceImpactService.afterMovedDuties (P38C-T1)', () => {
     ).toMatchObject({ action: 'CANCEL', copy_from: null });
   });
 });
+
+/** Batch 3.8D, P38C-T2 = Option B: which resolution field governs an affected duty. Pure. */
+describe('WorkforceImpactService.route (P38C-T2, Option B)', () => {
+  type Args = Parameters<typeof WorkforceImpactService.route>;
+  const duty = (dates: boolean, slot = false) =>
+    ({
+      dates,
+      slot_id: slot ? '00000000-0000-7000-8000-000000000009' : null,
+    }) as unknown as Args[0];
+  const token = { impactToken: 'x' };
+  const both = {
+    ...token,
+    transfer: { action: 'MOVE_WITH_ASSIGNMENT' },
+    uncovered: { action: 'CANCEL' },
+  } as Args[2];
+  const uncoveredOnly = { ...token, uncovered: { action: 'CANCEL' } } as Args[2];
+
+  it('with transfer: transfer-only duties move (slot duties use slotDuties), whatever else is sent', () => {
+    expect(WorkforceImpactService.route(duty(false), 'H1', both)).toBe('transfer');
+    expect(WorkforceImpactService.route(duty(false), 'H2', both)).toBe('transfer');
+    expect(WorkforceImpactService.route(duty(false), 'H3', both)).toBe('transfer');
+    expect(WorkforceImpactService.route(duty(false, true), 'H1', both)).toBe('slotDuties');
+  });
+
+  it('duties outside the new dates always use their coverage-specific field', () => {
+    expect(WorkforceImpactService.route(duty(true), 'H1', both)).toBe('uncovered');
+    expect(WorkforceImpactService.route(duty(true), 'H2', both)).toBe('partlyCovered');
+    expect(WorkforceImpactService.route(duty(true), 'H3', both)).toBe('fullyCovered');
+    expect(WorkforceImpactService.route(duty(true, true), 'H1', both)).toBe('uncovered');
+  });
+
+  it('without transfer, transfer-only duties use their coverage-specific field', () => {
+    expect(WorkforceImpactService.route(duty(false), 'H1', uncoveredOnly)).toBe('uncovered');
+    expect(WorkforceImpactService.route(duty(false), 'H2', uncoveredOnly)).toBe('partlyCovered');
+    expect(WorkforceImpactService.route(duty(false, true), 'H1', uncoveredOnly)).toBe('uncovered');
+  });
+});
