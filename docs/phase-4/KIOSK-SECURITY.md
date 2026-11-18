@@ -1,0 +1,210 @@
+# Phase 4 — Kiosk Security
+
+**Status: PROPOSED for Owner review.**
+
+## Approved constraints
+
+- Registered on-site kiosks only, for self-service punches.
+- The PIN is not a web login and gives no profile access.
+- PINs are hashed; devices are registered and revocable; rate limits apply.
+- No PINs, device secrets or credentials are ever committed.
+- Minors' data is protected.
+
+Sources: DECISIONS, HRMS-SPEC §3 and §10, CLAUDE.md.
+
+## 1. Trust model
+
+A kiosk attendance action needs **all** of the following:
+
+1. **A registered, active device:** a device credential, verified on every request (§2).
+2. **On-site controls** in the combination the Owner approves (§3, P4-D7).
+3. **Employee identification and PIN verification** (§4), which yield a short-lived **interaction token** (§4.5).
+4. **Attendance eligibility** of the Person (§4.6) and **authorization of the specific action** under the policy (ARCHITECTURE §6–7).
+
+A public kiosk URL by itself authorizes nothing. The kiosk web app is served publicly, but every API call it makes requires the device credential.
+
+## 2. Device lifecycle
+
+### 2.1 Enrollment
+
+```mermaid
+sequenceDiagram
+  participant Admin as Admin (kiosks.manage, MFA)
+  participant API
+  participant Tab as Tablet (kiosk app)
+  Admin->>API: POST /attendance/kiosks {name, workLocationId, permittedActions}
+  API-->>Admin: device (status PENDING_ENROLLMENT) + one-time enrollment code (shown once, TTL 15 min)
+  Admin->>Tab: types the code on the tablet's enrollment screen (on premises)
+  Tab->>Tab: generates a non-extractable key pair (P4-D6 option A)
+  Tab->>API: POST /kiosk/enroll {code, publicKey, deviceInfo}
+  API->>API: verify code hash, TTL and single use; bind publicKey; status ACTIVE
+  API-->>Tab: deviceId, credentialVersion
+```
+
+**Enrollment rules:**
+
+- **The code:** 10 characters from an unambiguous alphabet (about 50 bits). Stored as SHA-256 only. Single use; expires after 15 minutes; at most 5 attempts per device record.
+- **On failure:** after 5 failed attempts the pending device is cancelled.
+- **Who enrols:** only `kiosks.manage` (ORGANIZATION scope, restricted; approved), with MFA (existing rule for access beyond one's own data).
+- **Device naming and location:** each device has a unique name, for example "School entrance tablet", and exactly one WorkLocation. Its **permitted actions** are a subset of CLOCK, BREAK and PRESENCE; a masjid-office tablet might be PRESENCE plus CLOCK.
+
+### 2.2 Device credential (P4-D6)
+
+| Option             | Mechanism                                                                                                                                                                                                                                        | Strengths                                                                                                                                                                                      | Limits                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Recommended** | WebCrypto ECDSA P-256 key pair generated in the browser with `extractable: false`, kept in IndexedDB. Every API request is signed over method, path, body hash, server-issued nonce or timestamp, and deviceId. The server holds the public key. | The private key cannot be exported by script; copying site data to another browser does not copy a usable key. Replay is defeated by the nonce and timestamp window. Rotation means re-keying. | A compromised, unlocked device can still be used in place. Some browser storage resets would require re-enrollment, which is acceptable. |
+| B                  | A long random device secret (256-bit) in an HttpOnly, Secure, SameSite=Strict cookie scoped to `/api/kiosk`, with a server-side hash and rotation on use                                                                                         | Simple                                                                                                                                                                                         | The cookie can be exported and replayed from another machine (for example via devtools or a backup). Weaker against cloning.             |
+| C                  | MDM-managed client certificate (mutual TLS)                                                                                                                                                                                                      | Strong device binding                                                                                                                                                                          | Railway's edge TLS termination makes mutual TLS impractical without extra infrastructure; operational burden                             |
+
+**Operational controls** recommended with any option: Samsung tablets in a locked kiosk mode (Android screen pinning, or Samsung Knox / MDM kiosk mode if IOK has it), a dedicated browser profile, screen lock disabled only while pinned, and physical mounting.
+
+### 2.3 Rotation, revocation, health and replacement
+
+- **Rotation:** `kiosks.manage` triggers rotation. Under option A the device generates a new key and proves possession of the old one; `credential_version` increments, and the old key is refused immediately.
+- **Revocation:** `REVOKED` status, effective immediately. Every capture transaction locks the device row `FOR SHARE` and checks its status, so a revocation that commits first refuses any later request (CONCURRENCY §4.7). A revoked device shows "This device is not registered" and offers nothing else.
+- **Last seen and health:** every authenticated request updates `last_seen_at`, throttled to once a minute. A heartbeat every 5 minutes reports app version and clock skew. The management view shows devices not seen for more than 30 minutes (configurable).
+- **Replacement:** revoke the old device, enrol the new one with the same location and name suffix. History keeps the old device id on old events.
+- **Suspension:** `SUSPENDED` (temporary, for example during building works) refuses capture but keeps the key.
+
+## 3. On-site enforcement (P4-D7)
+
+| Control                                                                              | What it shows                             | Limitation                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Device enrollment and possession (§2)                                                | The request comes from an enrolled tablet | A stolen tablet, or one taken home, still works until revoked                                                                                                                          |
+| Network restriction: the API accepts kiosk calls only from IOK's public egress IP(s) | The tablet is on an IOK network           | IPs change with the ISP; Railway sees the client IP via the proxy chain (the existing trusted-proxy configuration must be honoured); does not prove the device is in a particular room |
+| Browser geolocation                                                                  | Approximate position                      | Spoofable, inaccurate indoors, needs permission. **Not proposed as proof.**                                                                                                            |
+| Wi-Fi SSID or BSSID                                                                  | —                                         | Not available to web apps                                                                                                                                                              |
+
+**Recommendation:**
+
+- device possession (A) **plus** a per-location network allowlist in **flag** mode: requests from outside the list are accepted, with a `NETWORK_UNEXPECTED` device event and a security notice;
+- the Owner may choose **refuse** mode once IOK's egress IPs are stable;
+- physical controls: mounting, kiosk mode, revoke on loss.
+
+**No combination proves physical presence.** The design treats a kiosk event as "captured on an enrolled IOK device", nothing more.
+
+## 4. Employee PINs
+
+### 4.1 Identification (P4-D3)
+
+| Option             | Flow                                                                                         | Assessment                                                                                                                                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Recommended** | Attendance number (non-secret, 4–6 digits, unique, assigned per Person), then PIN (6 digits) | Lockout is per Person and does not need PIN uniqueness. PINs may repeat across people, so setting a PIN never reveals that it is taken. Guessing must target one number at a time.                        |
+| B                  | PIN only (unique 6–8 digit PIN identifies the Person)                                        | Fast, but every guess is tried against everyone: with 400 people and 6 digits, about 1 in 2,500 random guesses succeeds. Enforcing uniqueness leaks other people's PINs at creation. **Not recommended.** |
+| C                  | Choose name from a list, then PIN                                                            | Exposes the workforce directory on a public device. **Rejected** (privacy).                                                                                                                               |
+| D                  | Badge or NFC card plus PIN                                                                   | Stronger and faster; needs hardware and card issuance. Possible later.                                                                                                                                    |
+
+### 4.2 Issuance and reset (P4-D4)
+
+- **Recommended:** a user with `attendance.manage_pins` covering one of the Person's assignments issues a **random** 6-digit PIN. It is shown once on screen to be handed over privately, and is never emailed or logged.
+- **Self-service:** Persons with a linked web account and MFA may also set or reset their own PIN in My Attendance after re-authentication.
+- **Rules:**
+  - no PIN equal to the attendance number, or with a trivial pattern (000000, 123456, repeated or sequential digits);
+  - optionally, a forced change at first kiosk use is **not** proposed, because kiosk PIN change flows lengthen queues.
+- **Reset:** issuing a new PIN invalidates the old one immediately (`pin_version`) and clears the Person's lockout.
+
+### 4.3 Storage and verification
+
+- **Hash:** `argon2id(pepper ‖ personId ‖ PIN)`, using the existing Argon2id parameters, with a 32-byte random **pepper** held in the environment (never in the database). This defeats offline guessing of the roughly 10⁶ PIN space from a database leak alone.
+- **Pepper rotation:** dual peppers with a version on each hash.
+- **Verification:**
+  - look up the Person by attendance number;
+  - if the number is unknown, run `verifyDummy` for timing parity;
+  - verify the hash and compare in constant time.
+- **Never stored or logged in plaintext:** PIN values are redacted in logs (the existing redaction rules already cover `pin` and `kioskPin`).
+
+### 4.4 Brute force, enumeration and lockout (P4-D5)
+
+The state is **database-backed** (a `kiosk_auth_attempts` table plus per-Person counters), not in-memory, so it survives restarts and multiple instances.
+
+| Control           | Recommended default                                                                                                                           |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per Person        | 5 consecutive failures lock kiosk PIN use for 15 minutes, doubling up to 4 h. An alert goes to administrators after the second lock in a day. |
+| Per device        | 20 failures in 10 minutes throttle the device to one attempt per 10 seconds, plus a security notice                                           |
+| Organization-wide | More than 100 failures per hour across devices raises a security notice                                                                       |
+| Unknown number    | Counts toward the device limit only                                                                                                           |
+
+**Enumeration resistance:**
+
+- unknown number, wrong PIN and locked Person all return the **same** response, `401 KIOSK_IDENTIFICATION_FAILED` with the text "Number or PIN not recognised", in the same time;
+- a locked Person is told nothing different at the kiosk; lockouts are visible only to administrators;
+- the `kiosk_auth_attempts` rows store the device, a hashed attendance number, the outcome and the time, never the PIN.
+
+### 4.5 The interaction token
+
+- After a successful PIN, the API returns an opaque **interaction token**:
+  - 256-bit random, stored hashed;
+  - bound to (device, Person, pin_version, credential_version);
+  - expires after 60 seconds, or immediately after one committed action, or 3 actions at most (for example "end break" then "confirm Dhuhr").
+- It authorizes **only** the kiosk action endpoints for that Person on that device.
+- **It is not a session:** no cookie, no `/me` access, no profile, no schedule beyond the Person's eligible kiosk actions, and no web route accepts it (AT41).
+- **Revocation:** a PIN reset or device revocation invalidates outstanding tokens through the bound versions.
+
+### 4.6 Eligibility and revocation when access changes
+
+- A PIN works only while the Person has at least one **current** ACTIVE assignment whose resolved policy allows KIOSK recording. This needs no separate "effective dates", which resolves REQUIREMENTS N4.
+- **When eligibility ends**, PIN verification fails with the same generic response, and the administrator view shows "not eligible". Causes: an engagement or assignment ends, the Person becomes inactive or merged, or the policy changes to NONE or manual-only.
+
+### 4.7 Safeguarding and kiosks (P4-D10)
+
+- The kiosk never displays age, protection status or reasons.
+- **Identity confirmation display:**
+  - recommended: preferred first name plus last-name initial;
+  - for age-protected Persons: first name only, or initials only (the Owner chooses);
+  - never a photo (P9 excludes photos).
+- **Safeguarding-based kiosk restrictions:** a requirement such as "this Person may not use the school-entrance kiosk" would be expressed as device permitted-actions plus assignment policy (`recording_methods` without KIOSK). The kiosk then simply shows no actions for that Person, with no reason on screen; the reason lives only in administration.
+- Safeguarding **enforcement** (Phase 3 eligibility) stays inactive, and Phase 4 does not activate it.
+
+## 5. Kiosk privacy
+
+The kiosk shows only:
+
+- the identity confirmation (§4.7);
+- that Person's current attendance state and permitted actions;
+- for PRESENCE, the eligible occurrences (label, slot, time).
+
+It **never** shows:
+
+- other people, directories or lists;
+- schedules beyond those choices;
+- history, totals, exceptions, compensation, documents or protected details.
+
+**Clearing:**
+
+- the screen resets to the PIN pad after every confirmation (5 seconds) and after 20 seconds of inactivity;
+- in-memory state is cleared, and nothing personal is written to local storage;
+- error messages are generic.
+
+## 6. Threat model
+
+| Threat                                     | Controls                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PIN guessing                               | Number plus PIN; per-Person lockout; per-device throttle; peppered Argon2id; generic errors (§4)                                                                                                                                                                                                                 |
+| Shared PINs (buddy punching)               | PINs are personal and an attendance number is needed; identity confirmation shows the name (P4-D9); audit per device; periodic review of anomalies (two people with consecutive punches always from the same device, and so on). Not fully preventable without biometrics, which are **out of scope** (privacy). |
+| Employee impersonation                     | As above; correction trail; the employee sees their own punches in My Attendance                                                                                                                                                                                                                                 |
+| Kiosk impersonation (a fake client)        | Device signature (§2.2); the public URL is useless without a key                                                                                                                                                                                                                                                 |
+| Stolen or cloned device credential         | Non-extractable key (option A); revocation; network allowlist; last-seen anomalies                                                                                                                                                                                                                               |
+| Unauthorized remote attendance (from home) | Device possession; network allowlist (P4-D7); `NETWORK_UNEXPECTED` flag                                                                                                                                                                                                                                          |
+| Replay of a captured request               | Signed nonce or timestamp (±60 s); idempotency keys; interaction tokens single-use per action                                                                                                                                                                                                                    |
+| Duplicate submissions                      | Device-scoped idempotency (24 h replay); session state machine                                                                                                                                                                                                                                                   |
+| Concurrent clock-in on two kiosks          | Person lock; one-open-session index (CONCURRENCY §4.1)                                                                                                                                                                                                                                                           |
+| Device revocation race                     | Device row `FOR SHARE` in capture versus `FOR UPDATE` in revocation                                                                                                                                                                                                                                              |
+| Cross-program leakage                      | Program-scoped reads; multi-program details hidden (PERMISSIONS §3)                                                                                                                                                                                                                                              |
+| Minor whereabouts                          | Attendance about protected Persons gated by `workforce.read_minors`; minimal kiosk display; no location history exposed to unscoped users; device locations visible only to `kiosks.manage`                                                                                                                      |
+| Manual correction abuse                    | Reason required; author cannot approve; audit; reports of corrections per actor; reopen restricted                                                                                                                                                                                                               |
+| Self-approval                              | API rule plus test; Person–User link checked                                                                                                                                                                                                                                                                     |
+| Timestamp manipulation                     | Server time only; client time stored as untrusted; manual times bounded (past, within the assignment)                                                                                                                                                                                                            |
+| Approval races                             | Approval bound to the derivation hash under the Person lock                                                                                                                                                                                                                                                      |
+| Denial of service                          | Global per-IP limit (existing); per-device throttle; Argon2 cost bounded per device; kiosk endpoints limited to enrolled devices before any hashing (the device signature is checked first)                                                                                                                      |
+| Public kiosk privacy                       | §5                                                                                                                                                                                                                                                                                                               |
+| Lost tablet                                | Revoke; the key is useless elsewhere (option A); no personal data stored on the device                                                                                                                                                                                                                           |
+
+## 7. Audit and security log
+
+- **Audit events**, new DEVICE actor type (proposed):
+  - device lifecycle: created, enrolled, rotated, suspended, revoked;
+  - PIN issued or reset (never the value);
+  - lockouts;
+  - every manual event, correction, approval, reopen and recalculation.
+- **Kiosk actions** are evidence in `attendance_events`, with `device_id`. Successful identifications are audited at the event, not separately.
+- **Kiosk security log** (`kiosk_auth_attempts`): failures, throttles and revoked-device attempts. Retention per P4-D24.

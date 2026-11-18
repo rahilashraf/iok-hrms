@@ -1,0 +1,382 @@
+# Phase 4 — Architecture
+
+**Status: PROPOSED for Owner review. Not approved; nothing is implemented.**
+
+Approved requirements are cited from [`REQUIREMENTS.md`](REQUIREMENTS.md). Open questions are cited as `P4-D*` from [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
+
+## 0. Principles
+
+1. **Evidence, derivation and review are separate layers.**
+   - Evidence is append-only and is never deleted.
+   - Derived state (sessions, breaks, presence confirmations, allocations, durations) can always be rebuilt from evidence, the published schedule and the policy revision it used.
+   - Review records (exceptions, corrections, approvals) refer to both.
+2. **The server is the clock.** Kiosk-supplied timestamps are stored as untrusted metadata only (§3.3).
+3. **Nothing is guessed.** Ambiguous or unscheduled attendance is captured and flagged, and it stays unallocated until a person resolves it (approved).
+4. **One physical timeline per Person.** Durations are interval unions. Assignment attribution is an overlay and never adds physical time (approved).
+5. **Attendance is not pay.** No rates, overtime, deductions or payable amounts exist in Phase 4 (approved).
+6. **The API is authoritative.** Validation, authorization, idempotency and invariants are enforced in the API and the database. The kiosk and web clients are untrusted.
+7. **Modular monolith.** There is one new NestJS module, `attendance`, with internal sub-areas. There are no new services or infrastructure such as Redis, unless P4-D22 decides otherwise.
+
+## 1. Module structure
+
+```
+apps/api/src/attendance/
+  policy/        policies, revisions, bindings, resolution (ATTENDANCE-POLICY-ENGINE)
+  kiosk/         devices, enrollment, device credentials, PIN credentials, interaction tokens
+  capture/       kiosk and manual event intake → attendance_events (append-only)
+  timeline/      timed sessions and breaks: the state machine (derived from events)
+  presence/      presence confirmations against published occurrences
+  allocation/    expected-work matching, allocations, durations (consumes ExpectedWorkService)
+  review/        exceptions, correction requests, administrative corrections, approvals
+  read/          daily view, timesheets, My Attendance read models
+  jobs/          scheduled detection (missing clock-out, unconfirmed presence), P4-D22
+packages/contracts/src/attendance.ts   shared Zod contracts
+apps/web/src/app/(app)/attendance/...  administration and employee pages
+apps/web/src/app/kiosk/...             the kiosk application (separate layout, no web session)
+```
+
+**Dependencies:**
+
+- `attendance` depends on `workforce` (Persons, assignments, scopes, age protection), `scheduling` (the read-only `ExpectedWorkService`, the overlap classifier and slot labels), `access`, `audit`, `common/idempotency` and `common/clock`.
+- `scheduling` gains exactly one dependency on attendance: a read-only check used at publication time for P4-D20.
+
+## 2. Layered data flow
+
+```mermaid
+flowchart LR
+  K[Kiosk device] -->|signed request + interaction token| CAP[capture]
+  A[Admin web] -->|manual entry / correction| CAP
+  CAP -->|append| EV[(attendance_events<br/>append-only)]
+  CAP -->|same transaction| TL[timeline:<br/>timed_sessions, session_breaks]
+  CAP -->|same transaction| PR[presence_confirmations]
+  TL --> AL[allocation]
+  PR --> AL
+  ES[ExpectedWorkService.forPerson<br/>published segments] --> AL
+  POL[policy resolution<br/>revision per assignment+date] --> AL
+  AL --> ALL[(attendance_allocations<br/>+ day summaries)]
+  ALL --> RV[review: exceptions,<br/>corrections, approvals]
+  RV -->|correction = new event| CAP
+  ALL --> RD[read models:<br/>daily, timesheets, My Attendance]
+  RD --> P6[Phase 6 compensation<br/>approved attendance only]
+```
+
+**Transaction boundaries** [Proposed]. Detail is in [`CONCURRENCY-AND-INVARIANTS.md`](CONCURRENCY-AND-INVARIANTS.md).
+
+- **Capture:**
+  - one transaction per kiosk action: verify the device, consume the interaction token, take the Person lock, check idempotency;
+  - then append the event, apply the timeline transition, and upsert the Person-day derivation (allocations and exceptions for the affected dates);
+  - then write the audit record.
+- **Administrative correction:** one transaction with the same steps, plus invalidation of any approval affected.
+- **Recalculation** (after a schedule or policy change): one transaction per Person-day, under the same Person lock.
+
+## 3. Raw attendance evidence
+
+### 3.1 Event types [Proposed]
+
+| Type                        | Source        | Meaning                                                                               |
+| --------------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `CLOCK_IN`                  | KIOSK, MANUAL | Start of physical timed work                                                          |
+| `CLOCK_OUT`                 | KIOSK, MANUAL | End of physical timed work                                                            |
+| `BREAK_START` / `BREAK_END` | KIOSK, MANUAL | A break within a timed session                                                        |
+| `PRESENCE_CONFIRM`          | KIOSK, MANUAL | Confirms one published occurrence (or an unscheduled presence, flagged)               |
+| `CORRECTION`                | MANUAL        | Replaces the asserted time or attributes of one earlier event (`supersedes_event_id`) |
+| `VOID`                      | MANUAL        | Invalidates one earlier event (`supersedes_event_id`), with a reason                  |
+
+**Rules:**
+
+- A `MANUAL` event is an administrator's entry of a fact that was not captured at a kiosk: a recording method, not a mode (approved).
+- **Rejected requests are not events.** A wrong PIN, a revoked device or a duplicate clock-in creates no attendance event. It is recorded in the kiosk security log (KIOSK-SECURITY §6) and, where relevant, in the audit log.
+- **Captured evidence that needs review is an event plus an exception.** Examples: an unscheduled clock-in, a clock-out with no open session that the employee chose to record, or a presence outside its window.
+
+### 3.2 Event fields [Proposed]
+
+The full definitions are in DATA-MODEL §3. Each event stores:
+
+- `person_id`, `type` and `source` (KIOSK, MANUAL or SYSTEM);
+- `occurred_at`: the authoritative instant. For KIOSK it is the server receipt time; for MANUAL it is the asserted time;
+- `received_at` (server), and `client_reported_at` (untrusted, may be null);
+- `local_date` (America/Toronto) of `occurred_at`;
+- `device_id` (KIOSK);
+- `actor_user_id` (MANUAL, CORRECTION, VOID);
+- `idempotency_key` with its scope (device or user);
+- `occurrence_id` and `occurrence_revision` (PRESENCE_CONFIRM);
+- `declared_assignment_id` (optional, when the employee chose an assignment, P4-D15);
+- `supersedes_event_id`, `reason`, `policy_context` (the resolved policy revision ids at capture);
+- `correlation_id`, `request_hash`.
+
+Rows are protected against update and delete by a trigger, as for `audit_events`.
+
+### 3.3 Trusted and untrusted time [Proposed]
+
+- **Trusted:** the server clock (the injected `Clock`) at receipt of a kiosk request. `occurred_at = received_at` for kiosk events.
+- **Untrusted:** `client_reported_at` from the kiosk. It is stored for diagnostics only and never drives attendance. If it differs from server time by more than a threshold (default 5 minutes, configurable), a `DEVICE_CLOCK_SKEW` health warning is raised on the device, not on the employee.
+- **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL.
+- **Offline or delayed submission** (P4-D8):
+  - **Recommended:** the kiosk never queues attendance. When it cannot reach the server it shows "Not recorded — try again or tell your supervisor", and nothing is saved locally.
+  - **Alternative:** queue on the device and submit later with `client_reported_at`, recorded with `occurred_at = received_at` and a `DELAYED_SUBMISSION` exception carrying the claimed time for a reviewer.
+
+  A kiosk-supplied time is never used as `occurred_at` without review.
+
+## 4. Timed sessions
+
+### 4.1 Model
+
+A **timed session** is one Person's continuous physical timed work, from a `CLOCK_IN` to a `CLOCK_OUT`. It is derived from events.
+
+- **Approved single-clock-in rule:** at most one `OPEN` session per Person, whatever the location, device or number of assignments. This is enforced by a partial unique index (`UNIQUE (person_id) WHERE status = 'OPEN'`).
+- Multiple open sessions per Person are **not** supported.
+- The session's attribution date is the local date of its start (S6), consistent with Phase 3.
+
+### 4.2 State machine [Proposed, consistent with the approved TIMED machine]
+
+```mermaid
+stateDiagram-v2
+  [*] --> OPEN: CLOCK_IN (no open session)
+  OPEN --> OPEN: BREAK_START / BREAK_END
+  OPEN --> CLOSED: CLOCK_OUT
+  OPEN --> UNRESOLVED: max length exceeded<br/>(MISSING_CLOCK_OUT exception;<br/>no end time invented)
+  UNRESOLVED --> CLOSED: manual CLOCK_OUT or CORRECTION<br/>(reviewer supplies the end)
+  CLOSED --> CLOSED: CORRECTION (times re-derived)
+  OPEN --> VOID: VOID of the CLOCK_IN
+  CLOSED --> VOID: VOID
+  UNRESOLVED --> VOID: VOID
+```
+
+The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** record, not to the session (§10). This keeps evidence-derived state separate from the review decision.
+
+### 4.3 Transitions
+
+| Request                                  | Current state                                                             | Outcome                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Clock-in                                 | No open session                                                           | `CLOCK_IN` event; session `OPEN`                                                                                                                                                                                                                                                                                                                                                            |
+| Clock-in                                 | Open session, started today, within the maximum length                    | **Refused** `409 ALREADY_CLOCKED_IN` with the current state ("Clocked in since 08:31"). No event. The kiosk offers clock-out.                                                                                                                                                                                                                                                               |
+| Clock-in                                 | Open session older than the maximum length, or started on an earlier date | P4-D12, recommended: the kiosk shows "You are still clocked in since Tue 08:30" with two choices. **Clock out now** records a `CLOCK_OUT` at the current time, but only when within the maximum length; otherwise it is not offered. **Start a new session** marks the old session `UNRESOLVED` with a `MISSING_CLOCK_OUT` exception and opens a new session. No end time is ever invented. |
+| Clock-out                                | Open session                                                              | `CLOCK_OUT` event; session `CLOSED`. An open break is closed at the same instant, with a `BREAK_END_MISSING` exception.                                                                                                                                                                                                                                                                     |
+| Clock-out                                | No open session                                                           | **Refused** `409 NOT_CLOCKED_IN`. The kiosk offers "Record a clock-out anyway". That is a `CLOCK_OUT` event with no session, recorded as an orphan, with a `MISSING_CLOCK_IN` exception for review.                                                                                                                                                                                         |
+| Duplicate request (same idempotency key) | Any                                                                       | The stored response is replayed. Nothing new is written.                                                                                                                                                                                                                                                                                                                                    |
+| Two kiosks, simultaneous clock-in        | No open session                                                           | Serialized by the Person lock. The first opens the session; the second gets `409 ALREADY_CLOCKED_IN` (CONCURRENCY §4.1).                                                                                                                                                                                                                                                                    |
+
+### 4.4 Overnight and DST
+
+- Durations are always `end_instant − start_instant`, so a session across a DST change is 1 h shorter (spring) or longer (autumn) than its wall-clock span. This is consistent with Phase 3 (`DST_DURATION_CHANGED`).
+- A session crossing midnight belongs to its start date (S6). Its allocations are computed per segment, and each segment keeps its own `localDate`.
+- The maximum session length is a policy setting, recommended at 16 h (P4-D12). It is never longer than 24 h, the Phase 3 maximum occurrence length (S4).
+
+## 5. Breaks
+
+- **Physical evidence:** `BREAK_START` and `BREAK_END` events inside an open session. A derived `session_breaks` row holds at most one open break per session (partial unique index).
+- **Classification** as paid or unpaid comes from the **policy** in force for the session, recorded as its revision. It is never entered at the kiosk. The kiosk's break action is a single "Start break" or "End break".
+- **Unpaid break time** is subtracted **once**, at Person level, from the union of physical intervals: net unique worked time is the union of sessions minus the union of unpaid breaks (approved).
+  - For assignment attribution, each allocation's attributed time is its intersection with the session minus the unpaid break intervals inside it. So a break during two simultaneous assignments reduces both attributions, which is correct because neither was being worked.
+  - It reduces unique time only once, because unique time is computed separately as the union.
+- **A break spanning an assignment boundary** is split by the same interval arithmetic. Nothing is double-subtracted, because all arithmetic is interval set operations, never sums of durations.
+- **A break with no end:**
+  - at clock-out, it closes at the clock-out instant, with a `BREAK_END_MISSING` exception;
+  - at the maximum length, the session is UNRESOLVED.
+- **A presence confirmation during a break** is allowed; presence is independent. Whether it ends the break is P4-D14, recommended: no, and the employee ends the break separately.
+- **Policy-required breaks** (for example, an unpaid break expected for shifts over 5 h) produce only a `REQUIRED_BREAK_NOT_TAKEN` **exception** in Phase 4. Automatic deductions are **not** proposed as policy (P4-D14). Any future automatic deduction would be a derived, labelled adjustment that never alters evidence, and would need Owner approval.
+
+## 6. Presence confirmations
+
+- **Unit:** one Person and one **published** occurrence segment (ORIGINAL or COVERAGE) of an assignment whose policy is PRESENCE (approved).
+- **Record:** a `presence_confirmations` row derived from the `PRESENCE_CONFIRM` event. It has `status` CONFIRMED, FLAGGED, REJECTED or SUPERSEDED, the `occurrence_id`, the `occurrence_revision` seen at confirmation, `segment_role`, `coverage_assignment_id` and the assignment.
+- **Uniqueness:** a partial unique index allows one live (CONFIRMED or FLAGGED) confirmation per (person, occurrence).
+- **Independence:** confirming presence never reads or writes `timed_sessions`. An Imam clocked into an office session who confirms Dhuhr keeps the office session open and unchanged. No second session is created and no time is added (approved; AT23).
+- **Eligible choices at the kiosk:** the published PRESENCE segments for the Person within the confirmation window (P4-D11; recommended default from 30 minutes before the start to 60 minutes after it, configurable per policy). Each choice is labelled with the occurrence label, slot series and congregation (for example "Jumu'ah — congregation 2, 13:30") and the time.
+- **Multiple Jumu'ah congregations** are separate occurrences and separate choices; confirming one never confirms another (approved).
+- **JOINT slots:** each Imam confirms his own occurrence. A co-Imam's confirmation never satisfies another's.
+- **Substitute Imams:** a published CONFIRMED coverage creates a COVERAGE segment for the substitute, who confirms it under his own assignment. For the released interval, the original holder has no ORIGINAL segment, so he is offered nothing to confirm for it (R12.3).
+- **Duplicate confirmation:** the same occurrence already confirmed gives `409 ALREADY_CONFIRMED`, with the existing confirmation time. No new event.
+- **Outside the window** (P4-D11): either refused, or recorded as `FLAGGED` with a `PRESENCE_OUTSIDE_WINDOW` exception. Recommended: flagged, so evidence is never lost.
+- **Unscheduled presence** (no matching segment), where the policy permits: recorded as `FLAGGED`, with no occurrence and an `UNSCHEDULED_PRESENCE` exception. A reviewer links it to an occurrence or rejects it.
+- **Cancelled duties:** never offered. If a duty is cancelled **after** confirmation, the confirmation is kept and a `SCHEDULE_CHANGED_AFTER_CAPTURE` exception is raised (PHASE-3-INTEGRATION §4).
+- **Unconfirmed responsibilities:** after the window closes, the detection job (P4-D22) raises `PRESENCE_NOT_CONFIRMED`. This is a review prompt, not misconduct.
+- **No duration:** presence contributes zero to worked duration (approved). Daily views show it as "confirmed".
+
+## 7. Expected work and allocations
+
+### 7.1 Inputs
+
+- **Timed sessions** (minus breaks for net attribution) and **presence confirmations** of the Person.
+- **Published `ExpectedWorkSegment`s** of the Person for the dates touched, from the internal `ExpectedWorkService.forPerson`. These are published-only and unaffected by drafts or EXPLORING coverage.
+- **The policy revision** resolved per assignment and date, which gives the mode. Only TIMED segments receive timed allocations, and only PRESENCE segments receive confirmations.
+- **Overlap authorization ids** carried on segments.
+
+### 7.2 Allocation algorithm [Proposed]
+
+For one Person and one attribution date window:
+
+1. `S` = the physical session intervals (half-open); `B` = the unpaid break intervals inside `S`.
+2. `T` = the TIMED segments (ORIGINAL or COVERAGE) of the Person. UNCOVERED segments belong to nobody and are never allocated (approved).
+3. For each segment `t` in `T`, the **allocation** is `t ∩ S`, with net attributed time `(t ∩ S) − B`, if non-empty. It records `segment_role`, `occurrence_id`, `occurrence_revision`, `coverage_assignment_id`, `assignment_id` and `policy_revision_id`.
+4. **Authorization status of overlapping allocations:** if two allocations of the same Person overlap, the overlap is `AUTHORIZED` when both segments carry a common active overlap authorization id. Otherwise it is `UNAUTHORIZED`, with an exception. The evidence and both allocations are kept; nothing is silently attributed (approved).
+5. **Unallocated time:** `S − ⋃T` (and time matched only by NONE or PRESENCE assignments) is an **unscheduled interval**. It gets an `UNSCHEDULED_ATTENDANCE` exception and no assignment until a reviewer allocates it (P4-D15).
+   - The employee's optional kiosk declaration is stored on the event as `declared_assignment_id`. It pre-fills the reviewer's choice but is never applied automatically.
+6. **Durations** (minutes, computed from instants):
+
+| Measure                                    | Formula                                                   | Notes                                               |
+| ------------------------------------------ | --------------------------------------------------------- | --------------------------------------------------- |
+| Physical                                   | `measure(⋃S)`                                             | Person level                                        |
+| Net unique worked                          | `measure(⋃S − ⋃B)`                                        | Person level; never summed across assignments       |
+| Attributed per assignment                  | `measure(⋃(t ∩ S) − B)` over that assignment's segments   | Can sum to more than unique time across assignments |
+| Unique scheduled (SA24)                    | `measure(⋃T_all)` over all published segments of any mode | Labelled "scheduled, not worked"                    |
+| Attributed scheduled per assignment (SA24) | `measure(⋃ segments of the assignment)`                   | Labelled "scheduled, not worked"                    |
+
+**Worked example (approved):**
+
+- School 08:30–15:30 and Hifdh 10:00–12:00 (authorized), one session 08:30–15:30 with no break.
+- Physical 7 h, net unique 7 h, attributed School 7 h, Hifdh 2 h.
+- Unique scheduled 7 h, attributed scheduled 9 h.
+- With an unpaid break 12:00–12:30: net unique 6.5 h, School 6.5 h, Hifdh 2 h (the break is outside Hifdh).
+
+### 7.3 Partial matches, adjacency, and paid versus unpaid
+
+- **Partial matches:**
+  - **Early arrival** (session starts before the segment): the extra time is unscheduled, flagged, and handled by policy as early attendance (P4-D13).
+  - **Late arrival:** the segment is partly unmatched, giving a `LATE_START` exception (classification only, P4-D13).
+  - **Early departure:** `EARLY_DEPARTURE`.
+- **Adjacent duties** (one ends when the next starts): half-open intervals give no overlap and no exception. One session spanning both allocates to each.
+- **Paid versus unpaid assignments:** the allocation records the assignment only. Whether time is paid is Phase 6; the coverage `pay_arrangement` category travels with COVERAGE segments for Phase 6 (Phase 3 §15).
+
+### 7.4 Derivation storage and recalculation
+
+- **Storage:** allocations and per-day summaries are stored as rows, recomputed per Person-day whenever their inputs change: a new event, a correction, a schedule publication affecting the Person, or an approved policy recalculation. Each row records:
+  - a `derivation_hash` over its inputs: event ids, occurrence revisions and policy revision ids;
+  - the derivation version.
+- **Approved days:** an approval stores the hash of what it approved. A recomputation that changes the hash invalidates the approval (§10).
+- **Schedule changes after capture** follow [`PHASE-3-INTEGRATION.md`](PHASE-3-INTEGRATION.md) §4.
+
+## 8. Attendance exceptions
+
+**Model** (DATA-MODEL §8): `type`, `severity`, `status`, `person_id`, `local_date`, the subject references (event, session, confirmation, allocation, occurrence), `owner_program_id` (the program whose reviewers own it, or null for organization), a `dedupe_key` (unique while open), and the resolution fields (actor, reason, time).
+
+| Type                                               | Raised when                                                            | Default severity (P4-D16)                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `MISSING_CLOCK_IN`                                 | Orphan clock-out recorded                                              | REVIEW                                                               |
+| `MISSING_CLOCK_OUT`                                | Session UNRESOLVED (maximum length exceeded, or a new session started) | BLOCKS_APPROVAL                                                      |
+| `DUPLICATE_ATTEMPT`                                | Repeated non-idempotent attempts (informational aggregate)             | INFO                                                                 |
+| `UNSCHEDULED_ATTENDANCE`                           | Unallocated timed interval                                             | BLOCKS_APPROVAL (of that interval)                                   |
+| `LATE_START` / `EARLY_DEPARTURE`                   | Beyond the policy grace (P4-D13)                                       | INFO                                                                 |
+| `LONG_SESSION`                                     | Over the policy threshold but under the maximum length                 | REVIEW                                                               |
+| `REQUIRED_BREAK_NOT_TAKEN`                         | Policy break rule not met                                              | REVIEW                                                               |
+| `BREAK_END_MISSING`                                | Break closed at clock-out                                              | REVIEW                                                               |
+| `PRESENCE_NOT_CONFIRMED`                           | PRESENCE segment window ended without confirmation                     | REVIEW                                                               |
+| `PRESENCE_OUTSIDE_WINDOW` / `UNSCHEDULED_PRESENCE` | Flagged confirmation                                                   | BLOCKS_APPROVAL (of that confirmation)                               |
+| `AMBIGUOUS_ALLOCATION`                             | More than one candidate assignment and no rule decides it              | BLOCKS_APPROVAL                                                      |
+| `UNAUTHORIZED_OVERLAP`                             | Overlapping allocations without a common authorization                 | BLOCKS_APPROVAL                                                      |
+| `SCHEDULE_CHANGED_AFTER_CAPTURE`                   | Published change to a segment with evidence                            | REVIEW (BLOCKS if the day was approved: the approval is invalidated) |
+| `DELAYED_SUBMISSION`                               | Only if P4-D8 allows queuing                                           | BLOCKS_APPROVAL                                                      |
+| `LOCATION_MISMATCH`                                | Device location differs from the assignment's work location (P4-D27)   | INFO                                                                 |
+
+**Device problems are not attendance exceptions:** `DEVICE_REVOKED_ATTEMPT`, `DEVICE_CLOCK_SKEW` and `PIN_LOCKOUT` are device or security events, shown in kiosk management and the security log, never on an employee's record (P4-D16).
+
+**Lifecycle:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> OPEN
+  OPEN --> RESOLVED: correction / allocation / confirmation link (reason)
+  OPEN --> DISMISSED: reviewer accepts as-is (reason)
+  OPEN --> SUPERSEDED: re-derivation removes the cause
+  RESOLVED --> OPEN: reopen (attendance.reopen)
+```
+
+**Exceptions are review items.** They never imply misconduct, never deduct anything, and their wording is neutral ("Clock-out not recorded"). Rejected requests (wrong PIN, revoked device) are **not** exceptions on a Person's record.
+
+## 9. Corrections
+
+- **Administrative correction or entry:** users with `attendance.manage` covering the assignment (program-scoped) append `MANUAL`, `CORRECTION` or `VOID` events with a required reason. The derivation is recomputed; affected approvals are invalidated; everything is audited.
+  - The original event is never changed or deleted, and the history shows both.
+- **Employee correction requests** (P4-D19, only for Persons with linked web accounts):
+  - the employee submits a request (for example "I forgot to clock out at 15:30 on 12 Dec") with a reason;
+  - a reviewer accepts it, which appends the corresponding correction event as the reviewer, or rejects it with a reason;
+  - states: SUBMITTED → ACCEPTED, REJECTED or WITHDRAWN.
+  - A request never changes evidence by itself.
+- **Separation of duties:**
+  - a reviewer cannot accept a correction request for his own attendance;
+  - a correction's author cannot approve the resulting day (P4-D28);
+  - organization-level administrators may override with a recorded reason (the volunteer override pattern, approved for Phase 5).
+
+## 10. Attendance approvals
+
+- **Unit** (P4-D17, recommended): one Person, one assignment, one attribution date. That is the assignment's allocations and confirmations for the day, plus the Person-level unique time shown as context.
+  - Multi-program Persons are approved per program. Each program approves only its own assignment's attribution, so no reviewer sees another program's details beyond the Person-level totals P4-D17 allows.
+- **States:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: derivation exists
+  PENDING --> APPROVED: approver (not self, not correction author), no blocking exceptions
+  PENDING --> REJECTED: approver, reason
+  APPROVED --> INVALIDATED: derivation hash changed (correction, schedule change, recalculation)
+  INVALIDATED --> PENDING: automatically
+  APPROVED --> REOPENED: attendance.reopen + reason
+  REOPENED --> PENDING
+```
+
+- **Approval binding:** an approval stores `derivation_hash` and the row version. Approving checks the hash against the current derivation, under the Person lock (CONCURRENCY §4.6).
+- **Approvers:** `attendance.approve` covering the assignment's program, or ASSIGNED_PEOPLE for supervisors. Never one's own record (approved), and never the author of a correction in the same derivation (P4-D28).
+  - Which supervisor applies, the one current on the duty's date or the one current now, is P4-D17. Phase 3 left this "to be confirmed in Phase 4".
+- **Independent of payroll:** this machine is separate from Phase 6 payroll-run states. Phase 6 consumes APPROVED attendance and may lock it with its own run snapshots later.
+
+## 11. Daily attendance and timesheets (read models)
+
+**Daily Person view, one date:**
+
+- Expected duties: published segments with role, mode and program.
+- Timed sessions with breaks; presence confirmations.
+- Durations: unique scheduled and attributed scheduled ("scheduled, not worked", SA24), and physical, net unique worked and attributed worked.
+- Unscheduled intervals; exceptions; correction history; approval status per assignment.
+
+**Timesheet, Person × period:**
+
+- One row per date, with totals and per-assignment columns.
+- The period is a calendar week, or a custom range up to 31 days (P4-D23). Pay periods are Phase 6.
+
+**Administrative daily view:** a program and date, listing the Persons covered by the caller's scope, with their status (expected, clocked in, on break, clocked out, unresolved), exceptions and approval state. Bulk actions are limited to approvals and exception dismissals, each item checked individually.
+
+**My Attendance** (P4-D19): the same daily and timesheet views, restricted to SELF. It includes correction requests if approved.
+
+**Rules:**
+
+- **No double counting:** every total is computed with interval unions as in §7.2. Scheduled and worked figures are labelled and visually distinct.
+- **Computation:** read models are computed on request from the stored derivations, with no extra materialization in Phase 4. Period projections are deferred unless the performance targets require them.
+
+## 12. Permissions, privacy and safeguarding
+
+See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
+
+- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17).
+- **Protected Persons:** attendance about an age-protected Person is visible only with `workforce.read_minors` (existing pattern).
+- **Kiosk privacy:** the kiosk shows no directory, schedule details beyond the Person's own eligible actions, history, or protected data, and it clears itself after each interaction (KIOSK-SECURITY §5).
+
+## 13. Phase boundaries
+
+- **Phase 5, volunteers:**
+  - the evidence and timeline layers are Person-based, so a volunteer engagement's assignment can use the same kiosk flow when its policy is TIMED;
+  - Phase 5 adds `volunteer_service_records` referencing `attendance_events` and sessions (`attendanceRef`, HRMS-SPEC), with its own supervisor approval and certification;
+  - Phase 4 reserves the source value `VOLUNTEER_MANUAL` and keeps allocations assignment-agnostic.
+  - No volunteer approval or certification is built in Phase 4.
+- **Phase 6, compensation:**
+  - consumes APPROVED attendance through a read contract (`ApprovedAttendanceDay`): Person, assignment, date, net attributed minutes, unique Person minutes, presence confirmations, segments with coverage pay category, and the approval id and hash;
+  - never reads raw events directly.
+  - No pay, overtime, deductions or exports in Phase 4.
+- **Phase 8, leave:** approved leave will appear as a reason that suppresses `PRESENCE_NOT_CONFIRMED` and missing-attendance prompts and annotates timesheets. Phase 4 reserves a nullable `absence_ref` on exceptions. No leave workflow is built.
+
+## 14. Security architecture (summary)
+
+The full threat model is in KIOSK-SECURITY §6.
+
+- **Kiosk trust:** an enrolled device credential (P4-D6), optional network controls (P4-D7), and the employee's number and PIN (P4-D3). This yields an interaction token: 60 seconds, bound to the device and Person, attendance actions only.
+- **Database-enforced invariants:** append-only evidence, one open session per Person, one open break per session, one live confirmation per occurrence and Person, unique idempotency keys, approval and derivation binding, and audit append-only (CONCURRENCY §2).
+- **API-enforced rules:** scope, self-approval, correction and approval separation, policy windows, published-only matching.
+- **Monitoring:** PIN failure rates per device and Person, revoked-device attempts, device last-seen, exception backlog.
+
+## 15. Operations
+
+- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock, or an external scheduled HTTP trigger. It detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
+- **Device outage:** an offline kiosk records nothing (P4-D8). Administrators enter missed punches as MANUAL events, with reasons. The kiosk management page shows last-seen times so that outages are noticed.
+- **Network interruption mid-request:** the kiosk retries with the same idempotency key. The server replays the stored result, and success is shown only after the server confirms persistence (FRONTEND §4).
+- **Backup and restore:** the existing rehearsal is extended with attendance invariants: one open session per Person, append-only counts, and derivation hashes recomputable after restore.
+- **Audit retention** follows the existing policy. Kiosk attempt logs are retained 90 days, recommended (P4-D24).
+- **Monitoring:** device health (last seen, credential age, skew), lockouts, exception backlog per program, job last-run.
