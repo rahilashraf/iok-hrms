@@ -72,6 +72,16 @@ function discoverRoutes(app: INestApplication): DiscoveredRoute[] {
 
 /** Every protected route and the access it requires. */
 const EXPECTED_PROTECTED: Record<string, string> = {
+  // Phase 4, Batch 4.1: the attendance policy foundation (API-CONTRACTS §10). Reads need
+  // organization-wide authority (checked by the service); writes need policy management
+  // organization-wide; resolution is checked against the assignment by the service.
+  'GET /api/v1/attendance/policies': 'any:attendance.read|attendance.policies.manage',
+  'GET /api/v1/attendance/policies/:id': 'any:attendance.read|attendance.policies.manage',
+  'POST /api/v1/attendance/policies': 'perm:attendance.policies.manage',
+  'POST /api/v1/attendance/policies/:id/revisions': 'perm:attendance.policies.manage',
+  'POST /api/v1/attendance/policy-bindings': 'perm:attendance.policies.manage',
+  'PATCH /api/v1/attendance/policy-bindings/:id': 'perm:attendance.policies.manage',
+  'GET /api/v1/attendance/policy-resolution': 'resource:attendance.read',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -328,6 +338,10 @@ describe('route protection', () => {
     // Batch 3.5 (authorized): the employee's own published schedule and the Phase 4 read contract
     // (exactly these two read routes; notifications match no later-phase word).
     const selfSchedule = /^GET \/api\/v1\/(me\/schedule|schedules\/expected-segments)$/;
+    // Phase 4, Batch 4.1 (authorized): the attendance policy routes only; no kiosk, PIN,
+    // capture, timesheet, correction, approval or recalculation route.
+    const attendancePolicy =
+      /^[A-Z]+ \/api\/v1\/attendance\/(policies|policy-bindings|policy-resolution)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -338,7 +352,8 @@ describe('route protection', () => {
             !publication.test(r) &&
             !overlap.test(r) &&
             !coverage.test(r) &&
-            !selfSchedule.test(r),
+            !selfSchedule.test(r) &&
+            !attendancePolicy.test(r),
         ),
     ).toEqual([]);
     // The Batch 3.5 routes mention nothing of a later batch (attendance, payroll, swaps, leave).

@@ -398,13 +398,23 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       'schedule_publication_items',
       'schedule_impact_resolutions',
     ]);
+    // Phase 4, Batch 4.1 (authorized): the attendance policy foundation only. No evidence,
+    // session, clock or timesheet table exists.
+    const attendancePolicy = new Set([
+      'attendance_policies',
+      'attendance_policy_revisions',
+      'attendance_policy_bindings',
+      'attendance_invariant_violations',
+    ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
     const schedulingRelations = new Set([...scheduling, 'schedule_invariant_violations']);
     const inScheduling = (name: string) => schedulingRelations.has(name.split('.')[0] ?? '');
     expect(tables.length).toBeGreaterThan(20);
     expect(
-      tables.map((t) => t.name).filter((n) => forbidden.test(n) && !scheduling.has(n)),
+      tables
+        .map((t) => t.name)
+        .filter((n) => forbidden.test(n) && !scheduling.has(n) && !attendancePolicy.has(n)),
     ).toEqual([]);
     expect(tables.filter((t) => scheduling.has(t.name))).toHaveLength(scheduling.size);
     // Phase 3, Batch 3.4B (S15, authorized): the coverage pay arrangement CATEGORY only, an enum
@@ -417,6 +427,7 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       columns
         .map((c) => c.name)
         .filter((n) => !coverageTerms.has(n))
+        .filter((n) => !attendancePolicy.has(n.split('.')[0] ?? ''))
         .filter((n) => (inScheduling(n) ? laterThanScheduling : forbidden).test(n)),
     ).toEqual([]);
     expect(
@@ -445,6 +456,13 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
         .map((p) => p.key)
         .sort(),
     ).toEqual([
+      // Phase 4, Batch 4.1 (PERMISSIONS-AND-SCOPES §2): activated and new attendance permissions.
+      'attendance.approve',
+      'attendance.manage',
+      'attendance.manage_pins',
+      'attendance.policies.manage',
+      'attendance.read',
+      'attendance.reopen',
       'schedules.approve_overlap',
       'schedules.manage',
       'schedules.publish',

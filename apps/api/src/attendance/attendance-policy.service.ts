@@ -6,6 +6,7 @@ import {
   type AttendancePolicyListQuery,
   type AttendancePolicyListResponse,
   type AttendancePolicyResolution,
+  type AttendancePolicyResolutionDetail,
   type AttendancePolicyResolutionQuery,
   type AttendancePolicyRevision,
   type AttendancePolicyRules,
@@ -40,6 +41,7 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  protectedPersonSql,
   reaches,
 } from '../workforce/scope-coverage.js';
 import {
@@ -50,6 +52,7 @@ import {
   previousDate,
   resolveFromFacts,
   type ResolutionOutcome,
+  storedRulesValid,
   type ResolutionFailure,
   datesBetween,
 } from './policy-resolution.js';
@@ -112,12 +115,24 @@ function revisionDto(r: RevisionRow): AttendancePolicyRevision {
     revision: r.revision,
     effectiveFrom: fromDbDate(r.effective_from),
     effectiveTo: r.effective_to ? fromDbDate(r.effective_to) : null,
-    mode: r.mode,
-    rules: r.rules,
+    ...rulesOf(r.mode, r.rules),
     reason: r.reason,
     createdById: r.created_by_id,
     createdAt: iso(r.created_at),
   };
+}
+
+/** Stored rules are re-validated on every read (review finding S5); invalid ones are never shown as valid. */
+function rulesOf(
+  mode: AttendancePolicyRevision['mode'],
+  rules: unknown,
+): {
+  mode: AttendancePolicyRevision['mode'];
+  rules: AttendancePolicyRules | null;
+  rulesValid: boolean;
+} {
+  const valid = storedRulesValid(mode, rules);
+  return { mode, rules: valid ? (rules as AttendancePolicyRules) : null, rulesValid: valid };
 }
 
 function bindingDto(b: BindingRow): AttendancePolicyBinding {
@@ -241,7 +256,16 @@ export class AttendancePolicyService {
     await this.assertOrganizationReader(auth);
     const policy = await this.loadPolicy(this.prisma, id);
     if (!policy) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_POLICY });
-    return policy;
+    // Age protection (review finding 3): an ASSIGNMENT binding of an age-protected Person is
+    // shown only to callers with organization-wide `workforce.read_minors`.
+    if (await this.authz.can(auth, 'workforce.read_minors', ORGANIZATION_TARGET)) return policy;
+    const today = await this.today(this.prisma);
+    const hidden = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT b.id FROM attendance_policy_bindings b JOIN assignments a ON a.id = b.target_id
+      WHERE b.policy_id = ${id}::uuid AND b.level = 'ASSIGNMENT'
+        AND ${protectedPersonSql(Prisma.raw('a.person_id'), today)}`;
+    const hide = new Set(hidden.map((h) => h.id));
+    return { ...policy, bindings: policy.bindings.filter((b) => !hide.has(b.id)) };
   }
 
   private summary(row: PolicyRow, latest: AttendancePolicyRevision): AttendancePolicySummary {
@@ -317,7 +341,7 @@ export class AttendancePolicyService {
               action: 'attendance.policy.created',
               actor: { type: 'USER', userId: auth.user.id },
               subject: { type: 'attendance_policy', id },
-              reason: input.reason,
+              reason: redactFreeText(input.reason),
               details: {
                 revision: 1,
                 mode: input.revision.mode,
@@ -404,7 +428,7 @@ export class AttendancePolicyService {
               action: 'attendance.policy.revised',
               actor: { type: 'USER', userId: auth.user.id },
               subject: { type: 'attendance_policy', id: policyId },
-              reason: input.reason,
+              reason: redactFreeText(input.reason),
               details: {
                 revision: latest.revision + 1,
                 mode: input.mode,
@@ -485,7 +509,7 @@ export class AttendancePolicyService {
               action: 'attendance.policy_binding.created',
               actor: { type: 'USER', userId: auth.user.id },
               subject: { type: 'attendance_policy_binding', id },
-              reason: input.reason,
+              reason: redactFreeText(input.reason),
               details: {
                 policyId: input.policyId,
                 level,
@@ -556,7 +580,7 @@ export class AttendancePolicyService {
           action: 'attendance.policy_binding.replaced',
           actor: { type: 'USER', userId: auth.user.id },
           subject: { type: 'attendance_policy_binding', id: successor },
-          reason: input.reason,
+          reason: redactFreeText(input.reason),
           details: {
             supersedes: id,
             bindingKey: current.binding_key,
@@ -610,9 +634,11 @@ export class AttendancePolicyService {
   private async validTarget(
     tx: Tx,
     level: AttendanceBindingLevel,
-    targetId: string | undefined,
+    suppliedTargetId: string | undefined,
     from: string,
   ): Promise<string> {
+    // The database stores and locks the lowercase form (review finding 6).
+    const targetId = suppliedTargetId?.toLowerCase();
     const invalid = (detail: string) =>
       new AppException('VALIDATION_FAILED', {
         detail,
@@ -716,7 +742,15 @@ export class AttendancePolicyService {
           query.date,
         );
         if (!outcome.ok) throw failure(outcome);
-        return outcome.resolution;
+        const r = outcome.resolution;
+        return {
+          assignmentId: r.assignmentId,
+          date: r.date,
+          level: r.level,
+          targetId: r.targetId,
+          policyId: r.policyId,
+          revisionId: r.revisionId,
+        };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
@@ -773,7 +807,7 @@ export class AttendancePolicyService {
     assignmentId: string,
     localDateValue: string,
     reader?: Tx,
-  ): Promise<AttendancePolicyResolution> {
+  ): Promise<AttendancePolicyResolutionDetail> {
     const run = async (tx: Tx) => {
       const outcome = resolveFromFacts(
         await loadPolicyFacts(tx, {
@@ -867,8 +901,7 @@ function revisionFromJson(json: unknown): AttendancePolicyRevision {
     revision: r.revision as number,
     effectiveFrom: (r.effective_from as string).slice(0, 10),
     effectiveTo: r.effective_to ? (r.effective_to as string).slice(0, 10) : null,
-    mode: r.mode as AttendancePolicyRevision['mode'],
-    rules: r.rules as AttendancePolicyRules,
+    ...rulesOf(r.mode as AttendancePolicyRevision['mode'], r.rules),
     reason: r.reason as string,
     createdById: r.created_by_id as string,
     createdAt: new Date(r.created_at as string).toISOString(),

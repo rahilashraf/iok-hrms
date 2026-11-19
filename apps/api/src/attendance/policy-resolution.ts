@@ -3,7 +3,9 @@ import {
   type AttendanceBindingLevel,
   type AttendanceMode,
   type AttendancePolicyDiagnostic,
-  type AttendancePolicyResolution,
+  type AttendancePolicyResolutionDetail,
+  attendancePolicyRulesSchema,
+  attendanceRulesProblems,
   type AttendancePolicyRules,
   type ErrorCode,
 } from '@iok/contracts';
@@ -63,6 +65,8 @@ export interface RevisionFacts {
   readonly effectiveTo: string | null;
   readonly mode: AttendanceMode;
   readonly rules: AttendancePolicyRules;
+  /** False when the stored rules do not parse or do not fit the mode (direct SQL writes). */
+  readonly valid?: boolean;
 }
 
 export interface PolicyFacts {
@@ -88,7 +92,7 @@ export interface ResolutionFailure {
 }
 
 export type ResolutionOutcome =
-  { readonly ok: true; readonly resolution: AttendancePolicyResolution } | ResolutionFailure;
+  { readonly ok: true; readonly resolution: AttendancePolicyResolutionDetail } | ResolutionFailure;
 
 export interface OrganizationRevisionOutcome {
   readonly ok: boolean;
@@ -206,6 +210,14 @@ export function resolveFromFacts(
       diagnostic: { cause: 'NO_REVISION_ON_DATE', level: winner.level, bindingIds: [winner.id] },
     };
   }
+  if (revision.valid === false) {
+    return {
+      ok: false,
+      code: 'POLICY_UNRESOLVED',
+      detail: 'The applicable policy revision has invalid stored rules, so it is not used.',
+      diagnostic: { cause: 'INVALID_STORED_RULES', level: winner.level, bindingIds: [winner.id] },
+    };
+  }
   return {
     ok: true,
     resolution: {
@@ -249,6 +261,13 @@ export function organizationRevisionFromFacts(
   if (!revision) {
     return unresolved({
       cause: 'NO_REVISION_ON_DATE',
+      level: 'ORGANIZATION',
+      bindingIds: [binding.id],
+    });
+  }
+  if (revision.valid === false) {
+    return unresolved({
+      cause: 'INVALID_STORED_RULES',
       level: 'ORGANIZATION',
       bindingIds: [binding.id],
     });
@@ -397,6 +416,7 @@ export async function loadPolicyFacts(
       effectiveTo: row.effective_to ? fromDbDate(row.effective_to) : null,
       mode: row.mode,
       rules: row.rules,
+      valid: storedRulesValid(row.mode, row.rules),
     });
     revisions.set(row.policy_id, list);
   }
@@ -422,4 +442,10 @@ export function nextDate(date: string): string {
 /** The calendar date before `date`. */
 export function previousDate(date: string): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Stored rules are re-validated on every load; anything else fails closed (review finding 5). */
+export function storedRulesValid(mode: AttendanceMode, rules: unknown): boolean {
+  const parsed = attendancePolicyRulesSchema.safeParse(rules);
+  return parsed.success && attendanceRulesProblems(mode, parsed.data).length === 0;
 }

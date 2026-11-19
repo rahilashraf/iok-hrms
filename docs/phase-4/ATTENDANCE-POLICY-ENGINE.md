@@ -2,6 +2,8 @@
 
 **Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
 
+**Implementation:** Batch 4.1 implements §2–§5 and §7 (BATCH-4.1-NOTES). §6 (recalculation) is not implemented. The rules schema accepts only approved values; session rules are optional except for TIMED policies.
+
 ## 1. Approved constraints
 
 - **Precedence:** assignment override, then position, then department, then organization. Equal-specificity conflicts need explicit resolution, never a random choice. Historical versions are preserved (CLAUDE.md; HRMS-SPEC §4).

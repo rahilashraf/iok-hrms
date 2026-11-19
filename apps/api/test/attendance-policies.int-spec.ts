@@ -485,15 +485,19 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
       expect((await level(assignments.pHifdh, d(3))).level).toBe('POSITION');
       expect((await level(assignments.other, d(3))).level).toBe('ORGANIZATION');
       const winner = await level(assignments.pSchool, d(4));
-      expect(winner).toMatchObject({
+      // The public response is exactly the contract fields (API-CONTRACTS §10).
+      expect(winner).toEqual({
+        assignmentId: assignments.pSchool,
+        date: d(4),
         level: 'ASSIGNMENT',
+        targetId: assignments.pSchool,
         policyId: assignmentPolicy.id,
         revisionId: assignmentPolicy.latestRevision.id,
-        mode: 'TIMED',
       });
       // Whole policy, never a field merge: exactly the assignment policy's own rules.
-      expect(winner.rules).toEqual(assignmentPolicy.latestRevision.rules);
-      expect(winner.rules).not.toHaveProperty('presence');
+      const detail = await service.resolvePolicy(assignments.pSchool, d(4));
+      expect(detail.rules).toEqual(assignmentPolicy.latestRevision.rules);
+      expect(detail.rules).not.toHaveProperty('presence');
     });
 
     it('refuses the inactive DEPARTMENT level, invalid and wrong-organization targets', async () => {
@@ -928,6 +932,59 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
       );
     });
 
+    it('review fixes: invalid stored rules fail closed; uppercase target ids lock and store lowercase; minors’ assignment bindings are hidden', async () => {
+      // A revision written outside the API with rules that do not fit its mode is never used.
+      const p = await createPolicy('TIMED', timed(960), d(1));
+      const target = await w.position(owner, `Invalid rules position ${w.letters()}`);
+      const person = await w.person(owner);
+      const e = await w.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: d(-10) });
+      const a = await w.assignment(owner, e.id, {
+        positionId: target,
+        programId: programs.hifdh,
+        startDate: d(-10),
+      });
+      await bind(p.id, 'POSITION', target.toUpperCase(), d(2));
+      expect(
+        await prisma.$queryRaw`SELECT target_id::text AS t FROM attendance_policy_bindings WHERE target_id = ${target}::uuid`,
+      ).toEqual([{ t: target }]);
+      // One simple-protocol call is one transaction: the commit-time chain check sees both rows.
+      await db.query(
+        `UPDATE attendance_policy_revisions SET effective_to = DATE '${d(19)}' WHERE policy_id = '${p.id}';
+         INSERT INTO attendance_policy_revisions (id, policy_id, revision, effective_from, mode, rules, reason, created_by_id)
+         VALUES (gen_random_uuid(), '${p.id}', 2, DATE '${d(20)}', 'TIMED', '{"rounding":"NEAREST"}'::jsonb, 'x', '${owner.user.id}')`,
+      );
+      expect((await service.resolvePolicy(a.id, d(19))).policyId).toBe(p.id);
+      const invalid = problem(await resolve(owner, a.id, d(20)), 409, 'POLICY_UNRESOLVED');
+      expect(invalid.attendancePolicyDiagnostic?.cause).toBe('INVALID_STORED_RULES');
+      const shown = body(await call(owner)('get', `/attendance/policies/${p.id}`), 200, (v) =>
+        attendancePolicySchema.parse(v),
+      );
+      expect(shown.revisions.map((r) => [r.revision, r.rulesValid, r.rules === null])).toEqual([
+        [1, true, false],
+        [2, false, true],
+      ]);
+      // Minors' assignment overrides: hidden from organization readers without read_minors.
+      const minorPolicy = await createPolicy('TIMED', timed(960), d(1));
+      await bind(minorPolicy.id, 'ASSIGNMENT', assignments.mSchool, d(2));
+      const plainReader = await actorWithPermissions(
+        app,
+        ['attendance.read', 'workforce.read'],
+        'Synthetic plain reader',
+      );
+      const seen = body(
+        await call(plainReader)('get', `/attendance/policies/${minorPolicy.id}`),
+        200,
+        (v) => attendancePolicySchema.parse(v),
+      );
+      expect(seen.bindings).toEqual([]);
+      const full = body(
+        await call(owner)('get', `/attendance/policies/${minorPolicy.id}`),
+        200,
+        (v) => attendancePolicySchema.parse(v),
+      );
+      expect(full.bindings.map((b) => b.targetId)).toEqual([assignments.mSchool]);
+    });
+
     it('the invariant view is empty after all operations', async () => {
       expect(await prisma.$queryRaw`SELECT * FROM attendance_invariant_violations`).toEqual([]);
     });
@@ -1101,19 +1158,15 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
           VALUES (gen_random_uuid(), 'USER', ${owner.user.id}::uuid, gen_random_uuid(), 'attendance.device.probe', 'SUCCESS', 'SYSTEM')`,
       ).rejects.toThrow(/audit_events_actor_check|check constraint/);
       await expect(
-        app
-          .get(AuditService)
-          .record({
-            action: 'attendance.device.probe',
-            actor: { type: 'DEVICE', deviceId: randomUUID() } as never,
-          }),
-      ).rejects.toThrow();
-      const ok = await app
-        .get(AuditService)
-        .record({
+        app.get(AuditService).record({
           action: 'attendance.device.probe',
-          actor: { type: 'SYSTEM', label: 'synthetic' },
-        });
+          actor: { type: 'DEVICE', deviceId: randomUUID() } as never,
+        }),
+      ).rejects.toThrow();
+      const ok = await app.get(AuditService).record({
+        action: 'attendance.device.probe',
+        actor: { type: 'SYSTEM', label: 'synthetic' },
+      });
       expect(ok.id).toBeTruthy();
     });
 

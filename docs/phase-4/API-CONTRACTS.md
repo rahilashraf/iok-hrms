@@ -114,6 +114,8 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 
 ## 10. Policies
 
+**Implemented in Batch 4.1** (BATCH-4.1-NOTES §8), except the two recalculation routes, which are not implemented and have no route. As implemented: the resolution response is exactly `{assignmentId, date, level, targetId, policyId, revisionId}`; `GET /attendance/policies/:id` also lists the policy's bindings; revisions report `rulesValid`. Every other section of this document is planned for later batches.
+
 | Method and path                                                               | Authorization                                           | Notes                                                                                                                                           |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /attendance/policies`, `GET /attendance/policies/:id` (with revisions)   | `attendance.read` (ORG) or `attendance.policies.manage` |                                                                                                                                                 |

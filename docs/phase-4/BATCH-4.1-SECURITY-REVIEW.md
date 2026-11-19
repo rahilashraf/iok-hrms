@@ -1,0 +1,46 @@
+# Phase 4, Batch 4.1 — Independent Security and Correctness Review
+
+**Status: review completed on 2026-11-19; corrections applied; re-review recorded in §4.**
+
+## 1. Scope and method
+
+- **Reviewer:** an independent agent with no authorship of the batch. Read-only: no edits, no commands against a database.
+- **Subject:** the Batch 4.1 diff against `main` `c7a7a48` (migrations, attendance module, contracts, permission catalogue, error and audit changes, tests), compared with the existing access, scope-coverage, MFA, idempotency and audit patterns.
+- **Areas:** precedence correctness; historical policy integrity; database constraints and triggers (including bypass by direct SQL); effective-date handling; revision and binding concurrency and lock ordering; organization isolation; scope authorization of every route; protected-person privacy; MFA; permission activation and dependencies; reserved-permission semantics; audit actor consistency and integrity; migration safety; reuse of existing services; batch boundaries; error-code enumeration; SQL injection; rules validation and storage.
+
+## 2. Verdict
+
+**Approve with minor fixes.** No Critical or High finding.
+
+**Confirmed correct:**
+
+- **Precedence:** ASSIGNMENT → POSITION → PROGRAM → ORGANIZATION. The whole winning policy is used, with no field merge. DEPARTMENT is refused by the request schema, a database CHECK and the insert guard.
+- **Revisions:** the revision effective on the date is used, never the newest. Equal-specificity conflicts and missing defaults fail without substitution.
+- **Historical context:** fails closed (`POLICY_CONTEXT_UNRELIABLE`). The snapshot keys match the workforce writer.
+- **P4-D34:** enforced through the injected clock and the organization time zone.
+- **Append-only history:** delete and truncate refused. A one-time close is the only update, checked again at commit. Exclusion constraints back AI7 and AI8.
+- **Lock order:** target advisory lock → policy row (`FOR SHARE` for bindings, `FOR UPDATE` for revisions) → binding row. No cycle among these paths, and no workforce or scheduling row is locked.
+- **Authorization:**
+  - writes go through `AccessMutations` (session, MFA and organization-wide grants re-checked in the transaction);
+  - reads require organization-wide authority in the service;
+  - resolution returns 403 only when the caller has no reach at all, and 404 for both hidden and missing assignments (no enumeration);
+  - age protection is applied.
+- **Permissions:** ADMIN does not get `attendance.reopen`; PAYROLL_STAFF gets nothing. The migration preflight stops activation if a custom role lists a reserved attendance key (role permissions are the only carrier of permission keys).
+- **DEVICE actor:** refused entirely by the staged CHECK. USER rows cannot carry a device id. `AuditService` cannot write DEVICE.
+- **Batch boundaries:** only the approved routes exist. SQL is parameterized; `Prisma.raw` is used only for constant table names.
+
+## 3. Findings and dispositions
+
+| #   | Severity | Finding                                                                                                                                                                                                                                                                                                                               | Disposition                                                                                                                                                                                                                                                                                                                          |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S1  | Medium   | `GET /attendance/policy-resolution` returned the whole policy (mode, rules, binding id, revision number), wider than API-CONTRACTS §10 `{revisionId, policyId, level, targetId}`. That exposed policy content to SELF, PROGRAM and ASSIGNED_PEOPLE readers, whereas policy content is otherwise limited to organization-wide readers. | **Fixed.** The public response is exactly the contract fields plus the echoed `assignmentId` and `date`. The full revision is returned only to internal resolvers (`attendancePolicyResolutionDetailSchema`). Test updated to assert the exact response. No Owner decision needed: the code now matches the approved contract.       |
+| S2  | Low      | Audit `reason` fields were not redacted (the stored rows were).                                                                                                                                                                                                                                                                       | **Fixed.** `redactFreeText` is applied to every audit reason, as in `overlap.service.ts`.                                                                                                                                                                                                                                            |
+| S3  | Low      | `GET /attendance/policies/:id` listed ASSIGNMENT bindings, and therefore the assignment ids of age-protected Persons, to organization readers without `workforce.read_minors`.                                                                                                                                                        | **Fixed.** Such bindings are omitted unless the caller holds `workforce.read_minors` organization-wide. Integration test added.                                                                                                                                                                                                      |
+| S4  | Low      | Historical PROGRAM scope uses the assignment's current program, not the program on the requested date.                                                                                                                                                                                                                                | **Accepted residual** (BATCH-4.1-NOTES §12), tied to R1: Phase 2 has no effective-dated program history. Exposure is limited, because dates before a transfer fail with `POLICY_CONTEXT_UNRELIABLE` unless an ASSIGNMENT binding wins. Revisit with the R1 solution.                                                                 |
+| S5  | Low      | Stored rules were not re-validated on read; a direct-SQL row with invalid rules could reach internal resolvers.                                                                                                                                                                                                                       | **Fixed.** Every loaded revision is re-validated (schema and mode compatibility). An invalid revision fails closed with `POLICY_UNRESOLVED` (cause `INVALID_STORED_RULES`). Integration test added.                                                                                                                                  |
+| S6  | Low      | The service's target lock key used the client-supplied UUID case, while the database guard uses the lowercase form.                                                                                                                                                                                                                   | **Fixed.** Target ids are lowercased before locking and storing. Integration test with an uppercase id.                                                                                                                                                                                                                              |
+| S7  | Low      | P4-D34 (effective dates after today) is enforced by the API only; direct SQL could backdate a successor.                                                                                                                                                                                                                              | **Accepted residual, by design** (migration header; BATCH-4.1-NOTES §5): "today" comes from the API's injected clock, consistent with every existing effective-date rule. F8 (database role separation, before production) is the control against direct SQL. Reviewers may propose a database check with a test-clock escape later. |
+
+## 4. Re-review of the material corrections
+
+The re-review results are recorded in `BATCH-4.1-LOCAL-VERIFICATION.md` §5 after the final verification run.

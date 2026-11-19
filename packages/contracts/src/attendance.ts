@@ -333,7 +333,12 @@ export const attendancePolicyRevisionSchema = z
     effectiveFrom: calendarDateSchema,
     effectiveTo: calendarDateSchema.nullable(),
     mode: attendanceModeSchema,
-    rules: attendancePolicyRulesSchema,
+    /**
+     * Null when the stored rules fail validation (only possible through a write outside the
+     * API); such a revision is never used by resolution (`INVALID_STORED_RULES`).
+     */
+    rules: attendancePolicyRulesSchema.nullable(),
+    rulesValid: z.boolean(),
     reason: z.string(),
     createdById: z.uuid(),
     createdAt: isoDateTime,
@@ -388,22 +393,35 @@ export const attendancePolicyListResponseSchema = z
   .strict();
 export type AttendancePolicyListResponse = z.infer<typeof attendancePolicyListResponseSchema>;
 
-/** `GET /attendance/policy-resolution`: the whole winning policy revision (no field merge). */
+/**
+ * `GET /attendance/policy-resolution` (API-CONTRACTS §10): exactly `{revisionId, policyId, level,
+ * targetId}` plus the echoed query. The policy's content stays visible only to organization-wide
+ * readers (`GET /attendance/policies/:id`).
+ */
 export const attendancePolicyResolutionSchema = z
   .object({
     assignmentId: z.uuid(),
     date: calendarDateSchema,
     level: attendanceBindingLevelSchema,
     targetId: z.uuid(),
-    bindingId: z.uuid(),
     policyId: z.uuid(),
     revisionId: z.uuid(),
+  })
+  .strict();
+export type AttendancePolicyResolution = z.infer<typeof attendancePolicyResolutionSchema>;
+
+/** Internal resolvers (later batches): the whole winning revision (no field merge). */
+export const attendancePolicyResolutionDetailSchema = attendancePolicyResolutionSchema
+  .extend({
+    bindingId: z.uuid(),
     revision: z.number().int().min(1),
     mode: attendanceModeSchema,
     rules: attendancePolicyRulesSchema,
   })
   .strict();
-export type AttendancePolicyResolution = z.infer<typeof attendancePolicyResolutionSchema>;
+export type AttendancePolicyResolutionDetail = z.infer<
+  typeof attendancePolicyResolutionDetailSchema
+>;
 
 /**
  * Diagnostic extension of `POLICY_UNRESOLVED`, `POLICY_CONTEXT_UNRELIABLE` and
@@ -417,6 +435,7 @@ export const attendancePolicyDiagnosticSchema = z
       'ASSIGNMENT_CONTEXT_CHANGED',
       'ASSIGNMENT_CONTEXT_UNRECORDED',
       'EQUAL_SPECIFICITY',
+      'INVALID_STORED_RULES',
     ]),
     level: attendanceBindingLevelSchema.optional(),
     bindingIds: z.array(z.uuid()).optional(),
