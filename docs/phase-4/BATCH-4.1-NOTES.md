@@ -133,7 +133,7 @@ Access-control lock (shared) → idempotency key → binding-target advisory loc
 | AT32 | Unit and integration: org default, program, position and assignment overrides; whole-policy (no merge); DEPARTMENT refusal; missing default; boundaries; conflicts | Resolution part complete                                                                                 |
 | AT33 | Historical and future revisions resolve by date; identical results after the clock moves past them; batched equals single                                          | **Partial**: derivation hash, recalculation and stored revision ids on derived records are later batches |
 | AT40 | Policy writes audited (actor, subject, reason); failed audit write rolls back; audit append-only unchanged; DEVICE actor staged                                    | **Partial**: policy and audit foundation only                                                            |
-| AT70 | Phase 1–3 suites                                                                                                                                                   | See BATCH-4.1-LOCAL-VERIFICATION                                                                         |
+| AT70 | Phase 1–3 suites: integration 1,264/1,264, browser 159/159 twice, perf smoke 14/14, S31 10/10 (BATCH-4.1-LOCAL-VERIFICATION)                                       | Pass for the regression scope of 4.1                                                                     |
 
 No other acceptance scenario is claimed.
 
@@ -145,6 +145,7 @@ No other acceptance scenario is claimed.
 - **Archive route** (R9) not in the approved contract.
 - **DEVICE actor** foreign key and the removal of the staged CHECK are Batch 4.2.
 - **Session rules for a non-TIMED organization default** (R7): Batch 4.3 must handle it.
+- **Dependency advisory** GHSA-7589-6fvf-x4pw (`effect`, via Prisma tooling, high): pre-existing, not upgraded; Owner decision needed (BATCH-4.1-LOCAL-VERIFICATION §4).
 - All production restrictions remain (§13).
 
 ## 13. Production restrictions (unchanged; none waived)
