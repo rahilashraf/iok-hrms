@@ -1,0 +1,197 @@
+# Phase 4 — Proposed Data Model (PostgreSQL / Prisma)
+
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** Table and column names remain candidates, finalized in each batch's migration review; no migration is created.
+
+**Conventions** (existing):
+
+- `uuid` primary keys generated as uuid7;
+- `timestamptz` for instants, `date` for organization-local dates, America/Toronto;
+- `version` int for optimistic concurrency;
+- `created_by_id` and `updated_by_id`;
+- append-only tables are protected by triggers, as `audit_events` is;
+- half-open intervals (`tstzrange '[)'`);
+- `btree_gist` is already installed (Phase 3).
+
+## 1. Entity overview
+
+```mermaid
+erDiagram
+  persons ||--o{ attendance_events : "subject"
+  persons ||--o| attendance_identities : "number + PIN"
+  work_locations ||--o{ kiosk_devices : "located at"
+  kiosk_devices ||--o{ attendance_events : "captured by"
+  attendance_policies ||--o{ attendance_policy_revisions : versions
+  attendance_policies ||--o{ attendance_policy_bindings : "bound to targets"
+  attendance_events ||--o| timed_sessions : "opens/closes"
+  timed_sessions ||--o{ session_breaks : contains
+  attendance_events ||--o| presence_confirmations : "confirms"
+  shift_occurrences ||--o{ presence_confirmations : "occurrence (published rev)"
+  timed_sessions ||--o{ attendance_allocations : "allocated to"
+  assignments ||--o{ attendance_allocations : "attributed to"
+  shift_occurrences ||--o{ attendance_allocations : "segment occurrence"
+  persons ||--o{ attendance_days : "per date"
+  attendance_days ||--o{ attendance_exceptions : raises
+  attendance_days ||--o{ attendance_approvals : "per assignment"
+  persons ||--o{ attendance_correction_requests : requests
+```
+
+## 2. Policy
+
+| Table                         | Key columns                                                                                                                                                                                                                                                      | Constraints                                                                                                                                                                                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attendance_policies`         | id, name (unique, citext), status ACTIVE/ARCHIVED, version                                                                                                                                                                                                       |                                                                                                                                                                                                                                                      |
+| `attendance_policy_revisions` | id, policy_id, revision int, `effective_from` date, `effective_to` date null, `mode` enum, `rules` jsonb (validated by the contract schema), `created_by_id`, reason                                                                                             | UNIQUE (policy_id, revision). Exclusion: no overlapping `daterange` per policy. **Immutable** (trigger allows only closing `effective_to` once, when the next revision is created).                                                                  |
+| `attendance_policy_bindings`  | id, binding_key (stable across changes), policy_id, `level` enum (ASSIGNMENT, POSITION, DEPARTMENT, PROGRAM, ORGANIZATION), `target_id` uuid NOT NULL (the organization id for ORGANIZATION, review F11), `effective_from`, `effective_to` null, version, reason | Exclusion `(level WITH =, target_id WITH =, daterange WITH &&)` (no two bindings for one target and date). CHECK: DEPARTMENT is refused (inactive). Target foreign keys are enforced by a trigger per level (as the Phase 2 scope-ref trigger does). |
+| `attendance_recalculations`   | id, revision_id, from_date, to_date, status, counts jsonb, preview_token_hash, actor, reason                                                                                                                                                                     |                                                                                                                                                                                                                                                      |
+
+## 3. Evidence
+
+`attendance_events` (**append-only**; UPDATE, DELETE and TRUNCATE are refused by a trigger):
+
+| Column                             | Type                                                                                                                        | Notes                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| id                                 | uuid                                                                                                                        |                                                                        |
+| person_id                          | uuid FK persons                                                                                                             |                                                                        |
+| type                               | enum CLOCK_IN, CLOCK_OUT, BREAK_START, BREAK_END, PRESENCE_CONFIRM, CORRECTION, VOID, SESSION_ABANDONED, SESSION_UNRESOLVED |                                                                        |
+| source                             | enum KIOSK, MANUAL, SYSTEM (reserved: VOLUNTEER_MANUAL for Phase 5)                                                         |                                                                        |
+| occurred_at                        | timestamptz                                                                                                                 | Authoritative: server receipt time for KIOSK, asserted time for MANUAL |
+| received_at                        | timestamptz default now()                                                                                                   |                                                                        |
+| client_reported_at                 | timestamptz null                                                                                                            | Untrusted                                                              |
+| local_date                         | date                                                                                                                        | Of occurred_at, America/Toronto                                        |
+| device_id                          | uuid FK kiosk_devices null                                                                                                  | NOT NULL when source = KIOSK (CHECK)                                   |
+| actor_user_id                      | uuid FK users null                                                                                                          | NOT NULL when source = MANUAL (CHECK)                                  |
+| idempotency_scope                  | text                                                                                                                        | `device:<id>` or `user:<id>`                                           |
+| idempotency_key                    | uuid                                                                                                                        |                                                                        |
+| request_hash                       | bytea                                                                                                                       |                                                                        |
+| occurrence_id, occurrence_revision | uuid, int null                                                                                                              | PRESENCE_CONFIRM                                                       |
+| declared_assignment_id             | uuid null                                                                                                                   | Employee's declaration (P4-D15); never auto-applied                    |
+| supersedes_event_id                | uuid FK attendance_events null                                                                                              | NOT NULL for CORRECTION and VOID                                       |
+| corrected_occurred_at              | timestamptz null                                                                                                            | For CORRECTION                                                         |
+| reason                             | text null                                                                                                                   | NOT NULL for MANUAL, CORRECTION and VOID                               |
+| correlation_id                     | text                                                                                                                        |                                                                        |
+
+Constraints and indexes:
+
+- UNIQUE (idempotency_scope, idempotency_key) for retained keys; responses are replayed from the `attendance_request_keys` table below;
+- INDEX (person_id, occurred_at);
+- INDEX (local_date, person_id);
+- INDEX (occurrence_id);
+- UNIQUE (supersedes_event_id) WHERE type IN ('CORRECTION','VOID'): a new correction or void always supersedes the chain head, so chains never branch (ARCHITECTURE §3.2a);
+- `void_scope` enum EVENT/LAST_CORRECTION, NOT NULL for VOID.
+
+`attendance_request_keys` (device-scoped idempotency; the existing per-user `idempotency_keys` is reused for MANUAL):
+
+- columns: scope, key, request_hash, response_status, response_body jsonb, expires_at (24 h);
+- PRIMARY KEY (scope, key).
+
+## 4. Kiosk and identity
+
+| Table                       | Key columns                                                                                                                                                                                                                                                                                                                                                                                   | Constraints                                                                                                             |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `kiosk_devices`             | id, name (unique), work_location_id FK, status PENDING_ENROLLMENT/ACTIVE/SUSPENDED/REVOKED, permitted_actions text[], credential_version int, public_key (SPKI bytes) null, enrollment_code_hash null, enrollment_expires_at, enrollment_attempts, last_seen_at, app_version, last_skew_ms, network_mode FLAG/REFUSE (FLAG only until the Owner separately authorizes REFUSE, P4-D7), version | Status transitions by trigger. REVOKED is terminal.                                                                     |
+| `kiosk_device_networks`     | device_id or work_location_id, cidr                                                                                                                                                                                                                                                                                                                                                           | P4-D7 allowlist                                                                                                         |
+| `kiosk_nonces`              | device_id, nonce, expires_at                                                                                                                                                                                                                                                                                                                                                                  | PRIMARY KEY (device_id, nonce). Purged after 5 minutes.                                                                 |
+| `attendance_identities`     | person_id PK FK persons, attendance_number (unique), pin_hash null, pin_pepper_version, pin_version int, pin_set_at, pin_set_by_id, failed_count (across devices), locked_until, lock_level, version                                                                                                                                                                                          | **Hash only**                                                                                                           |
+| `kiosk_person_device_locks` | person_id, device_id (PK together), failed_count, locked_until, lock_level, updated_at                                                                                                                                                                                                                                                                                                        | Per-(device, Person) lockout (P4-D5; re-review finding 11). Attempts while locked count only toward the device throttle |
+| `kiosk_interaction_tokens`  | token_hash PK, device_id, person_id, pin_version, credential_version, expires_at, actions_remaining                                                                                                                                                                                                                                                                                           | Purged on expiry                                                                                                        |
+| `kiosk_auth_attempts`       | id, device_id null, number_hmac null, outcome enum, at                                                                                                                                                                                                                                                                                                                                        | INDEX (device_id, at); (number_hash, at). Retention per P4-D24.                                                         |
+
+## 5. Timeline (derived)
+
+| Table                    | Key columns                                                                                                                                                                                                                                              | Constraints                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timed_sessions`         | id, person_id, `local_date` (of start), start_event_id, end_event_id null, `start_at`, `end_at` null, `horizon_at` (review F1), `session_rules_revision_id` (P4-D29), status OPEN/CLOSED/UNRESOLVED/VOID, policy_revision_ids uuid[], version            | **UNIQUE (person_id) WHERE status = 'OPEN'** (single clock-in). CHECK end_at > start_at. **Exclusion: `(person_id WITH =, tstzrange(start_at, coalesce(end_at, horizon_at)) WITH &&) WHERE status <> 'VOID'`** (no overlapping sessions; the horizon makes an open session's extent explicit without reading policy, review F1). CHECK horizon_at > start_at; CHECK end_at ≤ horizon_at. |
+| `session_breaks`         | id, session_id, person_id, start_event_id, end_event_id null, start_at, end_at null, (paid or unpaid is classified per allocation, not stored on the break, review F2), auto_closed bool                                                                 | UNIQUE (session_id) WHERE end_at IS NULL. Exclusion: no overlapping breaks per session. CHECK: inside the session (trigger).                                                                                                                                                                                                                                                             |
+| `presence_confirmations` | id, person_id, event_id, occurrence_id null, occurrence_revision null, segment_role ORIGINAL/COVERAGE null, coverage_assignment_id null, assignment_id null, status CONFIRMED/FLAGGED/REJECTED/SUPERSEDED, flag_reason null, policy_revision_id, version | **UNIQUE (person_id, occurrence_id) WHERE status IN ('CONFIRMED','FLAGGED') AND occurrence_id IS NOT NULL**                                                                                                                                                                                                                                                                              |
+
+## 6. Allocation and day summaries (derived)
+
+| Table                        | Key columns                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Constraints                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `attendance_days`            | person_id, local_date (PK), derivation_hash, derivation_version, physical_minutes, net_unique_minutes, unique_scheduled_minutes (TIMED only, P4-D33), presence_expected_count, presence_confirmed_count, computed_at                                                                                                                                                                                                                                                                  | One row per Person-day with any evidence or expected work                                                                                                                            |
+| `attendance_allocations`     | id, person_id, local_date, session_id, assignment_id null, occurrence_id null, occurrence_revision null, segment_interval tstzrange, segment_fingerprint bytea, coverage_revision null, request_revision null (review F4), segment_role ORIGINAL/COVERAGE/UNSCHEDULED, coverage_assignment_id null, interval tstzrange, net_minutes, overlap_status NONE/AUTHORIZED/UNAUTHORIZED, policy_revision_id, resolved_by_id null (manual allocation of unscheduled time), derivation_version | INDEX (person_id, local_date); (assignment_id, local_date). Replaced as a set per Person-day (delete and insert in the derivation transaction; history is in the hashes and events). |
+| `attendance_day_assignments` | person_id, local_date, assignment_id, attributed_minutes, attributed_scheduled_minutes, confirmations int, derivation_hash (per assignment-day, includes the Person-level inputs it depends on, review F6), break_paid_minutes, break_unpaid_minutes                                                                                                                                                                                                                                  | PRIMARY KEY (person_id, local_date, assignment_id)                                                                                                                                   |
+
+**`attendance_recompute_requests`** (review F5): id, person_id, local_date, reason enum (EVENT, PUBLICATION, OVERLAP_REVOKED, ASSIGNMENT_CHANGED, RECALCULATION), source_ref, created_at, processed_at null. Inserted in the transaction that changes an input; drained idempotently by the job. INDEX (processed_at) WHERE processed_at IS NULL. A pending row blocks approval of that Person-day.
+
+Allocations are **derived**: they may be rewritten wholesale on recomputation, because every input is preserved (events, published revisions, policy revisions). Manual allocations of unscheduled intervals are themselves **inputs**, stored in **`attendance_allocation_decisions`** (append-only): id, person_id, session_id, interval tstzrange, assignment_id, reason, decided_by_id, decided_at, supersedes_decision_id null. UNIQUE (supersedes_decision_id); the current decision for an interval is the chain head. Recomputation applies the current decisions, and they are part of the derivation hash (re-review finding 2).
+
+## 7. Review
+
+| Table                            | Key columns                                                                                                                                                                                                                                                                                                                                                                                                          | Constraints                                                                                                                                             |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `attendance_exceptions`          | id, person_id, local_date, type enum (adds NETWORK_UNEXPECTED, INCONSISTENT_EVIDENCE), severity INFO/REVIEW/BLOCKS_APPROVAL, status OPEN/RESOLVED/DISMISSED/SUPERSEDED, owner_program_id null, subject refs (event_id, session_id, confirmation_id, allocation interval, occurrence_id), dedupe_key, details jsonb (no secrets), absence_ref null (Phase 8), resolved_by_id, resolution_reason, resolved_at, version | **UNIQUE (dedupe_key) WHERE status IN ('OPEN','RESOLVED','DISMISSED')** (AI9; cause + input fingerprint). INDEX (owner_program_id, status, local_date). |
+| `attendance_correction_requests` | id, person_id, requested_by_user_id, local_date, kind (MISSING_PUNCH, WRONG_TIME, WRONG_ASSIGNMENT, OTHER), proposed jsonb, reason, status SUBMITTED/ACCEPTED/REJECTED/WITHDRAWN, decided_by_id, decision_reason, result_event_id null, version                                                                                                                                                                      | The decider ≠ the requester's Person (trigger plus API)                                                                                                 |
+| `attendance_approvals`           | id, person_id, local_date, assignment_id, status PENDING/APPROVED/REJECTED/INVALIDATED/REOPENED, derivation_hash, approved_by_id, approved_at, reason, version                                                                                                                                                                                                                                                       | UNIQUE (person_id, local_date, assignment_id) for the current row; history in `attendance_approval_revisions` (append-only)                             |
+
+## 8. State diagrams
+
+The state diagrams for sessions, exceptions and approvals are in [`ARCHITECTURE.md`](ARCHITECTURE.md) §4, §8 and §10. The device lifecycle:
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING_ENROLLMENT
+  PENDING_ENROLLMENT --> ACTIVE: enroll (code ok)
+  PENDING_ENROLLMENT --> REVOKED: 5 failures / expiry / admin
+  ACTIVE --> SUSPENDED
+  SUSPENDED --> ACTIVE
+  ACTIVE --> REVOKED
+  SUSPENDED --> REVOKED
+```
+
+## 9. Immutability and historical consistency
+
+- **Append-only** (triggers): `attendance_events`, `attendance_policy_revisions` (except the one-time close of `effective_to`), `attendance_approval_revisions`, `audit_events` (existing).
+- **Phase 3 references:** a presence confirmation and an allocation store `(occurrence_id, occurrence_revision)` **and** the segment's own interval, role, coverage assignment, coverage and request revisions and fingerprint (review F4). The occurrence revision alone does not capture coverage or release changes, so the exact expectation is reconstructed from the stored segment fields, not from the occurrence revision alone.
+- **Derived tables** are reproducible from their inputs. `derivation_hash` = SHA-256 over the `derivation_version`, the sorted inputs (effective event ids, segment fingerprints, overlap authorization ids with their as-of states, policy revision ids, manual allocations) and the canonical outputs (sorted allocation intervals and minutes), review F9. It is computed per assignment-day for approvals (review F6) and per Person-day for the day summary.
+- **Policy bindings** are append-only by revision (review F11): changing a binding closes the current row's `effective_to` and inserts a new row with the same `binding_key`; a contiguity trigger refuses gaps and overlaps per target; `effective_from` must be after today unless the change is applied through a recalculation (ATTENDANCE-POLICY-ENGINE §5).
+
+## 10. Changes to existing tables (minimal)
+
+| Change                                                                                                                                                                                        | Why                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `audit_events.actor_type` adds `DEVICE`, plus an `actor_device_id` column                                                                                                                     | Kiosk lifecycle and security events without a user (KIOSK-SECURITY §7)                                    |
+| Permission catalogue: activate `attendance.read`, `attendance.manage`, `attendance.approve`, `kiosks.manage`; add `attendance.manage_pins`, `attendance.reopen`, `attendance.policies.manage` | PERMISSIONS-AND-SCOPES                                                                                    |
+| `schedule_publication_items` / publication preview gains a warning code `ATTENDANCE_EVIDENCE_AFFECTED`                                                                                        | P4-D20 (acknowledge-and-reconcile option)                                                                 |
+| Phase 3 publication, overlap revocation and Phase 2 assignment transactions insert `attendance_recompute_requests` rows (an additive write, no lock change)                                   | Review F5                                                                                                 |
+| Internal `ExpectedWorkSegment` gains coverage and request revisions (additive; HTTP contract unchanged)                                                                                       | Review F4                                                                                                 |
+| Phase 2 assignment mutations take the Person row lock (`FOR UPDATE`)                                                                                                                          | P4-D30 (approved for 4.3, subject to lock analysis and tests; review F13)                                 |
+| None to `assignments`, `positions` or `programs`                                                                                                                                              | Policy bindings reference them; no mode column (approved: mode is not stored on schedules or assignments) |
+
+## 11. Proposed migration sequence
+
+Each step is applied only in its authorized batch.
+
+1. **4.1:**
+   - permission catalogue changes;
+   - policy tables and triggers;
+   - `audit_events` DEVICE actor.
+2. **4.2:** kiosk devices, networks, nonces, identities, tokens, auth attempts.
+3. **4.3:**
+   - `attendance_events` with the append-only trigger and `attendance_request_keys`;
+   - `timed_sessions` and `session_breaks` with their partial unique and exclusion constraints;
+   - `attendance_exceptions` (model and dedupe) and `attendance_days`, because 4.3 already raises `MISSING_CLOCK_OUT` (review F13);
+   - `attendance_recompute_requests`.
+4. **4.4:** `presence_confirmations`.
+5. **4.5:** `attendance_allocations`, `attendance_day_assignments`; the publication warning code; the recompute-request writes in Phase 3 and Phase 2 transactions.
+6. **4.6:** exception lifecycle actions, correction requests, approvals and their revisions; recalculations.
+
+Every migration is additive. Rollback before production is a down-migration; after production it is forward-fix only (existing DEPLOYMENT rule).
+
+## 12. Invariants that need database enforcement
+
+The full list, with API complements, is in [`CONCURRENCY-AND-INVARIANTS.md`](CONCURRENCY-AND-INVARIANTS.md) §2:
+
+- **AI1:** evidence is append-only.
+- **AI2:** at most one OPEN session per Person.
+- **AI3:** no overlapping sessions per Person (using `horizon_at` for sessions without an end).
+- **AI4:** one open break per session, with breaks inside their session.
+- **AI5:** one live confirmation per (Person, occurrence).
+- **AI6:** unique idempotency per scope.
+- **AI7:** no overlapping policy bindings per target.
+- **AI8:** immutable policy revisions.
+- **AI9:** one exception per dedupe key across OPEN, RESOLVED and DISMISSED (review F10).
+- **AI10:** one current approval per (Person, date, assignment), with an append-only history.
+- **AI11:** a KIOSK event has a device; a MANUAL event has an actor and a reason.
+- **AI12:** a correction or void supersedes the head of an existing chain of the same Person, and no event is superseded twice.
+- **AI13:** bindings are contiguous per target and the ORGANIZATION target is the organization id.
