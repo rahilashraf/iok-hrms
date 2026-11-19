@@ -977,6 +977,106 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
         (v) => attendancePolicySchema.parse(v),
       );
       expect(seen.bindings).toEqual([]);
+      // Every other response that carries bindings hides them too (re-review R1), and binding
+      // writes treat a protected Person's assignment like a missing one (re-review R2).
+      const minorsHidden = await actorWithPermissions(
+        app,
+        ['attendance.read', 'workforce.read', 'attendance.policies.manage'],
+        'Synthetic policy manager without minors',
+      );
+      const revised = body(
+        await call(minorsHidden)(
+          'post',
+          `/attendance/policies/${minorPolicy.id}/revisions`,
+          {
+            version: minorPolicy.version,
+            mode: 'TIMED',
+            rules: timed(900),
+            effectiveFrom: d(30),
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => attendancePolicySchema.parse(v),
+      );
+      expect(revised.bindings).toEqual([]);
+      const probe = problem(
+        await call(minorsHidden)(
+          'post',
+          '/attendance/policy-bindings',
+          {
+            policyId: minorPolicy.id,
+            level: 'ASSIGNMENT',
+            targetId: assignments.mSchool,
+            effectiveFrom: d(40),
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        400,
+        'VALIDATION_FAILED',
+      );
+      expect(probe.detail).toBe('No such assignment.');
+      expect(
+        problem(
+          await call(minorsHidden)(
+            'post',
+            '/attendance/policy-bindings',
+            {
+              policyId: minorPolicy.id,
+              level: 'ASSIGNMENT',
+              targetId: randomUUID(),
+              effectiveFrom: d(40),
+              reason: 'Synthetic',
+            },
+            randomUUID(),
+          ),
+          400,
+          'VALIDATION_FAILED',
+        ).detail,
+      ).toBe(probe.detail);
+      const hiddenBinding = (
+        await prisma.$queryRaw<{ id: string }[]>`
+        SELECT id FROM attendance_policy_bindings WHERE target_id = ${assignments.mSchool}::uuid AND effective_to IS NULL`
+      )[0]!;
+      problem(
+        await call(minorsHidden)('patch', `/attendance/policy-bindings/${hiddenBinding.id}`, {
+          version: 1,
+          policyId: minorPolicy.id,
+          effectiveFrom: d(40),
+          reason: 'Synthetic',
+        }),
+        404,
+        'NOT_FOUND',
+      );
+      // The list shows an invalid stored revision as invalid.
+      const listed = body(await call(owner)('get', '/attendance/policies?limit=200'), 200, (v) =>
+        attendancePolicyListResponseSchema.parse(v),
+      );
+      expect(listed.items.find((x) => x.id === p.id)?.latestRevision).toMatchObject({
+        rulesValid: false,
+        rules: null,
+      });
+      // Uppercase ids: the organization id is normalized (a conflict, not a refusal) and an
+      // uppercase assignment id is stored lowercase.
+      problem(
+        await call(owner)(
+          'post',
+          '/attendance/policy-bindings',
+          {
+            policyId: p.id,
+            level: 'ORGANIZATION',
+            targetId: orgId.toUpperCase(),
+            effectiveFrom: d(40),
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        409,
+        'POLICY_BINDING_CONFLICT',
+      );
+      expect((await bind(p.id, 'ASSIGNMENT', a.id.toUpperCase(), d(25))).targetId).toBe(a.id);
       const full = body(
         await call(owner)('get', `/attendance/policies/${minorPolicy.id}`),
         200,
@@ -1120,6 +1220,26 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
         'attendance.policy_binding.created',
         'attendance.policy_binding.replaced',
       ]);
+    });
+
+    it('audit reasons are redacted like stored reasons', async () => {
+      const res = await call(owner)(
+        'post',
+        '/attendance/policies',
+        {
+          name: `Redacted ${w.letters()}`,
+          reason: 'Setup by operator password=Op3rator!',
+          revision: { mode: 'TIMED', rules: timed(), effectiveFrom: d(1) },
+        },
+        randomUUID(),
+      );
+      const created = body(res, 201, (v) => attendancePolicySchema.parse(v));
+      const event = await prisma.auditEvent.findFirstOrThrow({
+        where: { subjectType: 'attendance_policy', subjectId: created.id },
+        select: { reason: true },
+      });
+      expect(event.reason).toBe('Setup by operator password=[REDACTED]');
+      expect(created.latestRevision.reason).toBe('Setup by operator password=[REDACTED]');
     });
 
     it('a failed audit write rolls the policy back', async () => {

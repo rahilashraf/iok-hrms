@@ -140,6 +140,7 @@ No other acceptance scenario is claimed.
 ## 12. Residuals and deferred items
 
 - **Historical assignment context (R1).** Policy resolution for dates on or before a recorded position or program change is refused unless an ASSIGNMENT binding applies. Affected: `GET /attendance/policy-resolution` and the internal resolvers; later, attendance capture (4.3/4.4) and derivation (4.5) for days around a transfer. **Smallest compatible solution (needs Owner approval before any Phase 2 change):** (a) add a deferred position-change revision guard mirroring the existing program guard, so position history becomes database-guaranteed; and/or (b) record effective-dated assignment context (an effective date on transfers). Until then the fail-closed behaviour stands.
+- **Historical PROGRAM scope (security review S4).** Authorization of `GET /attendance/policy-resolution` uses the assignment's **current** program for PROGRAM-scoped readers, not its program on the requested date. After a transfer from Y to X, a Y reader loses, and an X reader gains, access to the earlier dates. Exposure is limited: those dates fail with `POLICY_CONTEXT_UNRELIABLE` unless an ASSIGNMENT binding wins. Resolved together with R1 (effective-dated assignment context).
 - **Ending an override** (R3) needs a new contract operation and decision.
 - **Archive route** (R9) not in the approved contract.
 - **DEVICE actor** foreign key and the removal of the staged CHECK are Batch 4.2.

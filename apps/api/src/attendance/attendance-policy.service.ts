@@ -20,7 +20,7 @@ import {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
-import { ORGANIZATION_TARGET } from '../access/authorization.types.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -256,16 +256,31 @@ export class AttendancePolicyService {
     await this.assertOrganizationReader(auth);
     const policy = await this.loadPolicy(this.prisma, id);
     if (!policy) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_POLICY });
-    // Age protection (review finding 3): an ASSIGNMENT binding of an age-protected Person is
-    // shown only to callers with organization-wide `workforce.read_minors`.
+    return this.withVisibleBindings(auth, policy);
+  }
+
+  /**
+   * Age protection (review findings S3, R1): an ASSIGNMENT binding of an age-protected Person is
+   * shown only to callers with organization-wide `workforce.read_minors`. Applied to every
+   * response that carries a policy's bindings, including idempotent replays.
+   */
+  private async withVisibleBindings(
+    auth: AuthContext,
+    policy: AttendancePolicy,
+  ): Promise<AttendancePolicy> {
     if (await this.authz.can(auth, 'workforce.read_minors', ORGANIZATION_TARGET)) return policy;
     const today = await this.today(this.prisma);
     const hidden = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT b.id FROM attendance_policy_bindings b JOIN assignments a ON a.id = b.target_id
-      WHERE b.policy_id = ${id}::uuid AND b.level = 'ASSIGNMENT'
+      WHERE b.policy_id = ${policy.id}::uuid AND b.level = 'ASSIGNMENT'
         AND ${protectedPersonSql(Prisma.raw('a.person_id'), today)}`;
     const hide = new Set(hidden.map((h) => h.id));
     return { ...policy, bindings: policy.bindings.filter((b) => !hide.has(b.id)) };
+  }
+
+  /** Whether the actor (grants re-read in the transaction) sees age-protected Persons everywhere. */
+  private minorsVisible(auth: AuthContext, grants: readonly EffectiveGrant[], tx: Tx) {
+    return this.authz.grantsCover(grants, auth, 'workforce.read_minors', ORGANIZATION_TARGET, tx);
   }
 
   private summary(row: PolicyRow, latest: AttendancePolicyRevision): AttendancePolicySummary {
@@ -314,7 +329,7 @@ export class AttendancePolicyService {
     input: CreateAttendancePolicyRequest,
     key: string | null,
   ): Promise<IdempotentResult<AttendancePolicy>> {
-    return this.write(auth, (tx) =>
+    const result = await this.write(auth, (tx) =>
       this.idempotency.run(
         tx,
         { actorUserId: auth.user.id, key, scope: 'POST /attendance/policies', body: input },
@@ -356,6 +371,7 @@ export class AttendancePolicyService {
         },
       ),
     );
+    return { ...result, body: await this.withVisibleBindings(auth, result.body) };
   }
 
   async createRevision(
@@ -364,7 +380,7 @@ export class AttendancePolicyService {
     input: CreateAttendancePolicyRevisionRequest,
     key: string | null,
   ): Promise<IdempotentResult<AttendancePolicy>> {
-    return this.write(auth, (tx) =>
+    const result = await this.write(auth, (tx) =>
       this.idempotency.run(
         tx,
         {
@@ -444,6 +460,7 @@ export class AttendancePolicyService {
         },
       ),
     );
+    return { ...result, body: await this.withVisibleBindings(auth, result.body) };
   }
 
   private async insertRevision(
@@ -471,7 +488,7 @@ export class AttendancePolicyService {
     input: CreateAttendancePolicyBindingRequest,
     key: string | null,
   ): Promise<IdempotentResult<AttendancePolicyBinding>> {
-    return this.write(auth, (tx) =>
+    return this.write(auth, (tx, grants) =>
       this.idempotency.run(
         tx,
         { actorUserId: auth.user.id, key, scope: 'POST /attendance/policy-bindings', body: input },
@@ -480,7 +497,13 @@ export class AttendancePolicyService {
           const level = input.level;
           const today = await this.today(tx);
           this.assertProspective(input.effectiveFrom, today);
-          const targetId = await this.validTarget(tx, level, input.targetId, input.effectiveFrom);
+          const targetId = await this.validTarget(
+            tx,
+            level,
+            input.targetId,
+            input.effectiveFrom,
+            await this.minorsVisible(auth, grants, tx),
+          );
           await this.lockTarget(tx, level, targetId);
           await this.lockBindablePolicy(tx, input.policyId, input.effectiveFrom);
           const existing = await tx.$queryRaw<{ id: string }[]>`
@@ -530,13 +553,21 @@ export class AttendancePolicyService {
     id: string,
     input: ReplaceAttendancePolicyBindingRequest,
   ): Promise<AttendancePolicyBinding> {
-    const result = await this.write(auth, async (tx) => {
+    const result = await this.write(auth, async (tx, grants) => {
       const located = await tx.$queryRaw<{ level: AttendanceBindingLevel; target_id: string }[]>`
         SELECT level::text AS level, target_id FROM attendance_policy_bindings
         WHERE id = ${id}::uuid`;
       const target = located[0];
       if (!target) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_BINDING);
+      const minorsOk = await this.minorsVisible(auth, grants, tx);
       const today = await this.today(tx);
+      // Age protection (re-review R2): a hidden binding is indistinguishable from a missing one.
+      if (target.level === 'ASSIGNMENT' && !minorsOk) {
+        const hidden = await tx.$queryRaw<{ hidden: boolean }[]>`
+          SELECT ${protectedPersonSql(Prisma.raw('a.person_id'), today)} AS hidden
+          FROM assignments a WHERE a.id = ${target.target_id}::uuid`;
+        if (hidden[0]?.hidden !== false) throw new AccessRefusal('NOT_FOUND', NOT_FOUND_BINDING);
+      }
       this.assertProspective(input.effectiveFrom, today);
       await this.lockTarget(tx, target.level, target.target_id);
       const rows = await tx.$queryRaw<BindingRow[]>`
@@ -558,7 +589,7 @@ export class AttendancePolicyService {
           `A replacement must start after the current binding starts (${currentFrom}).`,
         );
       }
-      await this.validTarget(tx, current.level, current.target_id, input.effectiveFrom);
+      await this.validTarget(tx, current.level, current.target_id, input.effectiveFrom, minorsOk);
       await this.lockBindablePolicy(tx, input.policyId, input.effectiveFrom);
       await tx.$executeRaw`
         UPDATE attendance_policy_bindings
@@ -636,6 +667,7 @@ export class AttendancePolicyService {
     level: AttendanceBindingLevel,
     suppliedTargetId: string | undefined,
     from: string,
+    minorsOk: boolean,
   ): Promise<string> {
     // The database stores and locks the lowercase form (review finding 6).
     const targetId = suppliedTargetId?.toLowerCase();
@@ -655,10 +687,19 @@ export class AttendancePolicyService {
     }
     if (targetId === undefined) throw invalid('A target is required for this level.');
     if (level === 'ASSIGNMENT') {
-      const rows = await tx.$queryRaw<{ status: string; end_date: Date | null }[]>`
-        SELECT status::text AS status, end_date FROM assignments WHERE id = ${targetId}::uuid`;
+      const today = await this.today(tx);
+      const rows = await tx.$queryRaw<
+        { status: string; end_date: Date | null; protected: boolean }[]
+      >`
+        SELECT a.status::text AS status, a.end_date,
+               ${protectedPersonSql(Prisma.raw('a.person_id'), today)} AS protected
+        FROM assignments a WHERE a.id = ${targetId}::uuid`;
       const a = rows[0];
-      if (!a || a.status === 'CANCELLED') throw invalid('No such assignment.');
+      // Age protection (re-review R2): without organization-wide read_minors, an age-protected
+      // Person's assignment is answered exactly like a missing one.
+      if (!a || a.status === 'CANCELLED' || (a.protected && !minorsOk)) {
+        throw invalid('No such assignment.');
+      }
       if (a.end_date !== null && fromDbDate(a.end_date) < from) {
         throw invalid('The assignment ends before this binding would start.');
       }
@@ -710,7 +751,10 @@ export class AttendancePolicyService {
   }
 
   /** Runs a policy write under the shared access-control lock; maps database refusals. */
-  private async write<T>(auth: AuthContext, work: (tx: Tx) => Promise<T>): Promise<T> {
+  private async write<T>(
+    auth: AuthContext,
+    work: (tx: Tx, grants: EffectiveGrant[]) => Promise<T>,
+  ): Promise<T> {
     try {
       return await this.mutations.run(auth, ['attendance.policies.manage'], work, {
         lock: 'shared',

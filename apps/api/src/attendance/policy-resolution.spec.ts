@@ -234,6 +234,18 @@ describe('attendance policy resolution (pure)', () => {
     expect(asg.ok && asg.resolution.policyId).toBe(P_ASG);
     expect(org.ok && org.revision?.policyId).toBe(P_ORG);
     expect(organizationRevisionFromFacts(facts([], []), '2027-01-05').ok).toBe(false);
+    const invalid = facts(
+      [binding('ORGANIZATION', ORG, P_ORG, '2027-01-01')],
+      [{ ...revision(P_ORG, 1, '2027-01-01'), valid: false }],
+    );
+    expect(organizationRevisionFromFacts(invalid, '2027-01-05')).toMatchObject({
+      ok: false,
+      failure: { code: 'POLICY_UNRESOLVED', diagnostic: { cause: 'INVALID_STORED_RULES' } },
+    });
+    expect(resolveFromFacts(invalid, A, '2027-01-05')).toMatchObject({
+      code: 'POLICY_UNRESOLVED',
+      diagnostic: { cause: 'INVALID_STORED_RULES' },
+    });
   });
 
   it('calendar helpers are time-zone free across DST dates', () => {
