@@ -16,6 +16,7 @@ import { OrganizationModule } from './organization/organization.module.js';
 import { UsersModule } from './users/users.module.js';
 import { WorkforceModule } from './workforce/workforce.module.js';
 import { SchedulingModule } from './scheduling/scheduling.module.js';
+import { AttendanceModule } from './attendance/attendance.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
@@ -61,6 +62,7 @@ export class AppModule {
         OrganizationModule,
         WorkforceModule,
         SchedulingModule,
+        AttendanceModule,
         NotificationsModule,
         DocumentsModule.forRoot(
           options.documentStore !== undefined ? { store: options.documentStore } : {},

@@ -1,6 +1,6 @@
 # Phase 4 — Proposed Implementation Roadmap
 
-**Status: roadmap APPROVED for planning purposes by the Owner on 2026-11-18. No batch is authorized.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
+**Status: roadmap APPROVED by the Owner (2026-11-18; formally 2026-11-19). Batch 4.1 is authorized (2026-11-19); no other batch is authorized.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
 
 **The gate pattern** (as in Phase 3) applies to every batch:
 

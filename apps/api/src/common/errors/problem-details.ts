@@ -161,6 +161,16 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.schedule?.coverageWarnings
       ? { coverageWarnings: [...error.schedule.coverageWarnings] }
       : {}),
+    ...(error.schedule?.attendancePolicyDiagnostic
+      ? {
+          attendancePolicyDiagnostic: {
+            ...error.schedule.attendancePolicyDiagnostic,
+            ...(error.schedule.attendancePolicyDiagnostic.bindingIds
+              ? { bindingIds: [...error.schedule.attendancePolicyDiagnostic.bindingIds] }
+              : {}),
+          },
+        }
+      : {}),
   };
   return problem;
 }

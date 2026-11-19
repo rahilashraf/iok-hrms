@@ -225,12 +225,15 @@ export const auditEventSchema = z
     source: z.enum(['API', 'CLI', 'SEED', 'SYSTEM']),
     actor: z
       .object({
-        type: z.enum(['USER', 'SYSTEM', 'CLI']),
+        /** DEVICE (Phase 4 kiosk actor): no such row can exist before Batch 4.2. */
+        type: z.enum(['USER', 'SYSTEM', 'CLI', 'DEVICE']),
         userId: z.uuid().nullable(),
         /** Current display name of the acting user, if the account still exists. */
         displayName: z.string().nullable(),
         /** Component or operator label for SYSTEM and CLI actors. */
         label: z.string().nullable(),
+        /** The kiosk device of a DEVICE actor. */
+        deviceId: z.uuid().nullable(),
       })
       .strict(),
     subject: z

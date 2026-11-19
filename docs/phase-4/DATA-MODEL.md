@@ -194,4 +194,4 @@ The full list, with API complements, is in [`CONCURRENCY-AND-INVARIANTS.md`](CON
 - **AI10:** one current approval per (Person, date, assignment), with an append-only history.
 - **AI11:** a KIOSK event has a device; a MANUAL event has an actor and a reason.
 - **AI12:** a correction or void supersedes the head of an existing chain of the same Person, and no event is superseded twice.
-- **AI13:** bindings are contiguous per target and the ORGANIZATION target is the organization id.
+- **AI21:** bindings are contiguous per target and the ORGANIZATION target is the organization id. (Renumbered from AI13 in Batch 4.1: AI13 in CONCURRENCY-AND-INVARIANTS §2 is the presence-revision invariant.)

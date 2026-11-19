@@ -1,12 +1,12 @@
 # IOK-HRMS — Phase 4 Planning Package: Attendance, Policy Engine and Kiosks
 
-**Status: architecture and roadmap APPROVED by the Owner on 2026-11-18 (all 33 decisions recorded in [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0).** Implementation, migrations, endpoints, pages, permission activation, operational configuration and Batch 4.1 are **not authorized**; each batch needs separate authorization.
+**Status: architecture formally APPROVED by the Owner on 2026-11-19 ([`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §0a), with decisions P4-D1–P4-D34 and P4-O1.** **Batch 4.1 (attendance domain and policy foundation) is authorized and implemented on its feature branch** ([`BATCH-4.1-NOTES.md`](BATCH-4.1-NOTES.md)). Every other batch needs separate authorization. Production deployment and safeguarding activation are not authorized.
 
 |               |                                                                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Baseline      | `main` at `f64d9bba881ec9183b82c45b0f82ef01a61c8078` (tree `df7b817910f9ee63a91785667e591ca174c285d0`, rahilashraf/iok-hrms#38)        |
 | Phase 3       | Functionality **accepted** by the Owner on 2026-11-18 ([`../phase-3/PHASE-3-ACCEPTANCE.md`](../phase-3/PHASE-3-ACCEPTANCE.md) §00)     |
-| Authorization | Phase 4 architecture approved; implementation not authorized                                                                           |
+| Authorization | Phase 4 architecture approved (2026-11-19); Batch 4.1 authorized; later batches not authorized                                         |
 | Production    | Not approved. Every Phase 3 pre-production and safeguarding restriction remains in force ([`OPEN-DECISIONS.md`](OPEN-DECISIONS.md) §2) |
 
 ## How to read this package

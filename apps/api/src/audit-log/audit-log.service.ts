@@ -36,6 +36,7 @@ const EVENT_SELECT = {
   outcome: true,
   source: true,
   actorType: true,
+  actorDeviceId: true,
   actorUserId: true,
   actorLabel: true,
   subjectType: true,
@@ -134,6 +135,7 @@ export class AuditLogService {
         userId: row.actorUserId,
         displayName: row.actorUserId ? (names.get(row.actorUserId) ?? null) : null,
         label: row.actorLabel,
+        deviceId: row.actorDeviceId,
       },
       subject: row.subjectType
         ? {

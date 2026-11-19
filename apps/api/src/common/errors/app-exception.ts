@@ -1,4 +1,5 @@
 import type {
+  AttendancePolicyDiagnostic,
   CoverageRefusalCode,
   CoverageWarningCode,
   ActivationCounts,
@@ -55,6 +56,16 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   CLASSIFICATION_INCOMPLETE: { status: 409, title: 'Classification incomplete' },
   ACTIVATION_COUNTS_CHANGED: { status: 409, title: 'Activation counts changed' },
   COVERAGE_OUTSIDE_DUTY: { status: 409, title: 'Coverage outside the duty' },
+  RETROACTIVE_CHANGE_REQUIRES_RECALCULATION: {
+    status: 400,
+    title: 'Retroactive change requires recalculation',
+  },
+  POLICY_BINDING_CONFLICT: { status: 409, title: 'Policy binding conflict' },
+  POLICY_NOT_ACTIVE: { status: 409, title: 'Policy not active' },
+  POLICY_UNRESOLVED: { status: 409, title: 'No attendance policy applies' },
+  POLICY_CONTEXT_UNRELIABLE: { status: 409, title: 'Assignment history insufficient' },
+  POLICY_RESOLUTION_CONFLICT: { status: 409, title: 'Conflicting attendance policies' },
+  ASSIGNMENT_NOT_IN_EFFECT: { status: 409, title: 'Assignment not in effect' },
   PAYLOAD_TOO_LARGE: { status: 413, title: 'Payload too large' },
   UNSUPPORTED_MEDIA_TYPE: { status: 415, title: 'Unsupported media type' },
   RATE_LIMITED: { status: 429, title: 'Too many requests' },
@@ -102,6 +113,8 @@ export interface ScheduleExtension {
   /** Batch 3.4B: why a substitute is refused, or which coverage warnings need acknowledging. */
   readonly coverageRefusals?: readonly CoverageRefusalCode[];
   readonly coverageWarnings?: readonly CoverageWarningCode[];
+  /** Batch 4.1: the policy-resolution diagnostic (ids and levels only). */
+  readonly attendancePolicyDiagnostic?: AttendancePolicyDiagnostic;
 }
 
 /**
