@@ -140,9 +140,7 @@ export const attendanceSessionRulesSchema = z
     longSessionMinutes: minutes(1, 1440).nullable(),
     requiredBreaks: z
       .array(
-        z
-          .object({ afterMinutes: minutes(1, 1440), minUnpaidMinutes: minutes(1, 480) })
-          .strict(),
+        z.object({ afterMinutes: minutes(1, 1440), minUnpaidMinutes: minutes(1, 480) }).strict(),
       )
       .max(5),
   })
@@ -245,7 +243,10 @@ const policyName = z
   .trim()
   .min(1)
   .max(120)
-  .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'must not contain control characters');
+  .refine(
+    (v) => [...v].every((c) => c.charCodeAt(0) >= 0x20 && c.charCodeAt(0) !== 0x7f),
+    'must not contain control characters',
+  );
 
 export const createAttendancePolicyRequestSchema = z
   .object({
@@ -320,9 +321,7 @@ export type AttendancePolicyListQuery = z.infer<typeof attendancePolicyListQuery
 export const attendancePolicyResolutionQuerySchema = z
   .object({ assignmentId: z.uuid(), date: calendarDateSchema })
   .strict();
-export type AttendancePolicyResolutionQuery = z.infer<
-  typeof attendancePolicyResolutionQuerySchema
->;
+export type AttendancePolicyResolutionQuery = z.infer<typeof attendancePolicyResolutionQuerySchema>;
 
 const isoDateTime = z.iso.datetime({ offset: true });
 

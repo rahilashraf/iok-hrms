@@ -329,6 +329,10 @@ DECLARE
   target_ok BOOLEAN;
   previous RECORD;
 BEGIN
+  IF NEW."level" = 'DEPARTMENT' THEN
+    RAISE EXCEPTION 'DEPARTMENT is a reserved, inactive binding level'
+      USING ERRCODE = 'check_violation';
+  END IF;
   PERFORM pg_advisory_xact_lock(7102, hashtext(NEW."level"::text || ':' || NEW."target_id"::text));
   SELECT "status"::text INTO policy_status FROM "attendance_policies"
     WHERE "id" = NEW."policy_id" FOR SHARE;

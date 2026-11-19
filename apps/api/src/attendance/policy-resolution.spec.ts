@@ -57,7 +57,15 @@ function revision(
   effectiveFrom: string,
   effectiveTo: string | null = null,
 ): RevisionFacts {
-  return { id: id(), policyId, revision: n, effectiveFrom, effectiveTo, mode: 'NONE', rules: rules(n) };
+  return {
+    id: id(),
+    policyId,
+    revision: n,
+    effectiveFrom,
+    effectiveTo,
+    mode: 'NONE',
+    rules: rules(n),
+  };
 }
 
 function facts(
@@ -66,10 +74,16 @@ function facts(
   a: AssignmentContextFacts = assignment(),
 ): PolicyFacts {
   const b = new Map<string, BindingFacts[]>();
-  for (const x of bindings) b.set(`${x.level}:${x.targetId}`, [...(b.get(`${x.level}:${x.targetId}`) ?? []), x]);
+  for (const x of bindings)
+    b.set(`${x.level}:${x.targetId}`, [...(b.get(`${x.level}:${x.targetId}`) ?? []), x]);
   const r = new Map<string, RevisionFacts[]>();
   for (const x of revisions) r.set(x.policyId, [...(r.get(x.policyId) ?? []), x]);
-  return { organizationId: ORG, assignments: new Map([[a.assignmentId, a]]), bindings: b, revisions: r };
+  return {
+    organizationId: ORG,
+    assignments: new Map([[a.assignmentId, a]]),
+    bindings: b,
+    revisions: r,
+  };
 }
 
 const P_ORG = 'p-org';
@@ -97,7 +111,10 @@ describe('attendance policy resolution (pure)', () => {
 
   it('returns the whole winning revision, never merged fields', () => {
     const f = facts(
-      [binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'), binding('ASSIGNMENT', A, P_ASG, '2027-01-01')],
+      [
+        binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'),
+        binding('ASSIGNMENT', A, P_ASG, '2027-01-01'),
+      ],
       [revision(P_ORG, 1, '2027-01-01'), { ...revision(P_ASG, 3, '2027-01-01'), rules: rules(3) }],
     );
     const o = resolveFromFacts(f, A, '2027-01-02');
@@ -127,7 +144,10 @@ describe('attendance policy resolution (pure)', () => {
   it('binding boundaries are inclusive; a replaced binding governs only its own dates', () => {
     const first = binding('PROGRAM', PROG, P_PROG, '2027-01-01', '2027-01-31');
     const second = binding('PROGRAM', PROG, P_POS, '2027-02-01');
-    const f = facts([binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'), first, second], allRevisions);
+    const f = facts(
+      [binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'), first, second],
+      allRevisions,
+    );
     const policy = (d: string) => {
       const o = resolveFromFacts(f, A, d);
       return o.ok ? o.resolution.policyId : o.code;
@@ -143,17 +163,35 @@ describe('attendance policy resolution (pure)', () => {
     expect(o).toMatchObject({
       ok: false,
       code: 'POLICY_RESOLUTION_CONFLICT',
-      diagnostic: { cause: 'EQUAL_SPECIFICITY', level: 'POSITION', bindingIds: [x.id, y.id].sort() },
+      diagnostic: {
+        cause: 'EQUAL_SPECIFICITY',
+        level: 'POSITION',
+        bindingIds: [x.id, y.id].sort(),
+      },
     });
   });
 
   it('refuses dates outside the assignment or a cancelled assignment', () => {
-    const f = facts([binding('ORGANIZATION', ORG, P_ORG, '2026-01-01')], [revision(P_ORG, 1, '2026-01-01')], assignment({ endDate: '2027-06-30' }));
-    expect(resolveFromFacts(f, A, '2026-12-31')).toMatchObject({ code: 'ASSIGNMENT_NOT_IN_EFFECT' });
-    expect(resolveFromFacts(f, A, '2027-07-01')).toMatchObject({ code: 'ASSIGNMENT_NOT_IN_EFFECT' });
+    const f = facts(
+      [binding('ORGANIZATION', ORG, P_ORG, '2026-01-01')],
+      [revision(P_ORG, 1, '2026-01-01')],
+      assignment({ endDate: '2027-06-30' }),
+    );
+    expect(resolveFromFacts(f, A, '2026-12-31')).toMatchObject({
+      code: 'ASSIGNMENT_NOT_IN_EFFECT',
+    });
+    expect(resolveFromFacts(f, A, '2027-07-01')).toMatchObject({
+      code: 'ASSIGNMENT_NOT_IN_EFFECT',
+    });
     expect(resolveFromFacts(f, A, '2027-06-30').ok).toBe(true);
-    const cancelled = facts([binding('ORGANIZATION', ORG, P_ORG, '2026-01-01')], [revision(P_ORG, 1, '2026-01-01')], assignment({ status: 'CANCELLED' }));
-    expect(resolveFromFacts(cancelled, A, '2027-01-02')).toMatchObject({ code: 'ASSIGNMENT_NOT_IN_EFFECT' });
+    const cancelled = facts(
+      [binding('ORGANIZATION', ORG, P_ORG, '2026-01-01')],
+      [revision(P_ORG, 1, '2026-01-01')],
+      assignment({ status: 'CANCELLED' }),
+    );
+    expect(resolveFromFacts(cancelled, A, '2027-01-02')).toMatchObject({
+      code: 'ASSIGNMENT_NOT_IN_EFFECT',
+    });
   });
 
   it('historical context: unreliable on or before a recorded position/program change, unless an ASSIGNMENT binding wins', () => {
@@ -164,13 +202,19 @@ describe('attendance policy resolution (pure)', () => {
       code: 'POLICY_CONTEXT_UNRELIABLE',
       diagnostic: { cause: 'ASSIGNMENT_CONTEXT_CHANGED' },
     });
-    expect(resolveFromFacts(f, A, '2027-03-09')).toMatchObject({ code: 'POLICY_CONTEXT_UNRELIABLE' });
+    expect(resolveFromFacts(f, A, '2027-03-09')).toMatchObject({
+      code: 'POLICY_CONTEXT_UNRELIABLE',
+    });
     expect(resolveFromFacts(f, A, '2027-03-11').ok).toBe(true);
     const unrecorded = facts([org], allRevisions, assignment({ contextRecorded: false }));
     expect(resolveFromFacts(unrecorded, A, '2027-03-11')).toMatchObject({
       diagnostic: { cause: 'ASSIGNMENT_CONTEXT_UNRECORDED' },
     });
-    const withAssignmentBinding = facts([org, binding('ASSIGNMENT', A, P_ASG, '2027-01-01')], allRevisions, changed);
+    const withAssignmentBinding = facts(
+      [org, binding('ASSIGNMENT', A, P_ASG, '2027-01-01')],
+      allRevisions,
+      changed,
+    );
     expect(resolveFromFacts(withAssignmentBinding, A, '2027-03-09')).toMatchObject({
       ok: true,
       resolution: { level: 'ASSIGNMENT' },
@@ -179,7 +223,10 @@ describe('attendance policy resolution (pure)', () => {
 
   it('P4-D29: the organization revision is selected independently of the assignment winner', () => {
     const f = facts(
-      [binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'), binding('ASSIGNMENT', A, P_ASG, '2027-01-01')],
+      [
+        binding('ORGANIZATION', ORG, P_ORG, '2027-01-01'),
+        binding('ASSIGNMENT', A, P_ASG, '2027-01-01'),
+      ],
       allRevisions,
     );
     const asg = resolveFromFacts(f, A, '2027-01-05');

@@ -453,7 +453,7 @@ export class AttendancePolicyService {
         { actorUserId: auth.user.id, key, scope: 'POST /attendance/policy-bindings', body: input },
         (stored) => attendancePolicyBindingSchema.parse(stored),
         async () => {
-          const level = input.level as AttendanceBindingLevel;
+          const level = input.level;
           const today = await this.today(tx);
           this.assertProspective(input.effectiveFrom, today);
           const targetId = await this.validTarget(tx, level, input.targetId, input.effectiveFrom);

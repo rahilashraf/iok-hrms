@@ -88,8 +88,7 @@ export interface ResolutionFailure {
 }
 
 export type ResolutionOutcome =
-  | { readonly ok: true; readonly resolution: AttendancePolicyResolution }
-  | ResolutionFailure;
+  { readonly ok: true; readonly resolution: AttendancePolicyResolution } | ResolutionFailure;
 
 export interface OrganizationRevisionOutcome {
   readonly ok: boolean;
@@ -113,17 +112,16 @@ function bindingsOn(
   );
 }
 
-function revisionOn(
-  facts: PolicyFacts,
-  policyId: string,
-  date: string,
-): RevisionFacts | undefined {
+function revisionOn(facts: PolicyFacts, policyId: string, date: string): RevisionFacts | undefined {
   return (facts.revisions.get(policyId) ?? []).find((r) =>
     inForce(r.effectiveFrom, r.effectiveTo, date),
   );
 }
 
-function conflict(level: AttendanceBindingLevel, found: readonly BindingFacts[]): ResolutionFailure {
+function conflict(
+  level: AttendanceBindingLevel,
+  found: readonly BindingFacts[],
+): ResolutionFailure {
   return {
     ok: false,
     code: 'POLICY_RESOLUTION_CONFLICT',

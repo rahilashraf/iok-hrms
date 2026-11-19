@@ -80,7 +80,9 @@ describe('attendance policy contracts (Batch 4.1)', () => {
 
   it('validates field compatibility with the mode', () => {
     expect(create('TIMED', { ...timedRules, session: undefined }).success).toBe(false);
-    expect(create('TIMED', { ...timedRules, presence: presenceRules.presence }).success).toBe(false);
+    expect(create('TIMED', { ...timedRules, presence: presenceRules.presence }).success).toBe(
+      false,
+    );
     expect(create('PRESENCE', { ...presenceRules, timed: timedRules.timed }).success).toBe(false);
     expect(create('NONE', { ...base, recordingMethods: ['KIOSK'], kioskActions: [] }).success).toBe(
       false,
