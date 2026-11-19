@@ -51,12 +51,19 @@ describe('permission catalogue', () => {
         .sort(),
     ).toEqual([
       'assignments.manage', // Phase 2 Batch 2.4: assignments (ORGANIZATION; PROGRAM from 2.8)
+      'attendance.approve', // Phase 4 Batch 4.1: activated (no route until Batch 4.6)
+      'attendance.manage', // Phase 4 Batch 4.1: activated (no route until Batch 4.3)
+      'attendance.manage_pins', // Phase 4 Batch 4.1: new (no route until Batch 4.2)
+      'attendance.policies.manage', // Phase 4 Batch 4.1: /attendance/policies writes (ORGANIZATION)
+      'attendance.read', // Phase 4 Batch 4.1: /attendance/policies reads, policy resolution
+      'attendance.reopen', // Phase 4 Batch 4.1: new (no route until Batch 4.6)
       'audit.read',
       'documents.manage', // Phase 2 Batch 2.10 (ADMIN: P12c)
       'documents.read', // Phase 2 Batch 2.10 (ADMIN: P12c; EMPLOYEE SELF: own, VISIBLE)
       'documents.read_restricted', // Phase 2 Batch 2.10: restricted categories (P23)
       'documents.verify', // Phase 2 Batch 2.10 (never ADMIN) // Batch 9: GET /audit/events
       'grants.read',
+      'kiosks.manage', // Phase 4 Batch 4.1: activated (no route until Batch 4.2)
       'organization.manage', // Phase 2 Batch 2.1: /organization/*
       'organization.manage_identity', // Phase 2 Batch 2.1: protected legal identity (Owner only)
       'organization.manage_safeguarding', // Phase 3 Batch 3.4A: downgrade BLOCKING; activation (Owner only, S43)
