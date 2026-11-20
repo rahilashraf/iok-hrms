@@ -461,6 +461,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     const pick = await prisma.$queryRaw<{ id: string; version: number }[]>`
       SELECT a.id, a.version FROM assignments a JOIN persons p ON p.id = a.person_id
       WHERE p.age_category = 'KNOWN_ADULT' AND a.program_id <> ${program}::uuid
+        -- Never the overlap tests' subject Person (random ids made this collide, 2026-11-20).
+        AND a.person_id <> ${person}::uuid
       ORDER BY a.id DESC LIMIT 1`;
     const target = pick[0];
     const body = {
