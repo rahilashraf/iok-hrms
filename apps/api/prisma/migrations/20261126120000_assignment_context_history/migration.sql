@@ -451,7 +451,7 @@ SELECT v."invariant", v."entity_type", v."entity_id", v."detail" FROM (
 -- time (skew, or a test clock) keeps the previous, fail-closed behaviour.
 -- ---------------------------------------------------------------------------------------------
 CREATE FUNCTION "assignment_transition_cut"(target UUID) RETURNS TIMESTAMPTZ
-LANGUAGE plpgsql STABLE AS $$
+LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
   supplied TEXT := nullif(current_setting('iok.assignment_transition_at', true), '');
   t TIMESTAMPTZ;
