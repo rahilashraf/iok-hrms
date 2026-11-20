@@ -94,6 +94,10 @@ CREATE TRIGGER "assignment_context_history_insert_guard" BEFORE INSERT ON "assig
 CREATE FUNCTION "assignment_context_history_update_guard"() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+  IF coalesce(current_setting('iok.assignment_context_writer', true), '') <> 'on' THEN
+    RAISE EXCEPTION 'assignment context history is immutable; only assignment changes close the current interval'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF ROW(NEW."id", NEW."assignment_id", NEW."person_id", NEW."position_id", NEW."program_id",
          NEW."valid_from", NEW."reliable", NEW."provenance", NEW."source_revision_id", NEW."recorded_at")
      IS DISTINCT FROM
@@ -141,6 +145,20 @@ BEGIN
     RAISE EXCEPTION 'assignment context history must be one contiguous chain whose current interval matches the assignment'
       USING ERRCODE = 'check_violation';
   END IF;
+  -- An interval recorded at a supplied transition instant (TRANSITION) must be backed by the
+  -- assignment revision written in the same transaction at exactly that instant (H1).
+  IF EXISTS (
+    SELECT 1 FROM "assignment_context_history" h JOIN "assignments" a ON a."id" = h."assignment_id"
+    WHERE h."assignment_id" = target AND h."provenance" = 'TRANSITION' AND h."valid_to" IS NULL
+      AND h."xmin" = a."xmin"
+      AND NOT EXISTS (
+        SELECT 1 FROM "workforce_revisions" w
+        WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id" AND w."xmin" = a."xmin"
+          AND w."recorded_at" = h."valid_from")
+  ) THEN
+    RAISE EXCEPTION 'a context transition must be recorded with its revision at the same instant'
+      USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NULL;
 END;
 $$;
@@ -164,7 +182,7 @@ DECLARE
   poss UUID[];
   progs UUID[];
   revs UUID[];
-  baseline TIMESTAMPTZ := transaction_timestamp();
+  baseline TIMESTAMPTZ := date_trunc('milliseconds', transaction_timestamp());
 BEGIN
   PERFORM set_config('iok.assignment_context_writer', 'on', true);
   FOR a IN SELECT "id", "person_id", "position_id", "program_id", "version" FROM "assignments" LOOP
@@ -192,6 +210,7 @@ BEGIN
            OR c.pos !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            OR c.prog !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
            OR (c.prev_at IS NOT NULL AND c."recorded_at" < c.prev_at)
+           OR c."recorded_at" > baseline
       ) AND EXISTS (
         SELECT 1 FROM "workforce_revisions" w
         WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id" AND w."revision" = n
@@ -273,7 +292,7 @@ CREATE FUNCTION "assignment_context_transition"() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   supplied TEXT := nullif(current_setting('iok.assignment_transition_at', true), '');
-  at TIMESTAMPTZ := coalesce(supplied::timestamptz, transaction_timestamp());
+  at TIMESTAMPTZ := date_trunc('milliseconds', coalesce(supplied::timestamptz, transaction_timestamp()));
   current_row RECORD;
 BEGIN
   SELECT "id", "valid_from" INTO current_row FROM "assignment_context_history"
@@ -397,3 +416,12 @@ SELECT v."invariant", v."entity_type", v."entity_id", v."detail" FROM (
         WINDOW w AS (ORDER BY h."valid_from" NULLS FIRST)) c
       WHERE c.n > 1 AND c."valid_from" IS DISTINCT FROM c.prev_to)
 ) v;
+
+-- The reconstruction ran before the commit-time checks existed: verify it once here.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM "attendance_invariant_violations" WHERE "invariant" = 'ACX') THEN
+    RAISE EXCEPTION 'assignment context reconstruction left an inconsistent history';
+  END IF;
+END;
+$$;

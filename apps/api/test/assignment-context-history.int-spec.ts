@@ -315,6 +315,23 @@ describe('assignment context history (PostgreSQL)', () => {
       expect(rows[1]!.valid_from).toEqual(new Date(START + 7 * 3_600_000));
     });
 
+    it('review S7: an id in another letter case is the same id: no transition, no transfer', async () => {
+      const { assignment } = await worker();
+      await at(START + 11 * 3_600_000);
+      const res = await patch(assignment.id, {
+        programId: programs.a.toUpperCase(),
+        positionId: positions.teacher.toUpperCase(),
+        endDate: d(250),
+      });
+      expect(res.status, res.text.slice(0, 300)).toBe(200);
+      expect((await history(assignment.id)).length).toBe(1);
+      const rev = await prisma.$queryRaw<{ change_kind: string }[]>`
+        SELECT change_kind FROM workforce_revisions
+        WHERE entity_type = 'assignment' AND entity_id = ${assignment.id}::uuid
+        ORDER BY revision DESC LIMIT 1`;
+      expect(rev[0]!.change_kind).toBe('corrected');
+    });
+
     it('ending and cancelling keep the history unchanged', async () => {
       const { assignment } = await worker();
       const end = await call(owner)('post', `/assignments/${assignment.id}/end`, {
@@ -394,12 +411,53 @@ describe('assignment context history (PostgreSQL)', () => {
       );
     });
 
-    it('closing the current interval by hand breaks the chain and is refused at commit', async () => {
+    it('closing the current interval by hand is refused; even with the writer flag the broken chain is refused at commit', async () => {
       const { assignment } = await worker();
       await refuses(
         `UPDATE assignment_context_history SET valid_to = now() WHERE assignment_id = $1 AND valid_to IS NULL`,
         [assignment.id],
+        /only assignment changes close the current interval/,
+      );
+      // Layered: a session that sets the (non-secret) writer flag still cannot commit a broken chain.
+      await refuses(
+        `WITH f AS (SELECT set_config('iok.assignment_context_writer', 'on', true))
+         UPDATE assignment_context_history SET valid_to = now()
+         WHERE assignment_id = $1 AND valid_to IS NULL AND EXISTS (SELECT 1 FROM f)`,
+        [assignment.id],
         /one contiguous chain/,
+      );
+    });
+
+    it('review S1: a supplied transition instant must match the revision written with it, at commit', async () => {
+      const { assignment, person } = await worker();
+      const instant = new Date(START + 9 * 3_600_000).toISOString();
+      const change = async (revisionAt: string) => {
+        await db.query(`SELECT set_config('iok.assignment_transition_at', $1, true)`, [instant]);
+        await db.query(`UPDATE assignments SET program_id = $2 WHERE id = $1`, [
+          assignment.id,
+          programs.b,
+        ]);
+        await db.query(
+          `INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                            change_kind, snapshot, subject_age_protected, recorded_at)
+           VALUES (gen_random_uuid(), 'assignment', $1::uuid, $2::uuid, $3::uuid,
+                   (SELECT max(revision) + 1 FROM workforce_revisions
+                    WHERE entity_type = 'assignment' AND entity_id = $1::uuid),
+                   'transferred', jsonb_build_object('positionId', $4::text, 'programId', $3::text),
+                   false, $5::timestamptz)`,
+          [assignment.id, person, programs.b, positions.teacher, revisionAt],
+        );
+        await db.query('COMMIT');
+      };
+      await db.query('BEGIN');
+      await expect(change(new Date(START + 10 * 3_600_000).toISOString())).rejects.toThrow(
+        /recorded with its revision at the same instant/,
+      );
+      await db.query('ROLLBACK');
+      await db.query('BEGIN');
+      await change(instant);
+      expect((await history(assignment.id))[1]).toEqual(
+        expect.objectContaining({ provenance: 'TRANSITION', valid_from: new Date(instant) }),
       );
     });
 

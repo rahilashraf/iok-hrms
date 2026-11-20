@@ -939,8 +939,9 @@ export class WorkService {
               if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
               const next = {
                 kind: input.kind ?? a.kind,
-                positionId: input.positionId ?? a.position_id,
-                programId: input.programId ?? a.program_id,
+                // Ids compare case-insensitively with the stored (lowercase) ids (4.1A review S7).
+                positionId: input.positionId?.toLowerCase() ?? a.position_id,
+                programId: input.programId?.toLowerCase() ?? a.program_id,
                 workLocationId:
                   input.workLocationId !== undefined ? input.workLocationId : a.work_location_id,
                 startDate: input.startDate ?? fromDbDate(a.start_date),
@@ -1087,6 +1088,7 @@ export class WorkService {
                 }
               }
               if (contextChanged) {
+                // Transaction-local; kept until commit so deferred checks can read it.
                 await tx.$executeRaw`SELECT set_config('iok.assignment_transition_at', ${transitionAt.toISOString()}, true)`;
               }
               await this.supervision.guardedAssignmentWrite(
@@ -1111,9 +1113,6 @@ export class WorkService {
               // Batch 3.2 (R4.7): the schedule resolution, after the Phase 2 write, same transaction.
               if (impactPlan)
                 await this.impact.apply({ tx, auth, grants, today, key, transitionAt }, impactPlan);
-              if (contextChanged) {
-                await tx.$executeRaw`SELECT set_config('iok.assignment_transition_at', '', true)`;
-              }
               const assignment = await this.reloadAssignment(tx, id, today);
               const extended = coveredBefore
                 ? await this.coverageExtension(auth, grants, person.id, today, tx, coveredBefore)

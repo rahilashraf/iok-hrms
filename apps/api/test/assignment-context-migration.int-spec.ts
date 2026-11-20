@@ -141,6 +141,37 @@ describe('Batch 4.1A assignment context migration (PostgreSQL)', () => {
       { pos: pos1, prog: progA, version: 1 },
     );
 
+    const backwards = await legacy(
+      [
+        { kind: 'created', at: t(5), pos: pos1, prog: progA },
+        { kind: 'transferred', at: t(2), pos: pos1, prog: progB },
+      ],
+      { pos: pos1, prog: progB, version: 2 },
+    );
+    const afterMigration = await legacy(
+      [
+        { kind: 'created', at: t(1), pos: pos1, prog: progA },
+        { kind: 'transferred', at: new Date(Date.UTC(2099, 0, 1)), pos: pos1, prog: progB },
+      ],
+      { pos: pos1, prog: progB, version: 2 },
+    );
+    const numberGap = await legacy(
+      [
+        { kind: 'created', at: t(1), pos: pos1, prog: progA },
+        { kind: 'corrected', at: t(2), pos: pos1, prog: progA },
+      ],
+      { pos: pos1, prog: progA, version: 2 },
+    );
+    await db.$transaction(async (tx) => {
+      // Renumbering is impossible (append-only), so the gap is a third revision numbered 4.
+      await tx.$executeRaw`UPDATE assignments SET version = 3 WHERE id = ${numberGap}::uuid`;
+      await tx.$executeRaw`
+        INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                         change_kind, snapshot, subject_age_protected, recorded_at)
+        VALUES (gen_random_uuid(), 'assignment', ${numberGap}::uuid, ${person}::uuid, ${progA}::uuid, 4,
+                'corrected', ${JSON.stringify({ positionId: pos1, programId: progA })}::jsonb, false, ${t(3)})`;
+    });
+
     const fingerprint = () => db.$queryRaw<Record<string, string>[]>`
       SELECT
         (SELECT md5(string_agg(id::text || position_id::text || program_id::text || version || coalesce(end_date::text, '-'), ',' ORDER BY id)) FROM assignments) AS assignments,
@@ -211,6 +242,9 @@ describe('Batch 4.1A assignment context migration (PostgreSQL)', () => {
       sameInstant,
       notCreatedFirst,
       snapshotWithoutIds,
+      backwards,
+      afterMigration,
+      numberGap,
     ]) {
       const current = await db.assignment.findUniqueOrThrow({ where: { id } });
       expect(await rows(id), id).toEqual([

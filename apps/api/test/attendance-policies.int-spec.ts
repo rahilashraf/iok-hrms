@@ -1146,9 +1146,26 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
             },
             randomUUID(),
           );
-        const first = revise(d(30));
-        await new Promise((r) => setTimeout(r, 150));
-        const second = revise(d(31));
+        // Deterministic: the first request is observed waiting on the held lock before the second starts
+        // (4.1A: previously both lazy requests started only after the lock was released, so the
+        // order was a race).
+        const waiting = async (n: number) => {
+          for (let i = 0; i < 200; i++) {
+            const r = await holder.query<{ n: string }>(
+              `SELECT count(*) AS n FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+            );
+            if (Number(r.rows[0]?.n) >= n) return;
+            await new Promise((r2) => setTimeout(r2, 25));
+          }
+          throw new Error(`expected ${n} waiting writers`);
+        };
+        // supertest sends only when awaited: `.then` starts each request now.
+        const first = revise(d(30)).then((r) => r);
+        await waiting(1);
+        // The first writer is queued on the row lock ahead of the second, whatever the second
+        // waits on; the short pause only lets the second request start.
+        const second = revise(d(31)).then((r) => r);
         await new Promise((r) => setTimeout(r, 150));
         await holder.query('COMMIT');
         const [a, b] = await Promise.all([first, second]);

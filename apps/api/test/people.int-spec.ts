@@ -1127,7 +1127,11 @@ describe('people (PostgreSQL)', () => {
       await expect(
         prisma.$executeRaw`DELETE FROM workforce_revisions WHERE id = ${revision.id}::uuid`,
       ).rejects.toThrow(/append-only/);
-      await expect(prisma.$executeRaw`TRUNCATE workforce_revisions`).rejects.toThrow(/append-only/);
+      // Batch 4.1A: the assignment context history references revisions (provenance), so
+      // PostgreSQL refuses the truncate on that foreign key before the append-only trigger runs.
+      await expect(prisma.$executeRaw`TRUNCATE workforce_revisions`).rejects.toThrow(
+        /append-only|cannot truncate a table referenced in a foreign key constraint/,
+      );
       await expect(prisma.$executeRaw`DELETE FROM person_duplicate_reviews`).rejects.toThrow(
         /append-only/,
       );
