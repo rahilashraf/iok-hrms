@@ -69,6 +69,17 @@ describe('core scheduling migration (PostgreSQL)', () => {
       { conname: string; condeferrable: boolean; condeferred: boolean }[]
     >`SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE contype = 'x' ORDER BY 1`;
     expect(exclusions).toEqual([
+      // Phase 4, Batch 4.1 (AI7, AI8): attendance policy bindings and revisions never overlap.
+      {
+        conname: 'attendance_policy_bindings_no_overlap',
+        condeferrable: false,
+        condeferred: false,
+      },
+      {
+        conname: 'attendance_policy_revisions_no_overlap',
+        condeferrable: false,
+        condeferred: false,
+      },
       // Batch 3.4B (R2 I3–I5, R12.4): coverage requests and coverage, working and published.
       ...[
         'coverage_assignments_published_requirement_no_overlap',
@@ -233,9 +244,9 @@ describe('core scheduling migration (PostgreSQL)', () => {
         -- Batch 3.2 grants schedules.publish to OWNER and ADMIN (S27); asserted separately.
         (SELECT md5(string_agg(coalesce(r.key, r.name::text) || ':' || rp.permission_key, ',' ORDER BY 1))
            FROM role_permissions rp JOIN roles r ON r.id = rp.role_id
-           WHERE rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS role_permissions,
+           WHERE rp.permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms') AND rp.permission_key NOT LIKE 'attendance.%') AS role_permissions,
         (SELECT md5(string_agg(key || status::text || delegable::text || allowed_scopes::text || description, ',' ORDER BY key))
-           FROM permissions WHERE key NOT LIKE 'schedules.%' AND key <> 'organization.manage_safeguarding') AS permissions,
+           FROM permissions WHERE key NOT LIKE 'schedules.%' AND key <> 'organization.manage_safeguarding' AND key NOT LIKE 'attendance.%' AND key <> 'kiosks.manage') AS permissions,
         (SELECT md5(string_agg(key || delegable::text || allowed_scopes::text || sensitivity::text, ',' ORDER BY key))
            FROM permissions WHERE key LIKE 'schedules.%' AND key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS schedule_permission_shape,
         (SELECT md5(string_agg(coalesce(key, '-') || name::text || version::text, ',' ORDER BY id)) FROM roles) AS roles,

@@ -328,32 +328,63 @@ export const PERMISSIONS = [
     module: 'Scheduling (Phase 3)',
   },
 
-  // Attendance: Phase 4.
+  // Attendance: Phase 4 (Batch 4.1 activates them; PERMISSIONS-AND-SCOPES §2; P4-D31 semantics).
+  // Activation is catalogue status only: a permission opens nothing until a route enforces it.
   {
     key: 'attendance.read',
     description: 'View attendance (SELF: one’s own)',
-    allowedScopes: ANY,
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE', 'SELF'],
     sensitivity: 'STANDARD',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
     module: 'Attendance (Phase 4)',
   },
   {
     key: 'attendance.manage',
-    description: 'Record manual attendance and propose corrections',
-    allowedScopes: ORG_UNITS_PEOPLE,
-    sensitivity: 'STANDARD',
+    description:
+      'Record manual attendance and correct attendance records in scope (never one’s own)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE'],
+    sensitivity: 'SENSITIVE',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
     module: 'Attendance (Phase 4)',
   },
   {
     key: 'attendance.approve',
-    description: 'Approve attendance and corrections (never one’s own)',
-    allowedScopes: ORG_UNITS_PEOPLE,
+    description: 'Approve attendance days (never one’s own)',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM', 'ASSIGNED_PEOPLE'],
     sensitivity: 'SENSITIVE',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    key: 'attendance.manage_pins',
+    description: 'Assign attendance numbers, issue and reset kiosk PINs, and unlock them',
+    allowedScopes: ['ORGANIZATION', 'PROGRAM'],
+    sensitivity: 'SENSITIVE',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    // P4-D18: organization only; not part of ADMIN by default.
+    key: 'attendance.reopen',
+    description: 'Reopen approved attendance days and resolved exceptions (with a reason)',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
+    module: 'Attendance (Phase 4)',
+  },
+  {
+    // P4-D2: organization-level policy management only.
+    key: 'attendance.policies.manage',
+    description: 'Manage attendance policies, their revisions and bindings',
+    allowedScopes: ORG,
+    sensitivity: 'RESTRICTED',
+    delegable: true,
+    status: 'ACTIVE',
     module: 'Attendance (Phase 4)',
   },
   {
@@ -362,7 +393,7 @@ export const PERMISSIONS = [
     allowedScopes: ORG,
     sensitivity: 'RESTRICTED',
     delegable: true,
-    status: 'RESERVED',
+    status: 'ACTIVE',
     module: 'Attendance (Phase 4)',
   },
 
@@ -518,6 +549,14 @@ export const PERMISSION_DEPENDENCIES: Readonly<
   'schedules.read_coverage_terms': ['schedules.read'],
   // Batch 3.4A (S43): safeguarding authority extends ordinary organization management.
   'organization.manage_safeguarding': ['organization.read', 'organization.manage'],
+  // Phase 4, Batch 4.1 (PERMISSIONS-AND-SCOPES §2): attendance readers read the people involved,
+  // and every attendance authority includes reading what it acts on.
+  'attendance.read': ['workforce.read'],
+  'attendance.manage': ['attendance.read'],
+  'attendance.approve': ['attendance.read'],
+  'attendance.reopen': ['attendance.approve'],
+  'attendance.manage_pins': ['attendance.read'],
+  'attendance.policies.manage': ['attendance.read'],
 };
 
 /** The permissions in `keys` whose required companions are missing from `keys`. */
@@ -594,6 +633,9 @@ export const SYSTEM_ROLES: Readonly<Record<SystemRoleKey, SystemRoleDefinition>>
       'attendance.read',
       'attendance.manage',
       'attendance.approve',
+      // Batch 4.1 (PERMISSIONS-AND-SCOPES §2): not attendance.reopen (P4-D18).
+      'attendance.manage_pins',
+      'attendance.policies.manage',
       'kiosks.manage',
       'volunteers.read',
       'volunteers.manage',

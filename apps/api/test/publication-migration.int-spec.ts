@@ -182,8 +182,8 @@ describe('publication migration (PostgreSQL)', () => {
         (SELECT md5(string_agg(occurrence_id::text || revision || change_reason::text, ',' ORDER BY occurrence_id, revision)) FROM shift_occurrence_revisions) AS revisions,
         (SELECT md5(string_agg(id::text || status::text || revision || version || management::text, ',' ORDER BY id)) FROM responsibility_slots) AS slots,
         (SELECT md5(string_agg(id::text || version, ',' ORDER BY id)) FROM assignments) AS assignments,
-        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions WHERE key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS permissions,
-        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions WHERE permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS role_permissions`;
+        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions WHERE key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms') AND key NOT LIKE 'attendance.%' AND key <> 'kiosks.manage') AS permissions,
+        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions WHERE permission_key NOT IN ('schedules.publish', 'schedules.approve_overlap', 'organization.manage_safeguarding', 'schedules.read_coverage_terms') AND permission_key NOT LIKE 'attendance.%') AS role_permissions`;
     const before = await fingerprint();
     await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     expect(await fingerprint()).toEqual(before);

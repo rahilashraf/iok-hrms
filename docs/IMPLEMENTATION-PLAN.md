@@ -11,7 +11,7 @@ Backend: one Organization, legal employers, departments, programs, positions, lo
 ### Phase 3 — Scheduling and supply coverage
 Backend: recurrence/templates, dated shift occurrences, publication, exceptions, authorizations for overlap, coverage of whole/partial shifts and pay terms. Frontend: schedule calendar and coverage board. **Gate:** legitimate School/Hifdh overlap and temporary substitute coverage without duplicate people.
 ### Phase 4 — Attendance, policy engine and kiosks
-_Status (2026-11-18): Phase 3 functionality accepted; Phase 4 **architecture planning** authorized ([`phase-4/README.md`](phase-4/README.md)); implementation not authorized._
+_Status (2026-11-19): Phase 3 functionality accepted; Phase 4 architecture formally **approved** ([`phase-4/OPEN-DECISIONS.md`](phase-4/OPEN-DECISIONS.md) §0a); **Batch 4.1** (attendance domain and policy foundation) authorized; later batches, production and safeguarding activation not authorized._
 Backend: versioned policy precedence, registered kiosk PINs, events, timed sessions, explicit presence occurrences, shared allocations, configurable breaks, exceptions/corrections/approvals and idempotency. Frontend: tablet kiosk and admin attendance views. **Gate:** timed school + Hifdh once; Imam confirms Salah without closing office session; missing punch and duplicates handled.
 ### Phase 5 — Volunteer management
 Backend: volunteer activities, scheduled and walk-in attendance linkage, manual entry, supervisor approval, eligibility assessments, verification certificates. Frontend: volunteer directory/approval, service ledger and optional volunteer portal. **Gate:** no duplicate hours, no self-approval, minors' records scoped, approved certificate traceable.

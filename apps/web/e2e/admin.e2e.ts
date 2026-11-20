@@ -473,7 +473,7 @@ test.describe('roles and permissions', () => {
     await expect(page.getByLabel('Request leave for oneself')).toBeDisabled();
     await page.getByLabel('View user accounts (SELF: one’s own)').check();
     await page.getByLabel('View role grants of users (SELF: one’s own)').check();
-    await page.getByLabel('View attendance (SELF: one’s own)').check();
+    await page.getByLabel('View leave (SELF: one’s own)').check();
     await expect(
       page.getByText('3 permissions selected, 1 reserved (no effect yet).'),
     ).toBeVisible();
@@ -482,7 +482,7 @@ test.describe('roles and permissions', () => {
     await expect(page.getByText('users.read')).toBeVisible();
 
     await page.getByRole('button', { name: 'Edit role' }).click();
-    await page.getByLabel('View attendance (SELF: one’s own)').uncheck();
+    await page.getByLabel('View leave (SELF: one’s own)').uncheck();
     await page.getByLabel('View roles and the permission catalogue').check();
     await page.getByRole('button', { name: 'Save changes' }).click();
     // Batch 2.9: a permission change is confirmed first, showing what is added and removed.

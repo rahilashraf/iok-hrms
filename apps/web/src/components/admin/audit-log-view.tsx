@@ -48,6 +48,8 @@ const SUBJECT_LABEL: Readonly<Record<string, string>> = {
 
 function actorText(event: AuditEvent): string {
   if (event.actor.type === 'USER') return event.actor.displayName ?? 'Removed account';
+  // Phase 4: kiosk devices (no DEVICE event can exist before Batch 4.2).
+  if (event.actor.type === 'DEVICE') return 'Kiosk device';
   const label = event.actor.label;
   if (label) return ACTOR_LABEL[label] ?? label;
   return event.actor.type === 'CLI' ? 'Operator command' : 'IOK HRMS';

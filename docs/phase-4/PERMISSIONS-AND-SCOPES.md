@@ -13,7 +13,9 @@
 - **Reserved descriptions** (Phase 1 catalogue): `attendance.manage` "propose corrections" and `attendance.approve` "approve corrections". This package proposes a different split (manage = record and correct evidence directly; approve = approve attendance days). The Owner approved this semantic change (**P4-D31** option a, review F16), with the separation-of-duties controls in §4. The catalogue descriptions are updated in Batch 4.1, not before.
 - **Rules that continue:** MFA for access beyond one's own data; age protection through `workforce.read_minors`; DEPARTMENT scope is inert.
 
-## 2. Proposed permission matrix
+## 2. Permission matrix
+
+**Implemented in Batch 4.1**: the catalogue below is active, with these scopes, sensitivities, dependencies and role defaults (BATCH-4.1-NOTES §7). Only `attendance.read` and `attendance.policies.manage` are enforced by routes so far; the others gate routes of later batches.
 
 | Permission                   | Status   | Scopes                              | Sensitivity           | Depends on                     | Covers                                                                                                                                                                                 |
 | ---------------------------- | -------- | ----------------------------------- | --------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

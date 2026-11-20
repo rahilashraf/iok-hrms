@@ -1,8 +1,28 @@
 # Phase 4 — Owner Decision Register
 
-**Status: all 33 decisions recorded by the Owner on 2026-11-18.** One item, P4-O1, found by the re-review, awaits Owner confirmation; it blocks only Batch 4.2. The architecture is approved for planning; **no implementation batch is authorized** (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 is authorized (2026-11-19); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
+
+## 0a. Formal architecture approval (2026-11-19)
+
+The Owner formally approved the Phase 4 architecture on **2026-11-19**, after the squash merge of rahilashraf/iok-hrms#39 (`main` `c7a7a480e2e6e315d3f8470505d3bdac110b03a7`, tree `2ea70362a1818aa8c1a095c4f0ffc066a1fd8279`). The approval covers:
+
+- decisions **P4-D1 to P4-D33** as recorded in §0 and under each decision;
+- the corrections of both independent architecture reviews (F1–F21 and R1–R22, ARCHITECTURE-REVIEW.md);
+- the nine-batch roadmap (ROADMAP.md);
+- **P4-O1 option (a)** (§1a): PIN eligibility follows the Person's current eligible assignments and attendance policies; **no separate credential `valid_from` or `valid_to`**;
+- **independent administrative PIN suspension and restoration** (§1a): administrators can suspend and restore PIN usability independently of assignment dates. Suspension, credential reset and failed-attempt unlocking are **distinct operations**. Recorded now; implemented in Batch 4.2, not 4.1;
+- **P4-D34** (below): the prospective effective-date rule for initial onboarding;
+- **historical program access** (clarification): historical attendance remains accessible after an employee's assignment ends, provided the requesting administrator or supervisor still holds the required **current** permissions and satisfies the applicable historical assignment-scope rules. Ending an assignment never prevents legitimate historical review; revoking a reviewer's permissions prevents later access. MFA, age protection and cross-program privacy restrictions are preserved. This governs the re-review wording R12 (PERMISSIONS-AND-SCOPES §3).
+
+All production and safeguarding restrictions remain in force (§2; ROADMAP §3). Batch 4.1 was authorized separately on 2026-11-19; no other batch is authorized.
+
+### P4-D34 — What is the earliest effective date of an initial policy and binding? (Blocked: 4.1)
+
+- **Owner decision (2026-11-19):** **APPROVED, option A.** The prospective effective-date requirement applies consistently to the first revision of a new attendance policy, every later revision, the first binding for any target, the first organization-default binding, and every binding replacement or effective-date change. The earliest permitted effective date is **tomorrow** in the organization's configured time zone (America/Toronto). Today or earlier is refused (`400 RETROACTIVE_CHANGE_REQUIRES_RECALCULATION`); later dates are allowed. No historical policy coverage is invented: a date with no applicable policy resolves to `POLICY_UNRESOLVED`, never to a substitute policy. The server validates dates authoritatively. The historical recalculation workflow stays reserved for its own later batch.
+- **Options considered:** (A) tomorrow at the earliest for every first revision and binding; (B) the first organization default may take effect today; (C) past dates allowed.
+- **Database and API:** validation in the policy service with the injected clock and organization time zone; tests at local midnight, across DST transitions and under concurrency.
 
 ## 0. Owner decisions at a glance (2026-11-18)
 
@@ -377,9 +397,11 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - **Security:** none.
 - **Database and API:** the read-model formula only.
 
-## 1a. Open item for Owner confirmation (non-blocking for architecture)
+## 1a. P4-O1 (decided 2026-11-19)
 
 ### P4-O1 — Do kiosk credentials need their own effective dates? (Blocks: 4.2)
+
+- **Owner decision (2026-11-19):** **APPROVED, option (a).** No separate credential effective dates. PIN eligibility follows the Person's current eligible assignments and attendance policies. In addition, administrators must be able to **suspend and restore** PIN usability independently of assignment dates; suspension, credential reset and failed-attempt unlocking are distinct operations. Recorded in Batch 4.1; implemented in Batch 4.2.
 
 - **Question:** HRMS-SPEC's KioskCredential lists "effectiveDates". The design instead makes a PIN usable only while the Person has a current assignment whose policy allows kiosk recording (KIOSK-SECURITY §4.6; REQUIREMENTS N4). No Owner decision addresses this explicitly (re-review finding 15).
 - **Options:**

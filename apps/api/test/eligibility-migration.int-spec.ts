@@ -200,8 +200,8 @@ describe('eligibility enforcement migration (PostgreSQL)', () => {
       SELECT
         (SELECT md5(string_agg(id::text || qualification_type_id || coalesce(program_id::text, '-') || start_date || coalesce(end_date::text, '-') || version, ',' ORDER BY id)) FROM eligibility_requirements) AS requirements,
         (SELECT md5(string_agg(id::text || name::text || status::text || version, ',' ORDER BY id)) FROM qualification_types) AS types,
-        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions WHERE key NOT IN ('organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS permissions,
-        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions WHERE permission_key NOT IN ('organization.manage_safeguarding', 'schedules.read_coverage_terms')) AS role_permissions,
+        (SELECT md5(string_agg(key || status::text, ',' ORDER BY key)) FROM permissions WHERE key NOT IN ('organization.manage_safeguarding', 'schedules.read_coverage_terms') AND key NOT LIKE 'attendance.%' AND key <> 'kiosks.manage') AS permissions,
+        (SELECT md5(string_agg(role_id::text || permission_key, ',' ORDER BY 1)) FROM role_permissions WHERE permission_key NOT IN ('organization.manage_safeguarding', 'schedules.read_coverage_terms') AND permission_key NOT LIKE 'attendance.%') AS role_permissions,
         (SELECT count(*)::text FROM schedule_publications) AS publications`;
     const before = await fingerprint();
     await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });

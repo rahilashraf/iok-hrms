@@ -10,6 +10,7 @@ import {
   unknownIssueDatesSchema,
 } from './schedules.js';
 import { coverageRefusalCodeSchema, coverageWarningCodeSchema } from './coverage.js';
+import { attendancePolicyDiagnosticSchema } from './attendance.js';
 import { duplicateCandidateSchema } from './people.js';
 import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
@@ -80,6 +81,20 @@ export const ERROR_CODES = [
   'ACTIVATION_COUNTS_CHANGED',
   /** Batch 3.4B (R2, §9.6): a change would leave a coverage request or coverage outside its duty. */
   'COVERAGE_OUTSIDE_DUTY',
+  /** Phase 4, Batch 4.1 (P4-D34): an effective date today or earlier on an ordinary route. */
+  'RETROACTIVE_CHANGE_REQUIRES_RECALCULATION',
+  /** Batch 4.1 (AI7, AI21): the target already has a binding for those dates, or a stale replacement. */
+  'POLICY_BINDING_CONFLICT',
+  /** Batch 4.1: the policy is archived (no new revision or binding). */
+  'POLICY_NOT_ACTIVE',
+  /** Batch 4.1: no applicable policy on the date (never substituted). */
+  'POLICY_UNRESOLVED',
+  /** Batch 4.1: the assignment's position or program on the date cannot be established. */
+  'POLICY_CONTEXT_UNRELIABLE',
+  /** Batch 4.1: an equal-specificity conflict (an invariant violation; never resolved arbitrarily). */
+  'POLICY_RESOLUTION_CONFLICT',
+  /** Batch 4.1: the assignment is cancelled or not in effect on the date. */
+  'ASSIGNMENT_NOT_IN_EFFECT',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',
@@ -147,6 +162,8 @@ export const problemDetailsSchema = z
     /** Batch 3.4B: why a substitute is refused (`NOT_ELIGIBLE`) or what to acknowledge. */
     coverageRefusals: z.array(coverageRefusalCodeSchema).optional(),
     coverageWarnings: z.array(coverageWarningCodeSchema).optional(),
+    /** Batch 4.1: why a policy could not be resolved (ids and levels only). */
+    attendancePolicyDiagnostic: attendancePolicyDiagnosticSchema.optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

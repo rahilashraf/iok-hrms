@@ -37,6 +37,8 @@ enum AuditActorType {
   USER
   SYSTEM
   CLI
+  /// Phase 4, Batch 4.1: kiosk device actor foundation. Refused by a staged CHECK until Batch 4.2.
+  DEVICE
 
   @@map("audit_actor_type")
 }
@@ -64,6 +66,8 @@ model AuditEvent {
   actorType     AuditActorType @map("actor_type")
   actorUserId   String?        @map("actor_user_id") @db.Uuid
   actorLabel    String?        @map("actor_label") @db.VarChar(200)
+  /// Phase 4: the kiosk device of a DEVICE actor (foreign key added in Batch 4.2).
+  actorDeviceId String?        @map("actor_device_id") @db.Uuid
   action        String         @db.VarChar(100)
   outcome       AuditOutcome
   source        AuditSource
@@ -163,6 +167,10 @@ model User {
   overlapApprovals          OverlapAuthorization[]     @relation("OverlapApprover")
   overlapRevocations        OverlapAuthorization[]     @relation("OverlapRevoker")
   eligibilityActivations    SchedulingSettings[]       @relation("EligibilityActivator")
+  attendancePoliciesCreated AttendancePolicy[]         @relation("AttendancePolicyCreator")
+  attendancePoliciesUpdated AttendancePolicy[]         @relation("AttendancePolicyUpdater")
+  attendanceRevisions       AttendancePolicyRevision[]
+  attendanceBindings        AttendancePolicyBinding[]
 
   @@map("users")
 }
@@ -2229,4 +2237,108 @@ model Notification {
   @@index([subjectType, subjectId], map: "notifications_subject_idx")
   @@index([occurrenceId], map: "notifications_occurrence_idx")
   @@map("notifications")
+}
+
+// ---------------------------------------------------------------------------
+// Attendance policy foundation (Phase 4, Batch 4.1; docs/phase-4/DATA-MODEL.md §2). Exclusion
+// constraints (AI7, AI8), immutability guards, the gap-free revision and binding chains (AI8,
+// AI21), the DEPARTMENT refusal and the invariant view live in the migration SQL.
+// ---------------------------------------------------------------------------
+
+enum AttendanceMode {
+  TIMED
+  PRESENCE
+  NONE
+
+  @@map("attendance_mode")
+}
+
+enum AttendancePolicyStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("attendance_policy_status")
+}
+
+/// DEPARTMENT is reserved and inactive (P35): refused by a CHECK.
+enum AttendanceBindingLevel {
+  ASSIGNMENT
+  POSITION
+  DEPARTMENT
+  PROGRAM
+  ORGANIZATION
+
+  @@map("attendance_binding_level")
+}
+
+/// A named attendance policy. Never deleted; only its status and version change.
+model AttendancePolicy {
+  id            String                 @id @db.Uuid
+  /// Case-insensitive and unique (citext).
+  name          String                 @unique(map: "attendance_policies_name_key") @db.Citext
+  status        AttendancePolicyStatus @default(ACTIVE)
+  createdById   String                 @map("created_by_id") @db.Uuid
+  updatedById   String?                @map("updated_by_id") @db.Uuid
+  createdAt     DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime               @default(now()) @map("updated_at") @db.Timestamptz(3)
+  correlationId String?                @map("correlation_id") @db.VarChar(128)
+  version       Int                    @default(1)
+
+  createdBy User                       @relation("AttendancePolicyCreator", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_created_by_id_fkey")
+  updatedBy User?                      @relation("AttendancePolicyUpdater", fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_updated_by_id_fkey")
+  revisions AttendancePolicyRevision[]
+  bindings  AttendancePolicyBinding[]
+
+  @@map("attendance_policies")
+}
+
+/// Immutable revision; only the one-time closing of `effectiveTo` is permitted (AI8).
+model AttendancePolicyRevision {
+  id            String         @id @db.Uuid
+  policyId      String         @map("policy_id") @db.Uuid
+  revision      Int
+  effectiveFrom DateTime       @map("effective_from") @db.Date
+  effectiveTo   DateTime?      @map("effective_to") @db.Date
+  mode          AttendanceMode
+  /// Validated by the contract schema (`attendancePolicyRulesSchema`).
+  rules         Json           @db.JsonB
+  reason        String         @db.VarChar(500)
+  createdById   String         @map("created_by_id") @db.Uuid
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  correlationId String?        @map("correlation_id") @db.VarChar(128)
+
+  policy    AttendancePolicy @relation(fields: [policyId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_revisions_policy_id_fkey")
+  createdBy User             @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_revisions_created_by_id_fkey")
+
+  @@unique([policyId, revision], map: "attendance_policy_revisions_number_key")
+  @@map("attendance_policy_revisions")
+}
+
+/// Append-only binding of a policy to one target (AI7, AI21).
+model AttendancePolicyBinding {
+  id            String                 @id @db.Uuid
+  /// Stable across replacements of the same target's binding.
+  bindingKey    String                 @map("binding_key") @db.Uuid
+  policyId      String                 @map("policy_id") @db.Uuid
+  level         AttendanceBindingLevel
+  /// The organization's id for ORGANIZATION; never null (review F11).
+  targetId      String                 @map("target_id") @db.Uuid
+  effectiveFrom DateTime               @map("effective_from") @db.Date
+  effectiveTo   DateTime?              @map("effective_to") @db.Date
+  supersedesId  String?                @unique(map: "attendance_policy_bindings_supersedes_key") @map("supersedes_id") @db.Uuid
+  reason        String                 @db.VarChar(500)
+  createdById   String                 @map("created_by_id") @db.Uuid
+  createdAt     DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  correlationId String?                @map("correlation_id") @db.VarChar(128)
+  version       Int                    @default(1)
+
+  policy       AttendancePolicy         @relation(fields: [policyId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_bindings_policy_id_fkey")
+  supersedes   AttendancePolicyBinding? @relation("AttendanceBindingChain", fields: [supersedesId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_bindings_supersedes_id_fkey")
+  supersededBy AttendancePolicyBinding? @relation("AttendanceBindingChain")
+  createdBy    User                     @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_bindings_created_by_id_fkey")
+
+  @@index([level, targetId, effectiveFrom], map: "attendance_policy_bindings_target_idx")
+  @@index([policyId], map: "attendance_policy_bindings_policy_idx")
+  @@index([bindingKey], map: "attendance_policy_bindings_key_idx")
+  @@map("attendance_policy_bindings")
 }

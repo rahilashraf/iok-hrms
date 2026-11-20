@@ -37,6 +37,8 @@ erDiagram
 
 ## 2. Policy
 
+**Implemented in Batch 4.1** (migrations `20261125120000_attendance_enums`, `20261125130000_attendance_policy_foundation`; BATCH-4.1-NOTES §5), with the `attendance_invariant_violations` view (AI7, AI8, AI21) and the staged DEVICE audit actor (§10). Every later table in this document is planned.
+
 | Table                         | Key columns                                                                                                                                                                                                                                                      | Constraints                                                                                                                                                                                                                                          |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `attendance_policies`         | id, name (unique, citext), status ACTIVE/ARCHIVED, version                                                                                                                                                                                                       |                                                                                                                                                                                                                                                      |
@@ -194,4 +196,4 @@ The full list, with API complements, is in [`CONCURRENCY-AND-INVARIANTS.md`](CON
 - **AI10:** one current approval per (Person, date, assignment), with an append-only history.
 - **AI11:** a KIOSK event has a device; a MANUAL event has an actor and a reason.
 - **AI12:** a correction or void supersedes the head of an existing chain of the same Person, and no event is superseded twice.
-- **AI13:** bindings are contiguous per target and the ORGANIZATION target is the organization id.
+- **AI21:** bindings are contiguous per target and the ORGANIZATION target is the organization id. (Renumbered from AI13 in Batch 4.1: AI13 in CONCURRENCY-AND-INVARIANTS §2 is the presence-revision invariant.)

@@ -51,6 +51,8 @@ describe('database migrations', () => {
       'audit_events_action_format_check',
       'audit_events_actor_check',
       'audit_events_details_check',
+      // Phase 4, Batch 4.1: no DEVICE actor until kiosk devices exist (Batch 4.2).
+      'audit_events_device_actor_staged_check',
       'audit_events_subject_check',
     ]);
 
