@@ -146,9 +146,14 @@ describe('transition instant in the Phase 3 guards (PostgreSQL)', () => {
       const wait = start.getTime() - 1_500 - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       for (const db of clients) await db.query('BEGIN');
-      const began = (await clients[0]!.query<{ t: Date }>('SELECT transaction_timestamp() AS t'))
-        .rows[0]!.t;
-      expect(began.getTime()).toBeLessThan(start.getTime());
+      // Each transaction's own start (they begin a few milliseconds apart).
+      const began = await Promise.all(
+        clients.map(
+          async (db) =>
+            (await db.query<{ t: Date }>('SELECT transaction_timestamp() AS t')).rows[0]!.t,
+        ),
+      );
+      for (const b of began) expect(b.getTime()).toBeLessThan(start.getTime());
       await Promise.all(clients.map((db) => db.query('SELECT pg_sleep(2.5)')));
       const modes = ['valid', 'future', 'savepoint', 'direct'] as const;
       const results = await Promise.all(
@@ -164,7 +169,7 @@ describe('transition instant in the Phase 3 guards (PostgreSQL)', () => {
             error = (e as Error).message;
             await db.query('ROLLBACK').catch(() => undefined);
           }
-          return { mode, ...r, committed, error };
+          return { mode, ...r, committed, error, began: began[i]! };
         }),
       );
       const by = Object.fromEntries(results.map((r) => [r.mode, r]));
@@ -176,7 +181,7 @@ describe('transition instant in the Phase 3 guards (PostgreSQL)', () => {
       // A future (substituted) instant, a transition inside a savepoint, or no instant: the
       // guard keeps the transaction start (before S) and refuses, as before 4.1A-Q2.
       for (const mode of ['future', 'savepoint', 'direct'] as const) {
-        expect(by[mode]!.cut.getTime(), mode).toBe(began.getTime());
+        expect(by[mode]!.cut.getTime(), mode).toBe(by[mode]!.began.getTime());
         expect(by[mode]!.committed, mode).toBe(false);
         expect(by[mode]!.error, mode).toMatch(/schedule_impact/);
       }
@@ -213,6 +218,37 @@ describe('transition instant in the Phase 3 guards (PostgreSQL)', () => {
       // Inside the window but with no TRANSITION of this assignment in this transaction.
       const now = (await db.query<{ t: string }>(`SELECT clock_timestamp()::text AS t`)).rows[0]!.t;
       expect((await cut(now)).getTime()).toBe(started.getTime());
+      // A TRANSITION of this assignment in this transaction, inside the window, but without its
+      // revision yet: not trusted. With the revision at the same instant: trusted.
+      const t = (
+        await db.query<{ t: string }>(
+          `SELECT to_char(date_trunc('milliseconds', clock_timestamp()) AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`,
+        )
+      ).rows[0]!.t;
+      await db.query(`SELECT set_config('iok.assignment_transition_at', $1, true)`, [t]);
+      await db.query(`UPDATE assignments SET program_id = $2 WHERE id = $1`, [
+        cases.direct.id,
+        programB,
+      ]);
+      const cutNow = async () =>
+        (
+          await db.query<{ c: Date }>('SELECT assignment_transition_cut($1) AS c', [
+            cases.direct.id,
+          ])
+        ).rows[0]!.c;
+      expect((await cutNow()).getTime()).toBe(started.getTime());
+      await db.query(
+        `INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                          change_kind, snapshot, subject_age_protected, recorded_at)
+         VALUES (gen_random_uuid(), 'assignment', $1::uuid, $2::uuid, $3::uuid,
+                 (SELECT max(revision) + 1 FROM workforce_revisions
+                  WHERE entity_type = 'assignment' AND entity_id = $1::uuid),
+                 'transferred', jsonb_build_object('positionId', $4::text, 'programId', $3::text),
+                 false, $5::timestamptz)`,
+        [cases.direct.id, cases.direct.person, programB, position, t],
+      );
+      expect((await cutNow()).toISOString()).toBe(t);
     } finally {
       await db.query('ROLLBACK');
       await db.end();
