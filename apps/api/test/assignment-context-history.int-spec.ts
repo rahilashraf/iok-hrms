@@ -377,6 +377,23 @@ describe('assignment context history (PostgreSQL)', () => {
       await refuses(`TRUNCATE assignment_context_history`, [], /kept permanently/);
     });
 
+    it('a closed interval can be neither reopened nor moved', async () => {
+      const { assignment } = await worker();
+      await at(START + 8 * 3_600_000);
+      expect((await patch(assignment.id, { programId: programs.b })).status).toBe(200);
+      await refuses(
+        `UPDATE assignment_context_history SET valid_to = NULL WHERE assignment_id = $1 AND valid_to IS NOT NULL`,
+        [assignment.id],
+        /immutable/,
+      );
+      await refuses(
+        `UPDATE assignment_context_history SET valid_to = valid_to - interval '1 hour'
+         WHERE assignment_id = $1 AND valid_to IS NOT NULL`,
+        [assignment.id],
+        /immutable/,
+      );
+    });
+
     it('closing the current interval by hand breaks the chain and is refused at commit', async () => {
       const { assignment } = await worker();
       await refuses(

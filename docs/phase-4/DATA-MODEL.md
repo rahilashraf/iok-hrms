@@ -180,6 +180,17 @@ Each step is applied only in its authorized batch.
 
 Every migration is additive. Rollback before production is a down-migration; after production it is forward-fix only (existing DEPLOYMENT rule).
 
+### 11.1 Batch 4.1A: `assignment_context_history`
+
+Migration `20261126120000_assignment_context_history` (BATCH-4.1A-ARCHITECTURE §5):
+
+- **table** `assignment_context_history`: `assignment_id`/`person_id` (composite FK), `position_id`, `program_id`, `valid_from`/`valid_to` (`timestamptz(3)`, half-open; NULL = since creation / current), `reliable`, `provenance` (`CREATED`, `TRANSITION`, `DIRECT`, `RECONSTRUCTED`, `MIGRATION_BASELINE`, `UNKNOWN_LEGACY`), `source_revision_id`, `recorded_at`;
+- **constraints:** GiST exclusion (no overlap per assignment), partial unique index (one current interval), CHECKs (reliable ⇔ both ids and not UNKNOWN_LEGACY; `valid_to > valid_from`);
+- **guards:** no delete or truncate; writer-only inserts; immutable except the one-time close; deferred commit check (contiguous chain, current interval = assignment);
+- **triggers on `assignments`:** creation interval; transition at `iok.assignment_transition_at` (API) or `transaction_timestamp()` (direct SQL); deferred commit check; **`assignments_position_revision_guard`** (H3: a position change needs its revision in the same transaction);
+- **invariant view:** `attendance_invariant_violations` gains `ACX` (missing, broken or mismatched context history);
+- **legacy reconstruction:** complete revision chains become `RECONSTRUCTED` intervals; every other assignment is `UNKNOWN_LEGACY` until the migration instant, then `MIGRATION_BASELINE`. No existing row changes.
+
 ## 12. Invariants that need database enforcement
 
 The full list, with API complements, is in [`CONCURRENCY-AND-INVARIANTS.md`](CONCURRENCY-AND-INVARIANTS.md) §2:

@@ -41,6 +41,7 @@
 ## 3. Scope rules
 
 - **Program attribution:** attendance records are attributed by **assignment**. A grant at PROGRAM P covers attendance attributed to an assignment in P **for the dates of that attendance**, whether or not the assignment is still current (re-review finding 12). Otherwise an approver would lose a day of an assignment that ended the next day, contradicting the duty-date model of P4-D17. Workforce reads keep the existing resolver (current or upcoming); this rule applies only to attendance records.
+- **Historical program (Batch 4.1A, S4 correction; H2):** the program used for a PROGRAM grant is the assignment's program **on the attendance date**, from the recorded context history, checked against the reader's **current** active grants. A date with two programs (a transfer during the day) or with unknown legacy context is not covered by any PROGRAM grant (privacy-preserving `404`). Organization-wide readers, SELF (own records) and ASSIGNED_PEOPLE (supervision on the date) are unaffected. An ASSIGNMENT-level policy binding never widens access. Implemented for `GET /attendance/policy-resolution`; later attendance reads reuse the same rule.
 - **Person-level data of multi-program Persons:**
   - physical sessions and unique totals are Person-level;
   - a PROGRAM-scoped reader sees a session's times and unique totals **only** for the Person's attributed day where they hold a covered assignment, with session and break times **clipped** to the covered allocations (review F6);

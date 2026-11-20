@@ -32,6 +32,10 @@
 - **Cancelled duties** produce no segments.
 - Drafts, PROPOSED, WITHDRAWN and unpublished changes never appear.
 
+### 1.1 Batch 4.1A: one transition instant
+
+A position or program change (`PATCH /assignments/:id`) captures one authoritative instant. The Phase 3 workforce-impact "not yet started" cut (rule TR), the workforce revision's `recorded_at` and the new assignment-context interval all use it (Owner decision H1). The TR boundary itself is unchanged (no future-dated or retroactive transfer). Phase 3 suites (transfer matrix, Option B, template copy, schedules impact, Move Future Duties, publication, overlap, coverage, notifications) pass unchanged (BATCH-4.1A-LOCAL-VERIFICATION).
+
 ## 2. Mapping to attendance
 
 | Phase 3 fact                                    | Phase 4 use                                                                                                                                                                                                  |
