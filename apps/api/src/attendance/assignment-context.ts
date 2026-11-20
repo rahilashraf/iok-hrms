@@ -41,6 +41,14 @@ export type DayContext =
       readonly kind: 'SINGLE';
       readonly positionId: string;
       readonly programId: string;
+      /**
+       * Owner decision 4.1A-Q1: true when any part of the date relies on legacy context
+       * reconstructed from pre-4.1A revisions (provenance RECONSTRUCTED). Such context is used
+       * as reliable, but it cannot prove that no unrecorded direct-SQL position change happened
+       * before the migration; later derivation batches must surface it, never treat it as
+       * verified post-migration context.
+       */
+      readonly reconstructed: boolean;
     }
   /** More than one position or program on the date (H2). */
   | { readonly kind: 'AMBIGUOUS'; readonly positionIds: string[]; readonly programIds: string[] }
@@ -66,7 +74,12 @@ export function dayContext(intervals: readonly ContextInterval[], date: string):
   const positionIds = [...new Set(today.map((i) => i.positionId as string))].sort();
   const programIds = [...new Set(today.map((i) => i.programId as string))].sort();
   if (positionIds.length === 1 && programIds.length === 1) {
-    return { kind: 'SINGLE', positionId: positionIds[0]!, programId: programIds[0]! };
+    return {
+      kind: 'SINGLE',
+      positionId: positionIds[0]!,
+      programId: programIds[0]!,
+      reconstructed: today.some((i) => i.provenance === 'RECONSTRUCTED'),
+    };
   }
   return { kind: 'AMBIGUOUS', positionIds, programIds };
 }

@@ -36,11 +36,13 @@ describe('assignment context (Batch 4.1A)', () => {
       kind: 'SINGLE',
       positionId: POS,
       programId: PROG,
+      reconstructed: false,
     });
     expect(dayContext(transferred, '2027-03-09')).toEqual({
       kind: 'SINGLE',
       positionId: POS,
       programId: PROG,
+      reconstructed: false,
     });
     expect(dayContext(transferred, '2027-03-10')).toEqual({
       kind: 'AMBIGUOUS',
@@ -51,6 +53,7 @@ describe('assignment context (Batch 4.1A)', () => {
       kind: 'SINGLE',
       positionId: POS2,
       programId: PROG2,
+      reconstructed: false,
     });
     // A position-only change on the day is still ambiguous.
     const positionOnly = [
@@ -71,6 +74,26 @@ describe('assignment context (Batch 4.1A)', () => {
     expect(dayContext(legacy, '2027-03-05')).toEqual({ kind: 'UNKNOWN' });
     expect(dayContext(legacy, '2027-03-06').kind).toBe('SINGLE');
     expect(dayContext([], '2027-03-06')).toEqual({ kind: 'UNKNOWN' });
+  });
+
+  it('4.1A-Q1: reconstructed legacy context is distinguished from verified context', () => {
+    const legacy = [
+      interval({ provenance: 'RECONSTRUCTED', validTo: T, toDate: '2027-03-10' }),
+      interval({
+        positionId: POS2,
+        provenance: 'TRANSITION',
+        validFrom: T,
+        fromDate: '2027-03-10',
+      }),
+    ];
+    expect(dayContext(legacy, '2027-03-09')).toMatchObject({ kind: 'SINGLE', reconstructed: true });
+    expect(dayContext(legacy, '2027-03-11')).toMatchObject({
+      kind: 'SINGLE',
+      reconstructed: false,
+    });
+    expect(contextAt(legacy, new Date(T.getTime() - 1))).toMatchObject({
+      provenance: 'RECONSTRUCTED',
+    });
   });
 
   it('contextAt: half-open intervals, the transition instant belongs to the new context; unknown stays unknown', () => {

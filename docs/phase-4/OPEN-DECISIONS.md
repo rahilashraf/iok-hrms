@@ -62,13 +62,48 @@ Batch 4.1A (historical assignment context and authorization integrity) was autho
 | PIN suspension and restoration                                | **Batch 4.2.**                                                                     |
 | Separate PIN effective dates                                  | **None** (P4-O1 option a).                                                         |
 
-### Raised by the Batch 4.1A reviews (Owner decision requested; nothing implemented)
+### Batch 4.1A closeout decisions (Owner, 2026-11-20)
 
-| Item                             | Question                                                                                                                                                            | Recommendation                                                                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4.1A-Q1 (security review S3)     | Accept that a pre-4.1A position change made by direct SQL **without** a version increment cannot be detected, so such a chain is reconstructed as reliable?         | Accept: no recorded evidence exists to detect it; the API always increments the version; no production data exists yet.                        |
-| 4.1A-Q2 (architecture review A1) | Should the Phase 3 deferred backstop guards (`assignment_schedule_guard`, `assignment_coverage_guard`) read the transition instant instead of the database `now()`? | Yes, in a later separately authorized change; today the mismatch can only refuse a commit for a duty starting within milliseconds of a change. |
-| 4.1A-Q3 (reviews S2, S8)         | Database role separation (F8) is the control against direct-SQL writers choosing an instant or provenance. Confirm it stays a pre-production prerequisite.          | Confirm (already required before attendance production, ROADMAP §3).                                                                           |
+#### 4.1A-Q1 — Legacy historical uncertainty (security review S3): **APPROVED with explicit limitations**
+
+The Owner accepts that position changes made directly through SQL before the history enforcement existed may be impossible to reconstruct. Requirements:
+
+- no missing history is fabricated;
+- an apparently complete revision chain is **not** claimed to prove that no unrecorded SQL change happened;
+- verified post-migration context is distinguished from reconstructed legacy context with limited provenance;
+- known incomplete, inconsistent or unreliable intervals keep failing closed;
+- historical authorization stays conservative;
+- the exact limitations and their effect on policy resolution and future attendance derivation are documented (BATCH-4.1A-NOTES §3);
+- no automatic historical repair or retroactive correction is authorized.
+
+This accepts a legacy-data limitation; it is not approval to ignore known evidence of inconsistency.
+
+#### 4.1A-Q2 — Transition-instant consistency (architecture review A1): **APPROVED, implementation paused on one sub-question (4.1A-Q2a)**
+
+Approved: the remaining relevant Phase 3 database guards evaluate the validated authoritative assignment transition instant, consistently with the workforce revision and the TR cut. They must:
+
+- be narrowly scoped and preserve every existing protection;
+- never accept caller-controlled transition timestamps;
+- keep transaction and savepoint protections;
+- be transactionally consistent;
+- reject unauthorized historical or future timestamps;
+- keep the Phase 3 transfer semantics;
+- keep the same-instant conflict deterministic.
+
+If the correction requires a new business rule, stop and request approval.
+
+**4.1A-Q2a (raised 2026-11-20; Owner decision requested).** See BATCH-4.1A-NOTES §10. The authoritative instant comes from the API's clock, while the database can check a timestamp only against its own clock. Rejecting an "unauthorized historical or future timestamp" therefore needs a defined acceptance window between the two clocks, plus a policy for test databases whose injected clock is months away from the database clock. Neither exists today, and both are new rules. Implementation of Q2 is paused until this is decided; the guards remain unchanged, on `now()`.
+
+#### 4.1A-Q3 — Database role separation: **CONFIRMED**
+
+F8 remains mandatory before production; the development merge exception does not waive it. The eventual application database role must not be able to:
+
+- bypass the history triggers;
+- modify protected historical records;
+- disable constraints or triggers;
+- impersonate privileged writers (including by setting the writer or transition settings).
+
+No production role or permission is changed in this batch. The pre-production privilege verification requirement is preserved (ROADMAP §3).
 
 ## 0. Owner decisions at a glance (2026-11-18)
 

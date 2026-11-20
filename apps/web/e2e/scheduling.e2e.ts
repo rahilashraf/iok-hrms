@@ -21,8 +21,25 @@ import { useSession, settled } from './support/ui';
 
 let w: ScheduleWorld;
 let offset = 30;
-/** A fresh future date per test, so tests never share duties. */
-const nextDate = () => addDays(today, (offset += 2));
+/**
+ * Fixture isolation (Batch 4.1A review): the template test materializes recurring duties for
+ * three weeks from its first date, so it runs in a reserved window that per-test dates never
+ * reach. Within the server's 26-week limit, with room for its 8-week preview.
+ */
+const TEMPLATE_WINDOW_START = 120;
+/**
+ * A fresh future date per test, so tests never share duties. Refuses to enter the template
+ * window (regression guard for the 2026-11-20 collision, independent of worker restarts).
+ */
+const nextDate = () => {
+  offset += 2;
+  if (offset >= TEMPLATE_WINDOW_START) {
+    throw new Error(
+      'Per-test dates reached the reserved template window; raise TEMPLATE_WINDOW_START.',
+    );
+  }
+  return addDays(today, offset);
+};
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);
@@ -263,7 +280,7 @@ test('25: a concurrent edit is refused with a clear conflict and never retried',
 test('10–11, 13–14: templates are previewed by the server, activated, extended, ended and cancelled', async ({
   page,
 }) => {
-  const start = nextDate();
+  const start = addDays(today, TEMPLATE_WINDOW_START);
   const label = `Hifdh circle ${tag()}`;
   await open(page, w.schoolManager, '/scheduling/templates');
   await expect(page.getByRole('heading', { level: 1, name: 'Schedule templates' })).toBeVisible();
@@ -480,11 +497,7 @@ test('15–18: the timetable grid: paste, malformed paste, edit, diff preview an
 test('19–21: the Publication Centre separates blocking problems from warnings', async ({
   page,
 }) => {
-  // The template test (10–11) leaves a Monday/Wednesday School template within a few weeks of
-  // today; a date on those weekdays would add its duty to this preview, depending on the
-  // calendar date the suite runs (seen 2026-11-20). Use another weekday.
-  let date = nextDate();
-  while ([1, 3].includes(new Date(`${date}T12:00:00Z`).getUTCDay())) date = nextDate();
+  const date = nextDate();
   // T holds a School duty and an overlapping Masjid duty with no approved overlap.
   await duty(
     w.admin,
