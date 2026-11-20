@@ -30,7 +30,7 @@
 | A position change cannot commit without its revision (program: unchanged guard)                 | `assignments_position_revision_guard` (deferred)                      |
 | A change made by direct SQL is still recorded, at the transaction time (provenance `DIRECT`)    | Transition trigger                                                    |
 | A transition cannot precede or equal the current interval's start                               | Transition trigger; API answers `409 CONFLICT` first                  |
-| A supplied transition instant matches the revision written with it                              | Deferred commit check (review S1)                                     |
+| Every `TRANSITION` interval matches a revision recorded at its instant                          | Deferred commit check and invariant view (reviews S1, RR1)            |
 | Unknown legacy history is never presented as known                                              | Migration classification; `reliable = false`; resolver and authorizer |
 
 ## 3. Remaining unknown contexts
