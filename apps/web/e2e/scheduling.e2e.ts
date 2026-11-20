@@ -480,7 +480,11 @@ test('15–18: the timetable grid: paste, malformed paste, edit, diff preview an
 test('19–21: the Publication Centre separates blocking problems from warnings', async ({
   page,
 }) => {
-  const date = nextDate();
+  // The template test (10–11) leaves a Monday/Wednesday School template within a few weeks of
+  // today; a date on those weekdays would add its duty to this preview, depending on the
+  // calendar date the suite runs (seen 2026-11-20). Use another weekday.
+  let date = nextDate();
+  while ([1, 3].includes(new Date(`${date}T12:00:00Z`).getUTCDay())) date = nextDate();
   // T holds a School duty and an overlapping Masjid duty with no approved overlap.
   await duty(
     w.admin,
