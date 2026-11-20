@@ -78,21 +78,11 @@ The Owner accepts that position changes made directly through SQL before the his
 
 This accepts a legacy-data limitation; it is not approval to ignore known evidence of inconsistency.
 
-#### 4.1A-Q2 — Transition-instant consistency (architecture review A1): **APPROVED, implementation paused on one sub-question (4.1A-Q2a)**
+#### 4.1A-Q2 — Transition-instant consistency (architecture review A1): **APPROVED and implemented**
 
-Approved: the remaining relevant Phase 3 database guards evaluate the validated authoritative assignment transition instant, consistently with the workforce revision and the TR cut. They must:
+The Phase 3 deferred guards evaluate the validated authoritative transition instant (`assignment_transition_cut`), consistently with the workforce revision and the TR cut. The instant is used only when it is this transaction's own `TRANSITION` interval, backed by its revision, and within the transaction's own database time. Otherwise the previous transaction-start behaviour applies, so a substituted historical or future instant is never used and no guard is weakened. Existing protections, savepoint and transaction protections, the Phase 3 transfer semantics and the deterministic same-instant conflict are preserved. No new business rule was needed (BATCH-4.1A-NOTES §10).
 
-- be narrowly scoped and preserve every existing protection;
-- never accept caller-controlled transition timestamps;
-- keep transaction and savepoint protections;
-- be transactionally consistent;
-- reject unauthorized historical or future timestamps;
-- keep the Phase 3 transfer semantics;
-- keep the same-instant conflict deterministic.
-
-If the correction requires a new business rule, stop and request approval.
-
-**4.1A-Q2a (raised 2026-11-20; Owner decision requested).** See BATCH-4.1A-NOTES §10. The authoritative instant comes from the API's clock, while the database can check a timestamp only against its own clock. Rejecting an "unauthorized historical or future timestamp" therefore needs a defined acceptance window between the two clocks, plus a policy for test databases whose injected clock is months away from the database clock. Neither exists today, and both are new rules. Implementation of Q2 is paused until this is decided; the guards remain unchanged, on `now()`.
+**4.1A-Q2a (residual; no decision required now).** Refusing a direct-SQL transition whose supplied instant lies outside the database's time would need a defined application/database clock window and a test-clock policy, which are new rules. It is not implemented; F8 is the control.
 
 #### 4.1A-Q3 — Database role separation: **CONFIRMED**
 

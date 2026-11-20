@@ -22,21 +22,21 @@ import { useSession, settled } from './support/ui';
 let w: ScheduleWorld;
 let offset = 30;
 /**
- * Fixture isolation (Batch 4.1A review): the template test materializes recurring duties for
- * three weeks from its first date, so it runs in a reserved window that per-test dates never
- * reach. Within the server's 26-week limit, with room for its 8-week preview.
+ * Fixture isolation (Batch 4.1A review). Per-test dates come from `nextDate()`; the dates below
+ * are reserved for one test each and lie beyond every per-test date:
+ * - `SELF_PUBLICATION`: test 22–23 needs a date with no other duty of its program;
+ * - `TEMPLATE_WINDOW_START`: the template test materializes recurring duties for three weeks
+ *   from this date (within the server's 26-week limit, with room for its 8-week preview).
  */
-const TEMPLATE_WINDOW_START = 120;
+const RESERVED = { SELF_PUBLICATION: 100, TEMPLATE_WINDOW_START: 120 } as const;
 /**
- * A fresh future date per test, so tests never share duties. Refuses to enter the template
- * window (regression guard for the 2026-11-20 collision, independent of worker restarts).
+ * A fresh future date per test, so tests never share duties. Refuses to reach the reserved
+ * dates (regression guard for the 2026-11-20 collision, independent of worker restarts).
  */
 const nextDate = () => {
   offset += 2;
-  if (offset >= TEMPLATE_WINDOW_START) {
-    throw new Error(
-      'Per-test dates reached the reserved template window; raise TEMPLATE_WINDOW_START.',
-    );
+  if (offset >= RESERVED.SELF_PUBLICATION) {
+    throw new Error('Per-test dates reached the reserved dates; move RESERVED further out.');
   }
   return addDays(today, offset);
 };
@@ -280,7 +280,7 @@ test('25: a concurrent edit is refused with a clear conflict and never retried',
 test('10–11, 13–14: templates are previewed by the server, activated, extended, ended and cancelled', async ({
   page,
 }) => {
-  const start = addDays(today, TEMPLATE_WINDOW_START);
+  const start = addDays(today, RESERVED.TEMPLATE_WINDOW_START);
   const label = `Hifdh circle ${tag()}`;
   await open(page, w.schoolManager, '/scheduling/templates');
   await expect(page.getByRole('heading', { level: 1, name: 'Schedule templates' })).toBeVisible();
@@ -608,8 +608,8 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
 test('22–23: self-prepared changes need a different publisher; self-publication is refused', async ({
   page,
 }) => {
-  // Far from every other test's dates (the template test generates duties for weeks).
-  const date = addDays(today, 120);
+  // A reserved date: no other test's duty, and outside the template test's window.
+  const date = addDays(today, RESERVED.SELF_PUBLICATION);
   const label = `Own duty ${tag()}`;
   // The self manager (linked to T) prepares a duty for their own School assignment.
   await duty(w.selfManager, asg(w.people.T, 'school'), date, '15:00', '16:00', label);

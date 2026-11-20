@@ -128,6 +128,9 @@ export function contextTouchesDateSql(alias: string, tz: string, date: string): 
  * SQL (S4 correction): on the organization-local `date`, the assignment `alias` had exactly one
  * reliable program context, and that program is in `programs`. Any unknown part of the day, a
  * second program on the day, or a program outside `programs` is FALSE (fail closed, H2).
+ * Owner decision 4.1A-Q1 (conservative historical authorization): reconstructed legacy context
+ * (limited provenance) never establishes PROGRAM scope; organization-wide readers and SELF
+ * are unaffected.
  */
 export function historicalProgramCoveredSql(
   programs: readonly string[],
@@ -143,7 +146,7 @@ export function historicalProgramCoveredSql(
     AND NOT EXISTS (
       SELECT 1 FROM assignment_context_history hc
       WHERE hc.assignment_id = ${a}.id AND ${contextTouchesDateSql('hc', tz, date)}
-        AND (NOT hc.reliable OR hc.program_id IS NULL
+        AND (NOT hc.reliable OR hc.program_id IS NULL OR hc.provenance = 'RECONSTRUCTED'
              OR NOT (hc.program_id = ANY(${[...programs]}::uuid[]))))
     AND (SELECT count(DISTINCT hc.program_id) FROM assignment_context_history hc
          WHERE hc.assignment_id = ${a}.id AND ${contextTouchesDateSql('hc', tz, date)}) = 1)`;

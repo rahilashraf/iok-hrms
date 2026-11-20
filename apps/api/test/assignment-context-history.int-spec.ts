@@ -682,6 +682,37 @@ describe('assignment context history (PostgreSQL)', () => {
       expect((await resolve(employee, assignment.id, '2027-03-23')).status).toBe(200);
     });
 
+    it('4.1A-Q1: reconstructed legacy context never establishes PROGRAM scope; organization readers still resolve it', async () => {
+      const { assignment: source } = await worker(programs.a);
+      const baseline = new Date(Date.UTC(2027, 2, 27, 15, 0, 0));
+      const legacyId = randomUUID();
+      await prisma.$executeRaw`ALTER TABLE assignments DISABLE TRIGGER assignments_context_created`;
+      try {
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`
+            INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, start_date, updated_at)
+            SELECT ${legacyId}::uuid, engagement_id, person_id, position_id, program_id, start_date, now()
+            FROM assignments WHERE id = ${source.id}::uuid`;
+          await tx.$executeRaw`SELECT set_config('iok.assignment_context_writer', 'on', true)`;
+          await tx.$executeRaw`
+            INSERT INTO assignment_context_history (assignment_id, person_id, position_id, program_id,
+              valid_from, valid_to, reliable, provenance)
+            SELECT id, person_id, position_id, program_id, NULL::timestamptz, ${baseline}::timestamptz,
+                   true, 'RECONSTRUCTED'
+            FROM assignments WHERE id = ${legacyId}::uuid
+            UNION ALL
+            SELECT id, person_id, position_id, program_id, ${baseline}::timestamptz, NULL::timestamptz,
+                   true, 'MIGRATION_BASELINE'
+            FROM assignments WHERE id = ${legacyId}::uuid`;
+        });
+      } finally {
+        await prisma.$executeRaw`ALTER TABLE assignments ENABLE TRIGGER assignments_context_created`;
+      }
+      problem(await resolve(readerA, legacyId, '2027-03-26'), 404, 'NOT_FOUND');
+      expect((await resolve(orgReader, legacyId, '2027-03-26')).status).toBe(200);
+      expect((await resolve(readerA, legacyId, '2027-03-28')).status).toBe(200);
+    });
+
     it('unknown legacy context: refused to PROGRAM readers, unreliable for organization readers, never the current values', async () => {
       // Fixture: an assignment whose history was classified UNKNOWN_LEGACY by the 4.1A migration
       // (built as the migration builds it; the creation trigger is suspended for this insert).

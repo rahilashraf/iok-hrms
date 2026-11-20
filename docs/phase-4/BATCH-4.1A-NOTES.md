@@ -45,34 +45,33 @@ The number of unknown legacy assignments in a real database is reported by `SELE
 
 Three classes of context, distinguished by `provenance`:
 
-| Class                   | Provenance                                                                           | Meaning                                                                                                | Use                                   |
-| ----------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------- |
-| Verified post-migration | `CREATED`, `TRANSITION`, `DIRECT`, `MIGRATION_BASELINE` (from the migration instant) | Written by the database at the change, under the 4.1A guards                                           | Reliable                              |
-| Reconstructed legacy    | `RECONSTRUCTED`                                                                      | Derived from a pre-4.1A revision chain that passed every consistency test (BATCH-4.1A-ARCHITECTURE §3) | Reliable, **with limited provenance** |
-| Unknown legacy          | `UNKNOWN_LEGACY`                                                                     | Chain incomplete, inconsistent or unprovable                                                           | Never reliable; fails closed          |
+| Class                | Provenance                                                                               | Meaning                                                                                                                  | Use                                                         |
+| -------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| Verified             | `CREATED`, `TRANSITION`, `DIRECT`, and `MIGRATION_BASELINE` (from the migration instant) | Written by the database at the change, under the 4.1A guards; for the baseline, the assignment's values at the migration | Reliable                                                    |
+| Reconstructed legacy | `RECONSTRUCTED` (always **before** the migration instant)                                | Derived from a pre-4.1A revision chain that passed every consistency test (BATCH-4.1A-ARCHITECTURE §3)                   | Reliable for policy resolution, **with limited provenance** |
+| Unknown legacy       | `UNKNOWN_LEGACY`                                                                         | Chain incomplete, inconsistent or unprovable                                                                             | Never reliable; fails closed                                |
+
+Every reconstructed chain is split at the migration instant, so all context from 4.1A onward is verified (`MIGRATION_BASELINE`, then transitions). The day context reports `reconstructed: true` only for dates touched by a reconstructed interval.
 
 **What is not claimed.** A complete-looking chain does not prove that no unrecorded direct-SQL change happened before 4.1A.
 
-- **Programs:** program changes needed their revision from migration `20261112120000` onward.
+- **Programs:** program changes needed their revision once migration `20261112120000` was **applied** in a given database. Nothing records whether a reconstructed interval predates that.
 - **Positions:** position changes had no guard until 4.1A. A position change A→B→A made by direct SQL without a version increment leaves no evidence and cannot be detected.
 
 Nothing is fabricated or repaired; no automatic or retroactive correction exists.
 
-**Effect on policy resolution.** Reconstructed context is used like verified context for POSITION and PROGRAM resolution. A wrong pre-4.1A position (the undetectable case above) could therefore select a different POSITION-level binding for a legacy date. Two limits bound this:
+**Effect on policy resolution.** For dates before the migration instant, reconstructed context is used like verified context for POSITION and PROGRAM resolution. The undetectable case above (a wrong pre-4.1A position) could therefore select a different POSITION-level binding on such a date.
 
-- no attendance policy existed before Batch 4.1, which forbids effective dates on or before its own "today" (P4-D34);
-- policy bindings take effect no earlier than the day after they are created.
+A binding can apply to such a date only if its effective date falls on or before it. P4-D34 requires effective dates after the creation day, so a binding can cover only dates after it was created and before the migration. P4-D34 is enforced by the API with its injected clock (Batch 4.1 residual S7); direct SQL could backdate a binding, and F8 is the control. Unknown legacy context keeps failing closed.
 
-So a reconstructed date can resolve only if it falls on or after the first binding's effective date and before this migration. Unknown legacy context keeps failing closed.
-
-**Effect on historical authorization (conservative).** PROGRAM scope relies only on the **program** component, which was database-guarded from `20261112120000` onward. Reconstructed intervals before that date carry the same limitation; unknown intervals are refused (`404`).
+**Effect on historical authorization: strictly conservative.** Reconstructed context never establishes PROGRAM scope; those dates are `404` for PROGRAM-scoped readers. Unknown context is also `404`. Organization-wide readers (who still get the policy answer) and SELF are unaffected.
 
 **Effect on future attendance derivation (Batches 4.3–4.5).**
 
 - Capture records instants after 4.1A, where context is verified.
-- Re-derivation of pre-4.1A dates must:
+- Re-derivation of dates before the migration must:
   - read `provenance`;
-  - surface `reconstructed: true` (now returned by the day context) as limited-provenance evidence, never as verified context;
+  - treat `reconstructed: true` as limited-provenance evidence, never as verified context;
   - keep failing closed on `UNKNOWN_LEGACY`.
 
 ## 4. Authorization correction (S4)
@@ -118,34 +117,44 @@ Recorded in OPEN-DECISIONS §0b (brief §21). In addition:
 
 - **Writer setting is a soft guard** against deliberate direct SQL (any session can set it); the commit-time chain check still holds. Control: database role separation F8 before production (as Batch 4.1 S7).
 - **Legacy direct-SQL position changes without a version bump (security review S3)** cannot be detected by any recorded evidence: before this migration position changes had no database guard, so A→B→A by direct SQL that left `version` unchanged produces a chain that looks complete. **Accepted by the Owner with explicit limitations (4.1A-Q1, §3.1).**
-- **Phase 3 backstop guards and the transition instant (architecture review A1):** see BATCH-4.1A-ARCHITECTURE §7. **Approved (4.1A-Q2); paused on 4.1A-Q2a** (§10).
+- **Phase 3 backstop guards and the transition instant (architecture review A1):** resolved by 4.1A-Q2 (§10).
 - **`today` and the transition instant are two clock reads (reviews S6, A6):** predates 4.1A; across local midnight the template-cut date and the duty cut can differ by one request's duration. Not changed (outside the authorized change).
 - **Instant contract for capture (architecture review A3, re-review RR4):** Batch 4.3 must read the context under the Person or assignment lock (P4-D30), and add a batched form (`contextAtMany`) and a set-based SQL predicate (`tstzrange @>`). A `DIRECT` interval start (truncated) can be 1 ms before its revision's `recorded_at` (rounded); compare with that tolerance or not at all.
 - **Per-level refinement not adopted:** on an ambiguous day, resolution fails even when the date's single position would decide the POSITION level. This is the conservative reading of H2; a refinement would need an Owner decision.
 
-## 10. 4.1A-Q2: transition-instant consistency in the Phase 3 guards (paused for 4.1A-Q2a)
+## 10. 4.1A-Q2: transition-instant consistency in the Phase 3 guards (implemented)
 
-**Guards concerned.** Each decides "not yet started" for a transfer with the database's `now()`, the transaction start:
+**Guards changed** (each previously decided "not yet started" for a transfer with `now()`, the transaction start):
 
 - `assignment_schedule_guard`: duties left in the old program;
 - `assignment_coverage_guard`: coverage left in the old program;
 - the `coverage_assignments` commit check (S12, the same clause from the coverage side).
 
-The TR cut, the revision and the history use the API's captured instant **T**, read a few milliseconds later inside the same transaction. Any duty starting between `now()` and T is "started" for the API but "not started" for the guards, so the commit is refused (fail closed; never a wrong write).
+Each guard now calls `assignment_transition_cut(assignment)`. Their exact Phase 3 bodies are kept; only that one expression changed.
 
-**Why the correction needs a decision.** T is produced by the application clock (the injected `Clock`; months ahead of the database clock in the test suites). The database can verify a timestamp only against its own clock. The Owner's requirement to reject an unauthorized historical or future timestamp therefore needs a defined window between the two clocks. Within it T is accepted; outside it the commit is refused. Nothing defines that window today: not its size, not who may set it, not how test databases with injected clocks are treated. These are new rules, so implementation is paused (the Owner's instruction).
+**The validated instant.** `assignment_transition_cut` returns the transition instant T only if **all** of these hold:
 
-**Direction of risk.**
+1. T is the instant of the assignment's current `TRANSITION` interval, written with the current assignment row (same `xmin`: this transaction, not a savepoint and not another transaction's row);
+2. an assignment revision recorded at exactly T was written with that row;
+3. T lies within this transaction's own database time: `transaction_timestamp() ≤ T ≤ clock_timestamp()`.
 
-- A **past** T only makes the guards stricter: more duties count as not started, so more commits are refused.
-- A **future** T would weaken them: duties that have not started would be treated as started and could stay in the old program. Only the future side is a safety concern.
+Otherwise it returns `now()`, exactly the previous behaviour. A duty starting at or before a returned T has really started by the time the guard runs. So the guard is never weaker than the truth:
 
-**Options for 4.1A-Q2a:**
+- a substituted future or historical instant is never used;
+- a savepoint, a different row or a missing revision is never trusted;
+- no tunable window and no new business rule are involved.
 
-| Option              | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                      | Effect                                                                                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A (recommended)** | The guards use T only if it is the instant of the assignment's current `TRANSITION` interval written in this transaction, backed by its revision, and within [`transaction_timestamp()` − W, `clock_timestamp()` + W]; otherwise the commit is refused. W is stored in a database-owned settings row that the application role cannot change (F8); production W is small (for example 5 s, Owner to choose); test databases set a wide W. | Exact Phase 3 semantics in production; rejects substituted timestamps beyond W; needs the W value and the test policy.                                                 |
-| B                   | The database clock becomes the authority for transition instants: the API reads `clock_timestamp()` in the transaction and uses it for the cut, the revision and the history; the guards verify it exactly.                                                                                                                                                                                                                               | No tolerance needed. But the TR cut's time source changes from the injected clock, which changes Phase 3 transfer semantics in tests (and in principle in production). |
-| C                   | Keep the guards on `now()` (status quo) and record the residual.                                                                                                                                                                                                                                                                                                                                                                          | Fail closed for duties starting within milliseconds of a transfer; no new rule.                                                                                        |
+**Effect.**
 
-No guard has been changed. The transition setting already stays set until commit (`921fe5d`), so Option A or B can be applied narrowly once decided.
+- In production (application and database clocks synchronised), the guards and the API's TR cut agree: the A1 mismatch is closed.
+- Where the application instant lies outside the transaction's database time (clock skew, or a test clock months away), the guards keep their previous, fail-closed behaviour.
+- Transfer semantics, savepoint and transaction protections, and the deterministic same-instant `409` are unchanged.
+
+**Evidence.** `test/transition-instant-guards.int-spec.ts` runs four transactions on one real boundary, each started before a duty's start S and transferring after it:
+
+- the validated instant moves the cut, and the commit succeeds;
+- a future instant, a savepoint transition, and a direct change without an instant each fall back to the transaction start, and are refused.
+
+It also checks malformed, past and unrelated instants at the function level. Mutants: LOCAL-VERIFICATION §6.
+
+**4.1A-Q2a (narrowed; no decision needed for Q2 itself).** The guards never _use_ an unauthorized instant. The transition trigger itself still _accepts_ a supplied instant from direct SQL: it records T in the history, backed by a revision at T, which is the H1 residual S1. Refusing such a transition outright would need a defined window between the application and database clocks, plus a test-clock policy. That would be a new rule, and it is not implemented. F8 remains the control against direct-SQL writers (4.1A-Q3).

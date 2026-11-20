@@ -91,7 +91,7 @@ Half-open instant intervals `[valid_from, valid_to)`; `valid_from` NULL = since 
 
 Per assignment, before the triggers exist:
 
-- **complete chain (§3):** one `RECONSTRUCTED` interval per distinct recorded context, boundaries at the recorded instants of the revisions that changed it, each with its `source_revision_id`; revisions that do not change the context add no interval;
+- **complete chain (§3):** one `RECONSTRUCTED` interval per distinct recorded context, boundaries at the recorded instants of the revisions that changed it, each with its `source_revision_id`, ending at the migration instant; then `MIGRATION_BASELINE` (verified current values) from the migration instant (Owner decision 4.1A-Q1). Revisions that do not change the context add no interval;
 - **otherwise:** `UNKNOWN_LEGACY` (no position or program, not reliable) from NULL to the migration instant, then `MIGRATION_BASELINE` (current values) from the migration instant.
 
 No revision is created or changed; no existing row changes (fingerprinted in the upgrade test).
@@ -132,5 +132,5 @@ The assignment must still be ACTIVE and open on the date; age protection uses to
 - **DST:** local dates come from `AT TIME ZONE` with the organization zone.
 - **Direct-SQL change at a transaction time before an API-recorded instant** (only with a test clock ahead of real time): refused by the trigger; fails closed.
 - **The writer setting** can be set by any database session; like Batch 4.1 S7, the control against a deliberate direct-SQL writer is database role separation (F8, before production). The commit-time chain check still holds, and every `TRANSITION` interval must match a revision recorded at its instant (security review S1, re-review RR1).
-- **Phase 3 deferred backstop guards** (`assignment_schedule_guard`, `assignment_coverage_guard`) still decide "not yet started" with the database's `now()` (transaction start), not the transition instant (architecture review A1). This predates 4.1A, can only refuse a commit (fail closed) for a duty starting within milliseconds of the change, and the guards were not changed (approved Phase 3 objects, outside this batch). The transition setting now stays set until commit so a later, approved change could read it. **Owner decision 4.1A-Q2 (2026-11-20): approved; implementation paused on 4.1A-Q2a** (the validation window between the application and database clocks; BATCH-4.1A-NOTES §10).
+- **Phase 3 deferred backstop guards** (`assignment_schedule_guard`, `assignment_coverage_guard`, the `coverage_assignments` commit check) evaluate "not yet started" at the validated transition instant (`assignment_transition_cut`), never at a substituted one; otherwise at the transaction start as before (Owner decision 4.1A-Q2; BATCH-4.1A-NOTES §10).
 - **Precision:** instants are truncated to milliseconds before comparison and storage (the column precision; review A4).

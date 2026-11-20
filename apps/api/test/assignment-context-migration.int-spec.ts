@@ -203,8 +203,8 @@ describe('Batch 4.1A assignment context migration (PostgreSQL)', () => {
           WHERE h.assignment_id = ${id}::uuid ORDER BY h.valid_from NULLS FIRST`
       ).map((r) => ({ ...r }));
 
-    // Complete chain: one interval per recorded context, each with its source revision; the
-    // non-context correction adds no interval.
+    // Complete chain: one interval per recorded context, each with its source revision, up to the
+    // migration instant; the non-context correction adds no interval.
     expect(await rows(complete)).toEqual([
       {
         position_id: pos1,
@@ -228,10 +228,20 @@ describe('Batch 4.1A assignment context migration (PostgreSQL)', () => {
         position_id: pos2,
         program_id: progB,
         valid_from: t(4),
-        valid_to: null,
+        valid_to: baseline,
         reliable: true,
         provenance: 'RECONSTRUCTED',
         src: 4,
+      },
+      // 4.1A-Q1: verified context from the migration instant, kept apart from the legacy part.
+      {
+        position_id: pos2,
+        program_id: progB,
+        valid_from: baseline,
+        valid_to: null,
+        reliable: true,
+        provenance: 'MIGRATION_BASELINE',
+        src: null,
       },
     ]);
     // Everything else: unknown before the migration, the current values only from it.

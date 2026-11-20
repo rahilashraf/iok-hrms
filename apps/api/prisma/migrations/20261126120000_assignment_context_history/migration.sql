@@ -243,8 +243,14 @@ BEGIN
       END LOOP;
     END IF;
 
+    -- The last reconstructed context ends at the migration instant; from then on the context is
+    -- the verified baseline (4.1A-Q1: reconstructed legacy context is kept apart from verified
+    -- post-migration context).
+    IF ok AND open_from IS NOT NULL AND open_from >= baseline THEN
+      ok := FALSE;
+    END IF;
     IF ok THEN
-      froms := froms || open_from; tos := tos || NULL::timestamptz;
+      froms := froms || open_from; tos := tos || baseline;
       poss := poss || prev_pos; progs := progs || prev_prog; revs := revs || open_rev;
       FOR k IN 1 .. array_length(revs, 1) LOOP
         INSERT INTO "assignment_context_history" ("assignment_id", "person_id", "position_id",
@@ -252,6 +258,10 @@ BEGIN
         VALUES (a."id", a."person_id", poss[k], progs[k], froms[k], tos[k], TRUE, 'RECONSTRUCTED',
                 revs[k]);
       END LOOP;
+      INSERT INTO "assignment_context_history" ("assignment_id", "person_id", "position_id",
+        "program_id", "valid_from", "valid_to", "reliable", "provenance")
+      VALUES (a."id", a."person_id", a."position_id", a."program_id", baseline, NULL, TRUE,
+              'MIGRATION_BASELINE');
     ELSE
       -- Unknown before this migration: no position or program is asserted for that period and
       -- the current values apply only from the migration instant.
@@ -422,6 +432,174 @@ SELECT v."invariant", v."entity_type", v."entity_id", v."detail" FROM (
                         WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id"
                           AND w."recorded_at" = h."valid_from"))
 ) v;
+
+
+-- ---------------------------------------------------------------------------------------------
+-- Owner decision 4.1A-Q2 (2026-11-20): the Phase 3 deferred guards evaluate "not yet started"
+-- for a transfer at the validated authoritative transition instant, consistently with the
+-- workforce revision and the TR cut, instead of the transaction start.
+--
+-- The instant T (`iok.assignment_transition_at`) is used only when ALL hold; otherwise the guard
+-- keeps the transaction start, exactly as before:
+--   * the assignment's current context interval is a TRANSITION recorded at T and written with
+--     the current assignment row (same xmin: this transaction, not a savepoint or another row);
+--   * an assignment revision recorded at exactly T was written with that row (same xmin);
+--   * T lies inside this transaction's own database time: transaction start <= T <= now.
+-- A duty that starts at or before T has therefore really started by the time the guard runs, so
+-- the guard is never weaker than the truth: a historical or future substituted instant is never
+-- used (no tunable window, no new rule). An application clock outside the transaction's database
+-- time (skew, or a test clock) keeps the previous, fail-closed behaviour.
+-- ---------------------------------------------------------------------------------------------
+CREATE FUNCTION "assignment_transition_cut"(target UUID) RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+  supplied TEXT := nullif(current_setting('iok.assignment_transition_at', true), '');
+  t TIMESTAMPTZ;
+BEGIN
+  IF supplied IS NULL THEN
+    RETURN now();
+  END IF;
+  BEGIN
+    t := date_trunc('milliseconds', supplied::timestamptz);
+  EXCEPTION WHEN OTHERS THEN
+    RETURN now();
+  END;
+  IF t < transaction_timestamp() OR t > clock_timestamp() THEN
+    RETURN now();
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM "assignments" a
+    JOIN "assignment_context_history" h ON h."assignment_id" = a."id"
+    WHERE a."id" = target AND h."valid_to" IS NULL AND h."provenance" = 'TRANSITION'
+      AND h."valid_from" = t AND h."xmin" = a."xmin"
+      AND EXISTS (SELECT 1 FROM "workforce_revisions" w
+                  WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id"
+                    AND w."recorded_at" = t AND w."xmin" = a."xmin")
+  ) THEN
+    RETURN t;
+  END IF;
+  RETURN now();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION "assignment_schedule_guard"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  a RECORD;
+BEGIN
+  SELECT "id", "status", "start_date", "end_date", "program_id" INTO a FROM "assignments"
+  WHERE "id" = NEW."id";
+  IF EXISTS (
+    SELECT 1 FROM "shift_occurrences" o
+    WHERE o."assignment_id" = a."id" AND (o."status" <> 'CANCELLED' OR o."published_live")
+      AND (a."status" <> 'ACTIVE' OR o."local_date" < a."start_date"
+           OR (a."end_date" IS NOT NULL AND o."local_date" > a."end_date")
+           OR (o."program_id" <> a."program_id"
+           AND least(o."start_at", coalesce(o."published_start_at", o."start_at")) > "assignment_transition_cut"(a."id"))))
+  OR EXISTS (
+    SELECT 1 FROM "schedule_templates" t
+    WHERE t."assignment_id" = a."id" AND t."status" IN ('DRAFT', 'ACTIVE')
+      AND (a."status" <> 'ACTIVE' OR t."start_date" < a."start_date"
+           OR (a."end_date" IS NOT NULL AND (t."end_date" IS NULL OR t."end_date" > a."end_date"))
+           OR t."program_id" <> a."program_id")) THEN
+    RAISE EXCEPTION 'schedule_impact: the assignment change would leave scheduled duties or templates outside it'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION "assignment_coverage_guard"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  a RECORD;
+BEGIN
+  SELECT "id", "status", "start_date", "end_date", "program_id" INTO a FROM "assignments"
+  WHERE "id" = NEW."id";
+  IF EXISTS (
+    SELECT 1 FROM "coverage_assignments" c JOIN "shift_occurrences" o ON o."id" = c."occurrence_id"
+    WHERE c."substitute_assignment_id" = a."id"
+      AND (c."status" IN ('PROPOSED', 'DRAFT', 'CONFIRMED') OR c."published_status" = 'CONFIRMED')
+      AND (a."status" <> 'ACTIVE' OR o."local_date" < a."start_date"
+           OR (a."end_date" IS NOT NULL AND o."local_date" > a."end_date")
+           OR (a."program_id" <> c."program_id" AND c."start_at" > "assignment_transition_cut"(a."id")))) THEN
+    RAISE EXCEPTION 'schedule_impact: the assignment change would leave coverage it provides outside it'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION "coverage_assignment_commit_check"() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  c RECORD;
+  q RECORD;
+  r RECORD;
+  a RECORD;
+  d DATE;
+BEGIN
+  SELECT * INTO c FROM "coverage_assignments" WHERE "id" = NEW."id";
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  SELECT * INTO r FROM "coverage_assignment_revisions"
+  WHERE "coverage_id" = c."id" AND "revision" = c."revision";
+  IF NOT FOUND OR r."requirement_id" <> c."requirement_id"
+     OR r."substitute_assignment_id" <> c."substitute_assignment_id"
+     OR r."substitute_person_id" <> c."substitute_person_id"
+     OR r."start_at" <> c."start_at" OR r."end_at" <> c."end_at"
+     OR r."pay_arrangement" <> c."pay_arrangement" OR r."status" <> c."status"
+     OR r."self_prepared" <> c."self_prepared"
+     OR r."released_reason_category" IS DISTINCT FROM c."released_reason_category" THEN
+    RAISE EXCEPTION 'schedule_revision: a coverage must equal its current revision snapshot'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF c."published_revision" IS NOT NULL THEN
+    SELECT "status" INTO r FROM "coverage_assignment_revisions"
+    WHERE "coverage_id" = c."id" AND "revision" = c."published_revision";
+    IF NOT FOUND OR r."status" <> c."published_status" THEN
+      RAISE EXCEPTION 'schedule_revision: a coverage''s published status must equal its published revision'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT EXISTS (
+         SELECT 1 FROM "schedule_publication_items" i
+         WHERE i."subject_type" = 'COVERAGE' AND i."subject_id" = c."id"
+           AND i."subject_revision" = c."published_revision") THEN
+      RAISE EXCEPTION 'schedule_publication: a coverage''s published revision must come from a publication'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  -- The request's state allows this coverage (R12.2, R12.4; DATA-MODEL §6.3).
+  SELECT * INTO q FROM "coverage_requirements" WHERE "id" = c."requirement_id" FOR SHARE;
+  IF (c."status" = 'PROPOSED' AND q."release_state" NOT IN ('EXPLORING', 'RELEASED'))
+     OR (c."status" IN ('DRAFT', 'CONFIRMED') AND q."release_state" <> 'RELEASED')
+     OR (c."published_status" = 'CONFIRMED' AND q."published_release_state" IS DISTINCT FROM 'RELEASED') THEN
+    RAISE EXCEPTION 'coverage_not_released: coverage can be confirmed only for a released request (R12)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- I4 containment (the request's interval is immutable).
+  IF c."start_at" < q."start_at" OR c."end_at" > q."end_at" THEN
+    RAISE EXCEPTION 'coverage_outside_duty: a coverage must lie within its request'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- I6 for coverage (S12): the substitute assignment is ACTIVE, current on the duty's date and,
+  -- until the coverage has started, in the duty's program (the 3.2 transfer rule for duties).
+  IF c."status" IN ('PROPOSED', 'DRAFT', 'CONFIRMED') OR c."published_status" = 'CONFIRMED' THEN
+    SELECT "local_date" INTO d FROM "shift_occurrences" WHERE "id" = c."occurrence_id";
+    SELECT "status", "start_date", "end_date", "program_id" INTO a FROM "assignments"
+    WHERE "id" = c."substitute_assignment_id" FOR SHARE;
+    IF a."status" <> 'ACTIVE' OR d < a."start_date"
+       OR (a."end_date" IS NOT NULL AND d > a."end_date")
+       OR (a."program_id" <> c."program_id" AND c."start_at" > "assignment_transition_cut"(c."substitute_assignment_id")) THEN
+      RAISE EXCEPTION 'coverage_substitute_assignment: the substitute must work under an active assignment in the duty''s program on its date (S12)'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  PERFORM "coverage_free_of_duties"(c."id");
+  RETURN NULL;
+END;
+$$;
 
 -- The reconstruction ran before the commit-time checks existed: verify it once here.
 DO $$
