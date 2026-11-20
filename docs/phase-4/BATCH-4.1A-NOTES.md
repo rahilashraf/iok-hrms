@@ -134,8 +134,8 @@ Each guard now calls `assignment_transition_cut(assignment)`. Their exact Phase 
 
 **The validated instant.** `assignment_transition_cut` returns the transition instant T only if **all** of these hold:
 
-1. T is the instant of the assignment's current `TRANSITION` interval, written with the current assignment row (same `xmin`: this transaction, not a savepoint and not another transaction's row);
-2. an assignment revision recorded at exactly T was written with that row;
+1. T is the instant of the assignment's current `TRANSITION` interval, written by the same writer as the current assignment row (same `xmin`; a transition inside a savepoint fails this). That T belongs to **this** transaction follows from condition 3;
+2. an assignment revision recorded at exactly T was written by that same writer;
 3. T lies within this transaction's own database time: `transaction_timestamp() ≤ T ≤ clock_timestamp()`.
 
 Otherwise it returns `now()`, exactly the previous behaviour. A duty starting at or before a returned T has really started by the time the guard runs. So the guard is never weaker than the truth:
@@ -146,15 +146,19 @@ Otherwise it returns `now()`, exactly the previous behaviour. A duty starting at
 
 **Effect.**
 
-- In production (application and database clocks synchronised), the guards and the API's TR cut agree: the A1 mismatch is closed.
+- The guards and the API's TR cut agree whenever the application's T falls inside the transaction's own database time. This holds when the application and database clocks differ by less than the time between the transaction's start and T (if the application clock is behind), or between T and the guard at commit (if it is ahead): milliseconds to tens of milliseconds. Otherwise the guards keep their previous fail-closed behaviour (review FR3). Without that condition, a duty starting within milliseconds of a transfer could still be refused. That is safe, but it means the A1 mismatch is closed only under synchronised clocks. No test exercises the API path with a real clock: the boundary test takes T from the database clock. API-level agreement in production is therefore **not verified**.
 - Where the application instant lies outside the transaction's database time (clock skew, or a test clock months away), the guards keep their previous, fail-closed behaviour.
 - Transfer semantics, savepoint and transaction protections, and the deterministic same-instant `409` are unchanged.
 
-**Evidence.** `test/transition-instant-guards.int-spec.ts` runs four transactions on one real boundary, each started before a duty's start S and transferring after it:
+**Evidence.** `test/transition-instant-guards.int-spec.ts` runs seven concurrent transactions on one real boundary, each started before S (the start of a duty or coverage) and transferring after it. The schedule guard is exercised by transferring a duty holder. The coverage guard and the coverage commit check are exercised by transferring a substitute and re-writing its coverage. The outcomes:
 
-- the validated instant moves the cut, and the commit succeeds;
+- the validated instant moves the cut, and the commit succeeds (schedule and coverage);
 - a future instant, a savepoint transition, and a direct change without an instant each fall back to the transaction start, and are refused.
 
-It also checks malformed, past and unrelated instants at the function level. Mutants: LOCAL-VERIFICATION §6.
+Function-level cases cover a malformed, past or unrelated instant; a transition without its revision; an instant before the transaction start; and a revision written inside a savepoint. A boundary that would fall at or after 23:45 Toronto time skips the test with an explicit message.
 
-**4.1A-Q2a (narrowed; no decision needed for Q2 itself).** The guards never _use_ an unauthorized instant. The transition trigger itself still _accepts_ a supplied instant from direct SQL: it records T in the history, backed by a revision at T, which is the H1 residual S1. Refusing such a transition outright would need a defined window between the application and database clocks, plus a test-clock policy. That would be a new rule, and it is not implemented. F8 remains the control against direct-SQL writers (4.1A-Q3).
+Mutants: LOCAL-VERIFICATION §6.
+
+**Deliberately unchanged:** the occurrence-side commit check (`shift_occurrence_commit_check`) and the invariant views I6 and I6C keep `now()`. A transfer moves only duties that have not started, and the views are read after commit, so the transaction start is never the transfer boundary for them (review FR9).
+
+**4.1A-Q2a (Owner confirmation requested, review FR4).** The Owner asked that substituted timestamps be rejected. The guards **ignore** them: they never use an unauthorized instant, and they fall back to the previous behaviour. The transition trigger itself still _accepts_ a supplied instant from direct SQL: it records T in the history, backed by a revision at T, which is the H1 residual S1. Refusing such a transition outright would need a defined window between the application and database clocks, plus a test-clock policy. That would be a new rule, and it is not implemented. F8 remains the control against direct-SQL writers (4.1A-Q3). **Owner: please confirm that "ignored by the guards, recorded under the F8 residual" satisfies "reject".**
