@@ -6,22 +6,22 @@
 
 ## 1. Run 3 (final) on `92966cc`
 
-| #     | Check                                    | Result                                                                                                                                          |
-| ----- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 01    | Format                                   | Pass                                                                                                                                            |
-| 02    | Lint                                     | Pass                                                                                                                                            |
-| 03    | Typecheck                                | Pass                                                                                                                                            |
-| 04    | Unit                                     | Pass: contracts 161, web 137, API 539 (**837/837**)                                                                                             |
-| 05–09 | Prisma, fresh DB, migrate, drift, status | Pass (one new migration; no drift)                                                                                                              |
-| 10    | Integration                              | **1,288/1,288 passed, 0 failed, 0 skipped** (105 files, 777 s)                                                                                  |
-| 10b   | Performance smoke                        | **14/14** (233 s); thresholds unchanged                                                                                                         |
-| 11    | Build                                    | **Refused** (Next.js build gate, `SecurityFatalError`, D-10). Retried in §2                                                                     |
-| 12    | Browser, first pass                      | **158/159**: the Phase 3 test "19–21: the Publication Centre separates blocking problems from warnings" failed (date-dependent test defect, §2) |
-| 12b   | Browser, second pass                     | Stopped at the build refusal; re-run in §2                                                                                                      |
-| 13    | Dependency audit                         | **Fails at `--audit-level high`** (§4). Not classified as passing                                                                               |
-| 14    | Secret scan                              | Pass: 373 commits, no leaks                                                                                                                     |
-| 15    | Backup and restore                       | Pass                                                                                                                                            |
-| S31   | Phase 3 full-volume performance gate     | **10/10** (388 s); thresholds unchanged                                                                                                         |
+| #     | Check                                    | Result                                                                                                                                                                            |
+| ----- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01    | Format                                   | Pass                                                                                                                                                                              |
+| 02    | Lint                                     | Pass                                                                                                                                                                              |
+| 03    | Typecheck                                | Pass                                                                                                                                                                              |
+| 04    | Unit                                     | Pass: contracts 161, web 137, API 539 (**837/837**)                                                                                                                               |
+| 05–09 | Prisma, fresh DB, migrate, drift, status | Pass (one new migration; no drift)                                                                                                                                                |
+| 10    | Integration                              | **1,288/1,288 passed, 0 failed, 0 skipped** (105 files, 777 s)                                                                                                                    |
+| 10b   | Performance smoke                        | **14/14** (233 s); thresholds unchanged                                                                                                                                           |
+| 11    | Build                                    | **Refused** (Next.js build gate, `SecurityFatalError`, D-10). Retried in §2                                                                                                       |
+| 12    | Browser, first pass                      | **158/159** (superseded by §2: 159/159 twice): the Phase 3 test "19–21: the Publication Centre separates blocking problems from warnings" failed (date-dependent test defect, §2) |
+| 12b   | Browser, second pass                     | Stopped at the build refusal; re-run in §2                                                                                                                                        |
+| 13    | Dependency audit                         | **Fails at `--audit-level high`** (§4). Not classified as passing                                                                                                                 |
+| 14    | Secret scan                              | Pass: 373 commits, no leaks                                                                                                                                                       |
+| 15    | Backup and restore                       | Pass                                                                                                                                                                              |
+| S31   | Phase 3 full-volume performance gate     | **10/10** (388 s); thresholds unchanged                                                                                                                                           |
 
 ## 2. Browser passes (after the test-only fix `91b0c57`)
 
@@ -29,7 +29,15 @@
 
 **Fix (test only):** test 19–21 picks a date that is neither a Monday nor a Wednesday; no assertion changes.
 
-_Browser re-run in progress; results recorded on completion._
+Run on `91b0c57` (code identical to `92966cc` apart from that test):
+
+| Step                                     | Result                                                       |
+| ---------------------------------------- | ------------------------------------------------------------ |
+| Build                                    | Refused once (`SecurityFatalError`, D-10); **retry 1: pass** |
+| Browser, first pass (fresh e2e database) | Build refused once; **retry: 159/159** (6.8 min)             |
+| Browser, second pass (same database)     | Build refused once; **retry: 159/159** (6.5 min)             |
+
+Next.js build-gate refusals in this batch: four (run 3 check 11; browser build, first pass and second pass, each once), all passing on retry. No upgrade and no bypass (D-10).
 
 ## 3. Earlier runs (history)
 
