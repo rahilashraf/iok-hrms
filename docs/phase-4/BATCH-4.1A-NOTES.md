@@ -30,6 +30,7 @@
 | A position change cannot commit without its revision (program: unchanged guard)                 | `assignments_position_revision_guard` (deferred)                      |
 | A change made by direct SQL is still recorded, at the transaction time (provenance `DIRECT`)    | Transition trigger                                                    |
 | A transition cannot precede or equal the current interval's start                               | Transition trigger; API answers `409 CONFLICT` first                  |
+| A supplied transition instant matches the revision written with it                              | Deferred commit check (review S1)                                     |
 | Unknown legacy history is never presented as known                                              | Migration classification; `reliable = false`; resolver and authorizer |
 
 ## 3. Remaining unknown contexts
@@ -61,7 +62,7 @@ PROGRAM-scoped readers are authorized by the assignment's program **on the reque
 None to routes, request or response schemas, or error codes. Behaviour:
 
 - `GET /attendance/policy-resolution`: dates before and after a transition resolve with their own context (previously refused on and before the change); a transition day is `409 POLICY_CONTEXT_UNRELIABLE` (`ASSIGNMENT_CONTEXT_CHANGED`); PROGRAM readers are scoped by the date's program.
-- `PATCH /assignments/:id`: may answer `409 CONFLICT` if a second position or program change would take effect at the same instant as the previous one (not reachable with a moving clock).
+- `PATCH /assignments/:id`: may answer `409 CONFLICT` if a position or program change would take effect at or before the current context's start (same instant, a clock behind the database clock against a migration or direct-SQL start, or a test clock).
 - Internal: `AttendancePolicyService.contextAt(assignmentId, instant)`.
 
 ## 7. Scheduling effects
@@ -74,7 +75,7 @@ None functional. The TR cut reads the captured transition instant (`ImpactContex
 - `apps/api/src/attendance/assignment-context.ts` (new), `policy-resolution.ts`, `attendance-policy.service.ts`.
 - `apps/api/src/workforce/work.service.ts`, `people.service.ts`, `scope-coverage.ts` (`openSql` exported).
 - `apps/api/src/scheduling/workforce-impact.service.ts` (`ImpactContext.transitionAt`).
-- Tests: `test/assignment-context-history.int-spec.ts`, `test/assignment-context-migration.int-spec.ts` (new); `src/attendance/assignment-context.spec.ts` (new); `policy-resolution.spec.ts`, `test/attendance-policies.int-spec.ts`, `test/work-migration.int-spec.ts` (expectations updated: the Batch 4.1 "unreliable before a transfer" behaviour is replaced by H1/H2, and the trigger inventory gains the four new triggers).
+- Tests: `test/assignment-context-history.int-spec.ts`, `test/assignment-context-migration.int-spec.ts` (new); `src/attendance/assignment-context.spec.ts` (new); `policy-resolution.spec.ts`, `test/attendance-policies.int-spec.ts`, `test/work-migration.int-spec.ts`, `test/scheduling-migration.int-spec.ts`, `test/people.int-spec.ts` (expectations updated: the Batch 4.1 "unreliable before a transfer" behaviour is replaced by H1/H2; the trigger and exclusion-constraint inventories gain the new objects; `TRUNCATE workforce_revisions` is now refused by the foreign-key rule first). The Batch 4.1 barrier test in `attendance-policies.int-spec.ts` was made deterministic (BATCH-4.1A-SECURITY-REVIEW §3).
 - Docs: this file, BATCH-4.1A-ARCHITECTURE, -LOCAL-VERIFICATION, -SECURITY-REVIEW; OPEN-DECISIONS §0b, ROADMAP, README, DATA-MODEL §11.1, ATTENDANCE-POLICY-ENGINE §7.1, PERMISSIONS-AND-SCOPES §3, API-CONTRACTS §10, PHASE-3-INTEGRATION §1.1, TEST-AND-ACCEPTANCE-PLAN §1.1, BATCH-4.1-NOTES §12, BATCH-4.1-SECURITY-REVIEW §4, phase-2 ARCHITECTURE §6.1.
 
 ## 9. Residuals and dispositions
@@ -82,4 +83,8 @@ None functional. The TR cut reads the captured transition instant (`ImpactContex
 Recorded in OPEN-DECISIONS §0b (brief §21). In addition:
 
 - **Writer setting is a soft guard** against deliberate direct SQL (any session can set it); the commit-time chain check still holds. Control: database role separation F8 before production (as Batch 4.1 S7).
+- **Legacy direct-SQL position changes without a version bump (security review S3)** cannot be detected by any recorded evidence: before this migration position changes had no database guard, so A→B→A by direct SQL that left `version` unchanged produces a chain that looks complete. **Owner acceptance requested.** No production data exists; the test databases were written by the API.
+- **Phase 3 backstop guards and the transition instant (architecture review A1):** see BATCH-4.1A-ARCHITECTURE §7. **Owner decision requested** whether a later batch should make those guards read the transition instant.
+- **`today` and the transition instant are two clock reads (reviews S6, A6):** predates 4.1A; across local midnight the template-cut date and the duty cut can differ by one request's duration. Not changed (outside the authorized change).
+- **Instant contract for capture (architecture review A3):** Batch 4.3 must read the context under the Person or assignment lock (P4-D30), and add a batched form (`contextAtMany`) and a set-based SQL predicate (`tstzrange @>`).
 - **Per-level refinement not adopted:** on an ambiguous day, resolution fails even when the date's single position would decide the POSITION level. This is the conservative reading of H2; a refinement would need an Owner decision.

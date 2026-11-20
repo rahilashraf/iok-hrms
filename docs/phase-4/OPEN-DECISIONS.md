@@ -62,6 +62,14 @@ Batch 4.1A (historical assignment context and authorization integrity) was autho
 | PIN suspension and restoration                                | **Batch 4.2.**                                                                     |
 | Separate PIN effective dates                                  | **None** (P4-O1 option a).                                                         |
 
+### Raised by the Batch 4.1A reviews (Owner decision requested; nothing implemented)
+
+| Item                             | Question                                                                                                                                                            | Recommendation                                                                                                                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4.1A-Q1 (security review S3)     | Accept that a pre-4.1A position change made by direct SQL **without** a version increment cannot be detected, so such a chain is reconstructed as reliable?         | Accept: no recorded evidence exists to detect it; the API always increments the version; no production data exists yet.                        |
+| 4.1A-Q2 (architecture review A1) | Should the Phase 3 deferred backstop guards (`assignment_schedule_guard`, `assignment_coverage_guard`) read the transition instant instead of the database `now()`? | Yes, in a later separately authorized change; today the mismatch can only refuse a commit for a duty starting within milliseconds of a change. |
+| 4.1A-Q3 (reviews S2, S8)         | Database role separation (F8) is the control against direct-SQL writers choosing an instant or provenance. Confirm it stays a pre-production prerequisite.          | Confirm (already required before attendance production, ROADMAP §3).                                                                           |
+
 ## 0. Owner decisions at a glance (2026-11-18)
 
 | Decision                 | Outcome                                                                                                 | Decision                 | Outcome                                                                        |

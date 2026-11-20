@@ -46,15 +46,15 @@ A matching latest revision alone (Batch 4.1's test) is **not** sufficient: rules
 
 | Criterion                                                | **A. Strengthen workforce revisions** (derive context from revisions at read time; add a position guard) | **B. Dedicated effective-dated context history** (chosen)                                          |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Transition instant                                       | Revision `recorded_at` (a second clock read, §2)                                                         | One captured instant, written by a trigger with the update; revision and TR cut use the same value |
+| Transition instant                                       | Could share the captured instant too (not a differentiator once the instant is passed to the revision)   | One captured instant, written by a trigger with the update; revision and TR cut use the same value |
 | Completeness of legacy data                              | Re-derived on every read; every reader must re-implement §3                                              | Classified **once** in the migration, with provenance per interval                                 |
 | Database guarantees                                      | Revisions are append-only, but nothing ties them to the row's actual intervals                           | Exclusion constraint, one current interval, contiguity and "current = row" checked at commit       |
 | Direct-SQL changes                                       | Undetectable without a revision                                                                          | Recorded by the trigger (provenance `DIRECT`); position and program still need their revisions     |
-| Read cost (per resolution)                               | Window functions over all revisions of the assignment                                                    | One indexed range query on a small table                                                           |
-| Change to existing Phase 2/3 tables, APIs, revisions     | None                                                                                                     | None (new table; triggers on `assignments`; one new deferred guard)                                |
+| Read cost (per resolution)                               | Window functions over all revisions of the assignment                                                    | One query on a small table, indexed by assignment (the date filter is computed per row)            |
+| Change to existing Phase 2/3 tables, APIs, revisions     | None                                                                                                     | New table and triggers on `assignments`; direct-SQL position changes now need their revision (H3)  |
 | Instant contract for later batches (capture at instants) | Must be derived from revisions each time                                                                 | Direct (`contextAt`)                                                                               |
 
-**Selected: B**, the smallest design that meets H1–H3 with database-enforced integrity. A would leave the transition instant split across two clock reads and the completeness rules in application code on every read path.
+**Selected: B**, the smallest design that meets H1–H3 with database-enforced integrity. The decisive differences: legacy classification happens once and is stored with provenance, contiguity and "current = row" are checked by the database, and direct-SQL changes are recorded. A (even with the shared instant and the H3 guard) would keep the completeness rules in application code on every read path and could not enforce contiguity without a table (architecture review A7, A8).
 
 ## 5. Design
 
@@ -117,18 +117,20 @@ The assignment must still be ACTIVE and open on the date; age protection uses to
 
 ## 6. Phase 2 and Phase 3 compatibility
 
-| Area                                                                                  | Effect                                                                                                                                    |
-| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Transfer, START_LATER, END, combined changes                                          | Unchanged behaviour; the TR cut now reads the captured transition instant (identical to the former `clock.now()` within the same request) |
-| Move Future Duties, templates, P38C-T2 Option B, slots, coverage, publications        | Unchanged (no position or program write); suites re-run (LOCAL-VERIFICATION)                                                              |
-| Published history, notifications, overlaps, safeguarding, idempotency, preview tokens | Unchanged; safeguarding stays inactive                                                                                                    |
-| Program transfer guard and supervision transfer cutoff (Batch 2.8 R1)                 | Unchanged; the "any path" direct-SQL test still passes (`DIRECT` provenance)                                                              |
-| Position changes by direct SQL                                                        | **Now refused without their revision** (H3). No API path is affected                                                                      |
+| Area                                                                                  | Effect                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Transfer, START_LATER, END, combined changes                                          | Unchanged behaviour; the TR cut reads the captured transition instant (a clock read taken earlier in the same request than the former one, inside the same locked transaction) |
+| Move Future Duties, templates, P38C-T2 Option B, slots, coverage, publications        | Unchanged (no position or program write); suites re-run (LOCAL-VERIFICATION)                                                                                                   |
+| Published history, notifications, overlaps, safeguarding, idempotency, preview tokens | Unchanged; safeguarding stays inactive                                                                                                                                         |
+| Program transfer guard and supervision transfer cutoff (Batch 2.8 R1)                 | Unchanged; the "any path" direct-SQL test still passes (`DIRECT` provenance)                                                                                                   |
+| Position changes by direct SQL                                                        | **Now refused without their revision** (H3). No API path is affected                                                                                                           |
 
 ## 7. Edge cases
 
-- **Two context changes at the same instant** (possible only with a frozen test clock or a clock stepping backwards): `409 CONFLICT`; nothing changes.
+- **Two context changes at the same instant, or an instant not after the current interval's start:** `409 CONFLICT`; nothing changes. Reachable with a frozen or settable test clock, a clock stepping backwards, or an application clock behind the database clock against a `MIGRATION_BASELINE` or `DIRECT` start (architecture review A5). Existing suites using frozen clocks pass (LOCAL-VERIFICATION).
 - **Transition exactly at local midnight:** both days unambiguous.
 - **DST:** local dates come from `AT TIME ZONE` with the organization zone.
 - **Direct-SQL change at a transaction time before an API-recorded instant** (only with a test clock ahead of real time): refused by the trigger; fails closed.
-- **The writer setting** can be set by any database session; like Batch 4.1 S7, the control against a deliberate direct-SQL writer is database role separation (F8, before production). The commit-time chain check still holds.
+- **The writer setting** can be set by any database session; like Batch 4.1 S7, the control against a deliberate direct-SQL writer is database role separation (F8, before production). The commit-time chain check still holds, and a `TRANSITION` interval must match a same-transaction revision at the same instant (security review S1).
+- **Phase 3 deferred backstop guards** (`assignment_schedule_guard`, `assignment_coverage_guard`) still decide "not yet started" with the database's `now()` (transaction start), not the transition instant (architecture review A1). This predates 4.1A, can only refuse a commit (fail closed) for a duty starting within milliseconds of the change, and the guards were not changed (approved Phase 3 objects, outside this batch). The transition setting now stays set until commit so a later, approved change could read it. **Owner decision requested** (BATCH-4.1A-NOTES §9).
+- **Precision:** instants are truncated to milliseconds before comparison and storage (the column precision; review A4).
