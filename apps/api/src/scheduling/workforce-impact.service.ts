@@ -244,6 +244,12 @@ export interface ImpactContext {
   readonly today: string;
   /** The request's Idempotency-Key (recorded on the resolution, review F5). */
   readonly key?: string | null;
+  /**
+   * Batch 4.1A (H1): the authoritative instant of a position or program change. When given,
+   * the "not yet started" cut (rule TR) uses it, so the cut, the workforce revision and the
+   * assignment context history share one instant. Otherwise the injected clock is read.
+   */
+  readonly transitionAt?: Date;
 }
 
 /** A duty has started when its working or its published start has passed (review L2). */
@@ -317,8 +323,12 @@ export class WorkforceImpactService {
   // Computing the impact
   // -------------------------------------------------------------------------
 
-  private async compute(reader: Reader, changes: readonly ImpactChange[]): Promise<ImpactState> {
-    const now = this.clock.now();
+  private async compute(
+    reader: Reader,
+    changes: readonly ImpactChange[],
+    at?: Date,
+  ): Promise<ImpactState> {
+    const now = at ?? this.clock.now();
     const duties = new Map<string, DutyRow>();
     const templates = new Map<string, TemplateRow>();
     const facts = new Map<
@@ -696,7 +706,7 @@ export class WorkforceImpactService {
     reason: string,
   ): Promise<ImpactPlan | null> {
     if (changes.length === 0) return null;
-    const s = await this.compute(ctx.tx, changes);
+    const s = await this.compute(ctx.tx, changes, ctx.transitionAt);
     if (WorkforceImpactService.empty(s)) return null;
     const detailed = await this.detailed(ctx, s);
     if (s.started.length > 0 || s.startedCoverage > 0 || s.cancelBlocked) {

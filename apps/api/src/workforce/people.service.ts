@@ -1817,6 +1817,8 @@ export class PeopleService {
       protectedSnapshot?: Record<string, unknown>;
       subjectAgeProtected: boolean;
       reason?: string | undefined;
+      /** Batch 4.1A (H1): an assignment context transition records its transition instant. */
+      recordedAt?: Date | undefined;
     },
   ): Promise<void> {
     const next = await tx.$queryRaw<{ revision: number }[]>`
@@ -1840,7 +1842,7 @@ export class PeopleService {
         actorUserId: auth.user.id,
         // R1 re-review L4: the same clock as the API's "today" (the transfer cutoff is read
         // from it), not the database driver's.
-        recordedAt: this.clock.now(),
+        recordedAt: entry.recordedAt ?? this.clock.now(),
         correlationId: getRequestContext()?.correlationId ?? null,
       },
     });

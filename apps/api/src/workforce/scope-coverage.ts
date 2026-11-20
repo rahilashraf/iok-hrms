@@ -115,7 +115,7 @@ export async function coverageFor<K extends PermissionKey>(
 // ---------------------------------------------------------------------------
 
 /** SQL: assignment `alias` is ACTIVE and current or upcoming on `today` (P22). */
-function openSql(alias: string, today: string): Prisma.Sql {
+export function openSql(alias: string, today: string): Prisma.Sql {
   return Prisma.sql`${Prisma.raw(alias)}.status = 'ACTIVE'
     AND (${Prisma.raw(alias)}.end_date IS NULL OR ${Prisma.raw(alias)}.end_date >= ${today}::date)`;
 }

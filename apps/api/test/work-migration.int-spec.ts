@@ -70,11 +70,17 @@ describe('engagements and assignments migration (PostgreSQL)', () => {
         AND tgrelid IN ('engagements'::regclass, 'assignments'::regclass, 'positions'::regclass) ORDER BY 1`;
     expect(triggers.map((r) => r.t)).toEqual([
       'assignments_containment_guard',
+      // Batch 4.1A (H1-H3): the assignment context history is written and checked with every
+      // creation and position or program change; a position change needs its revision.
+      'assignments_context_commit_check',
+      'assignments_context_created',
+      'assignments_context_transition',
       // Batch 3.4B: an assignment change may not strand coverage it provides (S1, R4.3).
       'assignments_coverage_guard',
       'assignments_lifecycle_guard',
       'assignments_no_delete',
       'assignments_no_truncate',
+      'assignments_position_revision_guard',
       // Batch 3.1A: an assignment change must not strand schedules (deferred backstop).
       'assignments_schedule_guard',
       // Batch 2.7: an assignment change re-validates its supervision.

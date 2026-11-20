@@ -736,8 +736,8 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  describe('historical assignment context (Owner instruction §3)', () => {
-    it('a transfer makes POSITION/PROGRAM resolution unreliable on and before its date; an ASSIGNMENT binding still resolves', async () => {
+  describe('historical assignment context (Owner instruction §3; Batch 4.1A H1–H2)', () => {
+    it('a transfer applies from its recorded instant: earlier dates keep the old program, the transfer day is ambiguous, later dates use the new program; an ASSIGNMENT binding still resolves', async () => {
       const person = await w.person(owner);
       const e = await w.engagement(owner, person, { kind: 'EMPLOYMENT', startDate: d(-30) });
       const a = await w.assignment(owner, e.id, {
@@ -745,23 +745,35 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
         programId: programs.school,
         startDate: d(-30),
       });
-      expect((await service.resolvePolicy(a.id, d(12))).level).toBe('PROGRAM');
-      // Transfer today (recorded now): today and earlier cannot be established any more.
+      const before = await service.resolvePolicy(a.id, d(12));
+      expect(before).toMatchObject({ level: 'PROGRAM', targetId: programs.school });
       const moved = await w.call(owner, 'patch', `/assignments/${a.id}`, {
         version: a.version,
         programId: programs.hifdh,
         reason: 'Synthetic transfer',
       });
       expect(moved.status, moved.text.slice(0, 300)).toBe(200);
-      problem(await resolve(owner, a.id, TODAY), 409, 'POLICY_CONTEXT_UNRELIABLE');
-      expect((await service.resolvePolicy(a.id, d(12))).level).toBe('ORGANIZATION');
-      // An assignment without recorded history (written outside the API) fails closed.
+      // H2: today contains both contexts.
+      const p = problem(await resolve(owner, a.id, TODAY), 409, 'POLICY_CONTEXT_UNRELIABLE');
+      expect(p.attendancePolicyDiagnostic?.cause).toBe('ASSIGNMENT_CONTEXT_CHANGED');
+      // H1: before the transition instant the old program applies (never the current one);
+      // yesterday's context is reliable (no binding was in force yet, so it is unresolved).
+      expect(await service.contextAt(a.id, new Date(clock.now().getTime() - 1))).toMatchObject({
+        kind: 'KNOWN',
+        programId: programs.school,
+      });
+      await expect(service.resolvePolicy(a.id, d(-1))).rejects.toMatchObject({
+        code: 'POLICY_UNRESOLVED',
+      });
+      // After it, the school binding no longer applies.
+      const after = await service.resolvePolicy(a.id, d(12));
+      expect(after.targetId).not.toBe(programs.school);
+      // An assignment inserted outside the API gets its creation context from the trigger.
       const raw = await prisma.$queryRaw<{ id: string }[]>`
         INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, start_date, updated_at)
         SELECT gen_random_uuid(), engagement_id, person_id, position_id, program_id, start_date, now()
         FROM assignments WHERE id = ${a.id}::uuid RETURNING id`;
-      const p = problem(await resolve(owner, raw[0]!.id, d(12)), 409, 'POLICY_CONTEXT_UNRELIABLE');
-      expect(p.attendancePolicyDiagnostic?.cause).toBe('ASSIGNMENT_CONTEXT_UNRECORDED');
+      expect((await service.resolvePolicy(raw[0]!.id, d(12))).targetId).toBe(after.targetId);
     });
   });
 
