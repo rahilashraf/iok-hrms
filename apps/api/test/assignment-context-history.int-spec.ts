@@ -428,6 +428,40 @@ describe('assignment context history (PostgreSQL)', () => {
       );
     });
 
+    it('re-review RR1: a transition inside a savepoint is still checked against its revision instant', async () => {
+      const { assignment, person } = await worker();
+      const instant = new Date(START + 12 * 3_600_000).toISOString();
+      await db.query('BEGIN');
+      try {
+        await db.query('SAVEPOINT s1');
+        await db.query(`SELECT set_config('iok.assignment_transition_at', $1, true)`, [instant]);
+        await db.query(`UPDATE assignments SET program_id = $2 WHERE id = $1`, [
+          assignment.id,
+          programs.b,
+        ]);
+        await db.query('RELEASE SAVEPOINT s1');
+        // Touch the row again in the parent so the program guard sees the parent's xmin, and
+        // write the revision at a different instant.
+        await db.query(`UPDATE assignments SET updated_at = now() WHERE id = $1`, [assignment.id]);
+        await db.query(
+          `INSERT INTO workforce_revisions (id, entity_type, entity_id, person_id, program_id, revision,
+                                            change_kind, snapshot, subject_age_protected, recorded_at)
+           VALUES (gen_random_uuid(), 'assignment', $1::uuid, $2::uuid, $3::uuid,
+                   (SELECT max(revision) + 1 FROM workforce_revisions
+                    WHERE entity_type = 'assignment' AND entity_id = $1::uuid),
+                   'transferred', jsonb_build_object('positionId', $4::text, 'programId', $3::text),
+                   false, now())`,
+          [assignment.id, person, programs.b, positions.teacher],
+        );
+        await expect(db.query('COMMIT')).rejects.toThrow(
+          /recorded with a revision at the same instant/,
+        );
+      } finally {
+        await db.query('ROLLBACK').catch(() => undefined);
+      }
+      expect((await history(assignment.id)).length).toBe(1);
+    });
+
     it('review S1: a supplied transition instant must match the revision written with it, at commit', async () => {
       const { assignment, person } = await worker();
       const instant = new Date(START + 9 * 3_600_000).toISOString();
@@ -451,7 +485,7 @@ describe('assignment context history (PostgreSQL)', () => {
       };
       await db.query('BEGIN');
       await expect(change(new Date(START + 10 * 3_600_000).toISOString())).rejects.toThrow(
-        /recorded with its revision at the same instant/,
+        /recorded with a revision at the same instant/,
       );
       await db.query('ROLLBACK');
       await db.query('BEGIN');

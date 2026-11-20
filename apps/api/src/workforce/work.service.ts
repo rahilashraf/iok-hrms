@@ -943,7 +943,9 @@ export class WorkService {
                 positionId: input.positionId?.toLowerCase() ?? a.position_id,
                 programId: input.programId?.toLowerCase() ?? a.program_id,
                 workLocationId:
-                  input.workLocationId !== undefined ? input.workLocationId : a.work_location_id,
+                  input.workLocationId !== undefined
+                    ? (input.workLocationId?.toLowerCase() ?? null)
+                    : a.work_location_id,
                 startDate: input.startDate ?? fromDbDate(a.start_date),
                 endDate: input.endDate !== undefined ? input.endDate : iso(a.end_date),
               };

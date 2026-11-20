@@ -145,18 +145,18 @@ BEGIN
     RAISE EXCEPTION 'assignment context history must be one contiguous chain whose current interval matches the assignment'
       USING ERRCODE = 'check_violation';
   END IF;
-  -- An interval recorded at a supplied transition instant (TRANSITION) must be backed by the
-  -- assignment revision written in the same transaction at exactly that instant (H1).
+  -- Every interval recorded at a supplied transition instant (TRANSITION) must be backed by an
+  -- assignment revision recorded at exactly that instant (H1). Revisions are append-only, so
+  -- this holds permanently; it covers savepoints and several transitions in one transaction.
   IF EXISTS (
-    SELECT 1 FROM "assignment_context_history" h JOIN "assignments" a ON a."id" = h."assignment_id"
-    WHERE h."assignment_id" = target AND h."provenance" = 'TRANSITION' AND h."valid_to" IS NULL
-      AND h."xmin" = a."xmin"
+    SELECT 1 FROM "assignment_context_history" h
+    WHERE h."assignment_id" = target AND h."provenance" = 'TRANSITION'
       AND NOT EXISTS (
         SELECT 1 FROM "workforce_revisions" w
-        WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id" AND w."xmin" = a."xmin"
+        WHERE w."entity_type" = 'assignment' AND w."entity_id" = h."assignment_id"
           AND w."recorded_at" = h."valid_from")
   ) THEN
-    RAISE EXCEPTION 'a context transition must be recorded with its revision at the same instant'
+    RAISE EXCEPTION 'a context transition must be recorded with a revision at the same instant'
       USING ERRCODE = 'check_violation';
   END IF;
   RETURN NULL;
@@ -415,6 +415,12 @@ SELECT v."invariant", v."entity_type", v."entity_id", v."detail" FROM (
         FROM "assignment_context_history" h WHERE h."assignment_id" = a."id"
         WINDOW w AS (ORDER BY h."valid_from" NULLS FIRST)) c
       WHERE c.n > 1 AND c."valid_from" IS DISTINCT FROM c.prev_to)
+     OR EXISTS (
+      SELECT 1 FROM "assignment_context_history" h
+      WHERE h."assignment_id" = a."id" AND h."provenance" = 'TRANSITION'
+        AND NOT EXISTS (SELECT 1 FROM "workforce_revisions" w
+                        WHERE w."entity_type" = 'assignment' AND w."entity_id" = a."id"
+                          AND w."recorded_at" = h."valid_from"))
 ) v;
 
 -- The reconstruction ran before the commit-time checks existed: verify it once here.
