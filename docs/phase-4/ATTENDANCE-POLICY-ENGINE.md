@@ -110,6 +110,16 @@ resolveForPerson(personId, dateRange) -> Map<(assignmentId, date), resolution>
 - Pure SQL over bindings, revisions and the assignment's position and program. It uses the cached organization time zone and is stable inside one transaction.
 - Results are cacheable per request only, never across requests, so a new revision applies immediately.
 
+### 7.1 Historical assignment context (Batch 4.1A; Owner decisions H1–H3)
+
+- The POSITION and PROGRAM levels use the assignment's position and program **on the requested date**, read from `assignment_context_history` (effective instant intervals written at the authoritative transition instant), never the current values.
+- A date touched by **two contexts** (a transition during the day) is ambiguous for date-only resolution: `409 POLICY_CONTEXT_UNRELIABLE`, cause `ASSIGNMENT_CONTEXT_CHANGED` (H2). A transition exactly at local midnight leaves both days unambiguous.
+- A date with any **unknown** (legacy, unprovable) interval: `POLICY_CONTEXT_UNRELIABLE`, cause `ASSIGNMENT_CONTEXT_UNRECORDED`.
+- An ASSIGNMENT binding still resolves without context; authorization is checked first and is never bypassed by it.
+- Internal instant contract for later batches: `contextAt(assignmentId, instant)` → `KNOWN {positionId, programId, provenance}` or `UNKNOWN`.
+
+Design: BATCH-4.1A-ARCHITECTURE.md §5.4.
+
 ## 8. Examples
 
 | Assignment                                                      | Bindings in force                                                               | Result                                                |

@@ -939,10 +939,13 @@ export class WorkService {
               if (a.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
               const next = {
                 kind: input.kind ?? a.kind,
-                positionId: input.positionId ?? a.position_id,
-                programId: input.programId ?? a.program_id,
+                // Ids compare case-insensitively with the stored (lowercase) ids (4.1A review S7).
+                positionId: input.positionId?.toLowerCase() ?? a.position_id,
+                programId: input.programId?.toLowerCase() ?? a.program_id,
                 workLocationId:
-                  input.workLocationId !== undefined ? input.workLocationId : a.work_location_id,
+                  input.workLocationId !== undefined
+                    ? (input.workLocationId?.toLowerCase() ?? null)
+                    : a.work_location_id,
                 startDate: input.startDate ?? fromDbDate(a.start_date),
                 endDate: input.endDate !== undefined ? input.endDate : iso(a.end_date),
               };
@@ -1021,8 +1024,27 @@ export class WorkService {
               ) {
                 scheduleChanges.push({ assignmentId: id, change: 'END', date: next.endDate });
               }
+              // Batch 4.1A (H1, H3): a position or program change takes effect at one
+              // authoritative instant, shared by the Phase 3 transfer cut (rule TR), the
+              // workforce revision and the assignment context history (database trigger).
+              const contextChanged = transferred || next.positionId !== a.position_id;
+              const transitionAt = this.clock.now();
+              if (contextChanged) {
+                // The database refuses a transition that is not later than the current
+                // context's start (a zero-length or backwards interval); answer it cleanly.
+                const current = await tx.$queryRaw<{ valid_from: Date | null }[]>`
+                  SELECT valid_from FROM assignment_context_history
+                  WHERE assignment_id = ${id}::uuid AND valid_to IS NULL`;
+                const from = current[0]?.valid_from ?? null;
+                if (from !== null && transitionAt.getTime() <= from.getTime()) {
+                  throw new AccessRefusal(
+                    'CONFLICT',
+                    'The assignment’s position or program changed at this same moment. Reload it and try again.',
+                  );
+                }
+              }
               const impactPlan = await this.impact.prepare(
-                { tx, auth, grants, today },
+                { tx, auth, grants, today, transitionAt },
                 scheduleChanges.map((c) =>
                   c.change === 'TRANSFER' ? { ...c, toProgramId: next.programId } : c,
                 ),
@@ -1067,6 +1089,10 @@ export class WorkService {
                   }
                 }
               }
+              if (contextChanged) {
+                // Transaction-local; kept until commit so deferred checks can read it.
+                await tx.$executeRaw`SELECT set_config('iok.assignment_transition_at', ${transitionAt.toISOString()}, true)`;
+              }
               await this.supervision.guardedAssignmentWrite(
                 tx.assignment.update({
                   where: { id },
@@ -1087,7 +1113,8 @@ export class WorkService {
                 }),
               );
               // Batch 3.2 (R4.7): the schedule resolution, after the Phase 2 write, same transaction.
-              if (impactPlan) await this.impact.apply({ tx, auth, grants, today, key }, impactPlan);
+              if (impactPlan)
+                await this.impact.apply({ tx, auth, grants, today, key, transitionAt }, impactPlan);
               const assignment = await this.reloadAssignment(tx, id, today);
               const extended = coveredBefore
                 ? await this.coverageExtension(auth, grants, person.id, today, tx, coveredBefore)
@@ -1099,6 +1126,7 @@ export class WorkService {
                 person,
                 transferred ? 'transferred' : 'corrected',
                 input.reason,
+                contextChanged ? transitionAt : undefined,
               );
               await this.auditWork(
                 tx,
@@ -1822,6 +1850,7 @@ export class WorkService {
     person: PersonRow,
     changeKind: string,
     reason?: string,
+    recordedAt?: Date,
   ): Promise<void> {
     return this.people.revise(tx, auth, {
       entityType: 'assignment',
@@ -1842,6 +1871,7 @@ export class WorkService {
       },
       subjectAgeProtected: person.age_protected,
       reason,
+      recordedAt,
     });
   }
 

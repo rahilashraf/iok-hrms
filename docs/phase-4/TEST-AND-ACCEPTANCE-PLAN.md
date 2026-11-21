@@ -117,6 +117,10 @@
 | AT86  | Separation override (P4-D28)                 | An ORG approver with an explicit override and reason approves a day containing their correction (audited); a PROGRAM approver cannot; nobody can override self-approval                                                                                                                       | I                           |
 | AT87  | Duty-date coverage (P4-D17, finding 12)      | A PROGRAM approver can read and approve a day of an assignment that ended afterwards; a supervisor appointed after the duty date cannot approve it                                                                                                                                            | I                           |
 
+### 1.1 Batch 4.1A evidence
+
+`assignment-context-history.int-spec.ts` (history writing, shared instant, H3 guard, direct-SQL integrity, per-date resolution incl. midnight and DST, instant contract, batched parity, S4 authorization matrix, a lock-barrier race), `assignment-context-migration.int-spec.ts` (conservative reconstruction of seven legacy shapes, no row changed, constraint and trigger names, repeat deploy), and the unit specs `assignment-context.spec.ts` and `policy-resolution.spec.ts`. Mutation results: BATCH-4.1A-LOCAL-VERIFICATION.
+
 ## 2. Deterministic concurrency tests
 
 Every race in CONCURRENCY §4 is a barrier test.

@@ -1,5 +1,6 @@
 import type { AttendancePolicyRules } from '@iok/contracts';
 import { describe, expect, it } from 'vitest';
+import type { ContextInterval } from './assignment-context.js';
 import {
   type AssignmentContextFacts,
   type BindingFacts,
@@ -16,6 +17,20 @@ const ORG = '0193c000-0000-7000-8000-000000000001';
 const A = '0193c000-0000-7000-8000-0000000000a1';
 const POS = '0193c000-0000-7000-8000-0000000000b1';
 const PROG = '0193c000-0000-7000-8000-0000000000c1';
+const POS2 = '0193c000-0000-7000-8000-0000000000b2';
+const PROG2 = '0193c000-0000-7000-8000-0000000000c2';
+
+const interval = (over: Partial<ContextInterval> = {}): ContextInterval => ({
+  positionId: POS,
+  programId: PROG,
+  reliable: true,
+  provenance: 'CREATED',
+  validFrom: null,
+  validTo: null,
+  fromDate: null,
+  toDate: null,
+  ...over,
+});
 
 const rules = (marker: number): AttendancePolicyRules => ({
   recordingMethods: ['MANUAL'],
@@ -33,8 +48,7 @@ const assignment = (over: Partial<AssignmentContextFacts> = {}): AssignmentConte
   startDate: '2027-01-01',
   endDate: null,
   status: 'ACTIVE',
-  contextRecorded: true,
-  contextChangedOn: null,
+  intervals: [interval()],
   ...over,
 });
 
@@ -194,31 +208,89 @@ describe('attendance policy resolution (pure)', () => {
     });
   });
 
-  it('historical context: unreliable on or before a recorded position/program change, unless an ASSIGNMENT binding wins', () => {
+  it('historical context (4.1A, H2): each date uses its own recorded context; a transition day is ambiguous unless an ASSIGNMENT binding wins', () => {
     const org = binding('ORGANIZATION', ORG, P_ORG, '2027-01-01');
-    const changed = assignment({ contextChangedOn: '2027-03-10' });
-    const f = facts([org], allRevisions, changed);
+    const posOld = binding('POSITION', POS, P_POS, '2027-01-01');
+    const progNew = binding('PROGRAM', PROG2, P_PROG, '2027-01-01');
+    // Transferred (and repositioned) during 2027-03-10.
+    const transferred = assignment({
+      positionId: POS2,
+      programId: PROG2,
+      intervals: [
+        interval({ toDate: '2027-03-10', validTo: new Date('2027-03-10T15:00:00Z') }),
+        interval({
+          positionId: POS2,
+          programId: PROG2,
+          provenance: 'TRANSITION',
+          validFrom: new Date('2027-03-10T15:00:00Z'),
+          fromDate: '2027-03-10',
+        }),
+      ],
+    });
+    const f = facts([org, posOld, progNew], allRevisions, transferred);
     expect(resolveFromFacts(f, A, '2027-03-10')).toMatchObject({
       code: 'POLICY_CONTEXT_UNRELIABLE',
       diagnostic: { cause: 'ASSIGNMENT_CONTEXT_CHANGED' },
     });
+    // Before: the old position's binding (never the current position or program).
     expect(resolveFromFacts(f, A, '2027-03-09')).toMatchObject({
-      code: 'POLICY_CONTEXT_UNRELIABLE',
+      ok: true,
+      resolution: { level: 'POSITION', targetId: POS },
     });
-    expect(resolveFromFacts(f, A, '2027-03-11').ok).toBe(true);
-    const unrecorded = facts([org], allRevisions, assignment({ contextRecorded: false }));
-    expect(resolveFromFacts(unrecorded, A, '2027-03-11')).toMatchObject({
+    // After: the new program's binding (the old position's binding no longer applies).
+    expect(resolveFromFacts(f, A, '2027-03-11')).toMatchObject({
+      ok: true,
+      resolution: { level: 'PROGRAM', targetId: PROG2 },
+    });
+    // A transition exactly at local midnight leaves both days unambiguous.
+    const midnight = assignment({
+      intervals: [
+        interval({ toDate: '2027-03-09' }),
+        interval({ positionId: POS2, programId: PROG2, fromDate: '2027-03-10' }),
+      ],
+    });
+    const m = facts([org, posOld, progNew], allRevisions, midnight);
+    expect(resolveFromFacts(m, A, '2027-03-09')).toMatchObject({ resolution: { targetId: POS } });
+    expect(resolveFromFacts(m, A, '2027-03-10')).toMatchObject({ resolution: { targetId: PROG2 } });
+    // Unknown legacy history before the migration baseline: unreliable on those dates, and on
+    // the baseline day itself; reliable afterwards.
+    const legacy = assignment({
+      intervals: [
+        interval({
+          positionId: null,
+          programId: null,
+          reliable: false,
+          provenance: 'UNKNOWN_LEGACY',
+          toDate: '2027-03-05',
+        }),
+        interval({ provenance: 'MIGRATION_BASELINE', fromDate: '2027-03-05' }),
+      ],
+    });
+    const l = facts([org], allRevisions, legacy);
+    for (const date of ['2027-02-01', '2027-03-05']) {
+      expect(resolveFromFacts(l, A, date)).toMatchObject({
+        code: 'POLICY_CONTEXT_UNRELIABLE',
+        diagnostic: { cause: 'ASSIGNMENT_CONTEXT_UNRECORDED' },
+      });
+    }
+    expect(resolveFromFacts(l, A, '2027-03-06').ok).toBe(true);
+    // No interval at all (never expected): unrecorded, never the current values.
+    const none = facts([org], allRevisions, assignment({ intervals: [] }));
+    expect(resolveFromFacts(none, A, '2027-03-06')).toMatchObject({
       diagnostic: { cause: 'ASSIGNMENT_CONTEXT_UNRECORDED' },
     });
-    const withAssignmentBinding = facts(
-      [org, binding('ASSIGNMENT', A, P_ASG, '2027-01-01')],
-      allRevisions,
-      changed,
-    );
-    expect(resolveFromFacts(withAssignmentBinding, A, '2027-03-09')).toMatchObject({
-      ok: true,
-      resolution: { level: 'ASSIGNMENT' },
-    });
+    // An ASSIGNMENT binding resolves the policy whatever the context.
+    for (const a of [transferred, legacy]) {
+      const withAssignmentBinding = facts(
+        [org, binding('ASSIGNMENT', A, P_ASG, '2027-01-01')],
+        allRevisions,
+        a,
+      );
+      expect(resolveFromFacts(withAssignmentBinding, A, '2027-03-05')).toMatchObject({
+        ok: true,
+        resolution: { level: 'ASSIGNMENT' },
+      });
+    }
   });
 
   it('P4-D29: the organization revision is selected independently of the assignment winner', () => {

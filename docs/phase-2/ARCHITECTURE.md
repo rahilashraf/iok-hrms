@@ -483,6 +483,8 @@ Phase 2 contains no rates, pay types, deductions or calculations **[Confirmed]**
 
 There is no `departmentId` in Phase 2 [Decision P35]. Revisions are written per change.
 
+**Phase 4, Batch 4.1A amendment (Owner decisions H1–H3, 2026-11-20):** a position or program change is a **prospective transition** at its authoritative recorded instant. The database keeps the position and program over time in `assignment_context_history` (written by triggers; append-only), and a position change, like a program change, now needs its revision in the same transaction (`assignments_position_revision_guard`). No API field or behaviour of this section changes; retroactive position corrections are deferred. See `docs/phase-4/BATCH-4.1A-ARCHITECTURE.md`.
+
 ### 6.2 Overlaps [Confirmed]
 
 - **No global prohibition.** Any number of overlapping assignments are allowed, across

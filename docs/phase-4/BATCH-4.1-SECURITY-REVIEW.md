@@ -56,3 +56,5 @@ A second independent read-only reviewer checked the S1–S7 dispositions at `f31
 | RR5 | Informational       | `storedRulesValid` returns the raw rules rather than the parsed data.                                                                                                                                                              | No change: the schema is strict and has no transforms.                                                                                                                                                                                  |
 
 No Critical, High or unresolved Medium finding remains. The accepted Low residuals are S4 and S7.
+
+**Later (Batch 4.1A, 2026-11-20):** S4 is resolved (BATCH-4.1A-SECURITY-REVIEW); S7 is accepted by the Owner (OPEN-DECISIONS §0b).

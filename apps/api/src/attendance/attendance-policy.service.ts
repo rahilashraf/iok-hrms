@@ -41,9 +41,16 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  openSql,
   protectedPersonSql,
   reaches,
 } from '../workforce/scope-coverage.js';
+import {
+  contextAt,
+  historicalProgramCoveredSql,
+  type InstantContext,
+  loadContextIntervals,
+} from './assignment-context.js';
 import {
   loadPolicyFacts,
   nextDate,
@@ -191,9 +198,13 @@ export class AttendancePolicyService {
 
   /** The organization's local date, from the injected clock (never the database clock). */
   async today(reader: Reader): Promise<string> {
+    return localDate(this.clock.now(), await this.timeZone(reader));
+  }
+
+  private async timeZone(reader: Reader): Promise<string> {
     const rows = await reader.$queryRaw<{ tz: string }[]>`
       SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-    return localDate(this.clock.now(), rows[0]?.tz ?? 'America/Toronto');
+    return rows[0]?.tz ?? 'America/Toronto';
   }
 
   /** P4-D34: an effective date must be after today. */
@@ -805,6 +816,14 @@ export class AttendancePolicyService {
    * **current** grants (Owner clarification 2026-11-19: historical access survives the end of
    * an assignment, never the loss of the reader's permissions), age protection by
    * `workforce.read_minors` today, or SELF for one's own assignment. Hidden is `404`.
+   *
+   * Batch 4.1A (S4 correction, H2): a PROGRAM grant covers the assignment only through the
+   * program it was in **on the requested date**, from the recorded context history: exactly one
+   * reliable program that day, within the reader's current active program grants. A date with
+   * an unknown interval or with two programs is not covered by a PROGRAM grant (privacy-
+   * preserving `404`, no context diagnostic). Organization-wide readers and SELF are unaffected;
+   * ASSIGNED_PEOPLE keeps its supervision rule on the date. Runs before resolution, so an
+   * ASSIGNMENT binding never bypasses it.
    */
   private async assertMayResolve(
     auth: AuthContext,
@@ -834,8 +853,15 @@ export class AttendancePolicyService {
     }
     if (!assignment) throw new AppException('NOT_FOUND', { detail: NOT_FOUND_ASSIGNMENT });
     const today = await this.today(tx);
+    const read = coverage['attendance.read'];
+    const tz = await this.timeZone(tx);
+    const covered = read.org
+      ? Prisma.sql`TRUE`
+      : Prisma.sql`(${assignmentCoveredSql({ ...read, programs: [] }, 'a', date)}
+          OR (${openSql('a', date)}
+              AND ${historicalProgramCoveredSql(read.programs, 'a', tz, date)}))`;
     const visible = await tx.$queryRaw<{ ok: boolean }[]>`
-      SELECT (${assignmentCoveredSql(coverage['attendance.read'], 'a', date)}
+      SELECT (${covered}
               AND ${minorOkSql(coverage['workforce.read_minors'], Prisma.raw('a.person_id'), today)}) AS ok
       FROM assignments a WHERE a.id = ${assignmentId}::uuid`;
     if (visible[0]?.ok !== true) {
@@ -923,6 +949,17 @@ export class AttendancePolicyService {
    * whole-session rules of a physical session starting that day. Independent of any
    * assignment's winning policy. Batch 4.3 records the chosen revision on the session.
    */
+  /**
+   * Internal (Batch 4.1A, H2): the assignment's recorded position and program at one instant,
+   * for later batches that record instants (attendance capture). Unknown or unreliable history
+   * is `UNKNOWN`; the current values are never substituted. No authorization: callers decide.
+   */
+  async contextAt(assignmentId: string, instant: Date, reader?: Tx): Promise<InstantContext> {
+    const r: Reader = reader ?? this.prisma;
+    const intervals = await loadContextIntervals(r, await this.timeZone(r), [assignmentId]);
+    return contextAt(intervals.get(assignmentId) ?? [], instant);
+  }
+
   async organizationRevision(date: string, reader?: Tx): Promise<OrganizationRevisionOutcome> {
     const run = async (tx: Tx) =>
       organizationRevisionFromFacts(

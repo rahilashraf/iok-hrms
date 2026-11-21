@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 is authorized (2026-11-19); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized; every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -23,6 +23,77 @@ All production and safeguarding restrictions remain in force (§2; ROADMAP §3).
 - **Owner decision (2026-11-19):** **APPROVED, option A.** The prospective effective-date requirement applies consistently to the first revision of a new attendance policy, every later revision, the first binding for any target, the first organization-default binding, and every binding replacement or effective-date change. The earliest permitted effective date is **tomorrow** in the organization's configured time zone (America/Toronto). Today or earlier is refused (`400 RETROACTIVE_CHANGE_REQUIRES_RECALCULATION`); later dates are allowed. No historical policy coverage is invented: a date with no applicable policy resolves to `POLICY_UNRESOLVED`, never to a substitute policy. The server validates dates authoritatively. The historical recalculation workflow stays reserved for its own later batch.
 - **Options considered:** (A) tomorrow at the earliest for every first revision and binding; (B) the first organization default may take effect today; (C) past dates allowed.
 - **Database and API:** validation in the policy service with the injected clock and organization time zone; tests at local midnight, across DST transitions and under concurrency.
+
+## 0b. Batch 4.1A decisions (2026-11-20)
+
+Batch 4.1A (historical assignment context and authorization integrity) was authorized on **2026-11-20** with the decisions below. They resolve Batch 4.1 residuals R1 (historical assignment context) and S4 (historical PROGRAM scope). Design and evidence: BATCH-4.1A-ARCHITECTURE.md and BATCH-4.1A-NOTES.md.
+
+### H1 — When does a position or program change take effect?
+
+- **Owner decision (2026-11-20): option A.** At its **authoritative recorded transition instant**: a server timestamp, recorded atomically with the mutation, one consistent instant across every affected record (the assignment context history, the workforce revision and the Phase 3 "not yet started" transfer cut, rule TR). The previous context is preserved for earlier instants.
+- **Not introduced:** caller-selected effective dates, future-dated transfers, retroactive transfers, and any change to the TR transfer boundary. Had the recorded instant contradicted the scheduling boundary, the workstream would have stopped for a decision; it does not (the cut reads the same instant).
+
+### H2 — What is the context of a date that contains a transition?
+
+- **Owner decision (2026-11-20): option A.** A date touched by more than one assignment context is **ambiguous** for date-only resolution. No context is chosen at midnight or at either end of the day.
+- **Policy resolution:** `409 POLICY_CONTEXT_UNRELIABLE` for such a date. An ASSIGNMENT binding may resolve the policy (it needs no context), but never bypasses historical scope authorization.
+- **Authorization on a multi-context date:** organization-wide readers are allowed (existing permissions, MFA, age protection); SELF readers are allowed for their own records; PROGRAM-scoped readers are refused (privacy-preserving `404`) when the request cannot establish one unambiguous authorized program.
+- **Instant contract:** an internal instant-based resolution (`contextAt`) is provided and tested for later batches; no attendance capture is built.
+
+### H3 — Are ordinary position changes retroactive or prospective?
+
+- **Owner decision (2026-11-20): option A.** Prospective, from the recorded instant. The historical position is preserved; position changes are now protected by a database guard (their revision in the same transaction, mirroring the program guard). Existing workforce and scheduling revisions are kept. Retroactive position corrections are deferred; no public API field is added.
+
+### Historical reconstruction and S4
+
+- **Conservative reconstruction (2026-11-20):** legacy history is reconstructed only from recorded revisions with provenance per interval. A matching latest revision alone does not prove completeness. Anything that cannot be proven is recorded as unknown before the migration instant and fails closed. No revision is fabricated, history is never inferred from the current assignment, and missing evidence of a change is never taken as proof that none happened.
+- **S4 correction (2026-11-20):** the reader's **current** authorization must cover the assignment's **historical** program on the requested date; an assignment-level binding never circumvents this. Current-permission enforcement, MFA, age protection, SELF limits, organization-wide boundaries and privacy-preserving errors are preserved. Implemented definitively in Batch 4.1A (no interim protection was needed).
+
+### Residual dispositions (Batch 4.1A brief §21)
+
+| Residual                                                      | Disposition                                                                        |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Historical assignment context (4.1 R1) and program scope (S4) | **Resolved in Batch 4.1A.**                                                        |
+| `effect` advisory GHSA-7589-6fvf-x4pw and Next.js remediation | **Batch 4.1B.** The dependency audit is reported as failing until then.            |
+| Ending an assignment-level policy override                    | A future **prospective, audited** operation (not built).                           |
+| Policy archive endpoint                                       | Proposed for **Batch 4.8**.                                                        |
+| API-enforced prospective effective dates (4.1 S7)             | **Accepted** (database role separation F8 remains the control against direct SQL). |
+| Organization default without session rules                    | Timed capture must **refuse safely** (recorded for Batch 4.3).                     |
+| PIN suspension and restoration                                | **Batch 4.2.**                                                                     |
+| Separate PIN effective dates                                  | **None** (P4-O1 option a).                                                         |
+
+### Batch 4.1A closeout decisions (Owner, 2026-11-20)
+
+#### 4.1A-Q1 — Legacy historical uncertainty (security review S3): **APPROVED with explicit limitations**
+
+The Owner accepts that position changes made directly through SQL before the history enforcement existed may be impossible to reconstruct. Requirements:
+
+- no missing history is fabricated;
+- an apparently complete revision chain is **not** claimed to prove that no unrecorded SQL change happened;
+- verified post-migration context is distinguished from reconstructed legacy context with limited provenance;
+- known incomplete, inconsistent or unreliable intervals keep failing closed;
+- historical authorization stays conservative;
+- the exact limitations and their effect on policy resolution and future attendance derivation are documented (BATCH-4.1A-NOTES §3);
+- no automatic historical repair or retroactive correction is authorized.
+
+This accepts a legacy-data limitation; it is not approval to ignore known evidence of inconsistency.
+
+#### 4.1A-Q2 — Transition-instant consistency (architecture review A1): **APPROVED and implemented**
+
+The Phase 3 deferred guards evaluate the validated authoritative transition instant (`assignment_transition_cut`), consistently with the workforce revision and the TR cut. The instant is used only when it is this transaction's own `TRANSITION` interval, backed by its revision, and within the transaction's own database time. Otherwise the previous transaction-start behaviour applies, so a substituted historical or future instant is never used and no guard is weakened. Existing protections, savepoint and transaction protections, the Phase 3 transfer semantics and the deterministic same-instant conflict are preserved. No new business rule was needed (BATCH-4.1A-NOTES §10).
+
+**4.1A-Q2a (Owner confirmation requested).** The guards **ignore** a substituted instant: they fall back to the previous behaviour and never use it. They do not refuse the transition, and the history trigger still records a direct-SQL instant that is backed by a revision (residual S1, with F8 as the control). Refusing the transition outright would need a defined application/database clock window and a test-clock policy, which are new rules and are not implemented. Please confirm that this satisfies "reject attempts to substitute an unauthorized historical or future timestamp". The guards' agreement with the API's cut in production also depends on synchronised clocks; it is not verified by a real-clock API test (BATCH-4.1A-NOTES §10).
+
+#### 4.1A-Q3 — Database role separation: **CONFIRMED**
+
+F8 remains mandatory before production; the development merge exception does not waive it. The eventual application database role must not be able to:
+
+- bypass the history triggers;
+- modify protected historical records;
+- disable constraints or triggers;
+- impersonate privileged writers (including by setting the writer or transition settings).
+
+No production role or permission is changed in this batch. The pre-production privilege verification requirement is preserved (ROADMAP §3).
 
 ## 0. Owner decisions at a glance (2026-11-18)
 

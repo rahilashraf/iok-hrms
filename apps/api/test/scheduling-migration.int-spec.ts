@@ -70,6 +70,12 @@ describe('core scheduling migration (PostgreSQL)', () => {
     >`SELECT conname, condeferrable, condeferred FROM pg_constraint WHERE contype = 'x' ORDER BY 1`;
     expect(exclusions).toEqual([
       // Phase 4, Batch 4.1 (AI7, AI8): attendance policy bindings and revisions never overlap.
+      // Batch 4.1A: assignment context intervals never overlap (immediate, not deferrable).
+      {
+        conname: 'assignment_context_history_no_overlap',
+        condeferrable: false,
+        condeferred: false,
+      },
       {
         conname: 'attendance_policy_bindings_no_overlap',
         condeferrable: false,

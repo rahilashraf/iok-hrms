@@ -606,6 +606,8 @@ model Program {
   coverageRequirements CoverageRequirement[]
   coverageAssignments  CoverageAssignment[]
 
+  contextHistory AssignmentContextHistory[]
+
   @@index([status], map: "programs_status_idx")
   @@map("programs")
 }
@@ -627,6 +629,7 @@ model Position {
   assignments      Assignment[]
   requirements     EligibilityRequirement[]
   shiftOccurrences ShiftOccurrence[]
+  contextHistory   AssignmentContextHistory[]
 
   @@index([status], map: "positions_status_idx")
   @@map("positions")
@@ -922,6 +925,8 @@ model WorkforceRevision {
   correlationId       String?  @map("correlation_id") @db.VarChar(128)
   recordedAt          DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
 
+  contextHistory AssignmentContextHistory[]
+
   @@unique([entityType, entityId, revision], map: "workforce_revisions_entity_revision_key")
   @@index([personId, recordedAt(sort: Desc), id(sort: Desc)], map: "workforce_revisions_person_idx")
   @@map("workforce_revisions")
@@ -1048,6 +1053,9 @@ model Assignment {
   coverageRequirements CoverageRequirement[]
   coverageProvided     CoverageAssignment[]
 
+  /// Phase 4, Batch 4.1A: the position and program over time (written by database triggers).
+  contextHistory AssignmentContextHistory[]
+
   @@unique([id, personId], map: "assignments_id_person_key")
   @@index([personId, status, endDate], map: "assignments_person_idx")
   @@index([engagementId], map: "assignments_engagement_idx")
@@ -1055,6 +1063,36 @@ model Assignment {
   @@index([positionId], map: "assignments_position_idx")
   @@index([workLocationId], map: "assignments_work_location_idx")
   @@map("assignments")
+}
+
+/// Phase 4, Batch 4.1A (Owner decisions H1-H3): an assignment's position and program as
+/// half-open instant intervals [validFrom, validTo). `validFrom` null = since creation; `validTo`
+/// null = current. Written only by the triggers on `assignments` (and the 4.1A migration's
+/// conservative legacy reconstruction); append-only except the one-time close of the current
+/// interval. UNKNOWN_LEGACY rows carry no position or program and are never reliable. The
+/// exclusion constraint, the partial unique "one current interval" index, the guards and the
+/// commit-time chain check live in migration 20261126120000_assignment_context_history.
+model AssignmentContextHistory {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  assignmentId     String    @map("assignment_id") @db.Uuid
+  personId         String    @map("person_id") @db.Uuid
+  positionId       String?   @map("position_id") @db.Uuid
+  programId        String?   @map("program_id") @db.Uuid
+  validFrom        DateTime? @map("valid_from") @db.Timestamptz(3)
+  validTo          DateTime? @map("valid_to") @db.Timestamptz(3)
+  reliable         Boolean
+  /// CREATED, TRANSITION, DIRECT, RECONSTRUCTED, MIGRATION_BASELINE or UNKNOWN_LEGACY.
+  provenance       String    @db.VarChar(24)
+  sourceRevisionId String?   @map("source_revision_id") @db.Uuid
+  recordedAt       DateTime  @default(dbgenerated("clock_timestamp()")) @map("recorded_at") @db.Timestamptz(3)
+
+  assignment     Assignment         @relation(fields: [assignmentId, personId], references: [id, personId], onDelete: Restrict, onUpdate: Restrict, map: "assignment_context_history_assignment_fkey")
+  position       Position?          @relation(fields: [positionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "assignment_context_history_position_id_fkey")
+  program        Program?           @relation(fields: [programId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "assignment_context_history_program_id_fkey")
+  sourceRevision WorkforceRevision? @relation(fields: [sourceRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "assignment_context_history_source_revision_fkey")
+
+  @@index([assignmentId, validFrom], map: "assignment_context_history_assignment_idx")
+  @@map("assignment_context_history")
 }
 
 // ─── Supervision and oversight (Phase 2, Batch 2.7; ARCHITECTURE §7, P21/P33/P41/P45) ─────

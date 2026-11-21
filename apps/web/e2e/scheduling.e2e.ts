@@ -21,8 +21,29 @@ import { useSession, settled } from './support/ui';
 
 let w: ScheduleWorld;
 let offset = 30;
-/** A fresh future date per test, so tests never share duties. */
-const nextDate = () => addDays(today, (offset += 2));
+/**
+ * Fixture isolation (Batch 4.1A review). Per-test dates come from `nextDate()`; the dates below
+ * are reserved for one test each and lie beyond every per-test date:
+ * - `SELF_PUBLICATION`: test 22–23 needs a date with no other duty of its program;
+ * - `TEMPLATE_WINDOW_START`: the template test materializes recurring duties from this date (up
+ *   to the server's 26-week limit, until it ends the template three weeks later); its 8-week
+ *   preview stays within that limit.
+ */
+const RESERVED = { SELF_PUBLICATION: 100, TEMPLATE_WINDOW_START: 120 } as const;
+/**
+ * A fresh future date per test, so tests never share duties. Refuses to reach the reserved
+ * dates (regression guard for the 2026-11-20 collision, independent of worker restarts).
+ */
+const advance = (days: number) => {
+  offset += days;
+  if (offset >= RESERVED.SELF_PUBLICATION) {
+    throw new Error('Per-test dates reached the reserved dates; move RESERVED further out.');
+  }
+};
+const nextDate = () => {
+  advance(2);
+  return addDays(today, offset);
+};
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);
@@ -263,7 +284,7 @@ test('25: a concurrent edit is refused with a clear conflict and never retried',
 test('10–11, 13–14: templates are previewed by the server, activated, extended, ended and cancelled', async ({
   page,
 }) => {
-  const start = nextDate();
+  const start = addDays(today, RESERVED.TEMPLATE_WINDOW_START);
   const label = `Hifdh circle ${tag()}`;
   await open(page, w.schoolManager, '/scheduling/templates');
   await expect(page.getByRole('heading', { level: 1, name: 'Schedule templates' })).toBeVisible();
@@ -368,7 +389,7 @@ test('15–18: the timetable grid: paste, malformed paste, edit, diff preview an
   page,
 }) => {
   const from = nextDate();
-  offset += 6;
+  advance(6); // the week this test's timetable spans
   const to = addDays(from, 6);
   await open(page, w.admin, '/scheduling/timetables');
   await page.getByLabel('Program').selectOption(w.programs.masjid.id);
@@ -591,8 +612,8 @@ test('19–21: the Publication Centre separates blocking problems from warnings'
 test('22–23: self-prepared changes need a different publisher; self-publication is refused', async ({
   page,
 }) => {
-  // Far from every other test's dates (the template test generates duties for weeks).
-  const date = addDays(today, 120);
+  // A reserved date: no other test's duty, and outside the template test's window.
+  const date = addDays(today, RESERVED.SELF_PUBLICATION);
   const label = `Own duty ${tag()}`;
   // The self manager (linked to T) prepares a duty for their own School assignment.
   await duty(w.selfManager, asg(w.people.T, 'school'), date, '15:00', '16:00', label);

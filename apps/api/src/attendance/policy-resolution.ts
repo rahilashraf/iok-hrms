@@ -10,6 +10,7 @@ import {
   type ErrorCode,
 } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
+import { type ContextInterval, dayContext, loadContextIntervals } from './assignment-context.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
@@ -24,13 +25,13 @@ import type { PrismaService } from '../prisma/prisma.service.js';
  * 3. The winning policy's content is the revision effective on that date, never its newest.
  * 4. Two bindings of one level and target on the same date are an invariant violation (AI7):
  *    `POLICY_RESOLUTION_CONFLICT`, never an arbitrary choice.
- * 5. **Historical context** (Owner instruction, Batch 4.1 §3). An assignment's position and
- *    program are edited in place; Phase 2 keeps their history only as API-written revisions
- *    (`workforce_revisions`, recorded instants, no effective dates). Unless an ASSIGNMENT
- *    binding wins, the POSITION and PROGRAM levels need the assignment's context on the date. It
- *    is used only when the latest recorded revision matches the current row and no position or
- *    program change was recorded on or after that date; otherwise `POLICY_CONTEXT_UNRELIABLE`.
- *    Current values are never substituted for unknown history.
+ * 5. **Historical context** (Batch 4.1A, Owner decisions H1–H3). Unless an ASSIGNMENT binding
+ *    wins, the POSITION and PROGRAM levels need the assignment's context **on the date**, read
+ *    from `assignment_context_history` (recorded transition instants). A date with exactly one
+ *    reliable context uses it. A date touched by two contexts (a transition during the day) is
+ *    ambiguous for date-only resolution (H2), and a date with any unknown legacy interval has no
+ *    reliable context: both are `POLICY_CONTEXT_UNRELIABLE`. Nothing is chosen at midnight or at
+ *    either end of the day, and current values are never substituted for unknown history.
  * 6. No binding at any level: `POLICY_UNRESOLVED`. Nothing is substituted.
  */
 
@@ -42,10 +43,8 @@ export interface AssignmentContextFacts {
   readonly startDate: string;
   readonly endDate: string | null;
   readonly status: string;
-  /** The latest recorded revision has the current position and program. */
-  readonly contextRecorded: boolean;
-  /** Organization-local date of the latest recorded position or program change, if any. */
-  readonly contextChangedOn: string | null;
+  /** Batch 4.1A: the recorded context intervals touching the loaded date range. */
+  readonly intervals: readonly ContextInterval[];
 }
 
 export interface BindingFacts {
@@ -163,25 +162,26 @@ export function resolveFromFacts(
       target = facts.organizationId;
     } else {
       // POSITION and PROGRAM depend on the assignment's context on the date (rule 5).
-      if (!a.contextRecorded) {
+      const day = dayContext(a.intervals, date);
+      if (day.kind === 'UNKNOWN') {
         return {
           ok: false,
           code: 'POLICY_CONTEXT_UNRELIABLE',
           detail:
-            'The assignment’s recorded position and program history does not match the assignment, so its policy on this date cannot be established.',
+            'The assignment’s position and program on this date are not reliably recorded, so its policy on this date cannot be established.',
           diagnostic: { cause: 'ASSIGNMENT_CONTEXT_UNRECORDED' },
         };
       }
-      if (a.contextChangedOn !== null && a.contextChangedOn >= date) {
+      if (day.kind === 'AMBIGUOUS') {
         return {
           ok: false,
           code: 'POLICY_CONTEXT_UNRELIABLE',
           detail:
-            'The assignment’s position or program was changed on or after this date, and the change has no effective date, so its policy on this date cannot be established.',
+            'The assignment’s position or program changed during this date, so a policy for the date as a whole cannot be established.',
           diagnostic: { cause: 'ASSIGNMENT_CONTEXT_CHANGED' },
         };
       }
-      target = level === 'POSITION' ? a.positionId : a.programId;
+      target = level === 'POSITION' ? day.positionId : day.programId;
     }
     if (target === null) continue;
     const found = bindingsOn(facts, level, target, date);
@@ -290,8 +290,6 @@ interface AssignmentRow {
   start_date: Date;
   end_date: Date | null;
   status: string;
-  context_recorded: boolean | null;
-  context_changed_on: Date | null;
 }
 
 interface BindingRow {
@@ -315,7 +313,7 @@ interface RevisionRow {
 
 /**
  * Load the facts needed to resolve `assignmentIds` (any number) over `[from, to]`, and the
- * organization's own bindings (P4-D29), in four statements.
+ * organization's own bindings (P4-D29), in five statements.
  */
 export async function loadPolicyFacts(
   reader: Reader,
@@ -327,35 +325,24 @@ export async function loadPolicyFacts(
   const tz = org[0]?.tz ?? 'America/Toronto';
   const ids = [...new Set(input.assignmentIds)];
 
-  // Context reliability from the append-only assignment revisions (rule 5).
   const assignmentRows =
     ids.length === 0
       ? []
       : await reader.$queryRaw<AssignmentRow[]>`
-      WITH revs AS (
-        SELECT w.entity_id, w.recorded_at,
-               w.snapshot->>'positionId' AS pos, w.snapshot->>'programId' AS prog,
-               lag(w.snapshot->>'positionId') OVER p AS prev_pos,
-               lag(w.snapshot->>'programId') OVER p AS prev_prog,
-               lag(w.revision) OVER p AS prev_revision,
-               row_number() OVER (PARTITION BY w.entity_id ORDER BY w.revision DESC) AS latest
-        FROM workforce_revisions w
-        WHERE w.entity_type = 'assignment' AND w.entity_id = ANY(${ids}::uuid[])
-        WINDOW p AS (PARTITION BY w.entity_id ORDER BY w.revision))
       SELECT a.id, a.person_id, a.position_id, a.program_id, a.start_date, a.end_date,
-             a.status::text AS status,
-             (SELECT r.pos = a.position_id::text AND r.prog = a.program_id::text
-                FROM revs r WHERE r.entity_id = a.id AND r.latest = 1) AS context_recorded,
-             (SELECT max((r.recorded_at AT TIME ZONE ${tz})::date) FROM revs r
-                WHERE r.entity_id = a.id AND r.prev_revision IS NOT NULL
-                  AND (r.pos IS DISTINCT FROM r.prev_pos OR r.prog IS DISTINCT FROM r.prev_prog))
-               AS context_changed_on
+             a.status::text AS status
       FROM assignments a WHERE a.id = ANY(${ids}::uuid[])`;
+  // Rule 5: the recorded context intervals touching the range (Batch 4.1A).
+  const intervals = await loadContextIntervals(reader, tz, ids, {
+    from: input.from,
+    to: input.to,
+  });
 
   const assignments = new Map<string, AssignmentContextFacts>();
   const positions = new Set<string>();
   const programs = new Set<string>();
   for (const row of assignmentRows) {
+    const own = intervals.get(row.id) ?? [];
     assignments.set(row.id, {
       assignmentId: row.id,
       personId: row.person_id,
@@ -364,11 +351,12 @@ export async function loadPolicyFacts(
       startDate: fromDbDate(row.start_date),
       endDate: row.end_date ? fromDbDate(row.end_date) : null,
       status: row.status,
-      contextRecorded: row.context_recorded === true,
-      contextChangedOn: row.context_changed_on ? fromDbDate(row.context_changed_on) : null,
+      intervals: own,
     });
-    positions.add(row.position_id);
-    programs.add(row.program_id);
+    for (const i of own) {
+      if (i.positionId !== null) positions.add(i.positionId);
+      if (i.programId !== null) programs.add(i.programId);
+    }
   }
 
   const bindingRows = await reader.$queryRaw<BindingRow[]>`
