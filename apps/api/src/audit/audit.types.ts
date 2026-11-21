@@ -7,11 +7,14 @@ import { redactFreeText } from '../common/redaction.js';
  * - USER: an authenticated person (from Batch 3 on), identified by user id.
  * - SYSTEM: the application itself (scheduled work, automatic transitions), by component label.
  * - CLI: an operator command (bootstrap, recovery), labelled with the operator's stated name.
+ * - DEVICE: a registered kiosk (Phase 4, Batch 4.2), by its device id; the database refuses an id
+ *   that is not a registered device. Never a fictitious user.
  */
 export type AuditActor =
   | { readonly type: 'USER'; readonly userId: string }
   | { readonly type: 'SYSTEM'; readonly label: string }
-  | { readonly type: 'CLI'; readonly label: string };
+  | { readonly type: 'CLI'; readonly label: string }
+  | { readonly type: 'DEVICE'; readonly deviceId: string };
 
 export type AuditOutcomeValue = 'SUCCESS' | 'DENIED' | 'FAILURE';
 export type AuditSourceValue = 'API' | 'CLI' | 'SEED' | 'SYSTEM';
@@ -63,6 +66,7 @@ export const auditEventInputSchema = z
       z.object({ type: z.literal('USER'), userId: z.uuid() }).strict(),
       z.object({ type: z.literal('SYSTEM'), label }).strict(),
       z.object({ type: z.literal('CLI'), label }).strict(),
+      z.object({ type: z.literal('DEVICE'), deviceId: z.uuid() }).strict(),
     ]),
     subject: z
       .object({

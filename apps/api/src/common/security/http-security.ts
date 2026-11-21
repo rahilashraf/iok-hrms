@@ -51,8 +51,19 @@ function isParserError(error: unknown): error is ParserError {
  * JSON body parser whose failures are converted to safe problems. The underlying parser's
  * messages quote the rejected input (which may contain a password), so they are replaced.
  */
-export function jsonBodyParser(limitBytes: number) {
-  const parse = express.json({ limit: limitBytes, strict: true });
+export function jsonBodyParser(limitBytes: number, options: { captureRaw?: boolean } = {}) {
+  const parse = express.json({
+    limit: limitBytes,
+    strict: true,
+    // Batch 4.2: kiosk requests are signed over the exact body bytes (KIOSK-SECURITY §2.2).
+    ...(options.captureRaw
+      ? {
+          verify: (req: unknown, _res: unknown, buf: Buffer) => {
+            (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+          },
+        }
+      : {}),
+  });
   return (req: Request, res: Response, next: NextFunction): void => {
     parse(req, res, (error?: unknown) => {
       if (!error) {

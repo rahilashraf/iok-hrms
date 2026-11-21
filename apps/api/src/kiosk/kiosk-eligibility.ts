@@ -1,0 +1,87 @@
+import type { KioskAction } from '@iok/contracts';
+import { localDate } from '../common/local-date.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { loadPolicyFacts, resolveFromFacts } from '../attendance/policy-resolution.js';
+
+type Tx = Prisma.TransactionClient;
+
+export interface KioskEligibility {
+  /** At least one current ACTIVE assignment whose policy, at this instant, allows KIOSK capture. */
+  readonly eligible: boolean;
+  /** The kiosk action categories those policies allow (before the device's own actions). */
+  readonly policyActions: readonly KioskAction[];
+}
+
+const NOT_ELIGIBLE: KioskEligibility = Object.freeze({ eligible: false, policyActions: [] });
+
+/**
+ * Attendance eligibility for kiosk identification (KIOSK-SECURITY §4.6; P4-O1 option a; Batch 4.2).
+ *
+ * Generic and policy-driven: no program, position, job or role name is consulted. A Person is
+ * eligible while they are ACTIVE and hold at least one ACTIVE assignment in effect today (in the
+ * organization's time zone) under an ACTIVE engagement, whose attendance policy — resolved with
+ * the assignment's authoritative context AT `now` (Batch 4.1A instant context; the public
+ * date-based resolution is unchanged) — lists KIOSK among its recording methods. A NONE policy
+ * never allows kiosk capture. An assignment whose policy cannot be established (unresolved,
+ * conflicting, unreliable history) contributes nothing: eligibility fails closed, and the caller
+ * reveals nothing about why.
+ *
+ * Safeguarding enforcement stays inactive in Phase 4 (KIOSK-SECURITY §4.7): restrictions are
+ * expressed through device permitted actions and policy recording methods, both applied here or
+ * by the caller.
+ */
+export async function kioskEligibility(
+  tx: Tx,
+  personId: string,
+  now: Date,
+): Promise<KioskEligibility> {
+  const org = await tx.$queryRaw<{ tz: string }[]>`
+    SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
+  const today = localDate(now, org[0]?.tz ?? 'America/Toronto');
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT a.id
+    FROM persons p
+    JOIN assignments a ON a.person_id = p.id
+    JOIN engagements e ON e.id = a.engagement_id
+    WHERE p.id = ${personId}::uuid AND p.status = 'ACTIVE'
+      AND a.status = 'ACTIVE' AND a.start_date <= ${today}::date
+      AND (a.end_date IS NULL OR a.end_date >= ${today}::date)
+      AND e.status = 'ACTIVE' AND e.start_date <= ${today}::date
+      AND (e.end_date IS NULL OR e.end_date >= ${today}::date)
+    ORDER BY a.id`;
+  if (rows.length === 0) return NOT_ELIGIBLE;
+  const facts = await loadPolicyFacts(tx, {
+    assignmentIds: rows.map((r) => r.id),
+    from: today,
+    to: today,
+  });
+  const actions = new Set<KioskAction>();
+  let eligible = false;
+  for (const { id } of rows) {
+    const outcome = resolveFromFacts(facts, id, today, now);
+    if (!outcome.ok) continue;
+    const { mode, rules } = outcome.resolution;
+    if (mode === 'NONE' || !rules.recordingMethods.includes('KIOSK')) continue;
+    eligible = true;
+    for (const a of rules.kioskActions) actions.add(a);
+  }
+  if (!eligible) return NOT_ELIGIBLE;
+  return { eligible: true, policyActions: [...actions].sort() };
+}
+
+/**
+ * The kiosk identity confirmation (P4-D10): the preferred (else first given) name and the last
+ * name's initial; for an age-protected Person, the first name only. Nothing else.
+ */
+export function kioskDisplayName(p: {
+  legalGivenNames: string;
+  legalFamilyName: string | null;
+  preferredName: string | null;
+  ageProtected: boolean;
+}): string {
+  const first =
+    p.preferredName?.trim() || p.legalGivenNames.trim().split(/\s+/)[0] || p.legalGivenNames.trim();
+  if (p.ageProtected) return first;
+  const initial = p.legalFamilyName?.trim().charAt(0).toLocaleUpperCase('en-CA');
+  return initial ? `${first} ${initial}.` : first;
+}

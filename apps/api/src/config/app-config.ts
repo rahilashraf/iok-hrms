@@ -63,6 +63,13 @@ export interface AppConfig {
     readonly enrollmentTtlMs: number;
     readonly challengeMaxAttempts: number;
   };
+  /** Kiosks (Batch 4.2). Peppers are held here only; never logged, stored or returned. */
+  readonly kiosk: {
+    /** Current pepper (null: PIN features fail closed) and retired ones, by version. */
+    readonly pepper: { readonly version: number; readonly key: Buffer } | null;
+    readonly previousPeppers: readonly { readonly version: number; readonly key: Buffer }[];
+    readonly offlineAfterMinutes: number;
+  };
   /** Documents (Batch 2.10). Credentials are held here only; never logged or returned. */
   readonly documents: {
     readonly storage: 'none' | 'memory' | 'local' | 'google_drive';
@@ -172,6 +179,20 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       challengeTtlMs: env.MFA_CHALLENGE_TTL_SECONDS * 1000,
       enrollmentTtlMs: env.MFA_ENROLLMENT_TTL_MINUTES * 60_000,
       challengeMaxAttempts: env.MFA_CHALLENGE_MAX_ATTEMPTS,
+    }),
+    kiosk: Object.freeze({
+      pepper: env.KIOSK_PIN_PEPPER
+        ? Object.freeze({
+            version: env.KIOSK_PIN_PEPPER_VERSION,
+            key: decodeKey(env.KIOSK_PIN_PEPPER),
+          })
+        : null,
+      previousPeppers: Object.freeze(
+        env.KIOSK_PIN_PREVIOUS_PEPPERS.map((p) =>
+          Object.freeze({ version: p.version, key: decodeKey(p.key) }),
+        ),
+      ),
+      offlineAfterMinutes: env.KIOSK_OFFLINE_AFTER_MINUTES,
     }),
     documents: Object.freeze({
       storage: env.DOCUMENT_STORAGE,

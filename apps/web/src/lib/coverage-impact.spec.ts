@@ -346,6 +346,7 @@ describe('notification wording (P37-8)', () => {
     kind: 'COVERAGE_ASSIGNED',
     createdAt: '2026-11-16T12:00:00.000Z',
     readAt: null,
+    security: null,
     details: {
       localDate: '2026-12-01',
       localStartTime: '09:00',

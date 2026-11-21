@@ -13,6 +13,20 @@ export const NOTIFICATION_TITLE: Record<NotificationKind, string> = {
   COVERAGE_RELEASED: 'Cover no longer needed',
   DUTY_COVERED: 'Your duty is covered',
   OVERLAP_REVOKED: 'Schedule update',
+  KIOSK_SECURITY_NOTICE: 'Kiosk security notice',
+  KIOSK_PIN_LOCKOUT_NOTICE: 'Kiosk PIN lockout',
+};
+
+/** Batch 4.2 (4.2-Q2): neutral wording for kiosk security notices; never a secret or a reason. */
+const KIOSK_EVENT_TEXT: Record<string, string> = {
+  ENROLLMENT_IP_LIMIT: 'Repeated failed kiosk enrollment attempts from one network address.',
+  ENROLLMENT_GLOBAL_LIMIT: 'Many failed kiosk enrollment attempts in the last hour.',
+  DEVICE_THROTTLED: 'A kiosk is throttled after many failed PIN attempts.',
+  PERSON_DEVICE_LOCKED: 'A Person was locked on one kiosk after failed PIN attempts.',
+  PERSON_REPEATED_DEVICE_LOCKS: 'A Person was locked on kiosks more than once today.',
+  PERSON_LOCKED: 'A Person’s kiosk PIN is locked on every kiosk.',
+  ORGANIZATION_FAILURE_THRESHOLD: 'More than 100 failed kiosk PIN attempts in the last hour.',
+  NETWORK_UNEXPECTED: 'A kiosk was used from outside its location’s allowed networks.',
 };
 
 function dayText(date: string): string {
@@ -28,6 +42,12 @@ function dayText(date: string): string {
 
 /** One plain sentence for a notification. */
 export function notificationText(n: Notification): string {
+  if (n.kind === 'KIOSK_SECURITY_NOTICE' || n.kind === 'KIOSK_PIN_LOCKOUT_NOTICE') {
+    const sec = n.security;
+    if (n.detailsWithheld || !sec) return 'There is a kiosk security notice.';
+    const who = [sec.personName, sec.deviceName].filter((x): x is string => x !== null);
+    return `${KIOSK_EVENT_TEXT[sec.eventType] ?? 'Kiosk security notice.'}${who.length > 0 ? ` (${who.join(' · ')})` : ''}`;
+  }
   const d = n.details;
   if (n.detailsWithheld || !d) {
     return 'There is an update to your schedule. Open My Schedule to see it.';
@@ -47,5 +67,8 @@ export function notificationText(n: Notification): string {
 
 /** Where a notification leads: the caller's own schedule for that day (never a manager page). */
 export function notificationHref(n: Notification): string {
+  // Kiosk notices have no destination page yet (the kiosk management view is Batch 4.8).
+  if (n.kind === 'KIOSK_SECURITY_NOTICE' || n.kind === 'KIOSK_PIN_LOCKOUT_NOTICE')
+    return '/notifications';
   return n.link ? `/my-schedule?from=${n.link.from}&to=${n.link.to}` : '/my-schedule';
 }

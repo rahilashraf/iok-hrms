@@ -85,6 +85,9 @@ CREATE UNIQUE INDEX "kiosk_devices_enrollment_code_key" ON "kiosk_devices"("enro
   WHERE "enrollment_code_hash" IS NOT NULL;
 CREATE UNIQUE INDEX "kiosk_devices_rotation_code_key" ON "kiosk_devices"("rotation_code_hash")
   WHERE "rotation_code_hash" IS NOT NULL;
+-- A key belongs to one device, ever (a revoked device's key is never accepted again).
+CREATE UNIQUE INDEX "kiosk_devices_public_key_key" ON "kiosk_devices"("public_key")
+  WHERE "public_key" IS NOT NULL;
 ALTER TABLE "kiosk_devices" ADD CONSTRAINT "kiosk_devices_work_location_id_fkey"
   FOREIGN KEY ("work_location_id") REFERENCES "work_locations"("id") ON DELETE RESTRICT ON UPDATE RESTRICT;
 ALTER TABLE "kiosk_devices" ADD CONSTRAINT "kiosk_devices_created_by_id_fkey"
@@ -409,7 +412,7 @@ CREATE TABLE "kiosk_auth_attempts" (
       ("number_hmac" IS NULL) = ("pepper_version" IS NULL)
       AND ("number_hmac" IS NULL OR octet_length("number_hmac") = 32)
       AND (("outcome" = 'ENROLLMENT_FAILED') = ("device_id" IS NULL))
-      AND ("outcome" NOT IN ('ENROLLMENT_FAILED', 'ROTATION_FAILED', 'THROTTLED')
+      AND ("outcome" NOT IN ('ENROLLMENT_FAILED', 'ROTATION_FAILED', 'THROTTLED', 'DEVICE_REFUSED')
            OR ("number_hmac" IS NULL AND "person_id" IS NULL))
       AND ("outcome" <> 'UNKNOWN_NUMBER' OR "person_id" IS NULL))
 );

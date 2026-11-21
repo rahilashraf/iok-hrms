@@ -79,6 +79,11 @@ const originList = z
  * Synthetic MFA keys used by the test suites (derived from public labels). They are not
  * secrets, which is exactly why production must never run with them.
  */
+/** Synthetic kiosk PIN pepper used by the test suites (public label; never a production secret). */
+const SYNTHETIC_PIN_PEPPERS: readonly string[] = [
+  'iok-hrms synthetic kiosk pepper - not a secret',
+].map((label) => createHash('sha256').update(label).digest('base64'));
+
 const SYNTHETIC_MFA_KEYS: readonly string[] = [
   'iok-hrms synthetic test key - not a secret',
   'iok-hrms e2e synthetic key',
@@ -170,6 +175,45 @@ export const envSchema = z
       .string({ error: 'is required (base64 of 32 random bytes)' })
       .trim()
       .refine(isEncryptionKey, 'must be base64 of exactly 32 random bytes'),
+    // Kiosk PINs (Phase 4, Batch 4.2; KIOSK-SECURITY §4.3). A 32-byte random pepper, never stored
+    // in the database. Optional: without it, PIN issuance and kiosk identification fail closed
+    // (503); production provisioning is a prerequisite (docs/DEPLOYMENT.md).
+    KIOSK_PIN_PEPPER: z
+      .string()
+      .trim()
+      .optional()
+      .refine(
+        (v) => v === undefined || isEncryptionKey(v),
+        'must be base64 of exactly 32 random bytes',
+      ),
+    KIOSK_PIN_PEPPER_VERSION: boundedInt(1, 32_767, 1),
+    /** Retired peppers kept for verification only: `version:base64,version:base64`. */
+    KIOSK_PIN_PREVIOUS_PEPPERS: z
+      .string()
+      .trim()
+      .optional()
+      .transform((value) =>
+        (value ?? '')
+          .split(',')
+          .map((k) => k.trim())
+          .filter((k) => k !== '')
+          .map((k) => {
+            const [v, key] = k.split(':');
+            return { version: Number(v), key: key ?? '' };
+          }),
+      )
+      .refine(
+        (list) =>
+          list.every(
+            (p) =>
+              Number.isInteger(p.version) &&
+              p.version >= 1 &&
+              p.version <= 32_767 &&
+              isEncryptionKey(p.key),
+          ),
+        'must be comma-separated version:base64 pairs (32-byte keys)',
+      ),
+    KIOSK_OFFLINE_AFTER_MINUTES: boundedInt(1, 1440, 30),
     MFA_ENCRYPTION_PREVIOUS_KEYS: z
       .string()
       .trim()
@@ -283,6 +327,14 @@ export const envSchema = z
           message: 'must not be false in production',
         });
       }
+      if (env.KIOSK_PIN_PEPPER && SYNTHETIC_PIN_PEPPERS.includes(env.KIOSK_PIN_PEPPER)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['KIOSK_PIN_PEPPER'],
+          message:
+            'is a published test pepper; generate a random production pepper (docs/DEPLOYMENT.md)',
+        });
+      }
       if (SYNTHETIC_MFA_KEYS.includes(env.MFA_ENCRYPTION_KEY)) {
         ctx.addIssue({
           code: 'custom',
@@ -326,6 +378,13 @@ export const envSchema = z
           });
         }
       }
+    }
+    if (env.KIOSK_PIN_PREVIOUS_PEPPERS.some((p) => p.version === env.KIOSK_PIN_PEPPER_VERSION)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['KIOSK_PIN_PREVIOUS_PEPPERS'],
+        message: 'must not reuse the current KIOSK_PIN_PEPPER_VERSION',
+      });
     }
     if (env.MFA_ENCRYPTION_PREVIOUS_KEYS.includes(env.MFA_ENCRYPTION_KEY)) {
       ctx.addIssue({

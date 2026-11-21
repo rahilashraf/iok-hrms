@@ -95,6 +95,30 @@ export const ERROR_CODES = [
   'POLICY_RESOLUTION_CONFLICT',
   /** Batch 4.1: the assignment is cancelled or not in effect on the date. */
   'ASSIGNMENT_NOT_IN_EFFECT',
+  /** Batch 4.2: unknown number, wrong PIN, locked, suspended or ineligible (never which). */
+  'KIOSK_IDENTIFICATION_FAILED',
+  /** Batch 4.2: the device is throttled (P4-D5) or its nonce supply is exhausted. */
+  'KIOSK_THROTTLED',
+  /** Batch 4.2: missing, unknown, revoked or pending device, or any signature failure (generic). */
+  'DEVICE_NOT_REGISTERED',
+  /** Batch 4.2: the device is administratively suspended (no identification). */
+  'DEVICE_SUSPENDED',
+  /** Batch 4.2: an invalid, expired or used enrollment code (generic, review F14). */
+  'ENROLLMENT_INVALID',
+  /** Batch 4.2 (4.2-Q1): an invalid rotation (code, proof or key); the old key stays valid. */
+  'ROTATION_INVALID',
+  /** Batch 4.2 (P4-D7): refuse mode needs separate Owner authorization. */
+  'NETWORK_MODE_NOT_AUTHORIZED',
+  /** Batch 4.2: a replay of a response carrying a one-time secret is refused, not repeated. */
+  'REPLAY_NOT_ALLOWED',
+  /** Batch 4.2: the interaction token is missing, expired, used up or revoked. */
+  'INTERACTION_EXPIRED',
+  /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
+  'ATTENDANCE_NUMBER_UNAVAILABLE',
+  /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */
+  'ATTENDANCE_NUMBER_EXHAUSTED',
+  /** Batch 4.2: the Person needs an attendance number before a PIN can be set. */
+  'ATTENDANCE_NUMBER_REQUIRED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',
   'RATE_LIMITED',

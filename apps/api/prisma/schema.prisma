@@ -2457,6 +2457,8 @@ enum KioskAuthOutcome {
   THROTTLED
   ENROLLMENT_FAILED
   ROTATION_FAILED
+  /// A known device refused (revoked, pending, bad signature, stale version or replayed nonce).
+  DEVICE_REFUSED
 
   @@map("kiosk_auth_outcome")
 }

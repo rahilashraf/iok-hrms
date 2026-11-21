@@ -99,6 +99,8 @@ export async function createApp(
     `${API_BASE_PATH}${SCHEDULE_ROUTES.timetable}`,
     jsonBodyParser(Math.max(config.http.bodyLimitBytes, TIMETABLE_BODY_LIMIT_BYTES)),
   );
+  // Batch 4.2: device routes keep the raw body bytes for signature verification.
+  app.use(`${API_BASE_PATH}/kiosk`, jsonBodyParser(config.http.bodyLimitBytes, { captureRaw: true }));
   app.use(jsonBodyParser(config.http.bodyLimitBytes));
 
   app.setGlobalPrefix(API_GLOBAL_PREFIX);

@@ -13,9 +13,15 @@ export const TEST_MFA_ENCRYPTION_KEY = createHash('sha256')
   .update('iok-hrms synthetic test key - not a secret')
   .digest('base64');
 
+/** Synthetic kiosk PIN pepper for tests only (Batch 4.2), derived from a public label. */
+export const TEST_KIOSK_PIN_PEPPER = createHash('sha256')
+  .update('iok-hrms synthetic kiosk pepper - not a secret')
+  .digest('base64');
+
 /** Environment additions every test process needs (also for spawned CLI processes). */
 export const TEST_ENV: NodeJS.ProcessEnv = {
   MFA_ENCRYPTION_KEY: process.env.MFA_ENCRYPTION_KEY ?? TEST_MFA_ENCRYPTION_KEY,
+  KIOSK_PIN_PEPPER: process.env.KIOSK_PIN_PEPPER ?? TEST_KIOSK_PIN_PEPPER,
 };
 
 /** Load configuration from the test environment, with optional overrides. */

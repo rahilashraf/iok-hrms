@@ -30,6 +30,10 @@ export const NOTIFICATION_KINDS = [
   'DUTY_COVERED',
   /** Defined by DATA-MODEL; not emitted in Batch 3.5 (P35-5). */
   'OVERLAP_REVOKED',
+  /** Batch 4.2 (4.2-Q2): device, network, enrollment and organization security notices. */
+  'KIOSK_SECURITY_NOTICE',
+  /** Batch 4.2 (4.2-Q2): Person-related PIN lockout notices. */
+  'KIOSK_PIN_LOCKOUT_NOTICE',
 ] as const;
 export const notificationKindSchema = z.enum(NOTIFICATION_KINDS);
 export type NotificationKind = z.infer<typeof notificationKindSchema>;
@@ -62,6 +66,31 @@ export const notificationDetailsSchema = z
   })
   .strict();
 
+/**
+ * Batch 4.2 (4.2-Q2): a kiosk security notice, built at read time from the security event and the
+ * reader's CURRENT authority (`kiosks.manage` or `attendance.manage_pins` organization-wide, with
+ * age protection for the Person's name). Never a PIN, code, token, key, or failure detail.
+ */
+export const kioskSecurityNoticeDetailsSchema = z
+  .object({
+    eventType: z.enum([
+      'ENROLLMENT_IP_LIMIT',
+      'ENROLLMENT_GLOBAL_LIMIT',
+      'DEVICE_THROTTLED',
+      'PERSON_DEVICE_LOCKED',
+      'PERSON_REPEATED_DEVICE_LOCKS',
+      'PERSON_LOCKED',
+      'ORGANIZATION_FAILURE_THRESHOLD',
+      'NETWORK_UNEXPECTED',
+    ]),
+    occurredAt: isoDateTime,
+    deviceName: z.string().nullable(),
+    /** Null when the reader may not see the Person (age protection) or none is involved. */
+    personName: z.string().nullable(),
+  })
+  .strict();
+export type KioskSecurityNoticeDetails = z.infer<typeof kioskSecurityNoticeDetailsSchema>;
+
 export const notificationSchema = z
   .object({
     id: z.uuid(),
@@ -70,6 +99,8 @@ export const notificationSchema = z
     readAt: isoDateTime.nullable(),
     /** Null when the reader no longer holds `schedules.read` covering their own Person. */
     details: notificationDetailsSchema.nullable(),
+    /** Batch 4.2: kiosk security notice content (null for schedule notices or when withheld). */
+    security: kioskSecurityNoticeDetailsSchema.nullable(),
     detailsWithheld: z.boolean(),
     /** Where to look: the caller's own schedule for that day (never a manager route). */
     link: z

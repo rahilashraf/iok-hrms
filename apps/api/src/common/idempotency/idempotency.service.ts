@@ -78,6 +78,61 @@ export class IdempotencyService {
     };
   }
 
+  /**
+   * Batch 4.2: idempotency for a response that carries a ONE-TIME SECRET (an enrollment or
+   * rotation code, an administrator-issued PIN). The key is locked and recorded exactly like
+   * {@link run}, but the response body is NEVER stored: a replay of the same request is refused
+   * with `409 REPLAY_NOT_ALLOWED` (the operation is not repeated and nothing is disclosed); a
+   * different request with the key is `409 CONFLICT`.
+   */
+  async runSecret<T>(
+    tx: Prisma.TransactionClient,
+    request: IdempotentRequest,
+    work: () => Promise<{ status: number; body: T }>,
+  ): Promise<{ status: number; body: T }> {
+    if (request.key === null) return work();
+    const hash = requestHash(request.scope, request.body);
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(${IDEMPOTENCY_LOCK_CLASS}::int,
+                                   hashtext(${`${request.actorUserId}:${request.key}`}))`;
+    const now = this.clock.now();
+    const existing = await tx.idempotencyKey.findUnique({
+      where: { actorUserId_key: { actorUserId: request.actorUserId, key: request.key } },
+    });
+    if (existing && existing.expiresAt > now) {
+      if (!Buffer.from(existing.requestHash).equals(hash)) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'This Idempotency-Key was already used for a different request. Use a new key.',
+        );
+      }
+      throw new AccessRefusal(
+        'REPLAY_NOT_ALLOWED',
+        'This request was already completed. Its one-time result is not shown again.',
+      );
+    }
+    const result = await work();
+    await tx.$executeRaw`
+      DELETE FROM idempotency_keys WHERE id IN (
+        SELECT id FROM idempotency_keys WHERE expires_at <= ${now}::timestamptz
+        ORDER BY expires_at LIMIT ${PURGE_BATCH})`;
+    if (existing) await tx.idempotencyKey.deleteMany({ where: { id: existing.id } });
+    await tx.idempotencyKey.create({
+      data: {
+        actorUserId: request.actorUserId,
+        key: request.key,
+        scope: request.scope,
+        requestHash: new Uint8Array(hash),
+        responseStatus: result.status,
+        // Never the secret-bearing body (no response replay for these routes).
+        responseBody: { replay: 'refused' },
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + IDEMPOTENCY_WINDOW_MS),
+      },
+    });
+    return result;
+  }
+
   async run<T>(
     tx: Prisma.TransactionClient,
     request: IdempotentRequest,
