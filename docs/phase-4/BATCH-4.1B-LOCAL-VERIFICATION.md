@@ -15,26 +15,33 @@ Every failure, refusal, skip, interruption and retry is recorded below.
 
 ## 1. Run 2 (full suite) on `d854b00` (HEAD `2bd5233`, clean install, clean tree)
 
-| #     | Check                                                    | Result                                                                                                                                                                              |
-| ----- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 01    | Format                                                   | Pass                                                                                                                                                                                |
-| 02    | Lint (ESLint 10.14.0, `@next/eslint-plugin-next` 16.4.6) | Pass                                                                                                                                                                                |
-| 03    | Typecheck                                                | Pass                                                                                                                                                                                |
-| 04    | Unit                                                     | Pass: contracts 161, web 137, API 540 (**838/838**)                                                                                                                                 |
-| 05–09 | Prisma, fresh DB, migrate, drift, status                 | Pass: schema valid; all 43 migrations applied to a fresh database; "No difference detected"; "Database schema is up to date"                                                        |
-| 10    | Integration                                              | **Exit 1: 1,289 passed, 1 failed, 1 skipped (1,291)**, 106 files, 907 s. The failure is a pre-existing fixture collision and the skip is time-of-day conditional (§2). Run 3 below. |
-| 10b   | Performance smoke                                        | **14/14** (256 s); thresholds unchanged                                                                                                                                             |
-| 11    | Build                                                    | Pass: Next.js 16.4.6; **no refusal**                                                                                                                                                |
-| 12    | Browser, first pass                                      | **159/159** (6.7 min); its build had no refusal                                                                                                                                     |
-| 12b   | Browser, second pass                                     | **159/159** (6.5 min, same database); its build had no refusal                                                                                                                      |
-| 13    | Dependency audit (`--prod --audit-level high`)           | **Pass: "No known vulnerabilities found"** (§4)                                                                                                                                     |
-| 14    | Secret scan                                              | Pass: 387 commits, no leaks                                                                                                                                                         |
-| 15    | Backup and restore                                       | Pass                                                                                                                                                                                |
-| S31   | Phase 3 full-volume performance gate                     | **10/10** (411 s); thresholds unchanged                                                                                                                                             |
+| #     | Check                                                    | Result                                                                                                                                                                                     |
+| ----- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 01    | Format                                                   | Pass                                                                                                                                                                                       |
+| 02    | Lint (ESLint 10.14.0, `@next/eslint-plugin-next` 16.4.6) | Pass                                                                                                                                                                                       |
+| 03    | Typecheck                                                | Pass                                                                                                                                                                                       |
+| 04    | Unit                                                     | Pass: contracts 161, web 137, API 540 (**838/838**)                                                                                                                                        |
+| 05–09 | Prisma, fresh DB, migrate, drift, status                 | Pass: schema valid; all 43 migrations applied to a fresh database; "No difference detected"; "Database schema is up to date"                                                               |
+| 10    | Integration                                              | **Exit 1: 1,289 passed, 1 failed, 1 skipped (1,291)**, 106 files, 907 s. The failure is a pre-existing fixture collision and the skip is time-of-day conditional (§2). Runs 3 and 4 below. |
+| 10b   | Performance smoke                                        | **14/14** (256 s); thresholds unchanged                                                                                                                                                    |
+| 11    | Build                                                    | Pass: Next.js 16.4.6; **no refusal**                                                                                                                                                       |
+| 12    | Browser, first pass                                      | **159/159** (6.7 min); its build had no refusal                                                                                                                                            |
+| 12b   | Browser, second pass                                     | **159/159** (6.5 min, same database); its build had no refusal                                                                                                                             |
+| 13    | Dependency audit (`--prod --audit-level high`)           | **Pass: "No known vulnerabilities found"** (§4)                                                                                                                                            |
+| 14    | Secret scan                                              | Pass: 387 commits, no leaks                                                                                                                                                                |
+| 15    | Backup and restore                                       | Pass                                                                                                                                                                                       |
+| S31   | Phase 3 full-volume performance gate                     | **10/10** (411 s); thresholds unchanged                                                                                                                                                    |
 
 **Next.js build-gate refusals in run 2: none** (checks 11, 12 and 12b). The 4.1A run 6 had three refusals, each followed by a passing retry (D-10).
 
-**Run 3 (integration only, same code):** in progress (recorded on completion).
+**Integration re-runs on the same code:**
+
+- **Run 3 (invalid; operator error):** 1,287 passed, 3 failed, 1 skipped. I ran it against the database left by run 2 and the targeted re-runs, without the fresh database that check 06 creates. Three tests that assume a fresh database then failed:
+  - `people.int-spec.ts` › "creates an adult with … a work email and phone" and › "matches a work email or phone exactly": both use fixed work phones (`(519) 555-0142`, `+15195550177`) that the previous run had already stored, so `POST /people` returned 409 `POSSIBLE_DUPLICATE`.
+  - `people-concurrency.int-spec.ts` › "one confirmation token used twice at once creates exactly one Person": it counts duplicate reviews across the whole database by a fixed reason, and found the previous run's row as well (2, expected 1).
+  - The run-2 failure (`schedules-publication-concurrency`) passed in run 3.
+  - Run 3 is not counted as evidence either way.
+- **Run 4 (fresh database, as check 06):** in progress (recorded on completion).
 
 ## 2. Integration failure and skip in run 2
 
@@ -50,7 +57,7 @@ Every failure, refusal, skip, interruption and retry is recorded below.
 - **Not caused by this batch:**
   - `test/support/work.ts` and all of `src` and `test` are unchanged from `a3ecc49`; it was last changed in Batch 2.4.
   - The duplicate check is the intended product behaviour.
-- **Re-run:** the spec file passed **6/6 three times in a row**, and passed again in run 3.
+- **Re-run:** the spec file passed **6/6 three times in a row**, and passed again in run 3 (run 4: see §1).
 - **Not fixed here:** the batch authorizes no test changes, and fixtures are not to be changed without separate demonstration and approval. **Recommended follow-up (test-only):** derive the surname from the full UUID so names cannot collide.
 
 ### 2.2 Skip: time-of-day conditional (pre-existing)
