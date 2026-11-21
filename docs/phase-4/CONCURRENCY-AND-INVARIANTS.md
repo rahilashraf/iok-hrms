@@ -1,6 +1,6 @@
 # Phase 4 — Concurrency, Idempotency and Invariants
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 ## 1. Principles
 
@@ -62,6 +62,13 @@
 **Locks attendance never takes** (review F19): the program row, the timetable advisory lock and the access-control lock (except administrative paths, (1)). A kiosk capture can still **wait** on a Person row that a publication in progress has locked; the wait is bounded by that publication and measured by AT80.
 
 **Phase 2 assignment mutations and the Person lock** (review F13): race 4.4 assumes that Phase 2 assignment end, transfer and cancel take the Person row lock. That is a change to accepted Phase 2 code; the Owner approved it (P4-D30 option a) for Batch 4.3, **subject to** a lock-order analysis, deterministic barrier tests and Phase 2 regression verification in that batch. Lock analysis: those paths currently lock the assignment and engagement rows; adding `persons FOR UPDATE` before them follows order (4) and matches Phase 3 publication, so no new cycle is introduced, but every Phase 2 path that later locks a Person must be audited for order. The recompute request written by the assignment change remains as a second safeguard.
+
+**Batch 4.2 (implemented) follows this order:**
+
+- **Identify:** (3) device `FOR SHARE` → a per-device advisory transaction lock (class 7402; serializes one kiosk's attempts so throttle and token replacement are exact) → (5) identity `FOR UPDATE` (by number) → the `kiosk_person_device_locks` row `FOR UPDATE`. Security events take a per-(type, subject) advisory lock (class 7403) last.
+- **Identity administration:** (1) access lock → (2) idempotency → (4) the Person row `FOR UPDATE` (prepares for the 4.3 Person lock, P4-D30) → (5) identity `FOR UPDATE`.
+- **Device lifecycle:** (1) → (2) → device `FOR UPDATE`. **Enrollment:** a global advisory lock (class 7404) for the limit counts, then the device `FOR UPDATE`.
+- **Authenticated operations** re-lock the device `FOR SHARE` inside their own transaction and re-check status and credential version (race 4.7, device-authentication portion).
 
 ## 4. Deterministic race handling
 

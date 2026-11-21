@@ -1,6 +1,6 @@
 # Phase 4 — Proposed Data Model (PostgreSQL / Prisma)
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** Table and column names remain candidates, finalized in each batch's migration review; no migration is created.
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** Table and column names remain candidates, finalized in each batch's migration review; no migration is created. **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 **Conventions** (existing):
 
@@ -97,6 +97,23 @@ Constraints and indexes:
 | `kiosk_person_device_locks` | person_id, device_id (PK together), failed_count, locked_until, lock_level, updated_at                                                                                                                                                                                                                                                                                                        | Per-(device, Person) lockout (P4-D5; re-review finding 11). Attempts while locked count only toward the device throttle |
 | `kiosk_interaction_tokens`  | token_hash PK, device_id, person_id, pin_version, credential_version, expires_at, actions_remaining                                                                                                                                                                                                                                                                                           | Purged on expiry                                                                                                        |
 | `kiosk_auth_attempts`       | id, device_id null, number_hmac null, outcome enum, at                                                                                                                                                                                                                                                                                                                                        | INDEX (device_id, at); (number_hash, at). Retention per P4-D24.                                                         |
+
+**As implemented in Batch 4.2** (migrations `20261127120000_kiosk_enums`, `20261127130000_kiosk_authentication`):
+
+| Table                            | Notes                                                                                                                                                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kiosk_devices`                  | As above, plus rotation code hash/expiry, `enrolled_at`, `revoked_at`, `suspended_at`; state CHECK per status; key 91 bytes; partial unique indexes on live code hashes and public keys; lifecycle trigger (REVOKED terminal; key and version change together, version + 1); no delete |
+| `kiosk_device_health`            | **Separate** row: `last_seen_at` (throttled to once a minute), app version, skew, last source IP                                                                                                       |
+| `kiosk_location_networks`        | Replaces `kiosk_device_networks`: per WorkLocation, `cidr inet` with a host-bits CHECK                                                                                                                  |
+| `kiosk_nonces`                   | `nonce_hash` (SHA-256), `credential_version`, `expires_at`                                                                                                                                              |
+| `attendance_number_reservations` | Permanent: a number is never reused; only `retired_at` may be set, once; one live reservation per Person                                                                                               |
+| `attendance_identities`          | Composite FK to its live reservation; `pin_set_method`, `suspended_at`, `failure_epoch_at`, `lock_level`; guard: PIN version never decreases, a new hash needs version + 1                              |
+| `kiosk_person_device_locks`      | `consecutive_failures`, `locked_until`                                                                                                                                                                  |
+| `kiosk_interaction_tokens`       | Update guard: only a decrement of `actions_remaining` by 1                                                                                                                                              |
+| `kiosk_auth_attempts`            | Append-only; `person_id` for known numbers; outcome enum includes enrollment, rotation, throttle and device refusals; deletion only of rows older than 90 days                                         |
+| `kiosk_security_events`          | Append-only (4.2-Q2)                                                                                                                                                                                    |
+
+`notifications` gained the kiosk notice kinds and subject type (three schedule columns nullable for kiosk notices only, CHECK and insert guard); `audit_events` gained the DEVICE actor foreign key. The invariant view gained K1–K5.
 
 ## 5. Timeline (derived)
 

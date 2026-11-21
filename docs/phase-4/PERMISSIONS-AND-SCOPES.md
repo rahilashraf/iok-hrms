@@ -1,6 +1,6 @@
 # Phase 4 — Permissions and Scopes
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 ## 1. Approved basis
 
@@ -57,6 +57,8 @@
   - device locations and kiosk logs are visible only to `kiosks.manage`;
   - kiosk display rules are in KIOSK-SECURITY §4.7.
 - **Payroll Staff:** no attendance-edit authority (approved principle). Read access to **approved** attendance is a Phase 6 decision (P4-D21).
+
+**Batch 4.2 (implemented):** `kiosks.manage` (ORGANIZATION) for devices, networks and device notices. `attendance.manage_pins`: reads need coverage of one open assignment of the Person; issue, number change, unlock, suspend and restore need coverage of **every** open assignment or ORGANIZATION scope, and ORGANIZATION scope when the Person has none (4.2-Q3); age-protected Persons also need `workforce.read_minors` coverage (otherwise `404`). Lockout notices go to ORGANIZATION-scoped `attendance.manage_pins` holders, filtered by `workforce.read_minors`. Self-set PIN is SELF with password and TOTP step-up.
 
 ## 4. Separation of duties (API-enforced)
 

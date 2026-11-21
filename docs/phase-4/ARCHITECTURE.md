@@ -1,6 +1,6 @@
 # Phase 4 — Architecture
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 Approved requirements are cited from [`REQUIREMENTS.md`](REQUIREMENTS.md). Open questions are cited as `P4-D*` from [`OPEN-DECISIONS.md`](OPEN-DECISIONS.md).
 
@@ -416,6 +416,8 @@ The full threat model is in KIOSK-SECURITY §6.
 - **Database-enforced invariants:** append-only evidence, one open session per Person, one open break per session, one live confirmation per occurrence and Person, unique idempotency keys, approval and derivation binding, and audit append-only (CONCURRENCY §2).
 - **API-enforced rules:** scope, self-approval, correction and approval separation, policy windows, published-only matching.
 - **Monitoring:** PIN failure rates per device and Person, revoked-device attempts, device last-seen, exception backlog.
+
+**Batch 4.2 module:** `apps/api/src/kiosk/` (KioskModule) holds device authentication (`KioskDeviceAuth`), device flows (enroll, rotate, nonce, heartbeat), device administration, identity and PIN administration, identification and interaction tokens, eligibility, and security events. It depends on Access, Auth (step-up) and Idempotency, and writes notices into the Phase 3.5 notification tables. Kiosk routes take the raw body (captured before JSON parsing) for signature checks. Exported primitives for 4.3/4.4: `KioskDeviceAuth.authenticate`/`lockDevice`, `KioskIdentifyService.validateInteraction`/`consumeInteractionAction` (BATCH-4.2-NOTES §9).
 
 ## 15. Operations
 

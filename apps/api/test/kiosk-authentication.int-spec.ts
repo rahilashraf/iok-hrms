@@ -1114,6 +1114,64 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       expect(audit.actorType).toBe('DEVICE');
     });
 
+    it('a rotation or revocation committed after authentication refuses the operation transaction', async () => {
+      // The window between the signature check and the operation's own transaction: the context
+      // was authenticated at credential version 1, then the device changed (CONCURRENCY §3 (3)).
+      const svc = app.get(KioskIdentifyService);
+      const ctxOf = (kiosk: TestKiosk, version: number) => ({
+        deviceId: kiosk.deviceId,
+        credentialVersion: version,
+        status: 'ACTIVE' as const,
+        workLocationId: locationId,
+        permittedActions: ['CLOCK' as const],
+        sourceIp: null,
+        networkUnexpected: false,
+      });
+      const k = await enrolledKiosk();
+      const stale = ctxOf(k, 1);
+      let dv = await device(k.deviceId);
+      const re = reEnrollKioskResponseSchema.parse(
+        (
+          await call(owner)(
+            'post',
+            `/attendance/kiosks/${k.deviceId}/re-enroll`,
+            { version: dv.version, reason: 'Rotate' },
+            randomUUID(),
+          )
+        ).body,
+      );
+      expect((await k.rotate(re.enrollmentCode, await newKioskKey())).status).toBe(200);
+      const attemptsBefore = await prisma.kioskAuthAttempt.count({ where: { deviceId: k.deviceId } });
+      await expect(
+        svc.identify(stale, { attendanceNumber: cred.number, pin: cred.pin }),
+      ).rejects.toMatchObject({ code: 'DEVICE_NOT_REGISTERED' });
+      // Refused before any PIN work: no attempt recorded, no token issued.
+      expect(await prisma.kioskAuthAttempt.count({ where: { deviceId: k.deviceId } })).toBe(
+        attemptsBefore,
+      );
+      expect(await prisma.kioskInteractionToken.count({ where: { deviceId: k.deviceId } })).toBe(0);
+      // The current version still works through the service.
+      await expect(
+        svc.identify(ctxOf(k, 2), { attendanceNumber: cred.number, pin: cred.pin }),
+      ).resolves.toHaveProperty('interactionToken');
+
+      const r = await enrolledKiosk();
+      dv = await device(r.deviceId);
+      ok(
+        await call(owner)(
+          'post',
+          `/attendance/kiosks/${r.deviceId}/revoke`,
+          { version: dv.version, reason: 'Synthetic revocation' },
+          randomUUID(),
+        ),
+        200,
+        (v) => v,
+      );
+      await expect(
+        svc.identify(ctxOf(r, 1), { attendanceNumber: cred.number, pin: cred.pin }),
+      ).rejects.toMatchObject({ code: 'DEVICE_NOT_REGISTERED' });
+    });
+
     it('lost key: the old device is revoked and the tablet registered as a new device; history kept', async () => {
       const lost = await enrolledKiosk();
       ok(await lost.identify(cred.number, cred.pin), 200, (v) => v);
