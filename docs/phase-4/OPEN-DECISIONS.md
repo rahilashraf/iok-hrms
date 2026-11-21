@@ -95,6 +95,41 @@ F8 remains mandatory before production; the development merge exception does not
 
 No production role or permission is changed in this batch. The pre-production privilege verification requirement is preserved (ROADMAP §3).
 
+## 0c. Batch 4.1B decisions (2026-11-21)
+
+Batch 4.1B (dependency security remediation) was authorized on 2026-11-21. Implementation and evidence: BATCH-4.1B-NOTES.md.
+
+- **Decision 1, `effect` / Prisma: options A + B.**
+  - A scoped pnpm override `@prisma/config>effect` → 3.22.5, keeping stable Prisma 7.10.1 (Prisma 8 is release candidates only).
+  - The Prisma CLI bundle's embedded `effect` 3.20.0 is **not** remediated. It is an unresolved, tooling-only residual until a stable Prisma release ships patched bundled code.
+  - The CLI is not patched by hand, and no automated monitoring is added.
+- **Decision 2, Next.js:** `next` and `@next/eslint-plugin-next` 16.4.6. **Done:** the seven advisories are remediated and the build refusals stopped. D-10 is closed on merge.
+- **Decision 3, `minimatch`:** ESLint 10.15.0 if it eliminates the advisory. **Stopped:** it does not, because `typescript-eslint` 8.72.1 still requires `minimatch` ^10.2.2. ESLint was reverted, and 4.1B-Q1 was raised.
+
+### 4.1B closeout decisions (Owner, 2026-11-21)
+
+- **4.1B-Q1, `minimatch` GHSA-g3hv-75wg-m249: approved and implemented.**
+  - ESLint 10.14.0 → 10.15.0 and `typescript-eslint` 8.72.1 → 8.73.0 (`29f0284`).
+  - Every installed `minimatch` is now 11.0.9; every dependent declares ^11.
+  - There is no override or forced resolution, and no lint configuration changed.
+  - **Bundled residual:** Next.js 16.4.6 compiles its own pre-11 `minimatch` into `next/dist/compiled/@vercel/nft` (build-time file tracing only). It is not remediated: no stable Next.js release yet fixes it, and the bundle is not patched (re-review RR1; NOTES §5).
+- **`effect` version:** keep the override at 3.22.5. Do not downgrade to 3.22.4.
+- **Bundled Prisma `effect` 3.20.0 residual: accepted temporarily, for private development only.**
+  - This is not a declaration that the vulnerability is resolved or not exploitable. GHSA-7589-6fvf-x4pw stays **open** for the bundled Prisma CLI code.
+  - Reassess on every Prisma upgrade.
+  - Production acceptance requires a patched stable upstream release, or a separately approved security mitigation.
+  - No release-candidate Prisma, no manual patching of the bundle, and no automated monitoring in this batch.
+- **Test-fixture maintenance:** the randomized Person-fixture name collision fix is deferred to a future test-infrastructure maintenance workstream. No fixture changes in this batch. Full integration runs use fresh disposable databases.
+
+### 4.1B-Q2 — Pre-11 `minimatch` bundled inside Next.js (Owner decision requested)
+
+- **Finding (re-review RR1):** `next/dist/compiled/@vercel/nft` in Next.js 16.4.6 (the latest stable) compiles its own `minimatch` from the v7–v10 line. Fingerprinting puts it very likely in the GHSA-g3hv-75wg-m249 range. It was already present at the baseline, and package audits cannot see it.
+- **Exposure:** it runs only during `next build` file tracing, on patterns supplied by Next.js itself and inputs controlled by developers. It does not run in the web server at runtime.
+- **Not done:** the bundle is not patched, and there is no stable Next.js release to upgrade to.
+- **Options:**
+  - (a) Accept it temporarily, like the bundled Prisma `effect`: private development only, reassessed on every Next.js upgrade, and resolved before production by an upstream release or an approved mitigation.
+  - (b) Treat it as acceptable for production too, because it is build-time only.
+
 ## 0. Owner decisions at a glance (2026-11-18)
 
 | Decision                 | Outcome                                                                                                 | Decision                 | Outcome                                                                        |

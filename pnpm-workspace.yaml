@@ -10,3 +10,10 @@ onlyBuiltDependencies:
 
 strictPeerDependencies: true
 autoInstallPeers: false
+
+# Batch 4.1B (Owner decision 1, 2026-11-21): GHSA-7589-6fvf-x4pw. Prisma 7.10.1 (latest stable)
+# pins effect 3.20.0 in @prisma/config; this narrowly overrides that one edge to the patched
+# 3.22.5. The Prisma CLI bundle (prisma/build/cli.js) embeds its own effect 3.20.0, which this
+# does NOT change (recorded residual; see docs/phase-4/BATCH-4.1B-NOTES.md).
+overrides:
+  '@prisma/config>effect': 3.22.5
