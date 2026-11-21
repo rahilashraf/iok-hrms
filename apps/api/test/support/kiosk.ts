@@ -21,10 +21,10 @@ export interface KioskKey {
 }
 
 export async function newKioskKey(): Promise<KioskKey> {
-  const pair = (await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+  const pair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
     'sign',
     'verify',
-  ])) as webcrypto.CryptoKeyPair;
+  ]);
   const spkiDer = Buffer.from(await subtle.exportKey('spki', pair.publicKey));
   return { pair, spki: spkiDer.toString('base64'), spkiDer };
 }
@@ -85,8 +85,8 @@ export class TestKiosk {
         credentialVersion: opts.signAs?.version ?? this.credentialVersion,
       }),
     );
-    let req = request(httpServer(this.app))
-      [method](opts.sentPath ?? `${API_BASE_PATH}${route}`)
+    const agent = request(httpServer(this.app));
+    let req = agent[method](opts.sentPath ?? `${API_BASE_PATH}${route}`)
       .set(KIOSK_HEADERS.device, this.deviceId)
       .set(KIOSK_HEADERS.credentialVersion, String(this.credentialVersion))
       .set(KIOSK_HEADERS.signature, signature);

@@ -371,10 +371,10 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         await webcrypto.subtle.exportKey(
           'spki',
           (
-            (await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, [
+            await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-384' }, true, [
               'sign',
               'verify',
-            ])) as webcrypto.CryptoKeyPair
+            ])
           ).publicKey,
         ),
       ).toString('base64');
@@ -536,12 +536,13 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     it('issues single-use nonces to a valid signed bootstrap; health records last seen', async () => {
       const res = await k.nonceResponse();
       expect(res.status).toBe(200);
-      expect(res.body.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const issued = (res.body as { nonce: string }).nonce;
+      expect(issued).toMatch(/^[A-Za-z0-9_-]{43}$/);
       const stored = await prisma.kioskNonce.findMany({ where: { deviceId: k.deviceId } });
       expect(stored.every((n) => n.nonceHash.length === 32)).toBe(true);
-      expect(
-        stored.some((n) => Buffer.from(n.nonceHash).toString('base64url') === res.body.nonce),
-      ).toBe(false);
+      expect(stored.some((n) => Buffer.from(n.nonceHash).toString('base64url') === issued)).toBe(
+        false,
+      );
       const health = await prisma.kioskDeviceHealth.findUniqueOrThrow({
         where: { deviceId: k.deviceId },
       });
@@ -853,7 +854,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       cred = await credential(personId);
     });
 
-    const ctxOf = async (kiosk: TestKiosk) => ({
+    const ctxOf = (kiosk: TestKiosk) => ({
       deviceId: kiosk.deviceId,
       credentialVersion: kiosk.credentialVersion,
       status: 'ACTIVE' as const,
@@ -869,7 +870,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         kioskIdentifyResponseSchema.parse(v),
       );
       // Device binding.
-      const otherCtx = await ctxOf(other);
+      const otherCtx = ctxOf(other);
       await expect(
         prisma.$transaction((tx) => svc.validateInteraction(tx, otherCtx, res.interactionToken)),
       ).rejects.toThrow(/interaction/i);
@@ -877,7 +878,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       for (let i = 0; i < 3; i++) {
         remaining.push(
           await prisma.$transaction(async (tx) => {
-            const v = await svc.validateInteraction(tx, await ctxOf(k), res.interactionToken);
+            const v = await svc.validateInteraction(tx, ctxOf(k), res.interactionToken);
             expect(v.personId).toBe(personId);
             return svc.consumeInteractionAction(tx, v);
           }),
@@ -886,7 +887,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       expect(remaining).toEqual([2, 1, 0]);
       await expect(
         prisma.$transaction(async (tx) =>
-          svc.validateInteraction(tx, await ctxOf(k), res.interactionToken),
+          svc.validateInteraction(tx, ctxOf(k), res.interactionToken),
         ),
       ).rejects.toThrow(/interaction/i);
       // Expiry.
@@ -896,7 +897,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       clock.advance(60_000);
       await expect(
         prisma.$transaction(async (tx) =>
-          svc.validateInteraction(tx, await ctxOf(k), res2.interactionToken),
+          svc.validateInteraction(tx, ctxOf(k), res2.interactionToken),
         ),
       ).rejects.toThrow(/interaction/i);
       await freshOwner();
@@ -944,7 +945,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         }
         await expect(
           prisma.$transaction(async (tx) =>
-            svc.validateInteraction(tx, await ctxOf(k), res.interactionToken),
+            svc.validateInteraction(tx, ctxOf(k), res.interactionToken),
           ),
         ).rejects.toThrow(/interaction/i);
         if (op === 'suspend') {
@@ -991,7 +992,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       problem(await k.identify(cred.number, cred.pin), 403, 'DEVICE_SUSPENDED');
       const hb = await k.heartbeat('1.0.0', clock.now().toISOString());
       expect(hb.status).toBe(200);
-      expect(hb.body.status).toBe('SUSPENDED');
+      expect((hb.body as { status: string }).status).toBe('SUSPENDED');
       dv = ok(
         await call(owner)('post', `/attendance/kiosks/${k.deviceId}/resume`, {
           version: dv.version,

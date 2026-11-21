@@ -17,10 +17,10 @@ import {
 const subtle = webcrypto.subtle;
 
 async function webKey() {
-  const pair = (await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+  const pair = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
     'sign',
     'verify',
-  ])) as webcrypto.CryptoKeyPair;
+  ]);
   const spki = Buffer.from(await subtle.exportKey('spki', pair.publicKey));
   return { pair, spki };
 }

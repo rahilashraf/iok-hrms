@@ -413,10 +413,10 @@ export class AttendanceIdentitiesService {
     return {
       personId,
       attendanceNumber: r?.attendance_number ?? null,
-      pinSet: r?.pin_hash != null,
+      pinSet: r?.pin_hash !== undefined && r.pin_hash !== null,
       pinSetAt: r?.pin_set_at?.toISOString() ?? null,
       pinSetMethod: r?.pin_set_method ?? null,
-      suspended: r?.suspended_at != null,
+      suspended: r?.suspended_at !== undefined && r.suspended_at !== null,
       suspendedAt: r?.suspended_at?.toISOString() ?? null,
       lockedUntil: r?.locked_until && r.locked_until > now ? r.locked_until.toISOString() : null,
       deviceLocks: Number(r?.device_locks ?? 0),
