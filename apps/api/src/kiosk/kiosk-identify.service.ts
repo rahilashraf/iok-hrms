@@ -446,7 +446,7 @@ export class KioskIdentifyService {
       SELECT count(*) AS n, count(DISTINCT device_id) AS devices
       FROM kiosk_auth_attempts
       WHERE person_id = ${personId}::uuid AND outcome = 'WRONG_PIN'
-        AND occurred_at > ${since}::timestamptz`;
+        AND occurred_at >= ${since}::timestamptz`;
     const n = Number(totals[0]?.n ?? 0);
     const devices = Number(totals[0]?.devices ?? 0);
     if (n >= LOCKOUT.personFailures && devices >= LOCKOUT.personDistinctDevices) {

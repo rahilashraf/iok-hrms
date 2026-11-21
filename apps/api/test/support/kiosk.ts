@@ -55,6 +55,9 @@ export interface KioskCallOptions {
 
 /** A synthetic enrolled tablet, as the kiosk app would behave (Batch 4.7 builds the real one). */
 export class TestKiosk {
+  /** Optional hook run before each identification (tests with a manual clock). */
+  tick?: () => void;
+
   constructor(
     private readonly app: INestApplication,
     public deviceId: string,
@@ -117,6 +120,8 @@ export class TestKiosk {
   }
 
   identify(attendanceNumber: string, pin: string, opts: KioskCallOptions = {}) {
+    // Real attempts are milliseconds apart; a frozen test clock is moved on by 1 ms per attempt.
+    this.tick?.();
     return this.call('post', KIOSK_ROUTES.identify, { attendanceNumber, pin }, opts);
   }
 

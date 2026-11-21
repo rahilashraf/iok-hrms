@@ -111,11 +111,14 @@ export class AttendanceIdentitiesService {
           throw new AccessRefusal('CONFLICT', STALE);
         }
         const now = this.clock.now();
-        const number = await reserveNumber(tx, personId, body.attendanceNumber ?? null, now);
         if (current) {
+          // Retire first (one live number per Person); a failed reservation rolls this back.
           await tx.$executeRaw`
             UPDATE attendance_number_reservations SET retired_at = ${now}::timestamptz
             WHERE attendance_number = ${current.attendance_number} AND retired_at IS NULL`;
+        }
+        const number = await reserveNumber(tx, personId, body.attendanceNumber ?? null, now);
+        if (current) {
           await tx.$executeRaw`
             UPDATE attendance_identities SET attendance_number = ${number},
               updated_at = ${now}::timestamptz, version = version + 1
@@ -269,6 +272,13 @@ export class AttendanceIdentitiesService {
    */
   async setOwnPin(auth: AuthContext, body: SetOwnPinRequest): Promise<SetOwnPinResponse> {
     const pepper = this.pepper();
+    // Patterns that need no lookup are refused before step-up (no password or code is spent).
+    const generic = trivialPinReason(body.newPin, null);
+    if (generic) {
+      throw new AppException('VALIDATION_FAILED', {
+        errors: [{ location: 'body', path: 'newPin', code: 'custom', message: generic }],
+      });
+    }
     return this.mfa.withStepUp(
       auth,
       { currentPassword: body.currentPassword, code: body.totpCode },

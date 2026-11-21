@@ -40,7 +40,11 @@ import {
 } from '@iok/contracts';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { RequirePermissions, RequirePermissionsForResource } from '../access/access-decorators.js';
+import {
+  RequirePermissions,
+  RequirePermissionsForResource,
+  SelfService,
+} from '../access/access-decorators.js';
 import { type AuthContext, CurrentAuth, Public } from '../auth/auth-context.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { IdempotencyKeyHeader } from '../common/idempotency/idempotency.js';
@@ -268,6 +272,7 @@ export class MyAttendancePinController {
 
   @Post('pin')
   @HttpCode(200)
+  @SelfService()
   setOwnPin(
     @CurrentAuth() auth: AuthContext,
     @ValidatedBody(setOwnPinRequestSchema) body: SetOwnPinRequest,

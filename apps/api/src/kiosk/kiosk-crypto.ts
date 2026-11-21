@@ -125,9 +125,14 @@ export function numberHmac(pepper: Pepper, attendanceNumber: string): Buffer {
   return createHmac('sha256', pepper.key).update(`attendance-number:${attendanceNumber}`).digest();
 }
 
-function pinMaterial(pepper: Buffer, personId: string, pin: string): Buffer {
-  // Fixed-width fields (32-byte pepper, 36-character UUID, 6 digits): no ambiguity.
-  return Buffer.concat([pepper, Buffer.from(personId, 'utf8'), Buffer.from(pin, 'utf8')]);
+/**
+ * `pepper ‖ personId ‖ PIN` as ASCII text: the pepper in hex (64 characters), the UUID (36) and
+ * the six digits — fixed widths, so no ambiguity. Text, not raw bytes: the Argon2 binding does not
+ * round-trip arbitrary non-UTF-8 byte strings between hash and verify (found in testing), so the
+ * binary pepper is hex-encoded. The secret entropy is unchanged (256 bits).
+ */
+function pinMaterial(pepper: Buffer, personId: string, pin: string): string {
+  return `${pepper.toString('hex')}${personId}${pin}`;
 }
 
 /** Peppered Argon2id PIN hashing, with the existing password parameters. */
@@ -149,7 +154,7 @@ export class PinHasher {
 
   /** The same effort as a real verification, for unknown, locked or suspended identities. */
   async verifyDummy(pin: string): Promise<void> {
-    this.dummy ??= argonHash(randomBytes(32), ARGON2_PARAMETERS);
+    this.dummy ??= argonHash(randomBytes(32).toString('hex'), ARGON2_PARAMETERS);
     try {
       await argonVerify(
         await this.dummy,
