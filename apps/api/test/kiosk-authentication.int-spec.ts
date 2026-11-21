@@ -1091,21 +1091,19 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       );
       await expect(
         prisma.$transaction((tx) =>
-          app
-            .get(KioskIdentifyService)
-            .validateInteraction(
-              tx,
-              {
-                deviceId: k.deviceId,
-                credentialVersion: 2,
-                status: 'ACTIVE',
-                workLocationId: locationId,
-                permittedActions: [],
-                sourceIp: null,
-                networkUnexpected: false,
-              },
-              token.interactionToken,
-            ),
+          app.get(KioskIdentifyService).validateInteraction(
+            tx,
+            {
+              deviceId: k.deviceId,
+              credentialVersion: 2,
+              status: 'ACTIVE',
+              workLocationId: locationId,
+              permittedActions: [],
+              sourceIp: null,
+              networkUnexpected: false,
+            },
+            token.interactionToken,
+          ),
         ),
       ).rejects.toThrow(/interaction/i);
       expect((await k.identify(cred.number, cred.pin)).status).toBe(200);

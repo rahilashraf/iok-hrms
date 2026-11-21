@@ -89,9 +89,11 @@ describe('Batch 4.1 attendance migrations (PostgreSQL)', () => {
     const audit = await db.$queryRaw<{ c: string }[]>`
       SELECT conname AS c FROM pg_constraint WHERE conrelid = 'audit_events'::regclass
         AND conname LIKE 'audit_events_%actor%' ORDER BY 1`;
+    // Batch 4.2 (the full chain is applied): the staged DEVICE refusal is replaced by the foreign
+    // key to registered kiosk devices.
     expect(audit.map((r) => r.c)).toEqual([
       'audit_events_actor_check',
-      'audit_events_device_actor_staged_check',
+      'audit_events_actor_device_id_fkey',
     ]);
     expect(
       await db.$queryRaw`SELECT count(*)::int AS n FROM attendance_invariant_violations`,
