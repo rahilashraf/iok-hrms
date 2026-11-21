@@ -66,7 +66,7 @@ model AuditEvent {
   actorType     AuditActorType @map("actor_type")
   actorUserId   String?        @map("actor_user_id") @db.Uuid
   actorLabel    String?        @map("actor_label") @db.VarChar(200)
-  /// Phase 4: the kiosk device of a DEVICE actor (foreign key added in Batch 4.2).
+  /// Phase 4: the registered kiosk device of a DEVICE actor (foreign key since Batch 4.2).
   actorDeviceId String?        @map("actor_device_id") @db.Uuid
   action        String         @db.VarChar(100)
   outcome       AuditOutcome
@@ -83,7 +83,10 @@ model AuditEvent {
   @@index([actorUserId, occurredAt(sort: Desc)], map: "audit_events_actor_user_idx")
   @@index([subjectType, subjectId, occurredAt(sort: Desc)], map: "audit_events_subject_idx")
   @@index([action, occurredAt(sort: Desc)], map: "audit_events_action_idx")
+  actorDevice KioskDevice? @relation(fields: [actorDeviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "audit_events_actor_device_id_fkey")
+
   @@index([correlationId], map: "audit_events_correlation_idx")
+  @@index([actorDeviceId, occurredAt(sort: Desc)], map: "audit_events_actor_device_idx")
   @@map("audit_events")
 }
 
@@ -172,6 +175,12 @@ model User {
   attendanceRevisions       AttendancePolicyRevision[]
   attendanceBindings        AttendancePolicyBinding[]
 
+  // Phase 4, Batch 4.2
+  kioskDevicesCreated       KioskDevice[]              @relation("KioskDeviceCreator")
+  kioskDevicesUpdated       KioskDevice[]              @relation("KioskDeviceUpdater")
+  kioskNetworksCreated      KioskLocationNetwork[]
+  attendancePinsSet         AttendanceIdentity[]       @relation("AttendancePinSetter")
+  attendancePinsSuspended   AttendanceIdentity[]       @relation("AttendancePinSuspender")
   @@map("users")
 }
 
@@ -657,6 +666,8 @@ model WorkLocation {
   shiftOccurrences    ShiftOccurrence[]
   responsibilitySlots ResponsibilitySlot[]
 
+  kioskDevices        KioskDevice[]
+  kioskNetworks       KioskLocationNetwork[]
   @@index([status], map: "work_locations_status_idx")
   @@map("work_locations")
 }
@@ -813,6 +824,13 @@ model Person {
   coverageAsHolder CoverageAssignment[]
   notifications    Notification[]
 
+  // Phase 4, Batch 4.2: kiosk identity and security records.
+  attendanceIdentity        AttendanceIdentity?
+  attendanceNumbers         AttendanceNumberReservation[]
+  kioskDeviceLocks          KioskPersonDeviceLock[]
+  kioskInteractionTokens    KioskInteractionToken[]
+  kioskAuthAttempts         KioskAuthAttempt[]
+  kioskSecurityEvents       KioskSecurityEvent[]
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
   @@map("persons")
@@ -2231,6 +2249,10 @@ enum NotificationKind {
   DUTY_COVERED
   /// Defined by DATA-MODEL; not emitted in Batch 3.5 (P35-5).
   OVERLAP_REVOKED
+  /// Batch 4.2 (4.2-Q2): kiosk device, network, enrollment and organization security notices.
+  KIOSK_SECURITY_NOTICE
+  /// Batch 4.2 (4.2-Q2): Person-related PIN lockout notices.
+  KIOSK_PIN_LOCKOUT_NOTICE
 
   @@map("notification_kind")
 }
@@ -2245,6 +2267,8 @@ enum NotificationDeliveryState {
 enum NotificationSubjectType {
   OCCURRENCE
   COVERAGE
+  /// Batch 4.2: a `kiosk_security_events` row (no duty, date or publication).
+  KIOSK_SECURITY_EVENT
 
   @@map("notification_subject_type")
 }
@@ -2260,15 +2284,16 @@ model Notification {
   kind              NotificationKind
   subjectType       NotificationSubjectType   @map("subject_type")
   subjectId         String                    @map("subject_id") @db.Uuid
-  occurrenceId      String                    @map("occurrence_id") @db.Uuid
-  localDate         DateTime                  @map("local_date") @db.Date
-  publicationId     String                    @map("publication_id") @db.Uuid
+  /// Null only for kiosk security notices (Batch 4.2).
+  occurrenceId      String?                   @map("occurrence_id") @db.Uuid
+  localDate         DateTime?                 @map("local_date") @db.Date
+  publicationId     String?                   @map("publication_id") @db.Uuid
   createdAt         DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
   readAt            DateTime?                 @map("read_at") @db.Timestamptz(3)
 
   recipient   Person              @relation(fields: [recipientPersonId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_recipient_person_id_fkey")
-  occurrence  ShiftOccurrence     @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_occurrence_id_fkey")
-  publication SchedulePublication @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_publication_id_fkey")
+  occurrence  ShiftOccurrence?     @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_occurrence_id_fkey")
+  publication SchedulePublication? @relation(fields: [publicationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "notifications_publication_id_fkey")
 
   @@unique([publicationId, recipientPersonId, subjectType, subjectId], map: "notifications_publication_recipient_subject_key")
   @@index([recipientPersonId, createdAt(sort: Desc), id(sort: Desc)], map: "notifications_recipient_created_idx")
@@ -2379,4 +2404,276 @@ model AttendancePolicyBinding {
   @@index([policyId], map: "attendance_policy_bindings_policy_idx")
   @@index([bindingKey], map: "attendance_policy_bindings_key_idx")
   @@map("attendance_policy_bindings")
+}
+
+// ---------------------------------------------------------------------------
+// Registered kiosks and PIN authentication (Phase 4, Batch 4.2; docs/phase-4/DATA-MODEL.md §4,
+// KIOSK-SECURITY.md; OPEN-DECISIONS §0d). Lifecycle and immutability triggers, CHECKs, partial
+// unique indexes (live codes, live number per Person, kiosk notices) and the invariant view (K1–K5)
+// live in the migration SQL.
+// ---------------------------------------------------------------------------
+
+enum KioskDeviceStatus {
+  PENDING_ENROLLMENT
+  ACTIVE
+  SUSPENDED
+  REVOKED
+
+  @@map("kiosk_device_status")
+}
+
+enum KioskAction {
+  CLOCK
+  BREAK
+  PRESENCE
+
+  @@map("kiosk_action")
+}
+
+enum KioskNetworkMode {
+  FLAG
+  /// Refused by a CHECK until the Owner separately authorizes it (P4-D7).
+  REFUSE
+
+  @@map("kiosk_network_mode")
+}
+
+enum AttendancePinMethod {
+  ADMIN_ISSUED
+  SELF_SET
+
+  @@map("attendance_pin_method")
+}
+
+enum KioskAuthOutcome {
+  SUCCESS
+  WRONG_PIN
+  UNKNOWN_NUMBER
+  LOCKED_DEVICE
+  LOCKED_PERSON
+  SUSPENDED
+  NO_PIN
+  INELIGIBLE
+  THROTTLED
+  ENROLLMENT_FAILED
+  ROTATION_FAILED
+
+  @@map("kiosk_auth_outcome")
+}
+
+enum KioskSecurityEventType {
+  ENROLLMENT_IP_LIMIT
+  ENROLLMENT_GLOBAL_LIMIT
+  DEVICE_THROTTLED
+  PERSON_DEVICE_LOCKED
+  PERSON_REPEATED_DEVICE_LOCKS
+  PERSON_LOCKED
+  ORGANIZATION_FAILURE_THRESHOLD
+  NETWORK_UNEXPECTED
+
+  @@map("kiosk_security_event_type")
+}
+
+/// A registered kiosk (P4-D6). Never deleted; REVOKED is terminal. Only the public key is stored.
+model KioskDevice {
+  id                  String            @id @db.Uuid
+  name                String            @unique(map: "kiosk_devices_name_key") @db.Citext
+  workLocationId      String            @map("work_location_id") @db.Uuid
+  status              KioskDeviceStatus @default(PENDING_ENROLLMENT)
+  permittedActions    KioskAction[]     @map("permitted_actions")
+  networkMode         KioskNetworkMode  @default(FLAG) @map("network_mode")
+  credentialVersion   Int               @default(0) @map("credential_version")
+  /// SPKI DER of a P-256 key (91 bytes).
+  publicKey           Bytes?            @map("public_key")
+  enrollmentCodeHash  Bytes?            @map("enrollment_code_hash")
+  enrollmentExpiresAt DateTime?         @map("enrollment_expires_at") @db.Timestamptz(3)
+  rotationCodeHash    Bytes?            @map("rotation_code_hash")
+  rotationExpiresAt   DateTime?         @map("rotation_expires_at") @db.Timestamptz(3)
+  enrolledAt          DateTime?         @map("enrolled_at") @db.Timestamptz(3)
+  credentialRotatedAt DateTime?         @map("credential_rotated_at") @db.Timestamptz(3)
+  suspendedAt         DateTime?         @map("suspended_at") @db.Timestamptz(3)
+  revokedAt           DateTime?         @map("revoked_at") @db.Timestamptz(3)
+  createdById         String            @map("created_by_id") @db.Uuid
+  updatedById         String?           @map("updated_by_id") @db.Uuid
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime          @default(now()) @map("updated_at") @db.Timestamptz(3)
+  version             Int               @default(1)
+
+  workLocation WorkLocation @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_devices_work_location_id_fkey")
+  createdBy    User         @relation("KioskDeviceCreator", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_devices_created_by_id_fkey")
+  updatedBy    User?        @relation("KioskDeviceUpdater", fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_devices_updated_by_id_fkey")
+
+  health         KioskDeviceHealth?
+  nonces         KioskNonce[]
+  personLocks    KioskPersonDeviceLock[]
+  tokens         KioskInteractionToken[]
+  authAttempts   KioskAuthAttempt[]
+  securityEvents KioskSecurityEvent[]
+  auditEvents    AuditEvent[]
+
+  @@index([workLocationId], map: "kiosk_devices_location_idx")
+  @@index([status], map: "kiosk_devices_status_idx")
+  @@map("kiosk_devices")
+}
+
+/// Last seen, heartbeat and reported skew (diagnostic only; never an attendance timestamp).
+model KioskDeviceHealth {
+  deviceId        String    @id @map("device_id") @db.Uuid
+  lastSeenAt      DateTime? @map("last_seen_at") @db.Timestamptz(3)
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at") @db.Timestamptz(3)
+  appVersion      String?   @map("app_version") @db.VarChar(64)
+  lastSkewMs      Int?      @map("last_skew_ms")
+  lastSourceIp    String?   @map("last_source_ip") @db.Inet
+
+  device KioskDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_device_health_device_id_fkey")
+
+  @@map("kiosk_device_health")
+}
+
+/// P4-D7 per-location allowlist (flag mode).
+model KioskLocationNetwork {
+  workLocationId String   @map("work_location_id") @db.Uuid
+  cidr           String   @db.Inet
+  createdById    String   @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  workLocation WorkLocation @relation(fields: [workLocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_location_networks_work_location_id_fkey")
+  createdBy    User         @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_location_networks_created_by_id_fkey")
+
+  @@id([workLocationId, cidr])
+  @@map("kiosk_location_networks")
+}
+
+/// Single-use server nonces (hash only), bound to the credential version.
+model KioskNonce {
+  deviceId          String   @map("device_id") @db.Uuid
+  nonceHash         Bytes    @map("nonce_hash")
+  credentialVersion Int      @map("credential_version")
+  issuedAt          DateTime @map("issued_at") @db.Timestamptz(3)
+  expiresAt         DateTime @map("expires_at") @db.Timestamptz(3)
+
+  device KioskDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_nonces_device_id_fkey")
+
+  @@id([deviceId, nonceHash])
+  @@index([expiresAt], map: "kiosk_nonces_expires_idx")
+  @@map("kiosk_nonces")
+}
+
+/// Every attendance number ever given (4.2-Q4: never reassigned).
+model AttendanceNumberReservation {
+  attendanceNumber String    @id @map("attendance_number") @db.Char(5)
+  personId         String    @map("person_id") @db.Uuid
+  reservedAt       DateTime  @default(now()) @map("reserved_at") @db.Timestamptz(3)
+  retiredAt        DateTime? @map("retired_at") @db.Timestamptz(3)
+
+  person     Person               @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_number_reservations_person_id_fkey")
+  identities AttendanceIdentity[]
+
+  @@unique([attendanceNumber, personId], map: "attendance_number_reservations_number_person_key")
+  @@index([personId], map: "attendance_number_reservations_person_idx")
+  @@map("attendance_number_reservations")
+}
+
+/// One attendance identity per Person: number and peppered Argon2id PIN hash (never the PIN).
+model AttendanceIdentity {
+  personId         String               @id @map("person_id") @db.Uuid
+  attendanceNumber String               @unique(map: "attendance_identities_number_key") @map("attendance_number") @db.Char(5)
+  pinHash          String?              @map("pin_hash")
+  pinPepperVersion Int?                 @map("pin_pepper_version") @db.SmallInt
+  pinVersion       Int                  @default(0) @map("pin_version")
+  pinSetAt         DateTime?            @map("pin_set_at") @db.Timestamptz(3)
+  pinSetById       String?              @map("pin_set_by_id") @db.Uuid
+  pinSetMethod     AttendancePinMethod? @map("pin_set_method")
+  suspendedAt      DateTime?            @map("suspended_at") @db.Timestamptz(3)
+  suspendedById    String?              @map("suspended_by_id") @db.Uuid
+  failureEpochAt   DateTime             @default(now()) @map("failure_epoch_at") @db.Timestamptz(3)
+  lockedUntil      DateTime?            @map("locked_until") @db.Timestamptz(3)
+  lockLevel        Int                  @default(0) @map("lock_level") @db.SmallInt
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime             @default(now()) @map("updated_at") @db.Timestamptz(3)
+  version          Int                  @default(1)
+
+  person      Person                      @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_identities_person_id_fkey")
+  reservation AttendanceNumberReservation @relation(fields: [attendanceNumber, personId], references: [attendanceNumber, personId], onDelete: Restrict, onUpdate: Restrict, map: "attendance_identities_number_fkey")
+  pinSetBy    User?                       @relation("AttendancePinSetter", fields: [pinSetById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_identities_pin_set_by_id_fkey")
+  suspendedBy User?                       @relation("AttendancePinSuspender", fields: [suspendedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_identities_suspended_by_id_fkey")
+
+  @@map("attendance_identities")
+}
+
+/// Per-(Person, device) lockout (P4-D5, review F15).
+model KioskPersonDeviceLock {
+  personId            String    @map("person_id") @db.Uuid
+  deviceId            String    @map("device_id") @db.Uuid
+  consecutiveFailures Int       @default(0) @map("consecutive_failures") @db.SmallInt
+  lockedUntil         DateTime? @map("locked_until") @db.Timestamptz(3)
+  lastLockedAt        DateTime? @map("last_locked_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person Person      @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_person_device_locks_person_id_fkey")
+  device KioskDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_person_device_locks_device_id_fkey")
+
+  @@id([personId, deviceId])
+  @@index([deviceId], map: "kiosk_person_device_locks_device_idx")
+  @@map("kiosk_person_device_locks")
+}
+
+/// Short-lived interaction token (hash only; ≤ 60 s; ≤ 3 actions). Not a web session.
+model KioskInteractionToken {
+  tokenHash         Bytes    @id @map("token_hash")
+  deviceId          String   @map("device_id") @db.Uuid
+  personId          String   @map("person_id") @db.Uuid
+  pinVersion        Int      @map("pin_version")
+  credentialVersion Int      @map("credential_version")
+  issuedAt          DateTime @map("issued_at") @db.Timestamptz(3)
+  expiresAt         DateTime @map("expires_at") @db.Timestamptz(3)
+  actionsRemaining  Int      @default(3) @map("actions_remaining") @db.SmallInt
+
+  device KioskDevice @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_interaction_tokens_device_id_fkey")
+  person Person      @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_interaction_tokens_person_id_fkey")
+
+  @@index([deviceId], map: "kiosk_interaction_tokens_device_idx")
+  @@index([personId], map: "kiosk_interaction_tokens_person_idx")
+  @@index([expiresAt], map: "kiosk_interaction_tokens_expires_idx")
+  @@map("kiosk_interaction_tokens")
+}
+
+/// Kiosk security log (P4-D24: 90 days). The number only as a peppered HMAC; never the PIN.
+model KioskAuthAttempt {
+  id            String           @id @db.Uuid
+  occurredAt    DateTime         @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  deviceId      String?          @map("device_id") @db.Uuid
+  personId      String?          @map("person_id") @db.Uuid
+  numberHmac    Bytes?           @map("number_hmac")
+  pepperVersion Int?             @map("pepper_version") @db.SmallInt
+  outcome       KioskAuthOutcome
+  sourceIp      String?          @map("source_ip") @db.Inet
+
+  device KioskDevice? @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_auth_attempts_device_id_fkey")
+  person Person?      @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_auth_attempts_person_id_fkey")
+
+  @@index([deviceId, occurredAt], map: "kiosk_auth_attempts_device_idx")
+  @@index([personId, occurredAt], map: "kiosk_auth_attempts_person_idx")
+  @@index([occurredAt], map: "kiosk_auth_attempts_occurred_idx")
+  @@map("kiosk_auth_attempts")
+}
+
+/// Append-only kiosk security events (4.2-Q2), independent of notification delivery.
+model KioskSecurityEvent {
+  id         String                 @id @db.Uuid
+  occurredAt DateTime               @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  type       KioskSecurityEventType
+  deviceId   String?                @map("device_id") @db.Uuid
+  personId   String?                @map("person_id") @db.Uuid
+  sourceIp   String?                @map("source_ip") @db.Inet
+  details    Json                   @default("{}") @db.JsonB
+  notified   Boolean                @default(false)
+
+  device KioskDevice? @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_security_events_device_id_fkey")
+  person Person?      @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "kiosk_security_events_person_id_fkey")
+
+  @@index([type, occurredAt], map: "kiosk_security_events_type_idx")
+  @@index([deviceId, occurredAt], map: "kiosk_security_events_device_idx")
+  @@index([personId, occurredAt], map: "kiosk_security_events_person_idx")
+  @@map("kiosk_security_events")
 }
