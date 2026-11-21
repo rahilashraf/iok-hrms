@@ -65,7 +65,11 @@ Every failure, refusal, skip, interruption and retry is recorded below.
 - **Test:** `schedules-slot-protection-corrections.int-spec.ts`, line 528 (`ctx.skip()`, since Batch 3.1B).
 - **Condition:** the test builds a 3-hour slot that started 10 minutes ago. It skips when that slot would cross local midnight in `America/Toronto`, because a Salah slot never does.
 - **Run 2:** started 03:05 UTC (22:05 Toronto), so the slot crossed midnight and the test skipped as designed.
-- **Run without the skip:** pending (re-run after local midnight; recorded on completion).
+- **The skipped test is RM3-C:** "a later JOINT holder duty in a started slot is cancelled only as the organization exception" (line 512).
+- **Run 4:** started 04:05 UTC (23:05 Toronto), so the test skipped as designed.
+- **Run without the skip:**
+  - A first targeted re-run at 05:01 UTC (00:01 Toronto) **still skipped**: the slot starts 10 minutes before "now", so it began before midnight.
+  - A second targeted re-run at **05:11 UTC (00:11 Toronto)**, on the same code and the run 4 database: **9/9 passed, 0 skipped**.
 
 ## 3. Run 1 (stopped)
 
