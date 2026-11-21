@@ -45,7 +45,7 @@ No batch starts before the previous one is merged, unless the Owner authorizes p
 
 **Sequencing notes:**
 
-- **4.1B** (authorized 2026-11-21; implemented, Draft PR; BATCH-4.1B-NOTES): Next.js 16.4.6 (the seven advisories fixed, D-10) and a scoped `effect` override for `@prisma/config`. The `effect` 3.20.0 bundled in the Prisma CLI remains a tooling-only residual until a stable Prisma release fixes it; the development-only `minimatch` advisory awaits Owner decision 4.1B-Q1 (OPEN-DECISIONS §0c).
+- **4.1B** (authorized 2026-11-21; implemented, Draft PR; BATCH-4.1B-NOTES): Next.js 16.4.6 (the seven advisories fixed, D-10) and a scoped `effect` override for `@prisma/config`. The `effect` 3.20.0 bundled in the Prisma CLI remains a tooling-only residual until a stable Prisma release fixes it; it is accepted temporarily for private development only and stays open (OPEN-DECISIONS §0c). The `minimatch` advisory is fixed in installed packages (ESLint 10.15.0, `typescript-eslint` 8.73.0, 4.1B-Q1). A pre-11 `minimatch` bundled inside Next.js's build-time file tracer remains, waiting on an upstream fix.
 
 - **4.7 can be authorized in parallel with 4.5 and 4.6** once 4.4 is merged. It needs only the kiosk API, so an early pilot on test tablets with synthetic data becomes possible. A pilot on real premises would be a deployment, which is not approved.
 - **Batch sizes:** 4.3 and 4.5 are the largest. If either exceeds one reviewable PR, it splits into an a/b pair, as Phase 3 did with 3.1A/B and 3.4A/B.
