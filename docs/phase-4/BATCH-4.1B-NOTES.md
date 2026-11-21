@@ -65,6 +65,8 @@ overrides:
   - **Tooling:** the bundle runs in development tooling and in the deployment-time `prisma migrate deploy` step.
   - **Input:** the inputs are local configuration, schema files and CLI arguments, controlled by developers and operators, not by end users.
   - This is not treated as "not exploitable". It is an accepted, tracked tooling residual.
+- **Version choice (review SR2):** 3.22.5 was published on 2026-11-19, with the same publisher, maintainers and dependencies as 3.20.0. It is the version the Owner approved; 3.22.1–3.22.4 are also outside the advisory range if a longer track record is preferred.
+- **Upgrade checklist (review SR3):** `@prisma/config` pins `effect` exactly, so re-check or remove the override on every Prisma upgrade. Otherwise it could hold `effect` back.
 - **Remediation path:** an upstream **stable** Prisma release whose bundle contains `effect` ≥ 3.22.1. At that point, upgrade Prisma and remove the override. No automated monitoring is added in this batch (Owner instruction).
 
 ## 4. Next.js 16.4.2 → 16.4.6
@@ -85,7 +87,7 @@ overrides:
 ## 5. `minimatch` (Owner decision 3): workstream stopped
 
 - **Tried:** ESLint 10.14.0 → 10.15.0 replaces the `eslint > minimatch` path with `minimatch` 11.0.9.
-- **Remaining path:** the same vulnerable `minimatch` 10.2.6 stays installed through `typescript-eslint` 8.72.1 → `@typescript-eslint/typescript-estree` 8.72.1, which requires `minimatch` ^10.2.2. The read-only assessment missed this path because `pnpm audit` prints one path per advisory.
+- **Remaining paths:** `minimatch` 10.2.6 stays installed because three packages require 10.x: `eslint` 10.14.0 (^10.2.6), `@eslint/config-array` 0.23.5 (^10.2.6) and `@typescript-eslint/typescript-estree` 8.72.1 (^10.2.2). With ESLint 10.15.0, the last of these still holds it (security review SR4). The read-only assessment missed this because `pnpm audit` prints one path per advisory.
 - **Action:** as instructed, the workstream was stopped. ESLint was reverted to 10.14.0, and the lockfile was rebuilt from the baseline so that no orphaned entries remain.
 - **Smallest safe alternative (Owner decision needed):** ESLint 10.15.0 **and** `typescript-eslint` 8.72.1 → 8.73.0 (2026-11-16).
   - Its `@typescript-eslint/typescript-estree` requires `minimatch` ^11.0.1.
