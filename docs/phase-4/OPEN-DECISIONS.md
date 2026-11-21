@@ -95,6 +95,22 @@ F8 remains mandatory before production; the development merge exception does not
 
 No production role or permission is changed in this batch. The pre-production privilege verification requirement is preserved (ROADMAP §3).
 
+## 0c. Batch 4.1B decisions (2026-11-21)
+
+Batch 4.1B (dependency security remediation) was authorized on 2026-11-21. Implementation and evidence: BATCH-4.1B-NOTES.md.
+
+- **Decision 1, `effect` / Prisma: options A + B.**
+  - A scoped pnpm override `@prisma/config>effect` → 3.22.5, keeping stable Prisma 7.10.1 (Prisma 8 is release candidates only).
+  - The Prisma CLI bundle's embedded `effect` 3.20.0 is **not** remediated. It is an unresolved, tooling-only residual until a stable Prisma release ships patched bundled code.
+  - The CLI is not patched by hand, and no automated monitoring is added.
+- **Decision 2, Next.js:** `next` and `@next/eslint-plugin-next` 16.4.6. **Done:** the seven advisories are remediated and the build refusals stopped. D-10 is closed on merge.
+- **Decision 3, `minimatch`:** ESLint 10.15.0 if it eliminates the advisory. **Stopped:** it does not, because `typescript-eslint` 8.72.1 still requires `minimatch` ^10.2.2. ESLint was reverted.
+
+### 4.1B-Q1 — Development-only `minimatch` advisory GHSA-g3hv-75wg-m249 (Owner decision requested)
+
+- **Smallest safe alternative:** ESLint 10.14.0 → 10.15.0 **and** `typescript-eslint` 8.72.1 → 8.73.0. Both are development-only, with unchanged peer ranges; both would resolve `minimatch` ^11.
+- **Alternatively:** accept the development-only advisory until a later dependency batch.
+
 ## 0. Owner decisions at a glance (2026-11-18)
 
 | Decision                 | Outcome                                                                                                 | Decision                 | Outcome                                                                        |
