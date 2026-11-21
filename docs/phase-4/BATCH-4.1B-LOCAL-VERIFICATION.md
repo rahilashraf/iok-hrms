@@ -41,7 +41,7 @@ Every failure, refusal, skip, interruption and retry is recorded below.
   - `people-concurrency.int-spec.ts` › "one confirmation token used twice at once creates exactly one Person": it counts duplicate reviews across the whole database by a fixed reason, and found the previous run's row as well (2, expected 1).
   - The run-2 failure (`schedules-publication-concurrency`) passed in run 3.
   - Run 3 is not counted as evidence either way.
-- **Run 4 (fresh database, as check 06):** in progress (recorded on completion).
+- **Run 4 (fresh database, as check 06):** **exit 0: 1,290 passed, 0 failed, 1 skipped (1,291)**, 106 files, 800 s, started 04:05 UTC (23:05 Toronto). The skip is the same time-of-day skip as run 2 (§2.2). This is the integration result of record.
 
 ## 2. Integration failure and skip in run 2
 
@@ -57,7 +57,7 @@ Every failure, refusal, skip, interruption and retry is recorded below.
 - **Not caused by this batch:**
   - `test/support/work.ts` and all of `src` and `test` are unchanged from `a3ecc49`; it was last changed in Batch 2.4.
   - The duplicate check is the intended product behaviour.
-- **Re-run:** the spec file passed **6/6 three times in a row**, and passed again in run 3 (run 4: see §1).
+- **Re-run:** the spec file passed **6/6 three times in a row**, and passed again in runs 3 and 4.
 - **Not fixed here:** the batch authorizes no test changes, and fixtures are not to be changed without separate demonstration and approval. **Recommended follow-up (test-only):** derive the surname from the full UUID so names cannot collide.
 
 ### 2.2 Skip: time-of-day conditional (pre-existing)
