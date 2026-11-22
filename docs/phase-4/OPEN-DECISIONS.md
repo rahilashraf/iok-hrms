@@ -206,6 +206,17 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 
 **Priority** follows the brief: attendance safety, physical kiosk operations, unique duration, presence tracking and future payroll correctness come first.
 
+## 0e. Batch 4.2 closeout decisions (2026-11-22)
+
+The Owner accepted the Batch 4.2 implementation and verification in principle and withheld merge authorization pending these narrowly scoped corrections (PR rahilashraf/iok-hrms#43):
+
+- **Performance verification (corrected):** the sequential and burst identify workloads must each meet p50 ≤ 250 ms and p95 ≤ 600 ms on their own; the burst prepares all nonces first and releases ten requests across five devices together; the Argon2 benchmark verifies with the same Person id and asserts success. Workload and thresholds unchanged.
+- **Interaction-token signing (corrected in 4.2):** the existing `POST /kiosk/end-interaction` must not read an unsigned `X-Kiosk-Interaction`. Implemented as signed text **V2** with a line binding the token's SHA-256 (BATCH-4.2-NOTES §3.3). **Batch 4.3 must use this convention for every interaction-token-bearing capture request, and must cryptographically bind its security-relevant idempotency parameters** (BATCH-4.2-NOTES §9).
+- **Security-event retention:** a **proposed operational retention of 365 days** for `kiosk_security_events` is approved, subject to final privacy and retention-policy approval before production. The **90-day** retention for raw `kiosk_auth_attempts` is preserved; they are distinct categories. Events stay append-only; **no automatic deletion** is built in this closeout. A future authorized cleanup must honour investigation and incident holds and other approved preservation requirements, and address notice references and backup retention first (BATCH-4.2-NOTES §7). Retention-policy enforcement remains a production prerequisite.
+- **Residuals (not resolved):** the bounded nonce-bootstrap replay risk (R-4.2-4) is **accepted temporarily for private development**, keeping the outstanding-nonce cap, per-device throttling, global limits, expiry and the documented availability risk. The IPv6 per-address enrollment limit (R-4.2-9) stays tracked for production hardening; IPv6 prefix aggregation is to be evaluated before production. The identification timing-parity residual (R-4.2-5) is preserved and needs a production-security reassessment.
+- **Batch 4.7 forwarder:** remains deferred; it must preserve signed request headers (including the signed interaction token), raw body bytes, canonical paths, the trusted-proxy boundary and no-store responses. No frontend is authorized.
+- Unchanged: production prerequisites, safeguarding restrictions and the bundled dependency residuals (Prisma `effect`, Next.js `minimatch`). Merge needs separate Owner authorization.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
