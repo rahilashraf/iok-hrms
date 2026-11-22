@@ -334,9 +334,10 @@ export class AttendanceCaptureService {
   ): Promise<void> {
     if (assignmentId === null) return;
     if (options.closing) {
-      // Still the Person's own assignment (never another Person's), whatever its dates or status.
+      // Still the Person's own, not cancelled, assignment (never another Person's), whatever its dates.
       const own = await tx.$queryRaw<{ id: string }[]>`
-        SELECT id FROM assignments WHERE id = ${assignmentId}::uuid AND person_id = ${personId}::uuid`;
+        SELECT id FROM assignments WHERE id = ${assignmentId}::uuid AND person_id = ${personId}::uuid
+          AND status = 'ACTIVE'`;
       if (own.length > 0) return;
     }
     const rows = await tx.$queryRaw<{ id: string }[]>`

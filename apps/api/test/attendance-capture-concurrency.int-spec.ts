@@ -532,6 +532,27 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
     captured201(await capture);
   });
 
+  it('re-review: a PIN reset holding the Person never blocks an identification’s Person-referencing inserts (no deadlock)', async () => {
+    const p = await personWithPin();
+    // The holder plays an identification midway: identity row locked, about to insert rows
+    // referencing the Person (lockout row, token, attempt).
+    await holder.query('BEGIN');
+    await holder.query(`SET LOCAL lock_timeout = '3s'`);
+    await holder.query(`SELECT 1 FROM attendance_identities WHERE person_id = $1 FOR UPDATE`, [
+      p.id,
+    ]);
+    const reset = send(
+      call(owner)('post', `/attendance/identities/${p.id}/pin`, { reason: 'Reset' }, randomUUID()),
+    );
+    await waiting(1); // the reset holds the Person row and waits for the identity row
+    await holder.query(
+      `INSERT INTO kiosk_person_device_locks (person_id, device_id) VALUES ($1, $2)`,
+      [p.id, k1.deviceId],
+    );
+    await holder.query('ROLLBACK');
+    expect(statusOf(await reset)).toBe(200);
+  });
+
   it('leaves the invariant view empty', async () => {
     expect(await prisma.$queryRaw`SELECT * FROM attendance_invariant_violations`).toEqual([]);
   });
