@@ -1,6 +1,6 @@
 # Phase 4 — Proposed Implementation Roadmap
 
-**Status: roadmap APPROVED by the Owner (2026-11-18; formally 2026-11-19). Batch 4.1 (2026-11-19, merged in rahilashraf/iok-hrms#40), Batch 4.1A (2026-11-20, merged in rahilashraf/iok-hrms#41), Batch 4.1B (merged in rahilashraf/iok-hrms#42) and Batch 4.2 (2026-11-21; implemented on `feature/phase-4-batch-4.2-kiosk-authentication`, Draft PR, awaiting review and separate merge approval) are authorized; no other batch is authorized. Batch 4.3 has not started.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
+**Status: roadmap APPROVED by the Owner (2026-11-18; formally 2026-11-19). Batch 4.1 (2026-11-19, merged in rahilashraf/iok-hrms#40), Batch 4.1A (2026-11-20, merged in rahilashraf/iok-hrms#41), Batch 4.1B (merged in rahilashraf/iok-hrms#42) Batch 4.2 (merged in rahilashraf/iok-hrms#43) and **Batch 4.3A** (2026-11-22; Attendance Capture Core, implemented on `feature/phase-4-batch-4.3a-attendance-capture`, Draft PR, awaiting review and separate merge approval) are authorized; no other batch is authorized. Batch 4.3 is split into 4.3A and 4.3B (4.3-Q1); **Batch 4.3B is not authorized and has not started.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
 
 **The gate pattern** (as in Phase 3) applies to every batch:
 
@@ -55,6 +55,7 @@ No batch starts before the previous one is merged, unless the Owner authorizes p
 - **4.1:** policy precedence approved (D1); permission set approved (D2, D18, D21).
 - **4.2:** kiosk security decisions approved (D3–D7, D10); a threat-model review of the implemented controls.
 - **4.3:** a race suite (barriers) green; the invariant view empty after stress; the D30 lock-order analysis recorded, its barrier tests green, and the Phase 2 regression suites green with the added Person lock.
+  - **Split (4.3-Q1).** **4.3A — Attendance Capture Core** (authorized 2026-11-22): `POST /kiosk/actions` for clock and break actions, append-only events, sessions and breaks with the stale-session flow, device-scoped signed idempotency, the exception model (MISSING_CLOCK_IN, MISSING_CLOCK_OUT, BREAK_END_MISSING, LONG_SESSION, NETWORK_UNEXPECTED), durable recompute requests (written only), the D30 verification and barrier tests. **4.3B** (not authorized): manual entry and the administrative event API, the missing clock-out detection job, job leadership and durable claiming, the attendance-day physical layer, the recompute queue consumer, short-lived data cleanup. D30 finding: the Phase 2 Person lock already exists; no Phase 2 change was needed (CONCURRENCY §3).
 - **4.5:** the derivation reproducibility test (hash) and AT21 green; Phase 3 publish and S31 unchanged.
 - **4.6:** separation-of-duties tests green.
 - **4.7 and 4.8:** UX review and accessibility; the doubled browser pass.
