@@ -149,22 +149,23 @@ Each is a narrowing or an implementation detail of the approved design; none cha
 - Expired nonces are purged per device when a new nonce is issued; tokens are deleted on use, replacement, suspension, revocation and rotation; expired tokens left behind are inert.
 - Notices follow the existing notification retention (none automatic).
 
-## 8. Performance (supplemental, `kiosk-performance.perf-spec.ts`)
+## 8. Performance (`kiosk-performance.perf-spec.ts`, corrected at the closeout)
 
-Local, PostgreSQL 17 in Docker, synthetic data, existing Argon2id parameters:
+Local, PostgreSQL 17 in Docker, synthetic data, existing Argon2id parameters (never weakened). **Closeout corrections** (OPEN-DECISIONS §0e): the sequential and burst workloads are each asserted on their own (p50 ≤ 250 ms, p95 ≤ 600 ms); the burst obtains every nonce and computes every signature first, then releases the ten requests across five kiosks together at one barrier; the Argon2 benchmark hashes and verifies with the same Person id and asserts success (and failure for a wrong PIN and another Person id).
 
-| Operation                                       | p50   | p95   | n   |
-| ----------------------------------------------- | ----- | ----- | --- |
-| Argon2id verify (in-process)                    | 11 ms | 14 ms | 20  |
-| `GET /kiosk/nonce`                              | 7 ms  | 9 ms  | 30  |
-| `POST /kiosk/heartbeat`                         | 7 ms  | 9 ms  | 30  |
-| Token validate + consume (service)              | 2 ms  | 4 ms  | 10  |
-| `POST /kiosk/identify`, sequential              | 27 ms | 33 ms | 40  |
-| `POST /kiosk/identify`, burst of 10 on 5 kiosks | 44 ms | 61 ms | 30  |
+Final verification run (BATCH-4.2-LOCAL-VERIFICATION run 4, stage 17, on the final code):
 
-The final verification run (BATCH-4.2-LOCAL-VERIFICATION run 3, stage 17) measured identify p50 22 ms / p95 25 ms sequential and 32 / 47 ms in the burst.
+| Operation                                                   | p50   | p95    | n   |
+| ----------------------------------------------------------- | ----- | ------ | --- |
+| Argon2id verify, correct PIN (in-process)                   | 8 ms  | 9 ms   | 20  |
+| Argon2id verify, wrong PIN (in-process)                     | 7 ms  | 8 ms   | 20  |
+| `GET /kiosk/nonce`                                          | 5 ms  | 12 ms  | 30  |
+| `POST /kiosk/heartbeat`                                     | 5 ms  | 9 ms   | 30  |
+| Token validate + consume (service)                          | 2 ms  | 2 ms   | 10  |
+| `POST /kiosk/identify`, sequential                          | 20 ms | 25 ms  | 40  |
+| `POST /kiosk/identify`, synchronized burst (10 on 5 kiosks) | 69 ms | 139 ms | 30  |
 
-Target: p50 ≤ 250 ms, p95 ≤ 600 ms (P4-D26). Met with a wide margin. Production hardware and network latency are not represented.
+Both workloads meet the target on their own. The synchronized burst is slower than the earlier, staggered measurement (44 / 61 ms), as expected: ten requests now contend at once. Production hardware and network latency are not represented.
 
 ## 9. Integration contract for Batch 4.3 (not implemented)
 

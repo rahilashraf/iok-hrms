@@ -93,7 +93,7 @@ Each mutant was applied alone, the named specs were run, and the file was restor
 
 ## 4. Performance
 
-`kiosk-performance.perf-spec.ts` (BATCH-4.2-NOTES §8): identify p50 27 ms / p95 33 ms sequential, 44 / 61 ms in the peak burst (target p50 ≤ 250 ms, p95 ≤ 600 ms). Argon2id parameters unchanged. The Phase 3 smoke (10b) and S31 thresholds are unchanged.
+`kiosk-performance.perf-spec.ts`, corrected at the closeout (BATCH-4.2-NOTES §8): final run 4 measured identify p50 20 ms / p95 25 ms sequential and 69 / 139 ms in the synchronized burst, each asserted on its own (target p50 ≤ 250 ms, p95 ≤ 600 ms); Argon2id verify p50 8 ms (correct PIN, asserted true) and 7 ms (wrong PIN). Earlier, uncorrected measurements (staggered burst): 27 / 33 and 44 / 61 ms. Argon2id parameters unchanged. The Phase 3 smoke (10b) and S31 thresholds are unchanged.
 
 ## 5. Dependencies
 
