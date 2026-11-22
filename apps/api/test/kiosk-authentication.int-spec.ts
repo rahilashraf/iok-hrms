@@ -1004,13 +1004,15 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
                 res.setEncoding('utf8');
                 res.on('data', (c: string) => (text += c));
                 res.on('end', () => {
-                  let detail = '';
-                  try {
-                    detail = String((JSON.parse(text) as { detail?: unknown }).detail ?? '');
-                  } catch {
-                    detail = '';
-                  }
-                  resolve({ status: res.statusCode ?? 0, detail });
+                  const parseDetail = (): string => {
+                    try {
+                      const value = (JSON.parse(text) as { detail?: unknown }).detail;
+                      return typeof value === 'string' ? value : '';
+                    } catch {
+                      return '';
+                    }
+                  };
+                  resolve({ status: res.statusCode ?? 0, detail: parseDetail() });
                 });
               },
             );
