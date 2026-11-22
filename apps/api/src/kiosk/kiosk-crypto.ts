@@ -19,7 +19,8 @@ import { ARGON2_PARAMETERS } from '../auth/password/password-hasher.js';
  * - Device keys: ECDSA P-256 public keys as SPKI DER (91 bytes), the format WebCrypto exports with
  *   `exportKey('spki')`. Any other algorithm, curve or encoding is refused.
  * - Signatures: the raw 64-byte r‖s (IEEE P1363) form WebCrypto produces, over SHA-256. DER
- *   signatures and any other length are refused, so one signature has one encoding.
+ *   signatures and any other length are refused. ECDSA signatures are malleable (high-S/low-S),
+ *   so a signature is not a unique identifier; replay protection relies on the single-use nonce.
  * - Tokens and nonces: 32 random bytes, base64url; stored only as SHA-256.
  * - PINs: `argon2id(pepper ‖ personId ‖ PIN)` with the existing Argon2id parameters (never weaker);
  *   the pepper lives only in the environment, with a version on every hash.

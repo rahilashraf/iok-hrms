@@ -35,6 +35,11 @@ const SECRET_KEY_FRAGMENTS = [
   'signature',
   'hash',
   'salt',
+  // Kiosk secrets (Batch 4.2, review L3): nonces, the PIN pepper, enrollment and rotation codes.
+  'nonce',
+  'pepper',
+  'enrollmentcode',
+  'rotationcode',
   // Personal identifiers that later payroll phases must never place in logs or audit details.
   'socialinsurance',
   'bankaccount',

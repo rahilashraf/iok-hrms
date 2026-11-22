@@ -19,7 +19,7 @@ import { ManualClock } from '../src/common/clock.js';
 import { KioskIdentifyService } from '../src/kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
 import {
   createTestUser,
   nextCode,
@@ -1141,7 +1141,9 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         ).body,
       );
       expect((await k.rotate(re.enrollmentCode, await newKioskKey())).status).toBe(200);
-      const attemptsBefore = await prisma.kioskAuthAttempt.count({ where: { deviceId: k.deviceId } });
+      const attemptsBefore = await prisma.kioskAuthAttempt.count({
+        where: { deviceId: k.deviceId },
+      });
       await expect(
         svc.identify(stale, { attendanceNumber: cred.number, pin: cred.pin }),
       ).rejects.toMatchObject({ code: 'DEVICE_NOT_REGISTERED' });
@@ -1813,6 +1815,125 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       await expect(
         prisma.$executeRaw`UPDATE audit_events SET action = 'x.z' WHERE action = 'test.device'`,
       ).rejects.toThrow();
+    });
+
+    it('builds kiosk notices with the reader’s current authority and age protection (4.2-Q2, AT42)', async () => {
+      // An ORGANIZATION-wide PIN manager without `kiosks.manage` or `workforce.read_minors`.
+      const orgPinRole = await customRole(
+        app,
+        'Organization PIN manager',
+        ['attendance.manage_pins', 'attendance.read', 'workforce.read'],
+        ['ORGANIZATION'],
+      );
+      const pinUser = await createTestUser(app, { displayName: 'Synthetic org PIN manager' });
+      const pinPerson = await person([]);
+      await prisma.user.update({ where: { id: pinUser.id }, data: { personId: pinPerson } });
+      await grantRole(app, pinUser.id, 'EMPLOYEE');
+      const grantId = await grantRole(app, pinUser.id, { id: orgPinRole }, 'ORGANIZATION');
+      const orgPins: Actor = { user: pinUser, session: await signIn(app, pinUser) };
+      const ownerPerson = (await prisma.user.findUniqueOrThrow({ where: { id: owner.user.id } }))
+        .personId as string;
+      const k = await enrolledKiosk();
+      const deviceName = (await prisma.kioskDevice.findUniqueOrThrow({ where: { id: k.deviceId } }))
+        .name;
+      const at = clock.now();
+      const event = async (type: string, personId: string | null, deviceId: string | null) => {
+        const id = randomUUID();
+        await prisma.$executeRaw`INSERT INTO kiosk_security_events (id, occurred_at, type, device_id, person_id, details)
+          VALUES (${id}::uuid, ${at}::timestamptz, ${type}::kiosk_security_event_type,
+                  ${deviceId}::uuid, ${personId}::uuid, '{}')`;
+        return id;
+      };
+      const notify = async (eventId: string, kind: string, recipient: string) => {
+        await prisma.$executeRaw`INSERT INTO notifications (id, recipient_person_id, delivery_state, kind, subject_type, subject_id, created_at)
+          VALUES (${randomUUID()}::uuid, ${recipient}::uuid, 'DELIVERABLE', ${kind}::notification_kind,
+                  'KIOSK_SECURITY_EVENT', ${eventId}::uuid, ${at}::timestamptz)`;
+      };
+      const minorLock = await event('PERSON_DEVICE_LOCKED', P.minor, k.deviceId);
+      const adultLock = await event('PERSON_LOCKED', P.timed, null);
+      const deviceEvent = await event('DEVICE_THROTTLED', null, k.deviceId);
+      for (const recipient of [ownerPerson, pinPerson]) {
+        await notify(minorLock, 'KIOSK_PIN_LOCKOUT_NOTICE', recipient);
+        await notify(adultLock, 'KIOSK_PIN_LOCKOUT_NOTICE', recipient);
+        await notify(deviceEvent, 'KIOSK_SECURITY_NOTICE', recipient);
+      }
+      type Item = {
+        kind: string;
+        detailsWithheld: boolean;
+        security: {
+          eventType: string;
+          deviceName: string | null;
+          personName: string | null;
+        } | null;
+      };
+      const notices = async (actor: Actor) => {
+        const items = ok(
+          await call(actor)('get', '/me/notifications?unread=true'),
+          200,
+          (v) => (v as { items: Item[] }).items,
+        );
+        const pick = (eventType: string, kind: string) =>
+          items.filter((n) => n.kind === kind && (n.security?.eventType ?? null) === eventType);
+        return { items, pick };
+      };
+      const minorName = await prisma.person.findUniqueOrThrow({ where: { id: P.minor } });
+
+      // The Owner (all authority, including minors): everything, with names.
+      const o = await notices(owner);
+      const oMinor = o.pick('PERSON_DEVICE_LOCKED', 'KIOSK_PIN_LOCKOUT_NOTICE');
+      expect(oMinor.length).toBeGreaterThan(0);
+      expect(oMinor[0]!.security!.personName).toContain(minorName.legalFamilyName);
+      expect(oMinor[0]!.security!.deviceName).toBe(deviceName);
+      expect(o.pick('DEVICE_THROTTLED', 'KIOSK_SECURITY_NOTICE')[0]!.security!.deviceName).toBe(
+        deviceName,
+      );
+
+      // The organization PIN manager: lockout notices, but no minor's name and no device name;
+      // device notices are withheld (no `kiosks.manage`).
+      const p = await notices(orgPins);
+      const pMinor = p.pick('PERSON_DEVICE_LOCKED', 'KIOSK_PIN_LOCKOUT_NOTICE');
+      expect(pMinor).toHaveLength(1);
+      expect(pMinor[0]!.detailsWithheld).toBe(false);
+      expect(pMinor[0]!.security).toMatchObject({ personName: null, deviceName: null });
+      const pAdult = p.pick('PERSON_LOCKED', 'KIOSK_PIN_LOCKOUT_NOTICE');
+      expect(pAdult).toHaveLength(1);
+      expect(pAdult[0]!.security!.personName).not.toBeNull();
+      const withheld = p.items.filter((n) => n.kind === 'KIOSK_SECURITY_NOTICE');
+      expect(withheld).toHaveLength(1);
+      expect(withheld[0]).toMatchObject({ detailsWithheld: true, security: null });
+      expect(JSON.stringify(p.items)).not.toContain(deviceName);
+      expect(JSON.stringify(p.items)).not.toContain(minorName.legalFamilyName);
+
+      // Authority is applied at read time: after the grant is revoked, every notice is withheld.
+      await prisma.userRoleGrant.update({
+        where: { id: grantId },
+        data: { revokedAt: new Date(), revocationReason: 'REVOKED' },
+      });
+      const after = await notices(orgPins);
+      const kioskItems = after.items.filter((n) => n.kind.startsWith('KIOSK_'));
+      expect(kioskItems).toHaveLength(3);
+      for (const n of kioskItems)
+        expect(n).toMatchObject({ detailsWithheld: true, security: null });
+    });
+
+    it('caps refused-request logging per device and records the spike once (review M1)', async () => {
+      const k = await enrolledKiosk();
+      const forged = new TestKiosk(app, k.deviceId, await newKioskKey(), 1);
+      for (let i = 0; i < 25; i++) {
+        problem(await forged.nonceResponse(), 401, 'DEVICE_NOT_REGISTERED');
+      }
+      expect(
+        await prisma.kioskAuthAttempt.count({
+          where: { deviceId: k.deviceId, outcome: 'DEVICE_REFUSED' },
+        }),
+      ).toBe(10);
+      expect(
+        await prisma.kioskSecurityEvent.count({
+          where: { deviceId: k.deviceId, type: 'DEVICE_THROTTLED' },
+        }),
+      ).toBe(1);
+      // The genuine device is unaffected.
+      expect((await k.nonceResponse()).status).toBe(200);
     });
 
     it('keeps the security log append-only (90-day deletion only) and security events immutable', async () => {

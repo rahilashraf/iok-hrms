@@ -11,6 +11,10 @@ import { recordSecurityEvent } from './kiosk-security-events.js';
 
 type Tx = Prisma.TransactionClient;
 
+/** At most this many `DEVICE_REFUSED` rows per device per window (review M1). */
+export const REFUSAL_LOG_CAP = 10;
+const REFUSAL_LOG_WINDOW_MS = 60_000;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What a verified request carries forward. Re-checked under the operation's own lock. */
@@ -187,11 +191,32 @@ export class KioskDeviceAuth {
     return { status: 'ACTIVE', permittedActions: d.permitted_actions };
   }
 
+  /**
+   * Refused requests of a known device are logged as `DEVICE_REFUSED`, but at most
+   * {@link REFUSAL_LOG_CAP} rows per device per minute (review M1): the device id is not secret,
+   * so an unsigned flood must not fill the 90-day log. When the cap is reached, one
+   * `DEVICE_THROTTLED` security event (deduplicated per window) records the spike with a notice.
+   */
   private async logRefusal(deviceId: string, sourceIp: string | null, at: Date): Promise<void> {
-    await this.prisma.$executeRaw`
-      INSERT INTO kiosk_auth_attempts (id, occurred_at, device_id, outcome, source_ip)
-      VALUES (${uuid7(at.getTime())}::uuid, ${at}::timestamptz, ${deviceId}::uuid,
-              'DEVICE_REFUSED'::kiosk_auth_outcome, ${sourceIp}::inet)`;
+    const since = new Date(at.getTime() - REFUSAL_LOG_WINDOW_MS);
+    await this.prisma.$transaction(async (tx) => {
+      const inserted = await tx.$executeRaw`
+        INSERT INTO kiosk_auth_attempts (id, occurred_at, device_id, outcome, source_ip)
+        SELECT ${uuid7(at.getTime())}::uuid, ${at}::timestamptz, ${deviceId}::uuid,
+               'DEVICE_REFUSED'::kiosk_auth_outcome, ${sourceIp}::inet
+        WHERE (SELECT count(*) FROM kiosk_auth_attempts
+               WHERE device_id = ${deviceId}::uuid AND outcome = 'DEVICE_REFUSED'
+                 AND occurred_at > ${since}::timestamptz) < ${REFUSAL_LOG_CAP}`;
+      if (inserted === 0) {
+        await recordSecurityEvent(tx, {
+          type: 'DEVICE_THROTTLED',
+          at,
+          deviceId,
+          sourceIp,
+          details: { refusedRequestsPerMinuteAtLeast: REFUSAL_LOG_CAP },
+        });
+      }
+    });
   }
 
   /** Network flag (P4-D7, flag mode) and the throttled last-seen update (once a minute). */
