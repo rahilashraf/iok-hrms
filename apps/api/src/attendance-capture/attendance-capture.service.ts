@@ -87,6 +87,8 @@ interface CaptureContext {
   readonly requestHash: Buffer;
   readonly revisionIds: readonly string[];
   readonly dates: Set<string>;
+  /** Set once the first event of this request has checked the Person's evidence order. */
+  ordered: boolean;
 }
 
 export interface CaptureOutcome {
@@ -165,7 +167,8 @@ export class AttendanceCaptureService {
     interactionToken: string,
     body: KioskCaptureRequest,
   ): Promise<CaptureOutcome> {
-    const now = this.clock.now();
+    // The arrival instant, used only for the stored-key expiry check (before any wait).
+    const arrived = this.clock.now();
     const tokenHash = secretHash(interactionToken);
     if (!tokenHash) {
       throw new AppException('INTERACTION_EXPIRED', {
@@ -201,7 +204,7 @@ export class AttendanceCaptureService {
             FROM attendance_request_keys WHERE scope = ${scope} AND key = ${body.idempotencyKey}::uuid`;
           const previous = stored[0];
           if (previous) {
-            if (previous.expires_at.getTime() <= now.getTime()) {
+            if (previous.expires_at.getTime() <= arrived.getTime()) {
               throw new AppException('CONFLICT', {
                 detail: 'This idempotency key has expired. Use a new key.',
               });
@@ -229,7 +232,15 @@ export class AttendanceCaptureService {
               detail: 'This interaction has ended. Enter your number and PIN again.',
             });
           }
-          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR UPDATE`;
+          // FOR NO KEY UPDATE (review M2): serializes capture against capture, PIN reset, Phase 2
+          // assignment changes and publication (all FOR UPDATE / NO KEY UPDATE), but not against the
+          // FOR KEY SHARE that inserting a token or attempt row for this Person takes, so a
+          // concurrent identification of the same Person cannot deadlock with this capture.
+          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
+          // Review M1: the evidence instant is read only now, under the Person lock, so a request
+          // that waited can never record an instant before evidence committed while it waited
+          // (the first evidence write also checks it, see insertEvent).
+          const now = this.clock.now();
           const interaction = await this.identify.validateInteraction(tx, ctx, interactionToken);
           if (interaction.personId !== personId) {
             throw new AppException('INTERACTION_EXPIRED', {
@@ -244,7 +255,10 @@ export class AttendanceCaptureService {
           const today = localDate(now, tz);
           const snapshot = await loadAttendanceState(tx, personId, now, today, { lock: true });
           const eligibility = await kioskEligibility(tx, personId, now);
-          await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null);
+          await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null, {
+            // Review L5: closing an open session is never blocked by an assignment that ended.
+            closing: body.action === 'CLOCK_OUT' || body.action === 'BREAK_END',
+          });
           const c: CaptureContext = {
             tx,
             ctx,
@@ -256,6 +270,7 @@ export class AttendanceCaptureService {
             requestHash,
             revisionIds: eligibility.revisionIds,
             dates: new Set<string>(),
+            ordered: false,
           };
           const allows = (a: KioskAction) =>
             eligibility.eligible && eligibility.policyActions.includes(a);
@@ -315,8 +330,15 @@ export class AttendanceCaptureService {
     personId: string,
     today: string,
     assignmentId: string | null,
+    options: { readonly closing: boolean },
   ): Promise<void> {
     if (assignmentId === null) return;
+    if (options.closing) {
+      // Still the Person's own assignment (never another Person's), whatever its dates or status.
+      const own = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM assignments WHERE id = ${assignmentId}::uuid AND person_id = ${personId}::uuid`;
+      if (own.length > 0) return;
+    }
     const rows = await tx.$queryRaw<{ id: string }[]>`
       SELECT a.id FROM assignments a
       WHERE a.id = ${assignmentId}::uuid AND a.person_id = ${personId}::uuid AND a.status = 'ACTIVE'
@@ -380,6 +402,17 @@ export class AttendanceCaptureService {
           dedupe: `MISSING_CLOCK_OUT:${session.id}:${iso(horizon)}`,
           details: { cause: 'NEW_SESSION_STARTED' },
         });
+        // Review M3: an open break of the abandoned session is flagged (no end is invented).
+        if (openBreak) {
+          await this.raise(c, 'BREAK_END_MISSING', {
+            localDate: dateOf(session.local_date),
+            sessionId: session.id,
+            breakId: openBreak.id,
+            eventId: abandoned,
+            dedupe: `BREAK_END_MISSING:${openBreak.id}`,
+            details: { cause: 'SESSION_ABANDONED' },
+          });
+        }
         this.touchSession(c, session, horizon);
         return this.openSession(c, 'START_NEW_AFTER_STALE', rules);
       }
@@ -436,7 +469,8 @@ export class AttendanceCaptureService {
 
       case 'BREAK_START': {
         if (!session) throw refused('NOT_CLOCKED_IN', 'You are not clocked in.', state);
-        if (!state.clockOutAllowed) {
+        // Review L1: a break must start strictly before the session's horizon.
+        if (!state.clockOutAllowed || c.now.getTime() >= session.horizon_at.getTime()) {
           throw refused('SESSION_MAX_EXCEEDED', 'This session is longer than allowed.', state);
         }
         if (openBreak)
@@ -555,6 +589,20 @@ export class AttendanceCaptureService {
     type: EventType,
     options: { readonly primary: boolean; readonly sessionRulesRevisionId?: string },
   ): Promise<string> {
+    if (!c.ordered) {
+      // Review M1: evidence is strictly ordered per Person. A request whose instant is not after
+      // the Person's latest evidence (the same millisecond, or a clock step) is refused for retry
+      // rather than written out of order (which the session and break guards would also refuse).
+      const latest = await c.tx.$queryRaw<{ at: Date | null }[]>`
+        SELECT max(occurred_at) AS at FROM attendance_events WHERE person_id = ${c.personId}::uuid`;
+      const at = latest[0]?.at ?? null;
+      if (at && at.getTime() >= c.now.getTime()) {
+        throw new AppException('CONFLICT', {
+          detail: 'Another action was just recorded for you. Please try again.',
+        });
+      }
+      c.ordered = true;
+    }
     const id = uuid7(c.now.getTime());
     await c.tx.$executeRaw`
       INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,

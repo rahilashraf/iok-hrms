@@ -29,7 +29,15 @@ import { addDays, workClient } from './support/work.js';
  * PostgreSQL grants a contested row lock to its waiters in arrival order.
  */
 describe('attendance capture concurrency (PostgreSQL)', () => {
-  const clock = new ManualClock(Date.UTC(2027, 5, 1, 16, 0, 0));
+  /** A manual clock that also moves 1 ms per read, as a real clock does between two requests. */
+  class SteppingClock extends ManualClock {
+    override now(): Date {
+      const at = super.now();
+      this.advance(1);
+      return at;
+    }
+  }
+  const clock = new SteppingClock(Date.UTC(2027, 5, 1, 16, 0, 0));
   let scratch: ScratchDatabase;
   let app: INestApplication;
   let prisma: PrismaService;
@@ -473,6 +481,55 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
     ).toBe(1);
     // Owner session after the clock jump, for later tests.
     owner = { user: owner.user, session: await signIn(app, owner.user) };
+  });
+
+  it('review M1: a capture that waited takes its instant after the wait, never before evidence committed meanwhile', async () => {
+    const p = await personWithPin();
+    captured201(await k1.capture(await token(k1, p), 'CLOCK_IN'));
+    clock.advance(10_000);
+    const tA = await token(k1, p);
+    const tB = await token(k2, p);
+    const key = randomUUID();
+    // The clock-out waits on its key (before the Person lock); a break starts and commits later.
+    await lockKey(k1.deviceId, key);
+    const a = k1.capture(tA, 'CLOCK_OUT', { idempotencyKey: key });
+    await waiting(1);
+    clock.advance(10_000);
+    captured201(await k2.capture(tB, 'BREAK_START'));
+    clock.advance(10_000);
+    await holder.query('COMMIT');
+    captured201(await a);
+    const s1 = await prisma.timedSession.findFirstOrThrow({ where: { personId: p.id } });
+    const b = await prisma.sessionBreak.findFirstOrThrow({ where: { personId: p.id } });
+    expect(s1.status).toBe('CLOSED');
+    expect(b.endAt!.getTime()).toBe(s1.endAt!.getTime());
+    expect(b.endAt!.getTime()).toBeGreaterThan(b.startAt.getTime());
+    const evs = await prisma.attendanceEvent.findMany({
+      where: { personId: p.id },
+      orderBy: { occurredAt: 'asc' },
+    });
+    expect(evs.map((e) => e.type)).toEqual(['CLOCK_IN', 'BREAK_START', 'CLOCK_OUT']);
+  });
+
+  it('review M2: identifying a Person is never blocked by that Person’s capture in flight (no FK deadlock)', async () => {
+    const p = await personWithPin();
+    const t = await token(k1, p);
+    // Park the capture after it has taken the Person lock: hold its token row.
+    await holder.query('BEGIN');
+    await holder.query(
+      `SELECT 1 FROM kiosk_interaction_tokens WHERE device_id = $1 AND person_id = $2 FOR UPDATE`,
+      [k1.deviceId, p.id],
+    );
+    const capture = k1.capture(t, 'CLOCK_IN');
+    await waiting(1);
+    // A new token row for the same Person (foreign key share lock on the Person) is not blocked.
+    const ident = await Promise.race([
+      k2.identify(p.number, p.pin),
+      new Promise<null>((r) => setTimeout(() => r(null), 5_000)),
+    ]);
+    expect(ident?.status).toBe(200);
+    await holder.query('COMMIT');
+    captured201(await capture);
   });
 
   it('leaves the invariant view empty', async () => {

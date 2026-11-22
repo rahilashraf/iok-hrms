@@ -389,6 +389,7 @@ describe('attendance capture (PostgreSQL)', () => {
       // No LONG_SESSION below the organization threshold (600 min).
       expect(await exceptions(id)).toEqual([]);
       problem(await k.capture(who.interactionToken, 'CLOCK_OUT'), 409, 'NOT_CLOCKED_IN');
+      clock.advance(1_000); // evidence of one Person is strictly ordered in time (review M1)
       const orphan = captured(await k.capture(who.interactionToken, 'RECORD_ORPHAN_CLOCK_OUT'));
       const evs = await events(id);
       expect(evs.map((e) => e.type)).toEqual(['CLOCK_IN', 'CLOCK_OUT', 'CLOCK_OUT']);
@@ -552,8 +553,13 @@ describe('attendance capture (PostgreSQL)', () => {
         403,
         'ACTION_NOT_PERMITTED',
       );
-      captured(await k.capture(who.interactionToken, 'BREAK_END'));
+      // Review L5: a declaration of the Person's own, now ended, assignment never blocks closing.
+      const ended = await prisma.assignment.findFirstOrThrow({ where: { personId: id } });
+      captured(
+        await k.capture(who.interactionToken, 'BREAK_END', { declaredAssignmentId: ended.id }),
+      );
       problem(await k.capture(who.interactionToken, 'BREAK_START'), 403, 'ACTION_NOT_PERMITTED');
+      clock.advance(1_000);
       captured(await k.capture(who.interactionToken, 'CLOCK_OUT'));
       // With nothing left to close, identification fails generically again.
       problem(await k.identify(cred.number, cred.pin), 401, 'KIOSK_IDENTIFICATION_FAILED');
@@ -667,6 +673,43 @@ describe('attendance capture (PostgreSQL)', () => {
       expect((await exceptions(id)).map((x) => x.type)).toEqual(['LONG_SESSION']);
     });
 
+    it('exactly at the maximum a break cannot start (it must start before the horizon); the clock-out can', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      let who = await identify(k, cred);
+      captured(await k.capture(who.interactionToken, 'CLOCK_IN'));
+      const [opened] = await sessions(id);
+      clock.advance(opened!.horizonAt.getTime() - clock.now().getTime() - 1);
+      who = await identify(k, cred);
+      expect(clock.now().getTime()).toBe(opened!.horizonAt.getTime());
+      problem(await k.capture(who.interactionToken, 'BREAK_START'), 409, 'SESSION_MAX_EXCEEDED');
+      expect(await prisma.sessionBreak.count({ where: { personId: id } })).toBe(0);
+      captured(await k.capture(who.interactionToken, 'CLOCK_OUT'));
+    });
+
+    it('START_NEW with an open break flags that break with BREAK_END_MISSING; no end is invented', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      let who = await identify(k, cred);
+      captured(await k.capture(who.interactionToken, 'CLOCK_IN'));
+      clock.advance(10_000);
+      captured(await k.capture(who.interactionToken, 'BREAK_START'));
+      clock.advance(17 * 60 * MIN);
+      who = await identify(k, cred);
+      problem(await k.capture(who.interactionToken, 'BREAK_END'), 409, 'SESSION_MAX_EXCEEDED');
+      captured(await k.capture(who.interactionToken, 'START_NEW_AFTER_STALE'));
+      const [old] = await sessions(id);
+      const brk = await prisma.sessionBreak.findFirstOrThrow({ where: { personId: id } });
+      expect(brk).toMatchObject({ sessionId: old!.id, endAt: null });
+      const found = await exceptions(id);
+      expect(found.map((x) => x.type).sort()).toEqual(['BREAK_END_MISSING', 'MISSING_CLOCK_OUT']);
+      expect(found.find((x) => x.type === 'BREAK_END_MISSING')).toMatchObject({
+        breakId: brk.id,
+        sessionId: old!.id,
+        severity: 'REVIEW',
+      });
+    });
+
     it('START_NEW is refused when the open session is not stale, or when there is none', async () => {
       const id = await person([programs.school]);
       const cred = await credential(id);
@@ -709,6 +752,26 @@ describe('attendance capture (PostgreSQL)', () => {
       expect(await events(id)).toHaveLength(1);
       // A new request with the expired token is refused.
       problem(await k.capture(who.interactionToken, 'CLOCK_OUT'), 401, 'INTERACTION_EXPIRED');
+    });
+
+    it('refuses a key whose stored response has expired (24 h); it is never silently reused', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      let who = await identify(k, cred);
+      const key = randomUUID();
+      captured(await k.capture(who.interactionToken, 'CLOCK_IN', { idempotencyKey: key }));
+      clock.advance(10_000);
+      captured(await k.capture(who.interactionToken, 'CLOCK_OUT'));
+      clock.advance(24 * 60 * MIN + 1);
+      who = await identify(k, cred);
+      const p = problem(
+        await k.capture(who.interactionToken, 'CLOCK_IN', { idempotencyKey: key }),
+        409,
+        'CONFLICT',
+      );
+      expect(p.detail).toMatch(/expired/);
+      expect(await events(id)).toHaveLength(2);
+      expect(await tokenActions(k.deviceId)).toBe(3);
     });
 
     it('refuses the same key for a different request, or under another interaction token', async () => {
