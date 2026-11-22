@@ -320,7 +320,10 @@ export class KioskDeviceController {
 
   @Get('nonce')
   async nonce(@Req() req: RawBodyRequest): Promise<KioskNonceResponse> {
-    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.nonce, { nonce: false });
+    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.nonce, {
+      nonce: false,
+      body: 'none',
+    });
     return this.flow.nonce(ctx);
   }
 
@@ -350,15 +353,12 @@ export class KioskDeviceController {
   @HttpCode(204)
   async endInteraction(@Req() req: RawBodyRequest): Promise<void> {
     // The token is taken only from the verified, signature-bound header (never re-read).
+    // No second representation: the route takes no body at all (refused before the nonce).
     const { ctx, interactionToken } = await this.auth.authenticateWithInteraction(
       req,
       KIOSK_ROUTES.endInteraction,
+      { body: 'none' },
     );
-    // No second representation: the request carries no body (a token there would contradict the
-    // signed header).
-    if ((req.rawBody?.length ?? 0) > 0 || Number(req.get('content-length') ?? '0') > 0) {
-      throw new AppException('BAD_REQUEST', { detail: 'This request takes no body.' });
-    }
     await this.identify_.endInteraction(ctx, interactionToken);
   }
 }

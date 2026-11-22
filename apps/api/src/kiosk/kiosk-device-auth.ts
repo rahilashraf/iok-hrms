@@ -58,6 +58,16 @@ export function sourceIpOf(req: Request): string | null {
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
 
+/** `none`: the route takes no body at all; `json`: a body, if any, must be signed JSON. */
+export type KioskBody = 'none' | 'json';
+
+/** Whether the request announces a body (any transfer coding, or a length other than "0"). */
+function announcesBody(req: Request): boolean {
+  if (req.headers['transfer-encoding'] !== undefined) return true;
+  const length = req.headers['content-length'];
+  return length !== undefined && length !== '0';
+}
+
 function notRegistered(): AppException {
   return new AppException('DEVICE_NOT_REGISTERED', {
     detail: 'This device is not registered.',
@@ -99,9 +109,15 @@ export class KioskDeviceAuth {
   async authenticate(
     req: RawBodyRequest,
     route: string,
-    options: { readonly nonce: boolean },
+    options: { readonly nonce: boolean; readonly body?: KioskBody },
   ): Promise<DeviceContext> {
-    return (await this.verify(req, route, { nonce: options.nonce, interaction: false })).ctx;
+    return (
+      await this.verify(req, route, {
+        nonce: options.nonce,
+        interaction: false,
+        body: options.body ?? 'json',
+      })
+    ).ctx;
   }
 
   /**
@@ -112,10 +128,12 @@ export class KioskDeviceAuth {
   async authenticateWithInteraction(
     req: RawBodyRequest,
     route: string,
+    options: { readonly body: KioskBody },
   ): Promise<{ ctx: DeviceContext; interactionToken: string }> {
     const { ctx, interactionToken } = await this.verify(req, route, {
       nonce: true,
       interaction: true,
+      body: options.body,
     });
     return { ctx, interactionToken: interactionToken as string };
   }
@@ -123,10 +141,28 @@ export class KioskDeviceAuth {
   private async verify(
     req: RawBodyRequest,
     route: string,
-    options: { readonly nonce: boolean; readonly interaction: boolean },
+    options: {
+      readonly nonce: boolean;
+      readonly interaction: boolean;
+      readonly body: KioskBody;
+    },
   ): Promise<{ ctx: DeviceContext; interactionToken: string | null }> {
     if (req.originalUrl.includes('?')) {
       throw new AppException('BAD_REQUEST', { detail: 'Kiosk routes take no query parameters.' });
+    }
+    // Every body byte must be signed (closeout review M1). Only the kiosk JSON parser captures the
+    // raw bytes that are hashed, so a body it did not capture (another content type, or any body
+    // on a route that takes none) would be unsigned: refused here, before the database, so no
+    // nonce is consumed.
+    const bodyAnnounced = announcesBody(req);
+    if (options.body === 'none') {
+      if (bodyAnnounced || (req.rawBody?.length ?? 0) > 0) {
+        throw new AppException('BAD_REQUEST', { detail: 'This request takes no body.' });
+      }
+    } else if (bodyAnnounced && req.rawBody === undefined) {
+      throw new AppException('BAD_REQUEST', {
+        detail: 'Kiosk request bodies must be JSON (application/json).',
+      });
     }
     const path = `${API_BASE_PATH}${route}`;
     if (req.originalUrl !== path) throw notRegistered();

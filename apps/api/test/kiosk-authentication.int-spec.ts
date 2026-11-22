@@ -1,4 +1,6 @@
-import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, webcrypto } from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
 import {
   API_BASE_PATH,
@@ -8,6 +10,7 @@ import {
   issuePinResponseSchema,
   KIOSK_HEADERS,
   KIOSK_ROUTES,
+  kioskSigningInput,
   kioskDeviceListResponseSchema,
   kioskDeviceSchema,
   kioskIdentifyResponseSchema,
@@ -28,7 +31,13 @@ import {
   TEST_PASSWORD,
   WRONG_PASSWORD,
 } from './support/identity.js';
-import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
+import {
+  enrollRequest,
+  interactionDigest,
+  newKioskKey,
+  TestKiosk,
+  webSign,
+} from './support/kiosk.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { addDays, workClient } from './support/work.js';
@@ -953,6 +962,136 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       expect(await tokens()).toBe(1);
       expect((await k.endInteraction(next.interactionToken)).status).toBe(204);
       expect(await tokens()).toBe(0);
+    });
+    it('signs every body byte: an unsigned body or a duplicated token header is refused before the nonce (closeout review M1, L2)', async () => {
+      const kk = await enrolledKiosk();
+      const live = ok(await kk.identify(creds.timed!.number, creds.timed!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      const server = httpServer(app).listen(0);
+      try {
+        const port = (server.address() as AddressInfo).port;
+        // A raw request: signed over an EMPTY body (what an unsigned body would hash to), with
+        // full control over the headers and transfer coding.
+        const raw = async (opts: {
+          method: 'GET' | 'POST';
+          route: string;
+          nonce: string;
+          token?: string;
+          tokenHeader?: string | string[];
+          contentType?: string;
+          body?: string;
+          chunked?: boolean;
+        }): Promise<number> => {
+          const signature = await webSign(
+            kk.key,
+            kioskSigningInput({
+              method: opts.method,
+              path: `${API_BASE_PATH}${opts.route}`,
+              bodySha256Hex: createHash('sha256').update('').digest('hex'),
+              nonce: opts.nonce,
+              interactionSha256Hex: interactionDigest(opts.token),
+              deviceId: kk.deviceId,
+              credentialVersion: kk.credentialVersion,
+            }),
+          );
+          return new Promise((resolve, reject) => {
+            const req = http.request(
+              { port, method: opts.method, path: `${API_BASE_PATH}${opts.route}` },
+              (res) => {
+                res.resume();
+                res.on('end', () => resolve(res.statusCode ?? 0));
+              },
+            );
+            req.on('error', reject);
+            req.setHeader(KIOSK_HEADERS.device, kk.deviceId);
+            req.setHeader(KIOSK_HEADERS.credentialVersion, String(kk.credentialVersion));
+            req.setHeader(KIOSK_HEADERS.signature, signature);
+            if (opts.nonce) req.setHeader(KIOSK_HEADERS.nonce, opts.nonce);
+            const header = opts.tokenHeader ?? opts.token;
+            if (header !== undefined) req.setHeader(KIOSK_HEADERS.interaction, header);
+            if (opts.contentType) req.setHeader('content-type', opts.contentType);
+            if (opts.body !== undefined) {
+              if (!opts.chunked) req.setHeader('content-length', Buffer.byteLength(opts.body));
+              req.write(opts.body);
+            }
+            req.end();
+          });
+        };
+        const n = await kk.nonce();
+        const heartbeat = KIOSK_ROUTES.heartbeat;
+        const end = KIOSK_ROUTES.endInteraction;
+        // A non-JSON body is never captured or hashed, so it would be unsigned: refused.
+        expect(
+          await raw({
+            method: 'POST',
+            route: heartbeat,
+            nonce: n,
+            contentType: 'text/plain',
+            body: 'appVersion=9',
+          }),
+        ).toBe(400);
+        expect(
+          await raw({
+            method: 'POST',
+            route: heartbeat,
+            nonce: n,
+            contentType: 'text/plain',
+            body: 'appVersion=9',
+            chunked: true,
+          }),
+        ).toBe(400);
+        // Routes that take no body refuse any, of any type or coding, with a valid token.
+        for (const [contentType, chunked] of [
+          ['text/plain', false],
+          ['text/plain', true],
+          ['application/json', true],
+          ['application/json', false],
+        ] as const) {
+          expect(
+            await raw({
+              method: 'POST',
+              route: end,
+              nonce: n,
+              token: live.interactionToken,
+              contentType,
+              body: contentType === 'text/plain' ? live.interactionToken : '{}',
+              chunked,
+            }),
+          ).toBe(400);
+        }
+        expect(
+          await raw({
+            method: 'GET',
+            route: KIOSK_ROUTES.nonce,
+            nonce: '',
+            contentType: 'text/plain',
+            body: 'x',
+          }),
+        ).toBe(400);
+        // Two real header lines (joined by Node) are refused, even when the first is signed.
+        expect(
+          await raw({
+            method: 'POST',
+            route: end,
+            nonce: n,
+            token: live.interactionToken,
+            tokenHeader: [live.interactionToken, live.interactionToken],
+          }),
+        ).toBe(401);
+        expect(await prisma.kioskInteractionToken.count({ where: { deviceId: kk.deviceId } })).toBe(
+          1,
+        );
+        // None of the refusals consumed the nonce: the genuine signed request still succeeds.
+        expect(
+          await raw({ method: 'POST', route: end, nonce: n, token: live.interactionToken }),
+        ).toBe(204);
+        expect(await prisma.kioskInteractionToken.count({ where: { deviceId: kk.deviceId } })).toBe(
+          0,
+        );
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
   });
 

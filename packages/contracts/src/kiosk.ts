@@ -118,7 +118,7 @@ export const KIOSK_ROTATION_PROOF_VERSION = 'IOK-KIOSK-V1-ROTATE';
 export const KIOSK_INTERACTION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
- * The canonical signing input (KIOSK-SECURITY §8.1). Each field is on its own line and none may
+ * The canonical signing input (BATCH-4.2-NOTES §3.3; KIOSK-SECURITY §8). Each field is on its own line and none may
  * contain a line break:
  * 1. `IOK-KIOSK-V2`;
  * 2. `method`, upper case;

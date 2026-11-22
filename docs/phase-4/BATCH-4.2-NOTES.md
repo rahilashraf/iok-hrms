@@ -81,6 +81,7 @@ IOK-KIOSK-V2\n{METHOD}\n{/api/v1/route}\n{sha256hex(raw body)}\n{nonce or ''}\n{
 - A route that takes a token (`end-interaction` now; every Batch 4.3 capture route) requires the header, exactly one value of the token format (43 base64url characters); the server verifies the signature over its digest and hands the handler **that** verified value, never a re-read.
 - Every other route refuses the header, signed or not.
 - There is one representation only: a repeated or malformed header, or a body on `end-interaction`, is refused. Body schemas are strict, so no route accepts a token field.
+- **Every body byte is signed** (closeout review M1): a body is accepted only as JSON whose raw bytes the kiosk parser captured and hashed; a body of any other content type, or any body (any length or transfer coding) on a route that takes none (`GET /kiosk/nonce`, `POST /kiosk/end-interaction`), is refused with `400` before the database, so no nonce is consumed.
 - Refusals happen before the nonce is consumed (the nonce is consumed only after the signature verifies), so a tampered copy of a captured request cannot burn its nonce.
 - The token is never logged (request logging records no headers; `x-kiosk-interaction` is also on the redaction list) and is stored only as a hash.
 
@@ -167,7 +168,7 @@ Target: p50 ≤ 250 ms, p95 ≤ 600 ms (P4-D26). Met with a wide margin. Product
 
 ## 9. Integration contract for Batch 4.3 (not implemented)
 
-- **Order inside a capture transaction:** device signature and nonce (`KioskDeviceAuth.authenticate`), idempotency replay lookup, then in one transaction: `lockDevice(tx, ctx)` (device `FOR SHARE`), the Person lock (P4-D30), `validateInteraction(tx, ctx, token)`, the capture, `consumeInteractionAction(tx, interaction)`.
+- **Order inside a capture transaction:** device signature, nonce and signed interaction token (`KioskDeviceAuth.authenticateWithInteraction(req, route, { body: 'json' })`), idempotency replay lookup (on the signed key), then in one transaction: `lockDevice(tx, ctx)` (device `FOR SHARE`), the Person lock (P4-D30), `validateInteraction(tx, ctx, interactionToken)` with the verified token, the capture, `consumeInteractionAction(tx, interaction)`.
 - `validateInteraction` re-checks device, credential version, PIN version, suspension and expiry; `consumeInteractionAction` decrements atomically (one winner for the last action).
 - `ctx.networkUnexpected` carries the flag-mode result; 4.3 must add the approval-blocking `NETWORK_UNEXPECTED` attendance exception (review F7) — not built here.
 - **Signing convention (mandatory, closeout):** every interaction-token-bearing capture route authenticates with `KioskDeviceAuth.authenticateWithInteraction` (signed text V2, line 6) and uses only the token it returns. `authenticate` refuses the header, so a capture route cannot accidentally accept an unsigned token.
