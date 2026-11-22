@@ -92,20 +92,9 @@ No cycle, including foreign-key lock modes: an identification locks the identity
 
 ## 9. Performance (`attendance-capture-performance.perf-spec.ts`)
 
-Local container, PostgreSQL 17, synthetic data. Targets: TEST-AND-ACCEPTANCE §3.
+Final numbers (all targets met; thresholds unchanged): BATCH-4.3A-LOCAL-VERIFICATION §2. Actions p50 ≈ 15 ms / p95 ≤ 24 ms against ≤ 150 / 400 ms; a burst of 10 concurrent clock-ins completes in ≤ 135 ms against 1.5 s; Person-lock hold p95 13.0 ms against 15 ms.
 
-| Measurement                                | p50     | p95      | n   | Target                 |
-| ------------------------------------------ | ------- | -------- | --- | ---------------------- |
-| `POST /kiosk/actions` CLOCK_IN             | 14.0 ms | 22.7 ms  | 30  | ≤ 150 / 400 ms         |
-| BREAK_START                                | 13.1 ms | 17.3 ms  | 30  | ≤ 150 / 400 ms         |
-| BREAK_END                                  | 13.2 ms | 17.6 ms  | 30  | ≤ 150 / 400 ms         |
-| CLOCK_OUT                                  | 13.2 ms | 19.9 ms  | 30  | ≤ 150 / 400 ms         |
-| Replay (stored response)                   | 4.7 ms  | 5.5 ms   | 30  | —                      |
-| Burst: each of 10 concurrent CLOCK_IN      | 84.7 ms | 149.8 ms | 30  | —                      |
-| Burst: whole round of 10 (wall clock, max) | —       | 158 ms   | 3   | all ≤ 1.5 s, none fail |
-| Person lock hold (lock → commit)           | 8.8 ms  | 13.7 ms  | 30  | ≤ 15 ms p95            |
-
-The Person-lock hold is measured from outside: a raw connection holds the Person row, the capture queues behind it, the holder releases and immediately queues again; its wait is the capture's hold time (an upper bound, including round-trip latency). **13.7 ms is close to the 15 ms limit**; production hardware and network latency are not represented. A kiosk holds one interaction at a time (a new identification supersedes the device's earlier token), so ten simultaneous captures use ten kiosks.
+The Person-lock hold is measured from outside: a raw connection holds the Person row, the capture queues behind it, the holder releases and immediately queues again; its wait is the capture's hold time (an upper bound). To stay within the target, the organization time zone and the session rules of opening actions are read before the Person lock, and the evidence-ordering check is part of the event insert. A kiosk holds one interaction at a time (a new identification supersedes the device's earlier token), so ten simultaneous captures use ten kiosks.
 
 ## 10. Requirements recorded for 4.7 (web forwarder), in addition to BATCH-4.2-NOTES §10
 
