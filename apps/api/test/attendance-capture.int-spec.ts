@@ -497,6 +497,22 @@ describe('attendance capture (PostgreSQL)', () => {
       ).toBe(0);
     });
 
+    it('evidence is strictly ordered: a second write in the same millisecond is refused for retry, not stored (review M1)', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      let who = await identify(k, cred);
+      captured(await k.capture(who.interactionToken, 'CLOCK_IN'));
+      clock.advance(10_000);
+      captured(await k.capture(who.interactionToken, 'BREAK_START'));
+      // Same instant: closing the session would end the break at its own start.
+      const p = problem(await k.capture(who.interactionToken, 'CLOCK_OUT'), 409, 'CONFLICT');
+      expect(p.detail).toMatch(/try again/);
+      expect(await events(id)).toHaveLength(2);
+      clock.advance(1_000);
+      who = await identify(k, cred);
+      captured(await k.capture(who.interactionToken, 'CLOCK_OUT'));
+    });
+
     it('break actions need a device and a policy that allow breaks', async () => {
       const noBreaks = await enrolledKiosk(['CLOCK']);
       const id = await person([programs.office]); // office policy: CLOCK only
