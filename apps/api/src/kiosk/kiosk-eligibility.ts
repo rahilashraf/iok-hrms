@@ -43,10 +43,17 @@ export async function kioskEligibility(
   tx: Tx,
   personId: string,
   now: Date,
+  /** The organization time zone when the caller already read it (capture, shorter lock hold). */
+  knownTz?: string,
 ): Promise<KioskEligibility> {
-  const org = await tx.$queryRaw<{ tz: string }[]>`
-    SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-  const today = localDate(now, org[0]?.tz ?? 'America/Toronto');
+  const tz =
+    knownTz ??
+    (
+      await tx.$queryRaw<{ tz: string }[]>`
+        SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`
+    )[0]?.tz ??
+    'America/Toronto';
+  const today = localDate(now, tz);
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT a.id
     FROM persons p

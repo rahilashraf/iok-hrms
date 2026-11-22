@@ -89,7 +89,13 @@ interface CaptureContext {
   readonly dates: Set<string>;
   /** Set once the first event of this request has checked the Person's evidence order. */
   ordered: boolean;
+  /** Session rules read before the Person lock for the date then current (shorter lock hold). */
+  readonly prefetched: PrefetchedRules | null;
 }
+
+type PrefetchedRules =
+  | { readonly date: string; readonly rules: SessionRules }
+  | { readonly date: string; readonly error: SessionRulesUnavailable };
 
 export interface CaptureOutcome {
   readonly status: number;
@@ -232,6 +238,22 @@ export class AttendanceCaptureService {
               detail: 'This interaction has ended. Enter your number and PIN again.',
             });
           }
+          // The organization time zone is read before the Person lock (shorter lock hold).
+          const org = await tx.$queryRaw<{ tz: string }[]>`
+            SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
+          const tz = org[0]?.tz ?? 'America/Toronto';
+          // Session rules are organization policy, not serialized by the Person lock: read them
+          // now for the actions that open a session; reused only if the local date is unchanged.
+          let prefetched: PrefetchedRules | null = null;
+          if (body.action === 'CLOCK_IN' || body.action === 'START_NEW_AFTER_STALE') {
+            const date = localDate(this.clock.now(), tz);
+            try {
+              prefetched = { date, rules: await this.sessionRules(tx, date) };
+            } catch (error) {
+              if (!(error instanceof SessionRulesUnavailable)) throw error;
+              prefetched = { date, error };
+            }
+          }
           // FOR NO KEY UPDATE (review M2): serializes capture against capture, PIN reset, Phase 2
           // assignment changes and publication (all FOR UPDATE / NO KEY UPDATE), but not against the
           // FOR KEY SHARE that inserting a token or attempt row for this Person takes, so a
@@ -249,12 +271,9 @@ export class AttendanceCaptureService {
           }
           if (!device.permittedActions.includes(CATEGORY[body.action])) throw notPermitted();
 
-          const org = await tx.$queryRaw<{ tz: string }[]>`
-            SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-          const tz = org[0]?.tz ?? 'America/Toronto';
           const today = localDate(now, tz);
           const snapshot = await loadAttendanceState(tx, personId, now, today, { lock: true });
-          const eligibility = await kioskEligibility(tx, personId, now);
+          const eligibility = await kioskEligibility(tx, personId, now, tz);
           await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null, {
             // Review L5: closing an open session is never blocked by an assignment that ended.
             closing: body.action === 'CLOCK_OUT' || body.action === 'BREAK_END',
@@ -271,6 +290,7 @@ export class AttendanceCaptureService {
             revisionIds: eligibility.revisionIds,
             dates: new Set<string>(),
             ordered: false,
+            prefetched,
           };
           const allows = (a: KioskAction) =>
             eligibility.eligible && eligibility.policyActions.includes(a);
@@ -384,7 +404,7 @@ export class AttendanceCaptureService {
         }
         if (!allows('CLOCK')) throw notPermitted();
         // Fail closed before anything is written (4.3-Q3).
-        const rules = await this.sessionRules(c.tx, c.today);
+        const rules = await this.rulesFor(c);
         // 4.3-Q7: horizon = min(new clock-in, start + maximum), strictly after the start.
         const horizon = new Date(Math.min(c.now.getTime(), session.horizon_at.getTime()));
         if (horizon.getTime() <= session.start_at.getTime()) {
@@ -512,7 +532,7 @@ export class AttendanceCaptureService {
     action: 'CLOCK_IN' | 'START_NEW_AFTER_STALE',
     known?: SessionRules,
   ): Promise<string> {
-    const rules = known ?? (await this.sessionRules(c.tx, c.today));
+    const rules = known ?? (await this.rulesFor(c));
     const eventId = await this.insertEvent(c, 'CLOCK_IN', {
       primary: action === 'CLOCK_IN' || action === 'START_NEW_AFTER_STALE',
       sessionRulesRevisionId: rules.revisionId,
@@ -559,6 +579,16 @@ export class AttendanceCaptureService {
     };
   }
 
+  /** The session rules for the capture date: the prefetched result when the date is unchanged. */
+  private async rulesFor(c: CaptureContext): Promise<SessionRules> {
+    const p = c.prefetched;
+    if (p && p.date === c.today) {
+      if ('error' in p) throw p.error;
+      return p.rules;
+    }
+    return this.sessionRules(c.tx, c.today);
+  }
+
   /** Every Person-day the session touches between its start and `until` (overnight closure). */
   private touchSession(c: CaptureContext, session: OpenSessionRow, until: Date): void {
     const until_ = localDate(until, c.tz);
@@ -590,32 +620,31 @@ export class AttendanceCaptureService {
     type: EventType,
     options: { readonly primary: boolean; readonly sessionRulesRevisionId?: string },
   ): Promise<string> {
-    if (!c.ordered) {
-      // Review M1: evidence is strictly ordered per Person. A request whose instant is not after
-      // the Person's latest evidence (the same millisecond, or a clock step) is refused for retry
-      // rather than written out of order (which the session and break guards would also refuse).
-      const latest = await c.tx.$queryRaw<{ at: Date | null }[]>`
-        SELECT max(occurred_at) AS at FROM attendance_events WHERE person_id = ${c.personId}::uuid`;
-      const at = latest[0]?.at ?? null;
-      if (at && at.getTime() >= c.now.getTime()) {
-        throw new AppException('CONFLICT', {
-          detail: 'Another action was just recorded for you. Please try again.',
-        });
-      }
-      c.ordered = true;
-    }
     const id = uuid7(c.now.getTime());
-    await c.tx.$executeRaw`
+    // Review M1: evidence is strictly ordered per Person. The first event of a request is written
+    // only when its instant is after the Person's latest evidence (one statement, under the Person
+    // lock); otherwise (the same millisecond, or a clock step) it is refused for retry rather than
+    // written out of order, which the session and break guards would also refuse.
+    const inserted = await c.tx.$executeRaw`
       INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
         client_reported_at, local_date, device_id, idempotency_scope, idempotency_key, request_hash,
         declared_assignment_id, session_rules_revision_id, policy_revision_ids)
-      VALUES (${id}::uuid, ${c.personId}::uuid, ${type}::attendance_event_type, 'KIOSK',
+      SELECT ${id}::uuid, ${c.personId}::uuid, ${type}::attendance_event_type, 'KIOSK',
               ${c.now}::timestamptz, ${c.now}::timestamptz,
               ${c.body.clientTime ? new Date(c.body.clientTime) : null}::timestamptz,
               ${c.today}::date, ${c.ctx.deviceId}::uuid, ${`device:${c.ctx.deviceId}`},
               ${c.body.idempotencyKey}::uuid, ${c.requestHash},
               ${options.primary ? (c.body.declaredAssignmentId ?? null) : null}::uuid,
-              ${options.sessionRulesRevisionId ?? null}::uuid, ${[...c.revisionIds]}::uuid[])`;
+              ${options.sessionRulesRevisionId ?? null}::uuid, ${[...c.revisionIds]}::uuid[]
+      WHERE ${c.ordered} OR NOT EXISTS (
+        SELECT 1 FROM attendance_events e
+        WHERE e.person_id = ${c.personId}::uuid AND e.occurred_at >= ${c.now}::timestamptz)`;
+    if (inserted === 0) {
+      throw new AppException('CONFLICT', {
+        detail: 'Another action was just recorded for you. Please try again.',
+      });
+    }
+    c.ordered = true;
     c.dates.add(c.today);
     return id;
   }

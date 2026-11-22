@@ -50,6 +50,7 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
   let holder: pg.Client;
   let k1: TestKiosk;
   let k2: TestKiosk;
+  let orgPolicyId: string;
   const START = '2027-06-01';
   const d = (n: number) => addDays(START, n);
   const base = {
@@ -215,7 +216,8 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
     school = await w.program(owner, `Race school ${w.letters()}`);
     office = await w.program(owner, `Race office ${w.letters()}`);
     position = await w.position(owner, `Race role ${w.letters()}`);
-    await bind(await policy('NONE', orgRules), 'ORGANIZATION');
+    orgPolicyId = await policy('NONE', orgRules);
+    await bind(orgPolicyId, 'ORGANIZATION');
     await bind(await policy('TIMED', timedRules), 'PROGRAM', school);
     await bind(await policy('NONE', manualOnly), 'PROGRAM', office);
     clock.advance(2 * 86_400_000);
@@ -551,6 +553,38 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
     );
     await holder.query('ROLLBACK');
     expect(statusOf(await reset)).toBe(200);
+  });
+
+  it('a clock-in that waits across midnight uses the new date’s session rules, never the prefetched ones', async () => {
+    // From 2028-01-02 the organization default has no session rules (4.3-Q3: fail closed).
+    clock.advance(Date.UTC(2027, 11, 20, 17, 0, 0) - clock.now().getTime());
+    owner = { user: owner.user, session: await signIn(app, owner.user) };
+    const org = await prisma.attendancePolicy.findUniqueOrThrow({ where: { id: orgPolicyId } });
+    const rev = await call(owner)(
+      'post',
+      `/attendance/policies/${orgPolicyId}/revisions`,
+      {
+        version: org.version,
+        mode: 'NONE',
+        rules: manualOnly,
+        effectiveFrom: '2028-01-02',
+        reason: 'Synthetic: session rules withdrawn',
+      },
+      randomUUID(),
+    );
+    expect(rev.status).toBe(201);
+    const p = await personWithPin();
+    // 2028-01-01 23:59:59 in Toronto (EST) = 2028-01-02 04:59:59Z.
+    clock.advance(Date.UTC(2028, 0, 2, 4, 59, 59) - clock.now().getTime());
+    const t = await token(k1, p);
+    await lockPerson(p.id);
+    const capture = k1.capture(t, 'CLOCK_IN'); // rules prefetched for 2028-01-01
+    await waiting(1);
+    clock.advance(2_000); // past local midnight while the capture waits on the Person
+    await holder.query('COMMIT');
+    const refused = await capture;
+    expect([statusOf(refused), codeOf(refused)]).toEqual([409, 'SESSION_RULES_UNAVAILABLE']);
+    expect(await events(p.id)).toBe(0);
   });
 
   it('leaves the invariant view empty', async () => {

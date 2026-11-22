@@ -84,7 +84,7 @@ Every committed capture writes `attendance_recompute_requests` rows (reason `EVE
 
 Actual order, recorded in CONCURRENCY-AND-INVARIANTS §3:
 
-- **Capture:** advisory 7411 (device key) → device `FOR SHARE` → Person `FOR NO KEY UPDATE` → (evidence instant read) → token `FOR UPDATE` → open session and break `FOR UPDATE`. Capture never takes the access-control lock.
+- **Capture:** advisory 7411 (device key) → device `FOR SHARE` → organization time zone and (opening actions) session rules, read before the Person lock to keep it short (re-read if the local date changed while waiting) → Person `FOR NO KEY UPDATE` → (evidence instant read) → token `FOR UPDATE` → open session and break `FOR UPDATE`. Capture never takes the access-control lock.
 - **Phase 2 assignment and engagement mutations** (`WorkService.forAssignment → forEngagement → forPerson`): access-control lock (shared, or exclusive with a schedule resolution) → Person `FOR UPDATE` (`loadPerson(…, 'update')`) → engagement `FOR UPDATE` → assignment `FOR UPDATE`. This already held before 4.3A: **no Phase 2 code was changed**. No other `src` path writes assignments.
 - **PIN reset and identity administration:** access lock → Person (`FOR NO KEY UPDATE` since this batch's re-review; was `FOR UPDATE`) → identity → tokens. **Revocation/suspension:** device `FOR UPDATE`. **Identify:** device → advisory 7402 → identity → token. **Phase 3 publication:** access lock → Persons ascending.
 
