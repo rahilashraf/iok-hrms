@@ -405,6 +405,10 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       'attendance_policy_revisions',
       'attendance_policy_bindings',
       'attendance_invariant_violations',
+      // Batch 4.2 (authorized): kiosk identities (attendance numbers and PIN hashes) only; still
+      // no attendance evidence, session, clock or timesheet table.
+      'attendance_identities',
+      'attendance_number_reservations',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
