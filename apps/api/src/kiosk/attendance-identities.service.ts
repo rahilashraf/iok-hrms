@@ -290,7 +290,10 @@ export class AttendanceIdentitiesService {
             detail: 'Your account is not linked to a Person.',
           });
         }
-        await tx.$executeRaw`SELECT 1 FROM persons WHERE id = ${personId}::uuid FOR UPDATE`;
+        // FOR NO KEY UPDATE (Batch 4.3A re-review): serializes with capture, Phase 2 and other
+        // identity administration, but not with the key-share lock that an identification's
+        // inserts referencing this Person take after locking the identity (no deadlock).
+        await tx.$executeRaw`SELECT 1 FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
         const identity = await lockIdentity(tx, personId);
         if (!identity) throw numberRequired();
         const reason = trivialPinReason(body.newPin, identity.attendance_number);
@@ -370,7 +373,8 @@ export class AttendanceIdentitiesService {
     assertReaches(pins, 'attendance.manage_pins', 'attendance_identity');
     const people = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${minorOkSql(cov['workforce.read_minors'], Prisma.raw('p.id'), today)} AS ok
-      FROM persons p WHERE p.id = ${personId}::uuid AND p.status <> 'MERGED' FOR UPDATE OF p`;
+      FROM persons p WHERE p.id = ${personId}::uuid AND p.status <> 'MERGED'
+      FOR NO KEY UPDATE OF p`; // not FOR UPDATE: see the self-set path (no deadlock with identify)
     if (!people[0] || people[0].ok !== true) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
     if (pins.org) return;
     const open = await tx.$queryRaw<{ covered: boolean }[]>`

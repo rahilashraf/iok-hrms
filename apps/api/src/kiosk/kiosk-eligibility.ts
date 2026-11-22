@@ -10,9 +10,18 @@ export interface KioskEligibility {
   readonly eligible: boolean;
   /** The kiosk action categories those policies allow (before the device's own actions). */
   readonly policyActions: readonly KioskAction[];
+  /**
+   * Batch 4.3A: the policy revisions that allow kiosk capture, recorded on captured evidence for
+   * reproducibility (sorted, distinct).
+   */
+  readonly revisionIds: readonly string[];
 }
 
-const NOT_ELIGIBLE: KioskEligibility = Object.freeze({ eligible: false, policyActions: [] });
+const NOT_ELIGIBLE: KioskEligibility = Object.freeze({
+  eligible: false,
+  policyActions: [],
+  revisionIds: [],
+});
 
 /**
  * Attendance eligibility for kiosk identification (KIOSK-SECURITY §4.6; P4-O1 option a; Batch 4.2).
@@ -34,10 +43,17 @@ export async function kioskEligibility(
   tx: Tx,
   personId: string,
   now: Date,
+  /** The organization time zone when the caller already read it (capture, shorter lock hold). */
+  knownTz?: string,
 ): Promise<KioskEligibility> {
-  const org = await tx.$queryRaw<{ tz: string }[]>`
-    SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-  const today = localDate(now, org[0]?.tz ?? 'America/Toronto');
+  const tz =
+    knownTz ??
+    (
+      await tx.$queryRaw<{ tz: string }[]>`
+        SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`
+    )[0]?.tz ??
+    'America/Toronto';
+  const today = localDate(now, tz);
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT a.id
     FROM persons p
@@ -56,6 +72,7 @@ export async function kioskEligibility(
     to: today,
   });
   const actions = new Set<KioskAction>();
+  const revisions = new Set<string>();
   let eligible = false;
   for (const { id } of rows) {
     const outcome = resolveFromFacts(facts, id, today, now);
@@ -63,10 +80,11 @@ export async function kioskEligibility(
     const { mode, rules } = outcome.resolution;
     if (mode === 'NONE' || !rules.recordingMethods.includes('KIOSK')) continue;
     eligible = true;
+    revisions.add(outcome.resolution.revisionId);
     for (const a of rules.kioskActions) actions.add(a);
   }
   if (!eligible) return NOT_ELIGIBLE;
-  return { eligible: true, policyActions: [...actions].sort() };
+  return { eligible: true, policyActions: [...actions].sort(), revisionIds: [...revisions].sort() };
 }
 
 /**

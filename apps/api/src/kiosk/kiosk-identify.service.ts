@@ -15,6 +15,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { uuid7 } from '../scheduling/uuid7.js';
 import { numberHmac, type Pepper, PinHasher, randomSecret, secretHash } from './kiosk-crypto.js';
 import { type DeviceContext, KioskDeviceAuth } from './kiosk-device-auth.js';
+import { type AttendanceSnapshot, loadAttendanceState } from './attendance-state.js';
 import { kioskDisplayName, kioskEligibility } from './kiosk-eligibility.js';
 import { recordSecurityEvent } from './kiosk-security-events.js';
 
@@ -71,6 +72,28 @@ export interface ValidInteraction {
   readonly tokenHash: Buffer;
   readonly personId: string;
   readonly actionsRemaining: number;
+}
+
+/**
+ * The kiosk action categories offered after identification (Batch 4.3A): what the Person's
+ * current policies allow, plus what closing an open session needs (CLOCK to clock out, BREAK to
+ * end a break) while it is within its maximum length (KIOSK-SECURITY §4.6; 4.3-Q3: recorded
+ * session rules, not today's policy, govern an open session) — always within the device's
+ * permitted actions.
+ */
+export function offeredActions(
+  policyActions: readonly KioskAction[],
+  snapshot: AttendanceSnapshot,
+  devicePermitted: readonly KioskAction[],
+): KioskAction[] {
+  const wanted = new Set<KioskAction>(policyActions);
+  if (snapshot.state.session === 'OPEN' && snapshot.state.clockOutAllowed) {
+    wanted.add('CLOCK');
+    if (snapshot.state.break === 'OPEN') wanted.add('BREAK');
+  }
+  return (['CLOCK', 'BREAK', 'PRESENCE'] as const).filter(
+    (a: KioskAction) => wanted.has(a) && devicePermitted.includes(a),
+  );
 }
 
 function identificationFailed(): AppException {
@@ -152,12 +175,15 @@ export class KioskIdentifyService {
         const identity = rows[0];
         if (!identity) {
           await kioskEligibility(tx, NIL_PERSON, now);
+          await loadAttendanceState(tx, NIL_PERSON, now, today, { lock: false });
           await this.hasher.verifyDummy(body.pin);
           await this.fail(tx, ctx, now, pepper, hmac, null, 'UNKNOWN_NUMBER');
           return { kind: 'failed' as const };
         }
         const personId = identity.person_id;
         const eligibility = await kioskEligibility(tx, personId, now);
+        // Batch 4.3A: the Person's own session state, read for every known number (timing parity).
+        const snapshot = await loadAttendanceState(tx, personId, now, today, { lock: false });
         const lockRows = await tx.$queryRaw<
           { consecutive_failures: number; locked_until: Date | null }[]
         >`
@@ -206,15 +232,17 @@ export class KioskIdentifyService {
         await tx.$executeRaw`
           UPDATE attendance_identities SET failure_epoch_at = ${now}::timestamptz, lock_level = 0
           WHERE person_id = ${personId}::uuid`;
-        if (!eligibility.eligible) {
+        const actions = offeredActions(
+          eligibility.eligible ? eligibility.policyActions : [],
+          snapshot,
+          device.permittedActions,
+        );
+        // KIOSK-SECURITY §4.6 (review F21): a Person whose eligibility lapsed may still identify
+        // to close an open session (clock out, end a break); nothing else is offered.
+        if (!eligibility.eligible && actions.length === 0) {
           await this.fail(tx, ctx, now, pepper, hmac, personId, 'INELIGIBLE');
           return { kind: 'failed' as const };
         }
-
-        const actions = (['CLOCK', 'BREAK', 'PRESENCE'] as const).filter(
-          (a: KioskAction) =>
-            eligibility.policyActions.includes(a) && device.permittedActions.includes(a),
-        );
         const token = randomSecret();
         const expiresAt = new Date(now.getTime() + KIOSK_INTERACTION_TTL_MS);
         // One interaction per kiosk: a new identification ends the previous one on this device.
@@ -237,7 +265,7 @@ export class KioskIdentifyService {
               preferredName: identity.preferred_name,
               ageProtected: identity.age_protected,
             }),
-            state: { session: 'NONE' as const, break: 'NONE' as const },
+            state: snapshot.state,
             actions,
           },
         };
@@ -471,7 +499,7 @@ export class KioskIdentifyService {
 }
 
 /** The organization-local date (age protection is decided per local date). */
-async function organizationToday(tx: Tx, now: Date): Promise<string> {
+export async function organizationToday(tx: Tx, now: Date): Promise<string> {
   const org = await tx.$queryRaw<{ tz: string }[]>`
     SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
   return localDate(now, org[0]?.tz ?? 'America/Toronto');

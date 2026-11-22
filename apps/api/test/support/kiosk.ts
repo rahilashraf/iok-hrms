@@ -1,4 +1,4 @@
-import { createHash, webcrypto } from 'node:crypto';
+import { createHash, randomUUID, webcrypto } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
   API_BASE_PATH,
@@ -152,6 +152,24 @@ export class TestKiosk {
     // Real attempts are milliseconds apart; a frozen test clock is moved on by 1 ms per attempt.
     this.tick?.();
     return this.call('post', KIOSK_ROUTES.identify, { attendanceNumber, pin }, opts);
+  }
+
+  /**
+   * `POST /kiosk/actions` (Batch 4.3A): the idempotency key travels in the signed body and the
+   * interaction token is signed by its digest (V2 line 6).
+   */
+  capture(
+    token: string,
+    action: string,
+    extra: Record<string, unknown> = {},
+    opts: KioskCallOptions = {},
+  ): Promise<request.Response> {
+    return this.call(
+      'post',
+      KIOSK_ROUTES.actions,
+      { idempotencyKey: randomUUID(), action, ...extra },
+      { interaction: token, ...opts },
+    );
   }
 
   /** `POST /kiosk/end-interaction`, signing the token it sends (unless told otherwise). */

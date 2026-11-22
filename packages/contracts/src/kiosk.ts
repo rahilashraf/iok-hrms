@@ -40,6 +40,8 @@ export const KIOSK_ROUTES = {
   heartbeat: '/kiosk/heartbeat',
   identify: '/kiosk/identify',
   endInteraction: '/kiosk/end-interaction',
+  // Batch 4.3A: attendance capture (signed, with the interaction token).
+  actions: '/kiosk/actions',
 } as const;
 
 /** Device request headers (lower case, as HTTP/2 and the forwarder use them). */
@@ -353,11 +355,28 @@ export type KioskIdentifyRequest = z.infer<typeof kioskIdentifyRequestSchema>;
  * Batch 4.2: `state` is always NONE/NONE (sessions arrive in Batch 4.3) and `actions` lists only
  * the permitted action categories (presence choices arrive in Batch 4.4). No other personal data.
  */
+/**
+ * The authenticated Person's own attendance state, the only attendance data a kiosk sees
+ * (KIOSK-SECURITY §5; Batch 4.3A). `session` is the Person's single OPEN physical session, if
+ * any; `stale` is true when it started on an earlier organization-local date or has passed its
+ * maximum length (P4-D12), and `clockOutAllowed` is false once the maximum has passed (the
+ * kiosk then offers only START_NEW_AFTER_STALE). No assignment, program or other Person.
+ */
+export const kioskAttendanceStateSchema = z.strictObject({
+  session: z.enum(['NONE', 'OPEN']),
+  sessionStartedAt: isoDateTime.nullable(),
+  stale: z.boolean(),
+  clockOutAllowed: z.boolean(),
+  break: z.enum(['NONE', 'OPEN']),
+  breakStartedAt: isoDateTime.nullable(),
+});
+export type KioskAttendanceState = z.infer<typeof kioskAttendanceStateSchema>;
+
 export const kioskIdentifyResponseSchema = z.strictObject({
   interactionToken: z.string(),
   expiresAt: isoDateTime,
   displayName: z.string(),
-  state: z.strictObject({ session: z.literal('NONE'), break: z.literal('NONE') }),
+  state: kioskAttendanceStateSchema,
   actions: z.array(kioskActionSchema),
 });
 export type KioskIdentifyResponse = z.infer<typeof kioskIdentifyResponseSchema>;
@@ -437,3 +456,45 @@ export function trivialPinReason(pin: string, attendanceNumber: string | null): 
   }
   return null;
 }
+
+// ------------------------------------------------------------------------------------------------
+// Attendance capture (API-CONTRACTS §3; Batch 4.3A; OPEN-DECISIONS §0f).
+// ------------------------------------------------------------------------------------------------
+
+/** The timed-attendance actions of Batch 4.3A (PRESENCE_CONFIRM is Batch 4.4). */
+export const KIOSK_CAPTURE_ACTIONS = [
+  'CLOCK_IN',
+  'CLOCK_OUT',
+  'BREAK_START',
+  'BREAK_END',
+  'RECORD_ORPHAN_CLOCK_OUT',
+  'START_NEW_AFTER_STALE',
+] as const;
+export const kioskCaptureActionSchema = z.enum(KIOSK_CAPTURE_ACTIONS);
+export type KioskCaptureAction = z.infer<typeof kioskCaptureActionSchema>;
+
+/**
+ * `POST /kiosk/actions` body. Signed as raw JSON bytes (IOK-KIOSK-V2) together with the
+ * `X-Kiosk-Interaction` token digest (line 6), so the idempotency key is covered by the device
+ * signature (4.3-Q2); an `Idempotency-Key` header is refused on kiosk routes. `clientTime` is the
+ * device clock, untrusted and diagnostic only: the server receipt time is recorded. The optional
+ * `declaredAssignmentId` is the employee's declaration (P4-D15), stored but never applied.
+ */
+export const kioskCaptureRequestSchema = z.strictObject({
+  idempotencyKey: z.uuid(),
+  action: kioskCaptureActionSchema,
+  clientTime: isoDateTime.nullable().optional(),
+  declaredAssignmentId: z.uuid().nullable().optional(),
+});
+export type KioskCaptureRequest = z.infer<typeof kioskCaptureRequestSchema>;
+
+/** Returned only after the capture committed; a replay returns it again (`Idempotency-Replayed`). */
+export const kioskCaptureResponseSchema = z.strictObject({
+  result: z.literal('RECORDED'),
+  action: kioskCaptureActionSchema,
+  eventId: z.uuid(),
+  recordedAt: isoDateTime,
+  state: kioskAttendanceStateSchema,
+  message: z.string(),
+});
+export type KioskCaptureResponse = z.infer<typeof kioskCaptureResponseSchema>;

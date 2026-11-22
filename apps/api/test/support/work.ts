@@ -39,10 +39,16 @@ export function workClient(app: INestApplication) {
     return body;
   };
 
+  /**
+   * A 12-letter synthetic suffix (16 letters, 16^12 values). The earlier form kept only the a–f
+   * characters of a UUID (sometimes 3–5 letters), so two synthetic Persons in the shared test
+   * database could share a name and be refused as POSSIBLE_DUPLICATE (Batch 4.3A verification).
+   */
   const letters = () =>
     randomUUID()
-      .replace(/[^a-f]/g, '')
-      .slice(0, 8);
+      .replace(/-/g, '')
+      .slice(0, 12)
+      .replace(/[0-9]/g, (d) => 'ghijklmnop'[Number(d)] ?? 'g');
 
   return {
     call,

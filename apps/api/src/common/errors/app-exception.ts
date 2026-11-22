@@ -1,5 +1,6 @@
 import type {
   AttendancePolicyDiagnostic,
+  KioskAttendanceState,
   CoverageRefusalCode,
   CoverageWarningCode,
   ActivationCounts,
@@ -75,6 +76,15 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   NETWORK_MODE_NOT_AUTHORIZED: { status: 400, title: 'Network mode not authorized' },
   REPLAY_NOT_ALLOWED: { status: 409, title: 'Replay not allowed' },
   INTERACTION_EXPIRED: { status: 401, title: 'Interaction expired' },
+  // Batch 4.3A: attendance capture.
+  ALREADY_CLOCKED_IN: { status: 409, title: 'Already clocked in' },
+  NOT_CLOCKED_IN: { status: 409, title: 'Not clocked in' },
+  BREAK_ALREADY_OPEN: { status: 409, title: 'Break already started' },
+  NO_OPEN_BREAK: { status: 409, title: 'No break in progress' },
+  NO_STALE_SESSION: { status: 409, title: 'No earlier session to replace' },
+  SESSION_MAX_EXCEEDED: { status: 409, title: 'Session limit exceeded' },
+  SESSION_RULES_UNAVAILABLE: { status: 409, title: 'Clocking in is not configured' },
+  ACTION_NOT_PERMITTED: { status: 403, title: 'Action not permitted' },
   ATTENDANCE_NUMBER_UNAVAILABLE: { status: 409, title: 'Attendance number unavailable' },
   ATTENDANCE_NUMBER_EXHAUSTED: { status: 409, title: 'No attendance numbers left' },
   ATTENDANCE_NUMBER_REQUIRED: { status: 409, title: 'Attendance number required' },
@@ -127,6 +137,8 @@ export interface ScheduleExtension {
   readonly coverageWarnings?: readonly CoverageWarningCode[];
   /** Batch 4.1: the policy-resolution diagnostic (ids and levels only). */
   readonly attendancePolicyDiagnostic?: AttendancePolicyDiagnostic;
+  /** Batch 4.3A: the authenticated Person's own kiosk state with a refused capture. */
+  readonly attendanceState?: KioskAttendanceState;
 }
 
 /**

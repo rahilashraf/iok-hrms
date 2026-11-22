@@ -102,6 +102,9 @@ describe('core scheduling migration (PostgreSQL)', () => {
         condeferred: false,
       },
       { conname: 'responsibility_slots_key', condeferrable: false, condeferred: false },
+      // Phase 4, Batch 4.3A (AI3, AI4): a Person's non-void timed sessions, and a session's
+      // breaks, never overlap (immediate: capture relies on them inside its transaction).
+      { conname: 'session_breaks_no_overlap', condeferrable: false, condeferred: false },
       {
         conname: 'shift_occurrences_assignment_no_overlap',
         condeferrable: true,
@@ -118,6 +121,7 @@ describe('core scheduling migration (PostgreSQL)', () => {
         condeferrable: false,
         condeferred: false,
       },
+      { conname: 'timed_sessions_no_overlap', condeferrable: false, condeferred: false },
     ]);
     // Option A only: no scheduling function uses Option B's advisory locks.
     const functions = await db.$queryRaw<{ name: string }[]>`
