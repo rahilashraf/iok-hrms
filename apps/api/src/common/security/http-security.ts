@@ -58,6 +58,8 @@ export function jsonBodyParser(limitBytes: number, options: { captureRaw?: boole
     // Batch 4.2: kiosk requests are signed over the exact body bytes (KIOSK-SECURITY §2.2).
     ...(options.captureRaw
       ? {
+          // The signed bytes are the bytes received: no transparent decompression.
+          inflate: false,
           verify: (req: unknown, _res: unknown, buf: Buffer) => {
             (req as { rawBody?: Buffer }).rawBody = Buffer.from(buf);
           },

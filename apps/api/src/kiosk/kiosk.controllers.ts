@@ -314,7 +314,10 @@ export class KioskDeviceController {
   @Post('rotate')
   @HttpCode(200)
   async rotate(@Req() req: RawBodyRequest, @Body() body: unknown): Promise<KioskEnrollResponse> {
-    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.rotate, { nonce: true });
+    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.rotate, {
+      nonce: true,
+      body: 'json',
+    });
     return this.flow.rotate(ctx, parse(kioskRotateRequestSchema, body));
   }
 
@@ -333,7 +336,10 @@ export class KioskDeviceController {
     @Req() req: RawBodyRequest,
     @Body() body: unknown,
   ): Promise<KioskHeartbeatResponse> {
-    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.heartbeat, { nonce: true });
+    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.heartbeat, {
+      nonce: true,
+      body: 'json',
+    });
     return this.flow.heartbeat(ctx, parse(kioskHeartbeatRequestSchema, body));
   }
 
@@ -344,7 +350,10 @@ export class KioskDeviceController {
     @Body() body: unknown,
     @Res({ passthrough: true }) res: Response,
   ): Promise<KioskIdentifyResponse> {
-    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.identify, { nonce: true });
+    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.identify, {
+      nonce: true,
+      body: 'json',
+    });
     secret(res);
     return this.identify_.identify(ctx, parse(kioskIdentifyRequestSchema, body));
   }

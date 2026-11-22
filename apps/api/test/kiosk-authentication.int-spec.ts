@@ -982,7 +982,8 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
           contentType?: string;
           body?: string;
           chunked?: boolean;
-        }): Promise<number> => {
+          contentEncoding?: string;
+        }): Promise<{ status: number; detail: string }> => {
           const signature = await webSign(
             kk.key,
             kioskSigningInput({
@@ -999,8 +1000,18 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             const req = http.request(
               { port, method: opts.method, path: `${API_BASE_PATH}${opts.route}` },
               (res) => {
-                res.resume();
-                res.on('end', () => resolve(res.statusCode ?? 0));
+                let text = '';
+                res.setEncoding('utf8');
+                res.on('data', (c: string) => (text += c));
+                res.on('end', () => {
+                  let detail = '';
+                  try {
+                    detail = String((JSON.parse(text) as { detail?: unknown }).detail ?? '');
+                  } catch {
+                    detail = '';
+                  }
+                  resolve({ status: res.statusCode ?? 0, detail });
+                });
               },
             );
             req.on('error', reject);
@@ -1011,6 +1022,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             const header = opts.tokenHeader ?? opts.token;
             if (header !== undefined) req.setHeader(KIOSK_HEADERS.interaction, header);
             if (opts.contentType) req.setHeader('content-type', opts.contentType);
+            if (opts.contentEncoding) req.setHeader('content-encoding', opts.contentEncoding);
             if (opts.body !== undefined) {
               if (!opts.chunked) req.setHeader('content-length', Buffer.byteLength(opts.body));
               req.write(opts.body);
@@ -1030,7 +1042,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             contentType: 'text/plain',
             body: 'appVersion=9',
           }),
-        ).toBe(400);
+        ).toEqual({ status: 400, detail: 'Kiosk request bodies must be JSON (application/json).' });
         expect(
           await raw({
             method: 'POST',
@@ -1040,7 +1052,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             body: 'appVersion=9',
             chunked: true,
           }),
-        ).toBe(400);
+        ).toEqual({ status: 400, detail: 'Kiosk request bodies must be JSON (application/json).' });
         // Routes that take no body refuse any, of any type or coding, with a valid token.
         for (const [contentType, chunked] of [
           ['text/plain', false],
@@ -1058,7 +1070,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
               body: contentType === 'text/plain' ? live.interactionToken : '{}',
               chunked,
             }),
-          ).toBe(400);
+          ).toEqual({ status: 400, detail: 'This request takes no body.' });
         }
         expect(
           await raw({
@@ -1068,7 +1080,19 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             contentType: 'text/plain',
             body: 'x',
           }),
-        ).toBe(400);
+        ).toEqual({ status: 400, detail: 'This request takes no body.' });
+        // A compressed body is never inflated for signing (the signed bytes are the bytes
+        // received): refused by the parser before authentication.
+        const gz = await raw({
+          method: 'POST',
+          route: heartbeat,
+          nonce: n,
+          contentType: 'application/json',
+          body: 'x',
+          contentEncoding: 'gzip',
+        });
+        expect(gz.status).toBeGreaterThanOrEqual(400);
+        expect(gz.status).toBeLessThan(500);
         // Two real header lines (joined by Node) are refused, even when the first is signed.
         expect(
           await raw({
@@ -1078,14 +1102,14 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             token: live.interactionToken,
             tokenHeader: [live.interactionToken, live.interactionToken],
           }),
-        ).toBe(401);
+        ).toMatchObject({ status: 401 });
         expect(await prisma.kioskInteractionToken.count({ where: { deviceId: kk.deviceId } })).toBe(
           1,
         );
         // None of the refusals consumed the nonce: the genuine signed request still succeeds.
         expect(
           await raw({ method: 'POST', route: end, nonce: n, token: live.interactionToken }),
-        ).toBe(204);
+        ).toMatchObject({ status: 204 });
         expect(await prisma.kioskInteractionToken.count({ where: { deviceId: kk.deviceId } })).toBe(
           0,
         );

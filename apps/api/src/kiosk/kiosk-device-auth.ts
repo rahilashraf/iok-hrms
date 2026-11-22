@@ -109,13 +109,13 @@ export class KioskDeviceAuth {
   async authenticate(
     req: RawBodyRequest,
     route: string,
-    options: { readonly nonce: boolean; readonly body?: KioskBody },
+    options: { readonly nonce: boolean; readonly body: KioskBody },
   ): Promise<DeviceContext> {
     return (
       await this.verify(req, route, {
         nonce: options.nonce,
         interaction: false,
-        body: options.body ?? 'json',
+        body: options.body,
       })
     ).ctx;
   }
