@@ -150,6 +150,13 @@ export class KioskDeviceAuth {
     if (req.originalUrl.includes('?')) {
       throw new AppException('BAD_REQUEST', { detail: 'Kiosk routes take no query parameters.' });
     }
+    // 4.3-Q2: the idempotency key travels only inside the signed body; an unsigned header could
+    // change the meaning of a request, so it is refused (before the database: no nonce consumed).
+    if (req.headers['idempotency-key'] !== undefined) {
+      throw new AppException('BAD_REQUEST', {
+        detail: 'Kiosk requests carry their idempotency key inside the signed body.',
+      });
+    }
     // Every body byte must be signed (closeout review M1). Only the kiosk JSON parser captures the
     // raw bytes that are hashed, so a body it did not capture (another content type, or any body
     // on a route that takes none) would be unsigned: refused here, before the database, so no

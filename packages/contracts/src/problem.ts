@@ -11,6 +11,7 @@ import {
 } from './schedules.js';
 import { coverageRefusalCodeSchema, coverageWarningCodeSchema } from './coverage.js';
 import { attendancePolicyDiagnosticSchema } from './attendance.js';
+import { kioskAttendanceStateSchema } from './kiosk.js';
 import { duplicateCandidateSchema } from './people.js';
 import { assignmentCandidateSchema, engagementCandidateSchema } from './work.js';
 
@@ -113,6 +114,15 @@ export const ERROR_CODES = [
   'REPLAY_NOT_ALLOWED',
   /** Batch 4.2: the interaction token is missing, expired, used up or revoked. */
   'INTERACTION_EXPIRED',
+  // Batch 4.3A: attendance capture (ARCHITECTURE §4.3; OPEN-DECISIONS §0f).
+  'ALREADY_CLOCKED_IN',
+  'NOT_CLOCKED_IN',
+  'BREAK_ALREADY_OPEN',
+  'NO_OPEN_BREAK',
+  'NO_STALE_SESSION',
+  'SESSION_MAX_EXCEEDED',
+  'SESSION_RULES_UNAVAILABLE',
+  'ACTION_NOT_PERMITTED',
   /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
   /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */
@@ -188,6 +198,8 @@ export const problemDetailsSchema = z
     coverageWarnings: z.array(coverageWarningCodeSchema).optional(),
     /** Batch 4.1: why a policy could not be resolved (ids and levels only). */
     attendancePolicyDiagnostic: attendancePolicyDiagnosticSchema.optional(),
+    /** Batch 4.3A: the authenticated Person's own kiosk state with a refused capture. */
+    attendanceState: kioskAttendanceStateSchema.optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;
