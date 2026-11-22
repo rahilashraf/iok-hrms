@@ -267,14 +267,15 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
       });
     });
 
-    it('activation opens no kiosk, PIN, capture, recalculation or approval route', async () => {
+    // Batch 4.2 opened the kiosk and PIN routes (kiosk-authentication.int-spec.ts); capture,
+    // recalculation and approval routes still do not exist.
+    it('opens no capture, recalculation or approval route', async () => {
       for (const path of [
         '/attendance/recalculations/preview',
         '/attendance/recalculations',
-        '/attendance/kiosks',
         '/attendance/events',
         '/attendance/approvals',
-        '/kiosk/identify',
+        '/kiosk/actions',
       ]) {
         const res = await call(owner)('post', path, {});
         expect(res.status, path).toBe(404);
@@ -1297,11 +1298,11 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
       ).toEqual([{ n: 0 }]);
     });
 
-    it('no DEVICE audit actor can be recorded before Batch 4.2; existing actors still work', async () => {
+    it('a DEVICE audit actor must be a registered device (staged in 4.1, referenced since 4.2); existing actors still work', async () => {
       await expect(
         prisma.$executeRaw`INSERT INTO audit_events (id, actor_type, actor_device_id, action, outcome, source)
           VALUES (gen_random_uuid(), 'DEVICE', gen_random_uuid(), 'attendance.device.probe', 'SUCCESS', 'SYSTEM')`,
-      ).rejects.toThrow(/audit_events_device_actor_staged_check|check constraint/);
+      ).rejects.toThrow(/audit_events_actor_device_id_fkey|foreign key/);
       await expect(
         prisma.$executeRaw`INSERT INTO audit_events (id, actor_type, actor_user_id, actor_device_id, action, outcome, source)
           VALUES (gen_random_uuid(), 'USER', ${owner.user.id}::uuid, gen_random_uuid(), 'attendance.device.probe', 'SUCCESS', 'SYSTEM')`,

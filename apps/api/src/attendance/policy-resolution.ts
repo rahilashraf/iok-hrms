@@ -10,7 +10,12 @@ import {
   type ErrorCode,
 } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
-import { type ContextInterval, dayContext, loadContextIntervals } from './assignment-context.js';
+import {
+  type ContextInterval,
+  contextAt,
+  dayContext,
+  loadContextIntervals,
+} from './assignment-context.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
@@ -138,6 +143,12 @@ export function resolveFromFacts(
   facts: PolicyFacts,
   assignmentId: string,
   date: string,
+  /**
+   * Batch 4.2 (kiosk eligibility): resolve the POSITION and PROGRAM levels with the assignment's
+   * authoritative context AT this instant (on `date`) instead of the whole date. Omitted: the
+   * date-only rules above, unchanged (H2: a transfer day stays ambiguous for date resolution).
+   */
+  instant?: Date,
 ): ResolutionOutcome {
   const a = facts.assignments.get(assignmentId);
   if (
@@ -161,7 +172,29 @@ export function resolveFromFacts(
     } else if (level === 'ORGANIZATION') {
       target = facts.organizationId;
     } else {
-      // POSITION and PROGRAM depend on the assignment's context on the date (rule 5).
+      // POSITION and PROGRAM depend on the assignment's context on the date (rule 5), or at the
+      // instant when one is given (an unknown or unreliable instant context fails closed).
+      if (instant !== undefined) {
+        const at = contextAt(a.intervals, instant);
+        if (at.kind === 'UNKNOWN') {
+          return {
+            ok: false,
+            code: 'POLICY_CONTEXT_UNRELIABLE',
+            detail:
+              'The assignment’s position and program at this instant are not reliably recorded, so its policy cannot be established.',
+            diagnostic: { cause: 'ASSIGNMENT_CONTEXT_UNRECORDED' },
+          };
+        }
+        target = level === 'POSITION' ? at.positionId : at.programId;
+        if (target === null) continue;
+        const foundAt = bindingsOn(facts, level, target, date);
+        if (foundAt.length > 1) return conflict(level, foundAt);
+        if (foundAt.length === 1) {
+          winner = foundAt[0];
+          break;
+        }
+        continue;
+      }
       const day = dayContext(a.intervals, date);
       if (day.kind === 'UNKNOWN') {
         return {

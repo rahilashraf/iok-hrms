@@ -37,6 +37,8 @@ describe('database migrations', () => {
       SELECT indexname FROM pg_indexes WHERE tablename = 'audit_events' ORDER BY indexname`;
     expect(indexes.map((i) => i.indexname)).toEqual([
       'audit_events_action_idx',
+      // Batch 4.2: the DEVICE actor foreign key's index.
+      'audit_events_actor_device_idx',
       'audit_events_actor_user_idx',
       'audit_events_correlation_idx',
       'audit_events_occurred_at_idx',
@@ -51,10 +53,14 @@ describe('database migrations', () => {
       'audit_events_action_format_check',
       'audit_events_actor_check',
       'audit_events_details_check',
-      // Phase 4, Batch 4.1: no DEVICE actor until kiosk devices exist (Batch 4.2).
-      'audit_events_device_actor_staged_check',
       'audit_events_subject_check',
     ]);
+    // Phase 4, Batch 4.2: the staged DEVICE refusal (Batch 4.1) is replaced by a foreign key to
+    // the registered kiosk device.
+    const foreignKeys = await prisma.$queryRaw<{ conname: string }[]>`
+      SELECT conname FROM pg_constraint
+      WHERE conrelid = 'audit_events'::regclass AND contype = 'f' ORDER BY conname`;
+    expect(foreignKeys.map((c) => c.conname)).toEqual(['audit_events_actor_device_id_fkey']);
 
     const triggers = await prisma.$queryRaw<{ tgname: string; tgenabled: string }[]>`
       SELECT tgname, tgenabled::text AS tgenabled FROM pg_trigger

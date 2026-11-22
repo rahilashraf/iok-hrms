@@ -1,6 +1,6 @@
 # Phase 4 — Proposed Implementation Roadmap
 
-**Status: roadmap APPROVED by the Owner (2026-11-18; formally 2026-11-19). Batch 4.1 (2026-11-19, merged in rahilashraf/iok-hrms#40) and Batch 4.1A (2026-11-20) are authorized; no other batch is authorized.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
+**Status: roadmap APPROVED by the Owner (2026-11-18; formally 2026-11-19). Batch 4.1 (2026-11-19, merged in rahilashraf/iok-hrms#40), Batch 4.1A (2026-11-20, merged in rahilashraf/iok-hrms#41), Batch 4.1B (merged in rahilashraf/iok-hrms#42) and Batch 4.2 (2026-11-21; implemented on `feature/phase-4-batch-4.2-kiosk-authentication`, Draft PR, awaiting review and separate merge approval) are authorized; no other batch is authorized. Batch 4.3 has not started.** Batches 4.3 and 4.5 may be split into smaller dependency-ordered batches, subject to Owner review.
 
 **The gate pattern** (as in Phase 3) applies to every batch:
 

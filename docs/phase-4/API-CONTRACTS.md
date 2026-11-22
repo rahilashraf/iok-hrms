@@ -1,6 +1,6 @@
 # Phase 4 — Proposed API Contracts
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** No endpoint is implemented.
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** No endpoint is implemented. **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 **Existing conventions apply** (`docs/API-CONVENTIONS.md`):
 
@@ -56,6 +56,8 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 | `POST /attendance/identities/:personId/pin`    | same, MFA                                                                                                                                              | `{reason}` returns `{pin}` **once** (random). Idempotency-Key, with **no response replay** for this route: the replay returns `409 REPLAY_NOT_ALLOWED`, so the PIN is never stored. Audit `attendance.pin.issued` (no value). |
 | `POST /attendance/identities/:personId/unlock` | same                                                                                                                                                   | `{reason}`. Audit.                                                                                                                                                                                                            |
 | `POST /me/attendance/pin`                      | SELF, password + TOTP step-up (P4-D4)                                                                                                                  | `{currentPassword, totpCode, newPin}`: step-up verified in the same request (review F15), validated by the PIN rules                                                                                                          |
+
+**As implemented in Batch 4.2:** BATCH-4.2-NOTES §3 is the authoritative contract. Additions to the tables above: `GET /attendance/kiosk-networks/:workLocationId`; `POST /kiosk/rotate` (4.2-Q1); `POST /attendance/identities/:personId/suspend` and `…/restore` (4.2-Q3); `re-enroll` answers `{enrollmentCode, expiresAt, purpose, device}`; the number route takes an optional chosen `attendanceNumber` (4.2-Q4); `POST /attendance/kiosks` uses the no-store replay; new error codes `DEVICE_SUSPENDED`, `ROTATION_INVALID`, `ATTENDANCE_NUMBER_UNAVAILABLE`, `ATTENDANCE_NUMBER_EXHAUSTED`, `ATTENDANCE_NUMBER_REQUIRED`. Device requests are signed with text **V2**, whose line 6 binds `X-Kiosk-Interaction` by its SHA-256 (closeout); `POST /kiosk/end-interaction` requires the signed header and takes no body. `POST /kiosk/actions` is **not** implemented (4.3); the identify `state` is always NONE/NONE until then.
 
 ## 5. Attendance capture and corrections (web, administrators)
 

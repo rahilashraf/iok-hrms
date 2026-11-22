@@ -9,7 +9,7 @@ import {
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
-import type { EffectiveGrant } from '../access/authorization.types.js';
+import { type EffectiveGrant, ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -24,10 +24,11 @@ type Tx = Prisma.TransactionClient;
 interface Row {
   id: string;
   kind: NotificationKind;
-  subject_type: 'OCCURRENCE' | 'COVERAGE';
+  subject_type: 'OCCURRENCE' | 'COVERAGE' | 'KIOSK_SECURITY_EVENT';
   subject_id: string;
-  occurrence_id: string;
-  local_date: Date;
+  /** Null only for kiosk security notices (Batch 4.2). */
+  occurrence_id: string | null;
+  local_date: Date | null;
   created_at: Date;
   read_at: Date | null;
 }
@@ -133,10 +134,101 @@ export class NotificationsService {
           { type: 'person', personId },
           tx,
         );
-        return work(tx, personId, (rows) => this.details(tx, auth.user.id, grants, allowed, rows));
+        return work(tx, personId, async (rows) => {
+          const kiosk = rows.filter((r) => r.subject_type === 'KIOSK_SECURITY_EVENT');
+          const schedule = rows.filter((r) => r.subject_type !== 'KIOSK_SECURITY_EVENT');
+          const built = new Map<string, Notification>();
+          for (const n of await this.details(tx, auth.user.id, grants, allowed, schedule)) {
+            built.set(n.id, n);
+          }
+          for (const n of await this.kioskDetails(tx, self, grants, kiosk)) built.set(n.id, n);
+          return rows.map((r) => built.get(r.id) as Notification);
+        });
       },
       { lock: 'shared' },
     );
+  }
+
+  /**
+   * Batch 4.2 (4.2-Q2): kiosk security notice content, built now from the security event with the
+   * reader's CURRENT authority. Device, network, enrollment and organization notices need
+   * `kiosks.manage` organization-wide; Person lockout notices need `attendance.manage_pins`
+   * organization-wide, and the Person's name is shown only when age protection allows it
+   * (`workforce.read_minors`). The device name is shown only to `kiosks.manage` holders (device
+   * locations are restricted, AT42). Never a PIN, code, token, key or attempt detail.
+   */
+  private async kioskDetails(
+    tx: Tx,
+    self: AuthContext,
+    grants: readonly EffectiveGrant[],
+    rows: readonly Row[],
+  ): Promise<Notification[]> {
+    if (rows.length === 0) return [];
+    const kiosks = await this.authz.grantsCover(
+      grants,
+      self,
+      'kiosks.manage',
+      ORGANIZATION_TARGET,
+      tx,
+    );
+    const pins = await this.authz.grantsCover(
+      grants,
+      self,
+      'attendance.manage_pins',
+      ORGANIZATION_TARGET,
+      tx,
+    );
+    const tz = await timeZone(tx);
+    const today = localDate(this.clock.now(), tz);
+    const minors = (
+      await coverageFor(tx, self.user.id, nonSelf(grants), ['workforce.read_minors'] as const)
+    )['workforce.read_minors'];
+    const events = await tx.$queryRaw<
+      {
+        id: string;
+        type: string;
+        occurred_at: Date;
+        device_name: string | null;
+        person_name: string | null;
+        person_ok: boolean | null;
+      }[]
+    >`
+      SELECT e.id, e.type::text AS type, e.occurred_at, d.name::text AS device_name,
+             CASE WHEN p.id IS NULL THEN NULL
+                  ELSE person_display_name(p.legal_given_names, p.legal_family_name, p.preferred_name)
+             END AS person_name,
+             CASE WHEN p.id IS NULL THEN NULL
+                  ELSE ${minorOkSql(minors, Prisma.raw('p.id'), today)} END AS person_ok
+      FROM kiosk_security_events e
+      LEFT JOIN kiosk_devices d ON d.id = e.device_id
+      LEFT JOIN persons p ON p.id = e.person_id
+      WHERE e.id = ANY(${rows.map((r) => r.subject_id)}::uuid[])`;
+    const byId = new Map(events.map((e) => [e.id, e]));
+    return rows.map((r) => {
+      const e = byId.get(r.subject_id);
+      const allowed = r.kind === 'KIOSK_PIN_LOCKOUT_NOTICE' ? pins : kiosks;
+      const base: Notification = {
+        id: r.id,
+        kind: r.kind,
+        createdAt: r.created_at.toISOString(),
+        readAt: r.read_at?.toISOString() ?? null,
+        details: null,
+        security: null,
+        detailsWithheld: true,
+        link: null,
+      };
+      if (!e || !allowed) return base;
+      return {
+        ...base,
+        detailsWithheld: false,
+        security: {
+          eventType: e.type as NonNullable<Notification['security']>['eventType'],
+          occurredAt: e.occurred_at.toISOString(),
+          deviceName: kiosks ? e.device_name : null,
+          personName: pins && e.person_ok === true ? e.person_name : null,
+        },
+      };
+    });
   }
 
   /** P35-6/P35-7: the content, built now from the subjects' current published state. */
@@ -153,13 +245,14 @@ export class NotificationsService {
       createdAt: r.created_at.toISOString(),
       readAt: r.read_at?.toISOString() ?? null,
       details: null,
+      security: null,
       detailsWithheld: true,
       link: null,
     });
     if (!allowed || rows.length === 0) return rows.map(base);
     const tz = await timeZone(tx);
     const today = localDate(this.clock.now(), tz);
-    const dutyIds = [...new Set(rows.map((r) => r.occurrence_id))];
+    const dutyIds = [...new Set(rows.map((r) => r.occurrence_id as string))];
     const duties = await tx.$queryRaw<
       { id: string; program_name: string; label: string | null; s: Date | null; e: Date | null }[]
     >`
@@ -178,7 +271,9 @@ export class NotificationsService {
              holder_person_id
       FROM coverage_assignments WHERE id = ANY(${coverageIds}::uuid[])`;
     const coverageOf = new Map(coverage.map((c) => [c.id, c]));
-    const coveredDuties = rows.filter((r) => r.kind === 'DUTY_COVERED').map((r) => r.occurrence_id);
+    const coveredDuties = rows
+      .filter((r) => r.kind === 'DUTY_COVERED')
+      .map((r) => r.occurrence_id as string);
     const substitutes = await tx.$queryRaw<{ occurrence_id: string; person_id: string }[]>`
       SELECT occurrence_id, substitute_person_id AS person_id FROM coverage_assignments
       WHERE occurrence_id = ANY(${coveredDuties}::uuid[]) AND published_status = 'CONFIRMED'
@@ -203,12 +298,12 @@ export class NotificationsService {
       }
     }
     return rows.map((r) => {
-      const d = dutyOf.get(r.occurrence_id);
+      const d = dutyOf.get(r.occurrence_id as string);
       const c = r.subject_type === 'COVERAGE' ? coverageOf.get(r.subject_id) : undefined;
       const s = c?.s ?? d?.s ?? null;
       const e = c?.e ?? d?.e ?? null;
       if (!d || !s || !e) return base(r);
-      const localDay = fromDbDate(r.local_date);
+      const localDay = fromDbDate(r.local_date as Date);
       let named: (string | null)[] = [];
       if (r.kind === 'COVERAGE_ASSIGNED' && c?.confirmed) {
         named = [names.get(c.holder_person_id) ?? null];

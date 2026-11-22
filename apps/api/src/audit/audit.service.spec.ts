@@ -30,6 +30,7 @@ describe('AuditService.record', () => {
       occurredAt: new Date(Date.UTC(2026, 10, 3, 15, 30)),
       actorType: 'USER',
       actorUserId: userId,
+      actorDeviceId: null,
       actorLabel: null,
       action: 'access.role.updated',
       outcome: 'SUCCESS',
@@ -40,6 +41,22 @@ describe('AuditService.record', () => {
       reason: null,
       ipAddress: null,
       userAgent: null,
+    });
+  });
+
+  it('maps a DEVICE actor to the device foreign key only (Batch 4.2)', async () => {
+    const { service, create } = setup();
+    const deviceId = '5d2f8a1e-3c4b-4a6d-8e9f-0a1b2c3d4e5f';
+    await service.record({
+      action: 'kiosk.device.enrolled',
+      actor: { type: 'DEVICE', deviceId },
+      subject: { type: 'kiosk_device', id: deviceId },
+    });
+    expect(create.mock.calls[0]?.[0].data).toMatchObject({
+      actorType: 'DEVICE',
+      actorUserId: null,
+      actorDeviceId: deviceId,
+      actorLabel: null,
     });
   });
 

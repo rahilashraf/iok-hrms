@@ -121,7 +121,10 @@ Batch 4.1B (dependency security remediation) was authorized on 2026-11-21. Imple
   - No release-candidate Prisma, no manual patching of the bundle, and no automated monitoring in this batch.
 - **Test-fixture maintenance:** the randomized Person-fixture name collision fix is deferred to a future test-infrastructure maintenance workstream. No fixture changes in this batch. Full integration runs use fresh disposable databases.
 
-### 4.1B-Q2 — Pre-11 `minimatch` bundled inside Next.js (Owner decision requested)
+### 4.1B-Q2 — Pre-11 `minimatch` bundled inside Next.js: **Option (a) approved** (Owner, 2026-11-21)
+
+- **Decision:** accepted temporarily for private development only, like the bundled Prisma `effect`. Reassess on every Next.js upgrade. Before production acceptance, an upstream release or a separately approved mitigation is required.
+- **Batch 4.1B accepted:** squash-merged as rahilashraf/iok-hrms#42 (`main` `39340b8127e4bdf2f1b17f5686755c5ec96cbb54`, tree `bb08878ac0d1c3d6577627ef06e03d4ff6cbb75f`). D-10 is closed for the remediated Next.js advisories; both bundled findings remain open for production acceptance.
 
 - **Finding (re-review RR1):** `next/dist/compiled/@vercel/nft` in Next.js 16.4.6 (the latest stable) compiles its own `minimatch` from the v7–v10 line. Fingerprinting puts it very likely in the GHSA-g3hv-75wg-m249 range. It was already present at the baseline, and package audits cannot see it.
 - **Exposure:** it runs only during `next build` file tracing, on patterns supplied by Next.js itself and inputs controlled by developers. It does not run in the web server at runtime.
@@ -129,6 +132,50 @@ Batch 4.1B (dependency security remediation) was authorized on 2026-11-21. Imple
 - **Options:**
   - (a) Accept it temporarily, like the bundled Prisma `effect`: private development only, reassessed on every Next.js upgrade, and resolved before production by an upstream release or an approved mitigation.
   - (b) Treat it as acceptable for production too, because it is build-time only.
+
+## 0d. Batch 4.2 decisions (2026-11-21)
+
+Batch 4.2 (registered kiosks and PIN authentication) was authorized on **2026-11-21** from `main` `39340b8`, with the reconciliation decisions below. Implementation and evidence: BATCH-4.2-NOTES.md.
+
+### 4.2-Q1 — Device credential rotation and lost keys: **Option A approved**
+
+- **Rotation** proves possession of the existing key. An administrator with `kiosks.manage` initiates it and receives a short-lived, single-use rotation code. The tablet sends a request **signed by its current key** that carries the code and the new public key. The server binds the new key, increments `credential_version` atomically, and refuses the old key and every interaction token bound to the old version. The device keeps its identity.
+- **Lost key or cleared browser storage:** revoke the old device and register the tablet as a **new** device. The old device's identity and history are kept.
+- **No code-only replacement** of an existing device's credential.
+
+### 4.2-Q2 — Security events and notifications: **Option A approved**
+
+- An append-only `kiosk_security_events` table records enrollment abuse, device throttling, Person-wide lockouts, repeated device lockouts, organization-wide failure thresholds, unexpected networks and other approved kiosk-security events. The record does not depend on notification delivery.
+- Notices use the existing Phase 3.5 notification centre (no new platform, channel, email or SMS):
+  - device, network, enrollment and organization notices go to users currently holding `kiosks.manage` at ORGANIZATION scope;
+  - Person-related lockout notices go to users currently holding `attendance.manage_pins` at ORGANIZATION scope, with age protection applied before any Person-identifying detail is shown.
+- Repeated identical events must not flood the centre. Notifications never contain secrets, are rendered with the reader's current authorization, and are not attendance or disciplinary records.
+- If durable security-event retention needs a policy, it is documented; no automatic deletion is introduced.
+
+### 4.2-Q3 — PIN suspension, restoration and unlock: **Option A approved**
+
+- Issuance, suspension, restoration and manual unlock share one boundary: `attendance.manage_pins` covering **every** applicable current assignment, or ORGANIZATION scope; existing MFA; age protection; an audit reason.
+- A Person with no current assignment needs ORGANIZATION scope (an empty set never satisfies "every").
+- Reset, temporary lockout, manual unlock, administrative suspension, administrative restoration and current eligibility stay distinct. Neither reset nor unlock removes a suspension. Employees may set or reset their own PIN through the approved step-up flow but cannot restore a suspended credential.
+
+### 4.2-Q4 — Attendance numbers: **Option A approved**
+
+- Fixed length, **five digits**, a string with leading zeros. Server-generated (cryptographically random, unused) by default; an authorized administrator may supply an available number. Same authorization boundary as PIN management.
+- Unique in the database; concurrent allocation safe; exhaustion reported explicitly.
+- One identity per Person, regardless of assignments or programs. Numbers are non-secret identifiers.
+- Changes need an audit reason. **Retired numbers are never reassigned**, including to the original Person; reservations are kept. A change invalidates outstanding interaction tokens and cannot bypass suspension or lockouts. No bulk reassignment. No PIN-only authentication.
+
+### Technical reconciliations (approved with the constraints in the authorization)
+
+- AT1 follows review F14 (failed enrollments never cancel a pending device).
+- Locked or suspended identities: no real PIN verification, a dummy Argon2 operation, device-throttle accounting only.
+- Identify in 4.2 returns `state` NONE/NONE and only the permitted action categories; an eligible Person whose actions do not intersect the device's gets an empty action set.
+- The versioned canonical signature representation, subject to independent review; unsigned query parameters must not alter an authenticated operation.
+- The replayable nonce bootstrap is bounded and documented (not classified as harmless).
+- The web forwarder integration is Batch 4.7.
+- A no-store idempotency replay mode for one-time secrets (`409 REPLAY_NOT_ALLOWED`).
+- Employee step-up reuses the existing password, TOTP, replay and throttling infrastructure.
+- Acceptance: AT1–AT7, AT3b, AT46–AT49, AT51, AT81, the backend portions of AT40–AT42 and the device-authentication portion of AT50.
 
 ## 0. Owner decisions at a glance (2026-11-18)
 
@@ -158,6 +205,17 @@ Previously approved requirements are **not** re-asked (REQUIREMENTS §2). For ea
 - the recommendation is this package's proposal only.
 
 **Priority** follows the brief: attendance safety, physical kiosk operations, unique duration, presence tracking and future payroll correctness come first.
+
+## 0e. Batch 4.2 closeout decisions (2026-11-22)
+
+The Owner accepted the Batch 4.2 implementation and verification in principle and withheld merge authorization pending these narrowly scoped corrections (PR rahilashraf/iok-hrms#43):
+
+- **Performance verification (corrected):** the sequential and burst identify workloads must each meet p50 ≤ 250 ms and p95 ≤ 600 ms on their own; the burst prepares all nonces first and releases ten requests across five devices together; the Argon2 benchmark verifies with the same Person id and asserts success. Workload and thresholds unchanged.
+- **Interaction-token signing (corrected in 4.2):** the existing `POST /kiosk/end-interaction` must not read an unsigned `X-Kiosk-Interaction`. Implemented as signed text **V2** with a line binding the token's SHA-256 (BATCH-4.2-NOTES §3.3). **Batch 4.3 must use this convention for every interaction-token-bearing capture request, and must cryptographically bind its security-relevant idempotency parameters** (BATCH-4.2-NOTES §9).
+- **Security-event retention:** a **proposed operational retention of 365 days** for `kiosk_security_events` is approved, subject to final privacy and retention-policy approval before production. The **90-day** retention for raw `kiosk_auth_attempts` is preserved; they are distinct categories. Events stay append-only; **no automatic deletion** is built in this closeout. A future authorized cleanup must honour investigation and incident holds and other approved preservation requirements, and address notice references and backup retention first (BATCH-4.2-NOTES §7). Retention-policy enforcement remains a production prerequisite.
+- **Residuals (not resolved):** the bounded nonce-bootstrap replay risk (R-4.2-4) is **accepted temporarily for private development**, keeping the outstanding-nonce cap, per-device throttling, global limits, expiry and the documented availability risk. The IPv6 per-address enrollment limit (R-4.2-9) stays tracked for production hardening; IPv6 prefix aggregation is to be evaluated before production. The identification timing-parity residual (R-4.2-5) is preserved and needs a production-security reassessment.
+- **Batch 4.7 forwarder:** remains deferred; it must preserve signed request headers (including the signed interaction token), raw body bytes, canonical paths, the trusted-proxy boundary and no-store responses. No frontend is authorized.
+- Unchanged: production prerequisites, safeguarding restrictions and the bundled dependency residuals (Prisma `effect`, Next.js `minimatch`). Merge needs separate Owner authorization.
 
 ## 1. Decisions
 

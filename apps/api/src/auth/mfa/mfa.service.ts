@@ -406,6 +406,39 @@ export class MfaService {
     return { recoveryCodes: codes };
   }
 
+  /**
+   * Batch 4.2 (P4-D4, review F15): step-up for a sensitive self-service change (the employee's own
+   * kiosk PIN). A valid session alone is not enough: the current password AND a fresh TOTP code
+   * are verified server-side in this same request, with the existing management rate limit,
+   * failure auditing and TOTP replay protection (a code's step is accepted once). `work` runs in
+   * the transaction that accepted the code, holding the account row lock, so the change commits
+   * only together with the code's consumption. No authenticator enrolled: refused.
+   */
+  async withStepUp<T>(
+    auth: AuthContext,
+    input: { currentPassword: string; code: string },
+    operation: string,
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    this.limitManagement(auth.user.id);
+    await this.assertPassword(auth, input.currentPassword, operation);
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const account = await this.lockAccount(tx, auth.user.id);
+      if (account.status !== 'ACTIVE' || !(await this.isEnrolled(tx, account.id))) {
+        throw new AppException('MFA_REQUIRED', {
+          detail: 'Set up an authenticator app before changing your kiosk PIN.',
+        });
+      }
+      if (!(await this.acceptTotp(tx, account.id, input.code))) return { ok: false as const };
+      return { ok: true as const, value: await work(tx) };
+    });
+    if (!outcome.ok) {
+      await this.recordFailure(auth.user.id, operation, 'totp');
+      throw codeInvalid();
+    }
+    return outcome.value;
+  }
+
   /** Turn MFA off. Only when no current role requires it; needs password and a code. */
   async disable(auth: AuthContext, input: DisableMfaRequest): Promise<void> {
     this.limitManagement(auth.user.id);

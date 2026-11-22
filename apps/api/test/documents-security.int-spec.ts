@@ -417,6 +417,7 @@ describe('Batch 2.10 document gating and limits', () => {
       ...TEST_ENV,
       NODE_ENV: 'production',
       MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+      KIOSK_PIN_PEPPER: randomBytes(32).toString('base64'),
       APP_PUBLIC_URL: 'https://hrms.example.org',
       ALLOWED_ORIGINS: 'https://hrms.example.org',
       TRUST_PROXY_HOPS: '1',

@@ -1,0 +1,439 @@
+import { z } from 'zod';
+
+/**
+ * Registered kiosks and PIN authentication (Phase 4, Batch 4.2; KIOSK-SECURITY.md,
+ * API-CONTRACTS §2–§4, OPEN-DECISIONS §0d).
+ *
+ * Two client classes (API-CONTRACTS §1): web routes under `/attendance/**` and `/me/**` use the
+ * session cookie; device routes under `/kiosk/**` use only the device signature headers and, where
+ * noted, the interaction token. No web route accepts kiosk credentials and no kiosk route accepts
+ * a session cookie.
+ *
+ * Nothing secret is ever echoed: an enrollment or rotation code and an administrator-issued PIN
+ * are returned once, in the response that creates them, and their idempotent replays are refused
+ * (`409 REPLAY_NOT_ALLOWED`) rather than stored.
+ */
+
+const isoDateTime = z.iso.datetime({ offset: true });
+const reason = z.string().trim().min(1).max(500);
+
+export const KIOSK_ROUTES = {
+  // Web (session).
+  devices: '/attendance/kiosks',
+  device: (id: string) => `/attendance/kiosks/${id}`,
+  suspend: (id: string) => `/attendance/kiosks/${id}/suspend`,
+  resume: (id: string) => `/attendance/kiosks/${id}/resume`,
+  revoke: (id: string) => `/attendance/kiosks/${id}/revoke`,
+  reEnroll: (id: string) => `/attendance/kiosks/${id}/re-enroll`,
+  networks: (workLocationId: string) => `/attendance/kiosk-networks/${workLocationId}`,
+  identities: '/attendance/identities',
+  identityNumber: (personId: string) => `/attendance/identities/${personId}/number`,
+  identityPin: (personId: string) => `/attendance/identities/${personId}/pin`,
+  identityUnlock: (personId: string) => `/attendance/identities/${personId}/unlock`,
+  identitySuspend: (personId: string) => `/attendance/identities/${personId}/suspend`,
+  identityRestore: (personId: string) => `/attendance/identities/${personId}/restore`,
+  myPin: '/me/attendance/pin',
+  // Device (signature).
+  enroll: '/kiosk/enroll',
+  rotate: '/kiosk/rotate',
+  nonce: '/kiosk/nonce',
+  heartbeat: '/kiosk/heartbeat',
+  identify: '/kiosk/identify',
+  endInteraction: '/kiosk/end-interaction',
+} as const;
+
+/** Device request headers (lower case, as HTTP/2 and the forwarder use them). */
+export const KIOSK_HEADERS = {
+  device: 'x-kiosk-device',
+  credentialVersion: 'x-kiosk-credential-version',
+  nonce: 'x-kiosk-nonce',
+  signature: 'x-kiosk-signature',
+  interaction: 'x-kiosk-interaction',
+} as const;
+
+export const KIOSK_ACTIONS = ['CLOCK', 'BREAK', 'PRESENCE'] as const;
+export const kioskActionSchema = z.enum(KIOSK_ACTIONS);
+export type KioskAction = z.infer<typeof kioskActionSchema>;
+
+export const KIOSK_DEVICE_STATUSES = [
+  'PENDING_ENROLLMENT',
+  'ACTIVE',
+  'SUSPENDED',
+  'REVOKED',
+] as const;
+export const kioskDeviceStatusSchema = z.enum(KIOSK_DEVICE_STATUSES);
+export type KioskDeviceStatus = z.infer<typeof kioskDeviceStatusSchema>;
+
+/** P4-D7: REFUSE is defined but refused with `400 NETWORK_MODE_NOT_AUTHORIZED`. */
+export const kioskNetworkModeSchema = z.enum(['FLAG', 'REFUSE']);
+
+/** Enrollment and rotation codes: 10 characters from 32 unambiguous symbols (50 bits). */
+export const KIOSK_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export const KIOSK_CODE_LENGTH = 10;
+export const KIOSK_CODE_TTL_MS = 15 * 60_000;
+/** Interaction tokens: at most this long and this many committed actions (review F14). */
+export const KIOSK_INTERACTION_TTL_MS = 60_000;
+export const KIOSK_INTERACTION_MAX_ACTIONS = 3;
+/** Nonces: single use, valid for this long (P4-D24: purged after 5 minutes). */
+export const KIOSK_NONCE_TTL_MS = 5 * 60_000;
+/** Heartbeat cadence the kiosk app uses, and the default offline threshold (KIOSK-SECURITY §2.3). */
+export const KIOSK_HEARTBEAT_INTERVAL_MS = 5 * 60_000;
+export const KIOSK_OFFLINE_AFTER_MINUTES_DEFAULT = 30;
+
+const actionList = z
+  .array(kioskActionSchema)
+  .min(1)
+  .max(3)
+  .refine((a) => new Set(a).size === a.length, 'must not repeat an action');
+
+const kioskCodeSchema = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase().replace(/[\s-]/g, ''))
+  .pipe(z.string().regex(new RegExp(`^[${KIOSK_CODE_ALPHABET}]{${KIOSK_CODE_LENGTH}}$`)));
+
+/** SPKI DER, base64 (standard or URL alphabet). Strictly validated as P-256 by the API. */
+const publicKeySchema = z
+  .string()
+  .min(100)
+  .max(200)
+  .regex(/^[A-Za-z0-9+/_-]+={0,2}$/);
+
+const base64urlSignature = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
+
+// ------------------------------------------------------------------------------------------------
+// Signed requests (P4-D6 option A). The exact text the device signs with ECDSA P-256 / SHA-256.
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * Version tag of the canonical representation; bumping it changes every signature. V2 (Batch 4.2
+ * closeout) added the interaction-token digest line, so a V1 signature can never be read as V2.
+ */
+export const KIOSK_SIGNATURE_VERSION = 'IOK-KIOSK-V2';
+
+/** Rotation-proof tag (4.2-Q1). Independent of the request signature version. */
+export const KIOSK_ROTATION_PROOF_VERSION = 'IOK-KIOSK-V1-ROTATE';
+
+/** Interaction tokens: 32 random bytes, base64url without padding (43 characters). */
+export const KIOSK_INTERACTION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The canonical signing input (BATCH-4.2-NOTES §3.3; KIOSK-SECURITY §8). Each field is on its own line and none may
+ * contain a line break:
+ * 1. `IOK-KIOSK-V2`;
+ * 2. `method`, upper case;
+ * 3. `path`, the full API path (`/api/v1/kiosk/...`) without a query string (kiosk routes refuse
+ *    any query string);
+ * 4. `bodySha256Hex`, the lowercase hex SHA-256 of the exact request body bytes (of the empty
+ *    string when there is no body);
+ * 5. `nonce`, the server nonce, or the empty string for `GET /kiosk/nonce` only;
+ * 6. `interactionSha256Hex`, the lowercase hex SHA-256 of the exact `X-Kiosk-Interaction` header
+ *    value (ASCII), or the empty string when the request carries no interaction token. A route
+ *    that takes a token requires it; every other route refuses the header;
+ * 7. `deviceId`, the lowercase UUID;
+ * 8. `credentialVersion`, the decimal integer the device believes current.
+ *
+ * Every security-relevant request parameter must be one of these lines or inside the signed body
+ * (Batch 4.3: interaction tokens through line 6; idempotency keys and capture parameters in the
+ * signed body or a further versioned line).
+ */
+export function kioskSigningInput(parts: {
+  method: string;
+  path: string;
+  bodySha256Hex: string;
+  nonce: string;
+  interactionSha256Hex: string;
+  deviceId: string;
+  credentialVersion: number;
+}): string {
+  const fields = [
+    KIOSK_SIGNATURE_VERSION,
+    parts.method,
+    parts.path,
+    parts.bodySha256Hex,
+    parts.nonce,
+    parts.interactionSha256Hex,
+    parts.deviceId,
+    String(parts.credentialVersion),
+  ];
+  for (const f of fields) {
+    if (/[\r\n]/.test(f)) throw new Error('kiosk signing fields cannot contain line breaks');
+  }
+  if (parts.interactionSha256Hex !== '' && !/^[0-9a-f]{64}$/.test(parts.interactionSha256Hex)) {
+    throw new Error('the interaction digest is lowercase hex SHA-256 or empty');
+  }
+  return fields.join('\n');
+}
+
+/** Rotation: the NEW key signs this, proving it holds the new private key (4.2-Q1). */
+export function kioskRotationProofInput(parts: {
+  deviceId: string;
+  newCredentialVersion: number;
+  newPublicKeySha256Hex: string;
+}): string {
+  return [
+    KIOSK_ROTATION_PROOF_VERSION,
+    parts.deviceId,
+    String(parts.newCredentialVersion),
+    parts.newPublicKeySha256Hex,
+  ].join('\n');
+}
+
+// ------------------------------------------------------------------------------------------------
+// Web: devices (API-CONTRACTS §2).
+// ------------------------------------------------------------------------------------------------
+
+export const createKioskDeviceRequestSchema = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  workLocationId: z.uuid(),
+  permittedActions: actionList,
+  networkMode: kioskNetworkModeSchema.default('FLAG'),
+});
+export type CreateKioskDeviceRequest = z.infer<typeof createKioskDeviceRequestSchema>;
+
+export const updateKioskDeviceRequestSchema = z
+  .strictObject({
+    version: z.number().int().min(1),
+    name: z.string().trim().min(1).max(100).optional(),
+    workLocationId: z.uuid().optional(),
+    permittedActions: actionList.optional(),
+    networkMode: kioskNetworkModeSchema.optional(),
+  })
+  .refine(
+    (v) =>
+      v.name !== undefined ||
+      v.workLocationId !== undefined ||
+      v.permittedActions !== undefined ||
+      v.networkMode !== undefined,
+    'nothing to change',
+  );
+export type UpdateKioskDeviceRequest = z.infer<typeof updateKioskDeviceRequestSchema>;
+
+export const kioskLifecycleRequestSchema = z.strictObject({
+  version: z.number().int().min(1),
+  reason,
+});
+export type KioskLifecycleRequest = z.infer<typeof kioskLifecycleRequestSchema>;
+
+export const kioskHealthSchema = z.enum(['NEVER_SEEN', 'ONLINE', 'STALE']);
+
+export const kioskDeviceSchema = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  workLocationId: z.uuid(),
+  status: kioskDeviceStatusSchema,
+  permittedActions: z.array(kioskActionSchema),
+  networkMode: kioskNetworkModeSchema,
+  networkConfigured: z.boolean(),
+  credentialVersion: z.number().int().min(0),
+  /** A pending enrollment or rotation code exists and has not expired. Never the code. */
+  enrollmentPending: z.boolean(),
+  rotationPending: z.boolean(),
+  codeExpiresAt: isoDateTime.nullable(),
+  enrolledAt: isoDateTime.nullable(),
+  credentialRotatedAt: isoDateTime.nullable(),
+  suspendedAt: isoDateTime.nullable(),
+  revokedAt: isoDateTime.nullable(),
+  lastSeenAt: isoDateTime.nullable(),
+  lastHeartbeatAt: isoDateTime.nullable(),
+  appVersion: z.string().nullable(),
+  clockSkewMs: z.number().int().nullable(),
+  health: kioskHealthSchema,
+  createdAt: isoDateTime,
+  updatedAt: isoDateTime,
+  version: z.number().int().min(1),
+});
+export type KioskDevice = z.infer<typeof kioskDeviceSchema>;
+
+export const kioskDeviceListQuerySchema = z.strictObject({
+  status: kioskDeviceStatusSchema.optional(),
+  workLocationId: z.uuid().optional(),
+});
+export type KioskDeviceListQuery = z.infer<typeof kioskDeviceListQuerySchema>;
+
+export const kioskDeviceListResponseSchema = z.strictObject({
+  items: z.array(kioskDeviceSchema),
+  offlineAfterMinutes: z.number().int().min(1),
+});
+export type KioskDeviceListResponse = z.infer<typeof kioskDeviceListResponseSchema>;
+
+/** Returned once, when created; replays are refused, never stored. */
+export const createKioskDeviceResponseSchema = z.strictObject({
+  device: kioskDeviceSchema,
+  enrollmentCode: z.string(),
+  enrollmentExpiresAt: isoDateTime,
+});
+export type CreateKioskDeviceResponse = z.infer<typeof createKioskDeviceResponseSchema>;
+
+/**
+ * `re-enroll` (4.2-Q1): for a PENDING device, a new enrollment code; for an ACTIVE device, a
+ * rotation code, usable only in a request signed with the device's current key.
+ */
+export const reEnrollKioskResponseSchema = z.strictObject({
+  enrollmentCode: z.string(),
+  expiresAt: isoDateTime,
+  purpose: z.enum(['ENROLLMENT', 'ROTATION']),
+  device: kioskDeviceSchema,
+});
+export type ReEnrollKioskResponse = z.infer<typeof reEnrollKioskResponseSchema>;
+
+export const KIOSK_MAX_NETWORKS = 20;
+export const kioskNetworksRequestSchema = z.strictObject({
+  cidrs: z.array(z.string().trim().min(3).max(49)).max(KIOSK_MAX_NETWORKS),
+});
+export type KioskNetworksRequest = z.infer<typeof kioskNetworksRequestSchema>;
+
+export const kioskNetworksResponseSchema = z.strictObject({
+  workLocationId: z.uuid(),
+  cidrs: z.array(z.string()),
+});
+export type KioskNetworksResponse = z.infer<typeof kioskNetworksResponseSchema>;
+
+// ------------------------------------------------------------------------------------------------
+// Device routes (API-CONTRACTS §3).
+// ------------------------------------------------------------------------------------------------
+
+export const kioskEnrollRequestSchema = z.strictObject({
+  code: kioskCodeSchema,
+  publicKey: publicKeySchema,
+  deviceInfo: z.strictObject({ appVersion: z.string().trim().max(64).optional() }).optional(),
+});
+export type KioskEnrollRequest = z.infer<typeof kioskEnrollRequestSchema>;
+
+export const kioskEnrollResponseSchema = z.strictObject({
+  deviceId: z.uuid(),
+  credentialVersion: z.number().int().min(1),
+  serverTime: isoDateTime,
+});
+export type KioskEnrollResponse = z.infer<typeof kioskEnrollResponseSchema>;
+
+/** Signed with the CURRENT key (nonce included); `proof` is signed with the NEW key. */
+export const kioskRotateRequestSchema = z.strictObject({
+  code: kioskCodeSchema,
+  publicKey: publicKeySchema,
+  proof: base64urlSignature,
+});
+export type KioskRotateRequest = z.infer<typeof kioskRotateRequestSchema>;
+
+export const kioskNonceResponseSchema = z.strictObject({
+  nonce: z.string(),
+  expiresAt: isoDateTime,
+});
+export type KioskNonceResponse = z.infer<typeof kioskNonceResponseSchema>;
+
+export const kioskHeartbeatRequestSchema = z.strictObject({
+  appVersion: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._+-]+$/),
+  clientTime: isoDateTime,
+});
+export type KioskHeartbeatRequest = z.infer<typeof kioskHeartbeatRequestSchema>;
+
+export const kioskHeartbeatResponseSchema = z.strictObject({
+  serverTime: isoDateTime,
+  status: z.enum(['ACTIVE', 'SUSPENDED']),
+});
+export type KioskHeartbeatResponse = z.infer<typeof kioskHeartbeatResponseSchema>;
+
+export const ATTENDANCE_NUMBER_PATTERN = /^[0-9]{5}$/;
+export const KIOSK_PIN_PATTERN = /^[0-9]{6}$/;
+export const attendanceNumberSchema = z.string().regex(ATTENDANCE_NUMBER_PATTERN);
+const pinSchema = z.string().regex(KIOSK_PIN_PATTERN);
+
+export const kioskIdentifyRequestSchema = z.strictObject({
+  attendanceNumber: attendanceNumberSchema,
+  pin: pinSchema,
+});
+export type KioskIdentifyRequest = z.infer<typeof kioskIdentifyRequestSchema>;
+
+/**
+ * Batch 4.2: `state` is always NONE/NONE (sessions arrive in Batch 4.3) and `actions` lists only
+ * the permitted action categories (presence choices arrive in Batch 4.4). No other personal data.
+ */
+export const kioskIdentifyResponseSchema = z.strictObject({
+  interactionToken: z.string(),
+  expiresAt: isoDateTime,
+  displayName: z.string(),
+  state: z.strictObject({ session: z.literal('NONE'), break: z.literal('NONE') }),
+  actions: z.array(kioskActionSchema),
+});
+export type KioskIdentifyResponse = z.infer<typeof kioskIdentifyResponseSchema>;
+
+// ------------------------------------------------------------------------------------------------
+// PIN and identity administration (API-CONTRACTS §4; 4.2-Q3, 4.2-Q4).
+// ------------------------------------------------------------------------------------------------
+
+export const attendanceIdentityQuerySchema = z.strictObject({ personId: z.uuid() });
+export type AttendanceIdentityQuery = z.infer<typeof attendanceIdentityQuerySchema>;
+
+export const attendanceIdentitySchema = z.strictObject({
+  personId: z.uuid(),
+  attendanceNumber: z.string().nullable(),
+  pinSet: z.boolean(),
+  pinSetAt: isoDateTime.nullable(),
+  pinSetMethod: z.enum(['ADMIN_ISSUED', 'SELF_SET']).nullable(),
+  suspended: z.boolean(),
+  suspendedAt: isoDateTime.nullable(),
+  /** Person-wide lockout end (null when not locked). */
+  lockedUntil: isoDateTime.nullable(),
+  /** Devices on which this Person is locked right now. */
+  deviceLocks: z.number().int().min(0),
+  eligibility: z.enum(['ELIGIBLE', 'NOT_ELIGIBLE']),
+  version: z.number().int().min(1).nullable(),
+});
+export type AttendanceIdentity = z.infer<typeof attendanceIdentitySchema>;
+
+export const assignAttendanceNumberRequestSchema = z.strictObject({
+  reason,
+  /** Optional: an available five-digit number; otherwise the server picks a random unused one. */
+  attendanceNumber: attendanceNumberSchema.optional(),
+  /** Required when the Person already has an identity (optimistic concurrency). */
+  version: z.number().int().min(1).optional(),
+});
+export type AssignAttendanceNumberRequest = z.infer<typeof assignAttendanceNumberRequestSchema>;
+
+export const attendanceIdentityActionRequestSchema = z.strictObject({ reason });
+export type AttendanceIdentityActionRequest = z.infer<typeof attendanceIdentityActionRequestSchema>;
+
+/** Returned once; never stored, emailed or logged; a replay is `409 REPLAY_NOT_ALLOWED`. */
+export const issuePinResponseSchema = z.strictObject({
+  pin: pinSchema,
+  identity: attendanceIdentitySchema,
+});
+export type IssuePinResponse = z.infer<typeof issuePinResponseSchema>;
+
+export const setOwnPinRequestSchema = z.strictObject({
+  currentPassword: z.string().min(1).max(1024),
+  totpCode: z.string().regex(/^[0-9]{6}$/),
+  newPin: pinSchema,
+});
+export type SetOwnPinRequest = z.infer<typeof setOwnPinRequestSchema>;
+
+export const setOwnPinResponseSchema = z.strictObject({
+  attendanceNumber: z.string(),
+  pinSetAt: isoDateTime,
+});
+export type SetOwnPinResponse = z.infer<typeof setOwnPinResponseSchema>;
+
+/**
+ * Trivial PINs (KIOSK-SECURITY §4.2, P4-D4), as approved: one digit repeated (000000), an
+ * ascending or descending run (123456, 987654), and the attendance number itself. A five-digit
+ * number cannot equal a six-digit PIN, so "equal to the attendance number" is applied as "contains
+ * the attendance number" (BATCH-4.2-NOTES). Returns the reason, or null when allowed.
+ */
+export function trivialPinReason(pin: string, attendanceNumber: string | null): string | null {
+  if (!KIOSK_PIN_PATTERN.test(pin)) return 'must be six digits';
+  const d = [...pin].map(Number);
+  if (d.every((x) => x === d[0])) return 'must not repeat one digit';
+  const steps = d.slice(1).map((x, i) => x - (d[i] as number));
+  if (steps.every((s) => s === 1) || steps.every((s) => s === -1)) {
+    return 'must not be a run of consecutive digits';
+  }
+  if (attendanceNumber && pin.includes(attendanceNumber)) {
+    return 'must not contain the attendance number';
+  }
+  return null;
+}

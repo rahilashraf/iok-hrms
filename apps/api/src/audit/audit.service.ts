@@ -64,7 +64,9 @@ export class AuditService {
         occurredAt: this.clock.now(),
         actorType: event.actor.type,
         actorUserId: event.actor.type === 'USER' ? event.actor.userId : null,
-        actorLabel: event.actor.type === 'USER' ? null : event.actor.label,
+        actorLabel:
+          event.actor.type === 'SYSTEM' || event.actor.type === 'CLI' ? event.actor.label : null,
+        actorDeviceId: event.actor.type === 'DEVICE' ? event.actor.deviceId : null,
         action: event.action,
         outcome: event.outcome,
         source: event.source ?? (context ? 'API' : 'SYSTEM'),

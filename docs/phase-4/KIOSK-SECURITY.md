@@ -1,6 +1,6 @@
 # Phase 4 — Kiosk Security
 
-**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).**
+**Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
 ## Approved constraints
 
@@ -213,3 +213,19 @@ It **never** shows:
   - every manual event, correction, approval, reopen and recalculation.
 - **Kiosk actions** are evidence in `attendance_events`, with `device_id`. Successful identifications are audited at the event, not separately.
 - **Kiosk security log** (`kiosk_auth_attempts`): failures, throttles and revoked-device attempts. Retention per P4-D24.
+
+## 8. Batch 4.2 implementation (2026-11-21)
+
+Implemented as designed above, with the Owner decisions 4.2-Q1 to 4.2-Q4 (OPEN-DECISIONS §0d). Differences and clarifications, all narrowing:
+
+- **§2.1 Enrollment:** failed enrollments never cancel a device (F14); per-IP 5 / 15 min and global 30 / h, database-backed (`kiosk_auth_attempts` `ENROLLMENT_FAILED`), with `ENROLLMENT_IP_LIMIT` / `ENROLLMENT_GLOBAL_LIMIT` security events and notices.
+- **§2.3 Rotation (4.2-Q1):** `re-enroll` on an ACTIVE device issues a one-time rotation code; `POST /kiosk/rotate` is signed by the current key with a nonce and carries the new key plus a proof signed by it; `credential_version` + 1 atomically; old key, nonces and tokens invalid; device id kept. **Lost key:** revoke and register a new device; there is no code-only replacement.
+- **§2.2 Signed text (V2 after the closeout):** `IOK-KIOSK-V2`, method, route, SHA-256 of the raw body, nonce (empty only for `GET /kiosk/nonce`), SHA-256 of the `X-Kiosk-Interaction` token (empty when absent), device id, credential version (BATCH-4.2-NOTES §3.3). Query strings are refused. A body must be JSON captured as raw bytes (every byte signed); routes that take no body refuse one; both refusals happen before a nonce is consumed. `GET /kiosk/nonce` is the bounded bootstrap (≤ 10 outstanding per device; denial-of-service residual R-4.2-4).
+- **§3 Network:** per-location allowlist only, flag mode only; no allowlist means no flag. The attendance exception on captures is Batch 4.3.
+- **§4.1 Attendance number (4.2-Q4):** five digits (within the approved 4–6), random from a CSPRNG or chosen by an administrator, unique, never reused (including by the same Person), changes need a reason and invalidate tokens.
+- **§4.3 Hash input:** the ASCII string `pepperHex ‖ personId ‖ pin` (a byte-exact form of the approved input; the Argon2 binding does not accept arbitrary binary input reliably).
+- **§4.4 Locked or suspended identities:** no real verification; a dummy Argon2 run; the attempt counts toward the device throttle only. The organization threshold and repeated device locks raise notices.
+- **§4.2 PIN administration (4.2-Q3):** issue, suspend, restore and unlock share one boundary; reset and unlock never lift a suspension; self-set cannot restore.
+- **Signed text V2 (closeout, OPEN-DECISIONS §0e):** a line with the SHA-256 of `X-Kiosk-Interaction` (empty when absent) binds the interaction token to the device signature. Routes that act on a token require the header and use only the verified value; all other routes refuse it. Batch 4.3 capture routes must use the same convention and sign their idempotency parameters.
+- **Retention (closeout):** security events 365 days (proposed; final privacy and retention-policy approval pending), authentication attempts 90 days; no automatic deletion yet.
+- **§7 Security log:** plus the append-only `kiosk_security_events` and notices through the Phase 3.5 notification centre (4.2-Q2). Retention: BATCH-4.2-NOTES §7.

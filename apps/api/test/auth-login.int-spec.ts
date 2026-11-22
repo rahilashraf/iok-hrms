@@ -277,6 +277,8 @@ describe('session cookie in production mode', () => {
         TRUST_PROXY_HOPS: '1',
         // Production refuses the published synthetic test key.
         MFA_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+        // ...and the published synthetic kiosk PIN pepper (Batch 4.2).
+        KIOSK_PIN_PEPPER: randomBytes(32).toString('base64'),
       }),
     );
     try {

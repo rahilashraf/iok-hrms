@@ -64,6 +64,13 @@ setting. The messages name the variable, never its value.
   every first deployment;
 - `DOCUMENT_STORAGE` cannot be `memory` or `local` (P43), and document routes stay `503` until
   an approved provider and an approved malware scanner exist (P28, P30);
+- `KIOSK_PIN_PEPPER` (Phase 4, Batch 4.2), when set, must be base64 of 32 random bytes and not
+  the published test pepper; `KIOSK_PIN_PEPPER_VERSION` labels it and `KIOSK_PIN_PREVIOUS_PEPPERS`
+  (`version:base64,…`) keeps retired peppers for verification only, never reusing the current
+  version. Without a pepper, PIN issuance and kiosk identification fail closed (`503`). Generate it
+  once (for example `openssl rand -base64 32`), keep it only in Railway variables, and never
+  rotate it by replacement: losing it invalidates every PIN (BATCH-4.2-NOTES R-4.2-1);
+- `KIOSK_OFFLINE_AFTER_MINUTES` (default 30) sets when a kiosk is shown as stale;
 
 **Database settings (recommended, Batch 2.13).** Phase 2's scoped queries have high planner
 costs that triggered PostgreSQL JIT compilation (about 0.4 s per query) for queries that run in

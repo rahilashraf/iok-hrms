@@ -82,6 +82,24 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/attendance/policy-bindings': 'perm:attendance.policies.manage',
   'PATCH /api/v1/attendance/policy-bindings/:id': 'perm:attendance.policies.manage',
   'GET /api/v1/attendance/policy-resolution': 'resource:attendance.read',
+  // Phase 4, Batch 4.2: kiosk device administration (ORGANIZATION, MFA) and PIN management.
+  'POST /api/v1/attendance/kiosks': 'perm:kiosks.manage',
+  'GET /api/v1/attendance/kiosks': 'perm:kiosks.manage',
+  'GET /api/v1/attendance/kiosks/:id': 'perm:kiosks.manage',
+  'PATCH /api/v1/attendance/kiosks/:id': 'perm:kiosks.manage',
+  'POST /api/v1/attendance/kiosks/:id/suspend': 'perm:kiosks.manage',
+  'POST /api/v1/attendance/kiosks/:id/resume': 'perm:kiosks.manage',
+  'POST /api/v1/attendance/kiosks/:id/revoke': 'perm:kiosks.manage',
+  'POST /api/v1/attendance/kiosks/:id/re-enroll': 'perm:kiosks.manage',
+  'GET /api/v1/attendance/kiosk-networks/:workLocationId': 'perm:kiosks.manage',
+  'PUT /api/v1/attendance/kiosk-networks/:workLocationId': 'perm:kiosks.manage',
+  'GET /api/v1/attendance/identities': 'resource:attendance.manage_pins',
+  'POST /api/v1/attendance/identities/:personId/number': 'resource:attendance.manage_pins',
+  'POST /api/v1/attendance/identities/:personId/pin': 'resource:attendance.manage_pins',
+  'POST /api/v1/attendance/identities/:personId/unlock': 'resource:attendance.manage_pins',
+  'POST /api/v1/attendance/identities/:personId/suspend': 'resource:attendance.manage_pins',
+  'POST /api/v1/attendance/identities/:personId/restore': 'resource:attendance.manage_pins',
+  'POST /api/v1/me/attendance/pin': 'self-service',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -342,6 +360,11 @@ describe('route protection', () => {
     // capture, timesheet, correction, approval or recalculation route.
     const attendancePolicy =
       /^[A-Z]+ \/api\/v1\/attendance\/(policies|policy-bindings|policy-resolution)(\/|$)/;
+    // Phase 4, Batch 4.2 (authorized): kiosk devices, networks, identities and PINs, the device
+    // routes and the employee's own PIN; no capture, session, break, presence, timesheet,
+    // correction, approval or recalculation route.
+    const kioskAuth =
+      /^[A-Z]+ \/api\/v1\/(attendance\/(kiosks|kiosk-networks|identities)|kiosk\/(enroll|rotate|nonce|heartbeat|identify|end-interaction)|me\/attendance\/pin)(\/|$)/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -353,7 +376,18 @@ describe('route protection', () => {
             !overlap.test(r) &&
             !coverage.test(r) &&
             !selfSchedule.test(r) &&
-            !attendancePolicy.test(r),
+            !attendancePolicy.test(r) &&
+            !kioskAuth.test(r),
+        ),
+    ).toEqual([]);
+    // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).
+    expect(
+      routes
+        .map((r) => `${r.method} ${r.path}`)
+        .filter(
+          (r) =>
+            kioskAuth.test(r) &&
+            /(actions|clock|break|presence|timesheet|events|approval)/i.test(r),
         ),
     ).toEqual([]);
     // The Batch 3.5 routes mention nothing of a later batch (attendance, payroll, swaps, leave).
@@ -416,9 +450,17 @@ describe('route protection', () => {
     ).toEqual([
       'GET /api/v1/health/live',
       'GET /api/v1/health/ready',
+      // Batch 4.2: device routes take no session; each verifies the device signature itself
+      // (enrollment: the one-time code), before any body validation or hashing.
+      'GET /api/v1/kiosk/nonce',
       'POST /api/v1/activation/complete',
       'POST /api/v1/activation/verify',
       'POST /api/v1/auth/login',
+      'POST /api/v1/kiosk/end-interaction',
+      'POST /api/v1/kiosk/enroll',
+      'POST /api/v1/kiosk/heartbeat',
+      'POST /api/v1/kiosk/identify',
+      'POST /api/v1/kiosk/rotate',
       'POST /api/v1/password-reset/complete',
       'POST /api/v1/password-reset/verify',
     ]);
