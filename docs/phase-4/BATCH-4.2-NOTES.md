@@ -147,6 +147,8 @@ Local, PostgreSQL 17 in Docker, synthetic data, existing Argon2id parameters:
 | `POST /kiosk/identify`, sequential              | 27 ms | 33 ms | 40  |
 | `POST /kiosk/identify`, burst of 10 on 5 kiosks | 44 ms | 61 ms | 30  |
 
+The final verification run (BATCH-4.2-LOCAL-VERIFICATION run 3, stage 17) measured identify p50 22 ms / p95 25 ms sequential and 32 / 47 ms in the burst.
+
 Target: p50 ≤ 250 ms, p95 ≤ 600 ms (P4-D26). Met with a wide margin. Production hardware and network latency are not represented.
 
 ## 9. Integration contract for Batch 4.3 (not implemented)
