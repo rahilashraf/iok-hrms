@@ -409,6 +409,14 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // no attendance evidence, session, clock or timesheet table.
       'attendance_identities',
       'attendance_number_reservations',
+      // Batch 4.3A (authorized): raw capture evidence, exceptions, durable recompute requests
+      // and stored kiosk responses (with `timed_sessions` and `session_breaks`, whose names the
+      // pattern does not match). Still no allocation, attendance-day, timesheet, approval or pay
+      // table.
+      'attendance_events',
+      'attendance_exceptions',
+      'attendance_recompute_requests',
+      'attendance_request_keys',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
