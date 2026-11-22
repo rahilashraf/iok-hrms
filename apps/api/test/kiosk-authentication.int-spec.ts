@@ -1,4 +1,4 @@
-import { randomUUID, webcrypto } from 'node:crypto';
+import { randomBytes, randomUUID, webcrypto } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
   API_BASE_PATH,
@@ -6,6 +6,7 @@ import {
   type AttendancePolicyRules,
   createKioskDeviceResponseSchema,
   issuePinResponseSchema,
+  KIOSK_HEADERS,
   KIOSK_ROUTES,
   kioskDeviceListResponseSchema,
   kioskDeviceSchema,
@@ -838,6 +839,120 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         ).status,
       ).toBe(204);
       expect(await prisma.kioskInteractionToken.count({ where: { deviceId: k.deviceId } })).toBe(0);
+    });
+
+    it('binds the interaction token to the signature: a substituted or unsigned token is refused (closeout)', async () => {
+      const live = ok(await k.identify(creds.timed!.number, creds.timed!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      const tokens = () => prisma.kioskInteractionToken.count({ where: { deviceId: k.deviceId } });
+      expect(await tokens()).toBe(1);
+      // Another well-formed token value (never issued).
+      const other = randomBytes(32).toString('base64url');
+      const route = KIOSK_ROUTES.endInteraction;
+
+      // A legitimate request is captured; the token header is swapped after signing. Refused,
+      // and the live interaction is untouched.
+      const n1 = await k.nonce();
+      problem(
+        await k.call('post', route, undefined, {
+          nonce: n1,
+          interaction: live.interactionToken,
+          signedInteraction: other,
+        }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      problem(
+        await k.call('post', route, undefined, {
+          nonce: n1,
+          interaction: other,
+          signedInteraction: live.interactionToken,
+        }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      // A token sent but not signed, or signed but not sent: refused.
+      problem(
+        await k.call('post', route, undefined, {
+          nonce: n1,
+          interaction: live.interactionToken,
+          signedInteraction: null,
+        }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      problem(
+        await k.call('post', route, undefined, {
+          nonce: n1,
+          signedInteraction: live.interactionToken,
+        }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      // Ambiguous representations: a repeated header, a malformed value, a body alongside.
+      problem(
+        await k.call('post', route, undefined, {
+          nonce: n1,
+          signedInteraction: live.interactionToken,
+          headers: { [KIOSK_HEADERS.interaction]: `${live.interactionToken}, ${other}` },
+        }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      problem(
+        await k.call('post', route, undefined, { nonce: n1, interaction: `${other}=` }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      expect(await tokens()).toBe(1);
+      // None of the refused attempts consumed the nonce: the original request still works once.
+      expect((await k.endInteraction(live.interactionToken, { nonce: n1 })).status).toBe(204);
+      expect(await tokens()).toBe(0);
+      problem(
+        await k.endInteraction(live.interactionToken, { nonce: n1 }),
+        401,
+        'DEVICE_NOT_REGISTERED',
+      );
+      // Idempotent: ending an already-ended interaction is still 204 and removes nothing else.
+      const next = ok(await k.identify(creds.presence!.number, creds.presence!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.endInteraction(live.interactionToken)).status).toBe(204);
+      expect(await tokens()).toBe(1);
+      // A body with the token (a second representation) is refused even though signed.
+      problem(
+        await k.call(
+          'post',
+          route,
+          { interactionToken: next.interactionToken },
+          { interaction: next.interactionToken },
+        ),
+        400,
+        'BAD_REQUEST',
+      );
+      expect(await tokens()).toBe(1);
+      // Routes that take no token refuse the header, signed or not (an otherwise valid request
+      // that merely carries the header is still refused: no silently ignored representation).
+      for (const signedInteraction of [undefined, null]) {
+        problem(
+          await k.call(
+            'post',
+            KIOSK_ROUTES.heartbeat,
+            { appVersion: '1', clientTime: clock.now().toISOString() },
+            { interaction: next.interactionToken, signedInteraction },
+          ),
+          401,
+          'DEVICE_NOT_REGISTERED',
+        );
+      }
+      // Device binding: another device cannot end this device's interaction with a valid
+      // signature of its own.
+      const other2 = await enrolledKiosk();
+      expect((await other2.endInteraction(next.interactionToken)).status).toBe(204);
+      expect(await tokens()).toBe(1);
+      expect((await k.endInteraction(next.interactionToken)).status).toBe(204);
+      expect(await tokens()).toBe(0);
     });
   });
 

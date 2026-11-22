@@ -14,16 +14,54 @@ describe('kiosk contracts (Batch 4.2)', () => {
         path: '/api/v1/kiosk/identify',
         bodySha256Hex: 'ab',
         nonce: 'n',
+        interactionSha256Hex: '',
         deviceId: 'd',
         credentialVersion: 2,
       }),
-    ).toBe('IOK-KIOSK-V1\nPOST\n/api/v1/kiosk/identify\nab\nn\nd\n2');
+    ).toBe('IOK-KIOSK-V2\nPOST\n/api/v1/kiosk/identify\nab\nn\n\nd\n2');
+    // Line 6 binds an interaction token by its digest (closeout correction).
+    const digest = 'a'.repeat(64);
+    expect(
+      kioskSigningInput({
+        method: 'POST',
+        path: '/api/v1/kiosk/end-interaction',
+        bodySha256Hex: 'ab',
+        nonce: 'n',
+        interactionSha256Hex: digest,
+        deviceId: 'd',
+        credentialVersion: 2,
+      }).split('\n'),
+    ).toEqual([
+      'IOK-KIOSK-V2',
+      'POST',
+      '/api/v1/kiosk/end-interaction',
+      'ab',
+      'n',
+      digest,
+      'd',
+      '2',
+    ]);
+    // Only a lowercase hex digest or nothing: never the raw token or another representation.
+    for (const bad of ['A'.repeat(64), 'a'.repeat(63), 'tokenvalue']) {
+      expect(() =>
+        kioskSigningInput({
+          method: 'POST',
+          path: '/p',
+          bodySha256Hex: '',
+          nonce: '',
+          interactionSha256Hex: bad,
+          deviceId: 'd',
+          credentialVersion: 1,
+        }),
+      ).toThrow(/interaction digest/);
+    }
     expect(() =>
       kioskSigningInput({
         method: 'POST',
         path: '/x\nGET',
         bodySha256Hex: '',
         nonce: '',
+        interactionSha256Hex: '',
         deviceId: 'd',
         credentialVersion: 1,
       }),

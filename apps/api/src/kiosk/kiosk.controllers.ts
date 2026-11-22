@@ -11,7 +11,6 @@ import {
   createKioskDeviceRequestSchema,
   type CreateKioskDeviceResponse,
   idParamsSchema,
-  KIOSK_HEADERS,
   KIOSK_ROUTES,
   type KioskDevice,
   type KioskDeviceListQuery,
@@ -350,7 +349,16 @@ export class KioskDeviceController {
   @Post('end-interaction')
   @HttpCode(204)
   async endInteraction(@Req() req: RawBodyRequest): Promise<void> {
-    const ctx = await this.auth.authenticate(req, KIOSK_ROUTES.endInteraction, { nonce: true });
-    await this.identify_.endInteraction(ctx, req.get(KIOSK_HEADERS.interaction) ?? undefined);
+    // The token is taken only from the verified, signature-bound header (never re-read).
+    const { ctx, interactionToken } = await this.auth.authenticateWithInteraction(
+      req,
+      KIOSK_ROUTES.endInteraction,
+    );
+    // No second representation: the request carries no body (a token there would contradict the
+    // signed header).
+    if ((req.rawBody?.length ?? 0) > 0 || Number(req.get('content-length') ?? '0') > 0) {
+      throw new AppException('BAD_REQUEST', { detail: 'This request takes no body.' });
+    }
+    await this.identify_.endInteraction(ctx, interactionToken);
   }
 }

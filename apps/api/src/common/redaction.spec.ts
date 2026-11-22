@@ -33,6 +33,7 @@ describe('isSecretKey', () => {
     'pinPepper',
     'enrollmentCode',
     'rotationCode',
+    'x-kiosk-interaction',
     'otp',
     'otp_code',
     'DATABASE_URL',

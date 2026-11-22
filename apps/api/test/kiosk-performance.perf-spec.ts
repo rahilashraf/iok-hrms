@@ -5,8 +5,10 @@ import {
   attendanceIdentitySchema,
   createKioskDeviceResponseSchema,
   issuePinResponseSchema,
+  KIOSK_ROUTES,
   kioskIdentifyResponseSchema,
 } from '@iok/contracts';
+import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ManualClock } from '../src/common/clock.js';
 import { PinHasher } from '../src/kiosk/kiosk-crypto.js';
@@ -158,11 +160,23 @@ describe('kiosk authentication performance (PostgreSQL)', () => {
   it('measures PIN verification, nonce, signed heartbeat and token primitives', async () => {
     const hasher = new PinHasher();
     const pepper = { version: 1, key: randomBytes(32) };
-    const hash = await hasher.hash(pepper, randomUUID(), '482913');
-    const argon: number[] = [];
-    for (let i = 0; i < 20; i++)
-      argon.push((await timed(() => hasher.verify(hash, pepper, randomUUID(), '482913')))[0]);
-    record('argon2id verify (in-process)', argon);
+    // One Person: the hash is made and verified with the same Person id (it is part of the input).
+    const personId = randomUUID();
+    const hash = await hasher.hash(pepper, personId, '482913');
+    const argonOk: number[] = [];
+    const argonWrong: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const [ok, accepted] = await timed(() => hasher.verify(hash, pepper, personId, '482913'));
+      expect(accepted).toBe(true);
+      argonOk.push(ok);
+      const [wrong, refused] = await timed(() => hasher.verify(hash, pepper, personId, '482914'));
+      expect(refused).toBe(false);
+      argonWrong.push(wrong);
+    }
+    // The same PIN under another Person id is refused (the id is bound into the hash input).
+    expect(await hasher.verify(hash, pepper, randomUUID(), '482913')).toBe(false);
+    record('argon2id verify, correct PIN (in-process)', argonOk);
+    record('argon2id verify, wrong PIN (in-process)', argonWrong);
     const k = kiosks[0]!;
     const nonce: number[] = [];
     const heartbeat: number[] = [];
@@ -218,35 +232,60 @@ describe('kiosk authentication performance (PostgreSQL)', () => {
     record('token validate + consume (service)', token);
   });
 
-  it('identify meets p50 ≤ 250 ms and p95 ≤ 600 ms, sequential and in the peak burst', async () => {
-    const all: number[] = [];
+  it('identify meets p50 ≤ 250 ms and p95 ≤ 600 ms, sequential and in the peak burst, each on its own', async () => {
+    const sequential: number[] = [];
     for (let i = 0; i < 40; i++) {
       const p = people[i % people.length]!;
       const k = kiosks[i % kiosks.length]!;
       const n = await k.nonce();
       const [ms, res] = await timed(() => k.identify(p.number, p.pin, { nonce: n }));
       expect(res.status).toBe(200);
-      all.push(ms);
+      sequential.push(ms);
     }
-    record('POST /kiosk/identify (sequential, success)', all);
-    // Peak: 10 identifications at once across 5 kiosks (two per kiosk, different Persons).
+    record('POST /kiosk/identify (sequential, success)', sequential);
+
+    // Peak: 10 identifications at once across 5 kiosks (two per kiosk, different Persons). Every
+    // nonce is obtained and every request signed BEFORE the measured round; then all ten are
+    // released together at one barrier and timed individually.
     const burst: number[] = [];
     for (let round = 0; round < 3; round++) {
-      const jobs = [];
+      const prepared: { fire: () => Promise<request.Response> }[] = [];
       for (let i = 0; i < 10; i++) {
         const k = kiosks[i % kiosks.length]!;
         const p = people[(round * 10 + i) % people.length]!;
         const n = await k.nonce();
-        jobs.push(timed(() => k.identify(p.number, p.pin, { nonce: n })));
+        prepared.push(
+          await k.prepareSigned(
+            'post',
+            KIOSK_ROUTES.identify,
+            { attendanceNumber: p.number, pin: p.pin },
+            n,
+          ),
+        );
       }
+      let release!: () => void;
+      const barrier = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const jobs = prepared.map(async (r) => {
+        await barrier;
+        return timed(() => r.fire());
+      });
+      release();
       for (const [ms, res] of await Promise.all(jobs)) {
         expect(res.status).toBe(200);
         burst.push(ms);
       }
     }
     record('POST /kiosk/identify (burst of 10 across 5 kiosks)', burst);
-    const both = [...all, ...burst];
-    expect(pct(both, 0.5)).toBeLessThanOrEqual(250);
-    expect(pct(both, 0.95)).toBeLessThanOrEqual(600);
+
+    // Each workload must meet the target on its own (not only the combined distribution).
+    for (const [name, v] of [
+      ['sequential', sequential],
+      ['burst', burst],
+    ] as const) {
+      expect(pct(v, 0.5), `${name} p50`).toBeLessThanOrEqual(250);
+      expect(pct(v, 0.95), `${name} p95`).toBeLessThanOrEqual(600);
+    }
   }, 300_000);
 });

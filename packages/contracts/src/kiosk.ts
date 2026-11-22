@@ -105,22 +105,44 @@ const base64urlSignature = z.string().regex(/^[A-Za-z0-9_-]{86}$/);
 // Signed requests (P4-D6 option A). The exact text the device signs with ECDSA P-256 / SHA-256.
 // ------------------------------------------------------------------------------------------------
 
-/** Version tag of the canonical representation; bumping it changes every signature. */
-export const KIOSK_SIGNATURE_VERSION = 'IOK-KIOSK-V1';
+/**
+ * Version tag of the canonical representation; bumping it changes every signature. V2 (Batch 4.2
+ * closeout) added the interaction-token digest line, so a V1 signature can never be read as V2.
+ */
+export const KIOSK_SIGNATURE_VERSION = 'IOK-KIOSK-V2';
+
+/** Rotation-proof tag (4.2-Q1). Independent of the request signature version. */
+export const KIOSK_ROTATION_PROOF_VERSION = 'IOK-KIOSK-V1-ROTATE';
+
+/** Interaction tokens: 32 random bytes, base64url without padding (43 characters). */
+export const KIOSK_INTERACTION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
- * The canonical signing input. Each field is on its own line and none may contain a line break:
- * `method` is upper case; `path` is the full API path (`/api/v1/kiosk/...`) without a query string
- * (kiosk routes refuse any query string); `bodySha256Hex` is the lowercase hex SHA-256 of the exact
- * request body bytes (of the empty string when there is no body); `nonce` is the server nonce, or
- * the empty string for `GET /kiosk/nonce` only; `deviceId` is the lowercase UUID and
- * `credentialVersion` the decimal integer the device believes current.
+ * The canonical signing input (KIOSK-SECURITY §8.1). Each field is on its own line and none may
+ * contain a line break:
+ * 1. `IOK-KIOSK-V2`;
+ * 2. `method`, upper case;
+ * 3. `path`, the full API path (`/api/v1/kiosk/...`) without a query string (kiosk routes refuse
+ *    any query string);
+ * 4. `bodySha256Hex`, the lowercase hex SHA-256 of the exact request body bytes (of the empty
+ *    string when there is no body);
+ * 5. `nonce`, the server nonce, or the empty string for `GET /kiosk/nonce` only;
+ * 6. `interactionSha256Hex`, the lowercase hex SHA-256 of the exact `X-Kiosk-Interaction` header
+ *    value (ASCII), or the empty string when the request carries no interaction token. A route
+ *    that takes a token requires it; every other route refuses the header;
+ * 7. `deviceId`, the lowercase UUID;
+ * 8. `credentialVersion`, the decimal integer the device believes current.
+ *
+ * Every security-relevant request parameter must be one of these lines or inside the signed body
+ * (Batch 4.3: interaction tokens through line 6; idempotency keys and capture parameters in the
+ * signed body or a further versioned line).
  */
 export function kioskSigningInput(parts: {
   method: string;
   path: string;
   bodySha256Hex: string;
   nonce: string;
+  interactionSha256Hex: string;
   deviceId: string;
   credentialVersion: number;
 }): string {
@@ -130,11 +152,15 @@ export function kioskSigningInput(parts: {
     parts.path,
     parts.bodySha256Hex,
     parts.nonce,
+    parts.interactionSha256Hex,
     parts.deviceId,
     String(parts.credentialVersion),
   ];
   for (const f of fields) {
     if (/[\r\n]/.test(f)) throw new Error('kiosk signing fields cannot contain line breaks');
+  }
+  if (parts.interactionSha256Hex !== '' && !/^[0-9a-f]{64}$/.test(parts.interactionSha256Hex)) {
+    throw new Error('the interaction digest is lowercase hex SHA-256 or empty');
   }
   return fields.join('\n');
 }
@@ -146,7 +172,7 @@ export function kioskRotationProofInput(parts: {
   newPublicKeySha256Hex: string;
 }): string {
   return [
-    `${KIOSK_SIGNATURE_VERSION}-ROTATE`,
+    KIOSK_ROTATION_PROOF_VERSION,
     parts.deviceId,
     String(parts.newCredentialVersion),
     parts.newPublicKeySha256Hex,

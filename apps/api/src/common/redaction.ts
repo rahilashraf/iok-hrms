@@ -40,6 +40,8 @@ const SECRET_KEY_FRAGMENTS = [
   'pepper',
   'enrollmentcode',
   'rotationcode',
+  // The kiosk interaction-token header (`x-kiosk-interaction`; closeout).
+  'kioskinteraction',
   // Personal identifiers that later payroll phases must never place in logs or audit details.
   'socialinsurance',
   'bankaccount',

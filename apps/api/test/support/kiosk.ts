@@ -42,7 +42,10 @@ export async function webSign(key: KioskKey, text: string): Promise<string> {
 export interface KioskCallOptions {
   /** Override the nonce (null: none). Default: a fresh one from the server. */
   readonly nonce?: string | null;
+  /** Sent as `X-Kiosk-Interaction`. */
   readonly interaction?: string;
+  /** The token whose digest is signed (default: `interaction`; null: sign none). */
+  readonly signedInteraction?: string | null;
   /** Sign as this device/version/key instead (tampering tests). */
   readonly signAs?: { deviceId?: string; version?: number; key?: KioskKey };
   /** Mutate what is signed vs. what is sent. */
@@ -51,6 +54,11 @@ export interface KioskCallOptions {
   readonly signedBody?: string;
   readonly sentPath?: string;
   readonly headers?: Record<string, string>;
+}
+
+/** Line 6 of the signed text: the SHA-256 of the interaction token, or empty without one. */
+export function interactionDigest(token: string | null | undefined): string {
+  return token ? createHash('sha256').update(token, 'ascii').digest('hex') : '';
 }
 
 /** A synthetic enrolled tablet, as the kiosk app would behave (Batch 4.7 builds the real one). */
@@ -72,6 +80,21 @@ export class TestKiosk {
     nonce: string,
     opts: KioskCallOptions = {},
   ): Promise<request.Response> {
+    return (await this.prepareSigned(method, route, body, nonce, opts)).fire();
+  }
+
+  /**
+   * Sign now, send later: the signature is computed up front and `fire()` only builds and sends
+   * the HTTP request, so a test can release several prepared requests at the same instant
+   * (performance bursts). The wrapper object keeps the request from being awaited early.
+   */
+  async prepareSigned(
+    method: 'get' | 'post',
+    route: string,
+    body: object | undefined,
+    nonce: string,
+    opts: KioskCallOptions = {},
+  ): Promise<{ fire: () => Promise<request.Response> }> {
     const text = body === undefined ? '' : JSON.stringify(body);
     const signedBody = opts.signedBody ?? text;
     const signature = await webSign(
@@ -81,20 +104,26 @@ export class TestKiosk {
         path: opts.signedPath ?? `${API_BASE_PATH}${route}`,
         bodySha256Hex: createHash('sha256').update(signedBody).digest('hex'),
         nonce,
+        interactionSha256Hex: interactionDigest(
+          opts.signedInteraction === undefined ? opts.interaction : opts.signedInteraction,
+        ),
         deviceId: opts.signAs?.deviceId ?? this.deviceId,
         credentialVersion: opts.signAs?.version ?? this.credentialVersion,
       }),
     );
-    const agent = request(httpServer(this.app));
-    let req = agent[method](opts.sentPath ?? `${API_BASE_PATH}${route}`)
-      .set(KIOSK_HEADERS.device, this.deviceId)
-      .set(KIOSK_HEADERS.credentialVersion, String(this.credentialVersion))
-      .set(KIOSK_HEADERS.signature, signature);
-    if (nonce !== '') req = req.set(KIOSK_HEADERS.nonce, nonce);
-    if (opts.interaction) req = req.set(KIOSK_HEADERS.interaction, opts.interaction);
-    for (const [k, v] of Object.entries(opts.headers ?? {})) req = req.set(k, v);
-    if (body !== undefined) req = req.set('content-type', 'application/json').send(text);
-    return req;
+    const fire = async (): Promise<request.Response> => {
+      const agent = request(httpServer(this.app));
+      let req = agent[method](opts.sentPath ?? `${API_BASE_PATH}${route}`)
+        .set(KIOSK_HEADERS.device, this.deviceId)
+        .set(KIOSK_HEADERS.credentialVersion, String(this.credentialVersion))
+        .set(KIOSK_HEADERS.signature, signature);
+      if (nonce !== '') req = req.set(KIOSK_HEADERS.nonce, nonce);
+      if (opts.interaction) req = req.set(KIOSK_HEADERS.interaction, opts.interaction);
+      for (const [k, v] of Object.entries(opts.headers ?? {})) req = req.set(k, v);
+      if (body !== undefined) req = req.set('content-type', 'application/json').send(text);
+      return req;
+    };
+    return { fire };
   }
 
   /** `GET /kiosk/nonce`: the signed bootstrap (no nonce). */
@@ -123,6 +152,14 @@ export class TestKiosk {
     // Real attempts are milliseconds apart; a frozen test clock is moved on by 1 ms per attempt.
     this.tick?.();
     return this.call('post', KIOSK_ROUTES.identify, { attendanceNumber, pin }, opts);
+  }
+
+  /** `POST /kiosk/end-interaction`, signing the token it sends (unless told otherwise). */
+  endInteraction(token: string, opts: KioskCallOptions = {}) {
+    return this.call('post', KIOSK_ROUTES.endInteraction, undefined, {
+      interaction: token,
+      ...opts,
+    });
   }
 
   heartbeat(appVersion = '0.0.1-test', clientTime = new Date().toISOString()) {

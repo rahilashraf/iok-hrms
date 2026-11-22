@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { API_BASE_PATH, KIOSK_HEADERS, type KioskAction, kioskSigningInput } from '@iok/contracts';
+import {
+  API_BASE_PATH,
+  KIOSK_HEADERS,
+  KIOSK_INTERACTION_TOKEN_PATTERN,
+  type KioskAction,
+  kioskSigningInput,
+} from '@iok/contracts';
 import type { Request } from 'express';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
@@ -64,8 +70,11 @@ function notRegistered(): AppException {
  * Every device route except enrollment proves possession of the device key. The device signs the
  * canonical text built by `kioskSigningInput` (contracts): signature version, method, the full
  * route path (no query string: any query is refused), the SHA-256 of the exact raw body bytes,
- * the single-use server nonce (empty only for `GET /kiosk/nonce`), the device id and the
- * credential version. The server rebuilds that text from the route it is serving, not from
+ * the single-use server nonce (empty only for `GET /kiosk/nonce`), the SHA-256 of the
+ * `X-Kiosk-Interaction` header (empty when absent; closeout correction), the device id and the
+ * credential version. A route that takes an interaction token requires the header and gets the
+ * verified token back ({@link authenticateWithInteraction}); every other route refuses the header,
+ * so an unsigned token can never be substituted or smuggled. The server rebuilds that text from the route it is serving, not from
  * client-supplied path text, so path normalization cannot diverge.
  *
  * Order (CONCURRENCY §5): the device row is locked `FOR SHARE` and must be ACTIVE or SUSPENDED
@@ -86,11 +95,36 @@ export class KioskDeviceAuth {
     private readonly clock: Clock,
   ) {}
 
+  /** A device route that takes no interaction token (the header is refused). */
   async authenticate(
     req: RawBodyRequest,
     route: string,
     options: { readonly nonce: boolean },
   ): Promise<DeviceContext> {
+    return (await this.verify(req, route, { nonce: options.nonce, interaction: false })).ctx;
+  }
+
+  /**
+   * A device route that acts on an interaction token: the token in `X-Kiosk-Interaction` is bound
+   * by its SHA-256 in the signed text, so the returned token is exactly the one the device signed.
+   * Always nonce-protected. Batch 4.3 capture routes use this (BATCH-4.2-NOTES §9).
+   */
+  async authenticateWithInteraction(
+    req: RawBodyRequest,
+    route: string,
+  ): Promise<{ ctx: DeviceContext; interactionToken: string }> {
+    const { ctx, interactionToken } = await this.verify(req, route, {
+      nonce: true,
+      interaction: true,
+    });
+    return { ctx, interactionToken: interactionToken as string };
+  }
+
+  private async verify(
+    req: RawBodyRequest,
+    route: string,
+    options: { readonly nonce: boolean; readonly interaction: boolean },
+  ): Promise<{ ctx: DeviceContext; interactionToken: string | null }> {
     if (req.originalUrl.includes('?')) {
       throw new AppException('BAD_REQUEST', { detail: 'Kiosk routes take no query parameters.' });
     }
@@ -100,6 +134,21 @@ export class KioskDeviceAuth {
     const versionText = req.get(KIOSK_HEADERS.credentialVersion) ?? '';
     const nonce = req.get(KIOSK_HEADERS.nonce) ?? '';
     const signature = req.get(KIOSK_HEADERS.signature) ?? '';
+    // One representation only: a single header value of the exact token format, required where
+    // the route takes a token and refused everywhere else (repeated headers arrive joined and fail
+    // the format). The token itself is never logged; only its digest is signed.
+    const interactionHeader = req.headers[KIOSK_HEADERS.interaction];
+    if (options.interaction) {
+      if (
+        typeof interactionHeader !== 'string' ||
+        !KIOSK_INTERACTION_TOKEN_PATTERN.test(interactionHeader)
+      ) {
+        throw notRegistered();
+      }
+    } else if (interactionHeader !== undefined) {
+      throw notRegistered();
+    }
+    const interactionToken = options.interaction ? (interactionHeader as string) : null;
     if (
       !UUID.test(deviceId) ||
       !/^[1-9][0-9]{0,8}$/.test(versionText) ||
@@ -114,6 +163,8 @@ export class KioskDeviceAuth {
       path,
       bodySha256Hex: sha256Hex(body),
       nonce,
+      interactionSha256Hex:
+        interactionToken === null ? '' : sha256Hex(Buffer.from(interactionToken, 'ascii')),
       deviceId,
       credentialVersion: claimedVersion,
     });
@@ -157,13 +208,16 @@ export class KioskDeviceAuth {
     const device = outcome.device;
     const networkUnexpected = await this.afterAuthentication(device, sourceIp, now);
     return {
-      deviceId,
-      credentialVersion: device.credential_version,
-      status: device.status as 'ACTIVE' | 'SUSPENDED',
-      workLocationId: device.work_location_id,
-      permittedActions: device.permitted_actions,
-      sourceIp,
-      networkUnexpected,
+      ctx: {
+        deviceId,
+        credentialVersion: device.credential_version,
+        status: device.status as 'ACTIVE' | 'SUSPENDED',
+        workLocationId: device.work_location_id,
+        permittedActions: device.permitted_actions,
+        sourceIp,
+        networkUnexpected,
+      },
+      interactionToken,
     };
   }
 
