@@ -365,6 +365,9 @@ describe('route protection', () => {
     // correction, approval or recalculation route.
     const kioskAuth =
       /^[A-Z]+ \/api\/v1\/(attendance\/(kiosks|kiosk-networks|identities)|kiosk\/(enroll|rotate|nonce|heartbeat|identify|end-interaction)|me\/attendance\/pin)(\/|$)/;
+    // Phase 4, Batch 4.3A (authorized): the signed kiosk capture route only; no manual-entry,
+    // correction, approval, timesheet or recalculation route (Batch 4.3B and later).
+    const kioskCapture = /^POST \/api\/v1\/kiosk\/actions$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -377,7 +380,8 @@ describe('route protection', () => {
             !coverage.test(r) &&
             !selfSchedule.test(r) &&
             !attendancePolicy.test(r) &&
-            !kioskAuth.test(r),
+            !kioskAuth.test(r) &&
+            !kioskCapture.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).
@@ -456,6 +460,8 @@ describe('route protection', () => {
       'POST /api/v1/activation/complete',
       'POST /api/v1/activation/verify',
       'POST /api/v1/auth/login',
+      // Batch 4.3A: signed capture (device signature, nonce, signed interaction token and key).
+      'POST /api/v1/kiosk/actions',
       'POST /api/v1/kiosk/end-interaction',
       'POST /api/v1/kiosk/enroll',
       'POST /api/v1/kiosk/heartbeat',

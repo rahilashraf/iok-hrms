@@ -723,7 +723,15 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         'state',
       ]);
       expect(res.actions).toEqual(['CLOCK', 'BREAK']);
-      expect(res.state).toEqual({ session: 'NONE', break: 'NONE' });
+      // Batch 4.3A: the Person's own state (no session yet).
+      expect(res.state).toEqual({
+        session: 'NONE',
+        sessionStartedAt: null,
+        stale: false,
+        clockOutAllowed: false,
+        break: 'NONE',
+        breakStartedAt: null,
+      });
       expect(res.displayName).toMatch(/^Amina W\.$/);
       expect(res.interactionToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
       expect(Date.parse(res.expiresAt) - clock.now().getTime()).toBe(60_000);
@@ -2046,11 +2054,8 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
           where: { type: 'NETWORK_UNEXPECTED', deviceId: k.deviceId },
         }),
       ).toBe(1);
-      // No attendance record is written by a security event (none exists in this batch).
-      const tables = await prisma.$queryRaw<
-        { n: bigint }[]
-      >`SELECT count(*) AS n FROM information_schema.tables WHERE table_name = 'attendance_events'`;
-      expect(Number(tables[0]!.n)).toBe(0);
+      // A security event never writes attendance evidence (Batch 4.3A: heartbeats capture nothing).
+      expect(await prisma.attendanceEvent.count({ where: { deviceId: k.deviceId } })).toBe(0);
     });
 
     it('heartbeats record app version and skew (diagnostic only); the list shows health', async () => {

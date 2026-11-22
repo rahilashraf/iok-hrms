@@ -267,15 +267,15 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
       });
     });
 
-    // Batch 4.2 opened the kiosk and PIN routes (kiosk-authentication.int-spec.ts); capture,
+    // Batch 4.2 opened the kiosk and PIN routes (kiosk-authentication.int-spec.ts) and Batch 4.3A
+    // the signed kiosk capture route (attendance-capture.int-spec.ts); manual entry (4.3B),
     // recalculation and approval routes still do not exist.
-    it('opens no capture, recalculation or approval route', async () => {
+    it('opens no manual-entry, recalculation or approval route', async () => {
       for (const path of [
         '/attendance/recalculations/preview',
         '/attendance/recalculations',
         '/attendance/events',
         '/attendance/approvals',
-        '/kiosk/actions',
       ]) {
         const res = await call(owner)('post', path, {});
         expect(res.status, path).toBe(404);
