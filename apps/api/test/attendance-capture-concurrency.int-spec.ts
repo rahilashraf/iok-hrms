@@ -62,7 +62,11 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
     breaks: { kioskBreaksEnabled: true, classification: 'UNPAID' },
     session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
   } satisfies AttendancePolicyRules;
-  const manualOnly = { ...base, recordingMethods: ['MANUAL'], kioskActions: [] };
+  const manualOnly = {
+    ...base,
+    recordingMethods: ['MANUAL' as const],
+    kioskActions: [] as never[],
+  };
   const orgRules = {
     ...manualOnly,
     session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
