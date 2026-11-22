@@ -462,7 +462,7 @@ CREATE TABLE "kiosk_security_events" (
     CONSTRAINT "kiosk_security_events_subject_check" CHECK (
       ("type" IN ('PERSON_DEVICE_LOCKED', 'PERSON_REPEATED_DEVICE_LOCKS', 'PERSON_LOCKED')
         AND "person_id" IS NOT NULL)
-      OR ("type" IN ('DEVICE_THROTTLED', 'NETWORK_UNEXPECTED')
+      OR ("type" IN ('DEVICE_THROTTLED', 'DEVICE_REFUSAL_SPIKE', 'NETWORK_UNEXPECTED')
         AND "device_id" IS NOT NULL AND "person_id" IS NULL)
       OR ("type" IN ('ENROLLMENT_IP_LIMIT', 'ENROLLMENT_GLOBAL_LIMIT', 'ORGANIZATION_FAILURE_THRESHOLD')
         AND "device_id" IS NULL AND "person_id" IS NULL))

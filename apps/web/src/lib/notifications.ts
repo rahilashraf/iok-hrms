@@ -21,7 +21,9 @@ export const NOTIFICATION_TITLE: Record<NotificationKind, string> = {
 const KIOSK_EVENT_TEXT: Record<string, string> = {
   ENROLLMENT_IP_LIMIT: 'Repeated failed kiosk enrollment attempts from one network address.',
   ENROLLMENT_GLOBAL_LIMIT: 'Many failed kiosk enrollment attempts in the last hour.',
-  DEVICE_THROTTLED: 'A kiosk is throttled after many failed PIN attempts or refused requests.',
+  DEVICE_THROTTLED: 'A kiosk is throttled after many failed PIN attempts.',
+  DEVICE_REFUSAL_SPIKE:
+    'Many requests naming a kiosk were refused (not signed by its key). The kiosk itself may be unaffected.',
   PERSON_DEVICE_LOCKED: 'A Person was locked on one kiosk after failed PIN attempts.',
   PERSON_REPEATED_DEVICE_LOCKS: 'A Person was locked on kiosks more than once today.',
   PERSON_LOCKED: 'A Person’s kiosk PIN is locked on every kiosk.',

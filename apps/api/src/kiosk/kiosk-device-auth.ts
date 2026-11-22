@@ -14,6 +14,8 @@ type Tx = Prisma.TransactionClient;
 /** At most this many `DEVICE_REFUSED` rows per device per window (review M1). */
 export const REFUSAL_LOG_CAP = 10;
 const REFUSAL_LOG_WINDOW_MS = 60_000;
+/** Advisory lock class serializing refusal logging per device (taken alone, after authentication). */
+const REFUSAL_LOCK_CLASS = 7_405;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -195,11 +197,14 @@ export class KioskDeviceAuth {
    * Refused requests of a known device are logged as `DEVICE_REFUSED`, but at most
    * {@link REFUSAL_LOG_CAP} rows per device per minute (review M1): the device id is not secret,
    * so an unsigned flood must not fill the 90-day log. When the cap is reached, one
-   * `DEVICE_THROTTLED` security event (deduplicated per window) records the spike with a notice.
+   * `DEVICE_REFUSAL_SPIKE` security event (deduplicated per window) records the spike with a notice.
+   * A separate event type, so a flood cannot mask a genuine PIN-failure `DEVICE_THROTTLED` alert
+   * (re-review); a per-device advisory lock makes the cap exact under concurrency.
    */
   private async logRefusal(deviceId: string, sourceIp: string | null, at: Date): Promise<void> {
     const since = new Date(at.getTime() - REFUSAL_LOG_WINDOW_MS);
     await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${REFUSAL_LOCK_CLASS}::int, hashtext(${deviceId}))`;
       const inserted = await tx.$executeRaw`
         INSERT INTO kiosk_auth_attempts (id, occurred_at, device_id, outcome, source_ip)
         SELECT ${uuid7(at.getTime())}::uuid, ${at}::timestamptz, ${deviceId}::uuid,
@@ -209,7 +214,7 @@ export class KioskDeviceAuth {
                  AND occurred_at > ${since}::timestamptz) < ${REFUSAL_LOG_CAP}`;
       if (inserted === 0) {
         await recordSecurityEvent(tx, {
-          type: 'DEVICE_THROTTLED',
+          type: 'DEVICE_REFUSAL_SPIKE',
           at,
           deviceId,
           sourceIp,

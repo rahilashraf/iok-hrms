@@ -65,7 +65,7 @@
 
 **Batch 4.2 (implemented) follows this order:**
 
-- **Identify:** (3) device `FOR SHARE` → a per-device advisory transaction lock (class 7402; serializes one kiosk's attempts so throttle and token replacement are exact) → (5) identity `FOR UPDATE` (by number) → the `kiosk_person_device_locks` row `FOR UPDATE`. Security events take a per-(type, subject) advisory lock (class 7403) last.
+- **Identify:** (3) device `FOR SHARE` → a per-device advisory transaction lock (class 7402; serializes one kiosk's attempts so throttle and token replacement are exact) → (5) identity `FOR UPDATE` (by number) → the `kiosk_person_device_locks` row `FOR UPDATE`. Security events take a per-(type, subject) advisory lock (class 7403) last. Logging a refused device request takes a per-device advisory lock (class 7405) in its own transaction, after authentication, holding nothing else.
 - **Identity administration:** (1) access lock → (2) idempotency → (4) the Person row `FOR UPDATE` (prepares for the 4.3 Person lock, P4-D30) → (5) identity `FOR UPDATE`.
 - **Device lifecycle:** (1) → (2) → device `FOR UPDATE`. **Enrollment:** a global advisory lock (class 7404) for the limit counts, then the device `FOR UPDATE`.
 - **Authenticated operations** re-lock the device `FOR SHARE` inside their own transaction and re-check status and credential version (race 4.7, device-authentication portion).

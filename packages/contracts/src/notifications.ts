@@ -77,6 +77,7 @@ export const kioskSecurityNoticeDetailsSchema = z
       'ENROLLMENT_IP_LIMIT',
       'ENROLLMENT_GLOBAL_LIMIT',
       'DEVICE_THROTTLED',
+      'DEVICE_REFUSAL_SPIKE',
       'PERSON_DEVICE_LOCKED',
       'PERSON_REPEATED_DEVICE_LOCKS',
       'PERSON_LOCKED',

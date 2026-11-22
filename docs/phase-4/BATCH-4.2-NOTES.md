@@ -23,12 +23,12 @@
 
 ## 2. Lifecycle vocabulary (4.2-Q1)
 
-| Term                  | Trigger                                                     | What happens                                                                                                                                                                                                                         | Device identity |
-| --------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| **Enrollment**        | `POST /attendance/kiosks` (or `re-enroll` on a PENDING device) | One-time 10-character code (15 min). The tablet generates a non-extractable key and calls `POST /kiosk/enroll`. Status PENDING_ENROLLMENT → ACTIVE, credential version 1.                                                          | New             |
-| **Rotation**          | `re-enroll` on an ACTIVE device                             | One-time rotation code (15 min). The tablet calls `POST /kiosk/rotate`, **signed with its current key and a nonce**, carrying the code, the new public key and a proof signed by the new key. Version + 1; old key, nonces and tokens invalid. | Kept            |
-| **Replacement**       | Administrator                                               | Revoke the old device (terminal), create a new device for the new tablet. History keeps the old device id.                                                                                                                         | New             |
-| **Lost-key recovery** | Key lost (storage cleared, tablet wiped or lost)            | Same as replacement. **There is no code-only replacement**: a rotation code alone, without the old key, never re-keys a device.                                                                                                     | New             |
+| Term                  | Trigger                                                        | What happens                                                                                                                                                                                                                                   | Device identity |
+| --------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| **Enrollment**        | `POST /attendance/kiosks` (or `re-enroll` on a PENDING device) | One-time 10-character code (15 min). The tablet generates a non-extractable key and calls `POST /kiosk/enroll`. Status PENDING_ENROLLMENT → ACTIVE, credential version 1.                                                                      | New             |
+| **Rotation**          | `re-enroll` on an ACTIVE device                                | One-time rotation code (15 min). The tablet calls `POST /kiosk/rotate`, **signed with its current key and a nonce**, carrying the code, the new public key and a proof signed by the new key. Version + 1; old key, nonces and tokens invalid. | Kept            |
+| **Replacement**       | Administrator                                                  | Revoke the old device (terminal), create a new device for the new tablet. History keeps the old device id.                                                                                                                                     | New             |
+| **Lost-key recovery** | Key lost (storage cleared, tablet wiped or lost)               | Same as replacement. **There is no code-only replacement**: a rotation code alone, without the old key, never re-keys a device.                                                                                                                | New             |
 
 `re-enroll` on a SUSPENDED or REVOKED device returns `409 CONFLICT`.
 
@@ -36,39 +36,39 @@
 
 ### 3.1 Web (session, `kiosks.manage` ORGANIZATION; MFA by the existing rule)
 
-| Route                                                             | Notes                                                                                                                                                                     |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /attendance/kiosks`                                         | Idempotency-Key, **no-store replay** (`409 REPLAY_NOT_ALLOWED`); `201 {device, enrollmentCode, enrollmentExpiresAt}`; `Cache-Control: no-store`; REFUSE → `400 NETWORK_MODE_NOT_AUTHORIZED` |
-| `GET /attendance/kiosks`, `GET /attendance/kiosks/:id`            | Health `ONLINE`/`STALE`/`NEVER_SEEN` (threshold `KIOSK_OFFLINE_AFTER_MINUTES`, default 30); no key material, no code hashes                                             |
-| `PATCH /attendance/kiosks/:id`                                    | Optimistic `version`; REFUSE refused                                                                                                                                      |
-| `POST /attendance/kiosks/:id/suspend` / `resume` / `revoke`       | `{version, reason}`; suspension ends interactions (tokens deleted); revocation also deletes nonces; REVOKED is terminal                                                  |
-| `POST /attendance/kiosks/:id/re-enroll`                           | `{version, reason}` → `{enrollmentCode, expiresAt, purpose: ENROLLMENT/ROTATION, device}`; no-store                                                                      |
-| `GET` / `PUT /attendance/kiosk-networks/:workLocationId`          | Up to 20 CIDRs; host bits masked; stored as `inet`                                                                                                                       |
+| Route                                                       | Notes                                                                                                                                                                                       |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /attendance/kiosks`                                   | Idempotency-Key, **no-store replay** (`409 REPLAY_NOT_ALLOWED`); `201 {device, enrollmentCode, enrollmentExpiresAt}`; `Cache-Control: no-store`; REFUSE → `400 NETWORK_MODE_NOT_AUTHORIZED` |
+| `GET /attendance/kiosks`, `GET /attendance/kiosks/:id`      | Health `ONLINE`/`STALE`/`NEVER_SEEN` (threshold `KIOSK_OFFLINE_AFTER_MINUTES`, default 30); no key material, no code hashes                                                                 |
+| `PATCH /attendance/kiosks/:id`                              | Optimistic `version`; REFUSE refused                                                                                                                                                        |
+| `POST /attendance/kiosks/:id/suspend` / `resume` / `revoke` | `{version, reason}`; suspension ends interactions (tokens deleted); revocation also deletes nonces; REVOKED is terminal                                                                     |
+| `POST /attendance/kiosks/:id/re-enroll`                     | `{version, reason}` → `{enrollmentCode, expiresAt, purpose: ENROLLMENT/ROTATION, device}`; no-store                                                                                         |
+| `GET` / `PUT /attendance/kiosk-networks/:workLocationId`    | Up to 20 CIDRs; host bits masked; stored as `inet`                                                                                                                                          |
 
 ### 3.2 PIN and identity administration (`attendance.manage_pins`, 4.2-Q3)
 
-| Route                                              | Notes                                                                                                                       |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `GET /attendance/identities?personId=`             | Read: coverage of one open assignment (or ORGANIZATION). Number, PIN set, method, suspended, locked until, device locks, eligibility. Never a hash. |
-| `POST /attendance/identities/:personId/number`     | `{reason, attendanceNumber?}`: random (CSPRNG) or chosen; retires the previous number; invalidates tokens                  |
-| `POST /attendance/identities/:personId/pin`        | `{reason}` → `{pin}` once, no-store replay; new `pin_version`; clears lockouts; **does not lift a suspension**             |
-| `POST /attendance/identities/:personId/unlock`     | `{reason}`; clears device and Person-wide locks; **does not lift a suspension**                                             |
-| `POST /attendance/identities/:personId/suspend`    | `{reason}`; invalidates tokens                                                                                              |
-| `POST /attendance/identities/:personId/restore`    | `{reason}`; lifts a suspension only                                                                                         |
-| `POST /me/attendance/pin`                          | SELF; `{currentPassword, totpCode, newPin}`; step-up in the same request; cannot restore a suspension                      |
+| Route                                           | Notes                                                                                                                                               |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /attendance/identities?personId=`          | Read: coverage of one open assignment (or ORGANIZATION). Number, PIN set, method, suspended, locked until, device locks, eligibility. Never a hash. |
+| `POST /attendance/identities/:personId/number`  | `{reason, attendanceNumber?}`: random (CSPRNG) or chosen; retires the previous number; invalidates tokens                                           |
+| `POST /attendance/identities/:personId/pin`     | `{reason}` → `{pin}` once, no-store replay; new `pin_version`; clears lockouts; **does not lift a suspension**                                      |
+| `POST /attendance/identities/:personId/unlock`  | `{reason}`; clears device and Person-wide locks; **does not lift a suspension**                                                                     |
+| `POST /attendance/identities/:personId/suspend` | `{reason}`; invalidates tokens                                                                                                                      |
+| `POST /attendance/identities/:personId/restore` | `{reason}`; lifts a suspension only                                                                                                                 |
+| `POST /me/attendance/pin`                       | SELF; `{currentPassword, totpCode, newPin}`; step-up in the same request; cannot restore a suspension                                               |
 
 Every management route (everything but the read) needs `attendance.manage_pins` covering **every** open assignment of the Person, or ORGANIZATION scope; a Person with no open assignment needs ORGANIZATION scope. Age-protected Persons additionally need `workforce.read_minors` coverage (otherwise `404`, as for every protected read). A reason is required and audited.
 
 ### 3.3 Device routes (`/api/v1/kiosk/**`, device-signed, no cookie, no CSRF)
 
-| Route                         | Nonce | Notes                                                                                                                       |
-| ----------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------- |
-| `POST /kiosk/enroll`          | —     | Code only. `401 ENROLLMENT_INVALID` (generic); `429 KIOSK_THROTTLED` per IP (5 / 15 min) and globally (30 / h)           |
-| `GET /kiosk/nonce`            | No    | Signed bootstrap (empty nonce field in the signed text); ≤ 10 outstanding per device, otherwise `429` (never evicts)       |
-| `POST /kiosk/rotate`          | Yes   | `{code, publicKey, proof}`; `401 ROTATION_INVALID` (generic)                                                               |
-| `POST /kiosk/heartbeat`       | Yes   | Accepted while SUSPENDED (status reported)                                                                                  |
+| Route                         | Nonce | Notes                                                                                                                                                                                                                                     |
+| ----------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /kiosk/enroll`          | —     | Code only. `401 ENROLLMENT_INVALID` (generic); `429 KIOSK_THROTTLED` per IP (5 / 15 min) and globally (30 / h)                                                                                                                            |
+| `GET /kiosk/nonce`            | No    | Signed bootstrap (empty nonce field in the signed text); ≤ 10 outstanding per device, otherwise `429` (never evicts)                                                                                                                      |
+| `POST /kiosk/rotate`          | Yes   | `{code, publicKey, proof}`; `401 ROTATION_INVALID` (generic)                                                                                                                                                                              |
+| `POST /kiosk/heartbeat`       | Yes   | Accepted while SUSPENDED (status reported)                                                                                                                                                                                                |
 | `POST /kiosk/identify`        | Yes   | `{attendanceNumber, pin}` → `{interactionToken, expiresAt, displayName, state: {session: NONE, break: NONE}, actions[]}`; every failure `401 KIOSK_IDENTIFICATION_FAILED`; `429 KIOSK_THROTTLED`; suspended device `403 DEVICE_SUSPENDED` |
-| `POST /kiosk/end-interaction` | Yes   | Interaction token header; `204`                                                                                              |
+| `POST /kiosk/end-interaction` | Yes   | Interaction token header; `204`                                                                                                                                                                                                           |
 
 **Signed text** (`kioskSigningInput`, contracts):
 
@@ -82,19 +82,19 @@ The server rebuilds the text from its **own route constant** and the **raw body 
 
 ## 4. Security parameters (unchanged from the approved design unless noted)
 
-| Item                    | Value                                                                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Enrollment/rotation code | 10 symbols from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (50 bits), SHA-256 with a purpose prefix, single use, 15 min                                             |
-| Device key              | ECDSA P-256 SPKI (91 bytes, canonical re-encoding checked); unique among live devices                                                                     |
-| Nonce                   | 32 bytes; stored as SHA-256; 5 min; bound to credential version; consumed by atomic `DELETE … RETURNING` only after the signature verifies                 |
-| PIN                     | 6 digits; trivial patterns refused (all one digit, ascending/descending runs, containing the attendance number)                                            |
-| PIN hash                | Argon2id, existing parameters (19 MiB, t = 2), over the ASCII string `pepperHex ‖ personId ‖ pin`; pepper version stored per hash                          |
-| Attendance number       | 5 digits, leading zeros kept, CSPRNG; HMAC-SHA256 (pepper) in the security log                                                                             |
-| Device lock             | 5 consecutive failures on one device → that Person on that device, 15 min                                                                                  |
-| Person-wide lock        | ≥ 10 WRONG_PIN in 24 h (since the last reset) on ≥ 3 devices → every device, 15 min doubling to 4 h                                                       |
-| Device throttle         | ≥ 20 failures in 10 min → one evaluated attempt per 10 s                                                                                                   |
-| Organization threshold  | > 100 failures per hour → notice                                                                                                                            |
-| Interaction token       | 32 bytes, stored hashed, 60 s, 3 actions, bound to device, Person, PIN version and credential version; one per device                                       |
+| Item                     | Value                                                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Enrollment/rotation code | 10 symbols from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (50 bits), SHA-256 with a purpose prefix, single use, 15 min                            |
+| Device key               | ECDSA P-256 SPKI (91 bytes, canonical re-encoding checked); unique among live devices                                                      |
+| Nonce                    | 32 bytes; stored as SHA-256; 5 min; bound to credential version; consumed by atomic `DELETE … RETURNING` only after the signature verifies |
+| PIN                      | 6 digits; trivial patterns refused (all one digit, ascending/descending runs, containing the attendance number)                            |
+| PIN hash                 | Argon2id, existing parameters (19 MiB, t = 2), over the ASCII string `pepperHex ‖ personId ‖ pin`; pepper version stored per hash          |
+| Attendance number        | 5 digits, leading zeros kept, CSPRNG; HMAC-SHA256 (pepper) in the security log                                                             |
+| Device lock              | 5 consecutive failures on one device → that Person on that device, 15 min                                                                  |
+| Person-wide lock         | ≥ 10 WRONG_PIN in 24 h (since the last reset) on ≥ 3 devices → every device, 15 min doubling to 4 h                                        |
+| Device throttle          | ≥ 20 failures in 10 min → one evaluated attempt per 10 s                                                                                   |
+| Organization threshold   | > 100 failures per hour → notice                                                                                                           |
+| Interaction token        | 32 bytes, stored hashed, 60 s, 3 actions, bound to device, Person, PIN version and credential version; one per device                      |
 
 **Locked or suspended identities** (approved reconciliation): no real verification, a dummy Argon2 run of the same cost, and the attempt counts toward the device throttle only.
 
@@ -118,7 +118,7 @@ Each is a narrowing or an implementation detail of the approved design; none cha
 
 ## 6. Security events and notices (4.2-Q2)
 
-`kiosk_security_events` is append-only (update and delete refused by triggers). Types: `ENROLLMENT_IP_LIMIT`, `ENROLLMENT_GLOBAL_LIMIT`, `DEVICE_THROTTLED`, `PERSON_DEVICE_LOCKED`, `PERSON_REPEATED_DEVICE_LOCKS`, `PERSON_LOCKED`, `ORGANIZATION_FAILURE_THRESHOLD`, `NETWORK_UNEXPECTED`.
+`kiosk_security_events` is append-only (update and delete refused by triggers). Types: `ENROLLMENT_IP_LIMIT`, `ENROLLMENT_GLOBAL_LIMIT`, `DEVICE_THROTTLED`, `DEVICE_REFUSAL_SPIKE`, `PERSON_DEVICE_LOCKED`, `PERSON_REPEATED_DEVICE_LOCKS`, `PERSON_LOCKED`, `ORGANIZATION_FAILURE_THRESHOLD`, `NETWORK_UNEXPECTED`.
 
 - **Recording** is serialized per (type, subject) by an advisory lock and deduplicated per window.
 - **Notices** (`KIOSK_SECURITY_NOTICE`, `KIOSK_PIN_LOCKOUT_NOTICE`) go through the existing notification centre: device, network, enrollment and organization notices to holders of `kiosks.manage` at ORGANIZATION scope; Person lockout notices to holders of `attendance.manage_pins` at ORGANIZATION scope, filtered by `workforce.read_minors` for age-protected Persons. One notice per (event, recipient) (unique index).
@@ -138,14 +138,14 @@ Each is a narrowing or an implementation detail of the approved design; none cha
 
 Local, PostgreSQL 17 in Docker, synthetic data, existing Argon2id parameters:
 
-| Operation                                       | p50   | p95   | n  |
-| ----------------------------------------------- | ----- | ----- | -- |
-| Argon2id verify (in-process)                    | 11 ms | 14 ms | 20 |
-| `GET /kiosk/nonce`                              | 7 ms  | 9 ms  | 30 |
-| `POST /kiosk/heartbeat`                         | 7 ms  | 9 ms  | 30 |
-| Token validate + consume (service)              | 2 ms  | 4 ms  | 10 |
-| `POST /kiosk/identify`, sequential              | 27 ms | 33 ms | 40 |
-| `POST /kiosk/identify`, burst of 10 on 5 kiosks | 44 ms | 61 ms | 30 |
+| Operation                                       | p50   | p95   | n   |
+| ----------------------------------------------- | ----- | ----- | --- |
+| Argon2id verify (in-process)                    | 11 ms | 14 ms | 20  |
+| `GET /kiosk/nonce`                              | 7 ms  | 9 ms  | 30  |
+| `POST /kiosk/heartbeat`                         | 7 ms  | 9 ms  | 30  |
+| Token validate + consume (service)              | 2 ms  | 4 ms  | 10  |
+| `POST /kiosk/identify`, sequential              | 27 ms | 33 ms | 40  |
+| `POST /kiosk/identify`, burst of 10 on 5 kiosks | 44 ms | 61 ms | 30  |
 
 Target: p50 ≤ 250 ms, p95 ≤ 600 ms (P4-D26). Met with a wide margin. Production hardware and network latency are not represented.
 
@@ -154,6 +154,7 @@ Target: p50 ≤ 250 ms, p95 ≤ 600 ms (P4-D26). Met with a wide margin. Product
 - **Order inside a capture transaction:** device signature and nonce (`KioskDeviceAuth.authenticate`), idempotency replay lookup, then in one transaction: `lockDevice(tx, ctx)` (device `FOR SHARE`), the Person lock (P4-D30), `validateInteraction(tx, ctx, token)`, the capture, `consumeInteractionAction(tx, interaction)`.
 - `validateInteraction` re-checks device, credential version, PIN version, suspension and expiry; `consumeInteractionAction` decrements atomically (one winner for the last action).
 - `ctx.networkUnexpected` carries the flag-mode result; 4.3 must add the approval-blocking `NETWORK_UNEXPECTED` attendance exception (review F7) — not built here.
+- **Bind the interaction token to the signature** (review L5): `X-Kiosk-Interaction` is outside the 4.2 signed text. Capture requests must carry the token (or its hash) inside the signed body or signing input.
 - The identify response `state` is always `NONE`/`NONE` until 4.3 provides sessions; the open-session exception ("an open session can always be closed", KIOSK-SECURITY §4.6) belongs to 4.3.
 
 ## 10. Requirements recorded for 4.7 (web forwarder)
@@ -162,13 +163,16 @@ The kiosk app will call the API through the Next.js forwarder. 4.7 must: forward
 
 ## 11. Residuals and production prerequisites
 
-| Id       | Item                                                                                                                                             |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| R-4.2-1  | Production pepper (`KIOSK_PIN_PEPPER`, version, previous peppers) must be provisioned as a secret before any PIN is issued; the synthetic test pepper is refused in production |
-| R-4.2-2  | P4-R2: production per-location allowlists must be configured for flag mode to say anything                                                     |
-| R-4.2-3  | Retention for `kiosk_security_events` needs an Owner decision; no deletion job for `kiosk_auth_attempts` yet                                     |
-| R-4.2-4  | Nonce bootstrap is bounded (≤ 10 outstanding per device, signed); a holder of a valid device key can still consume server work at the global rate limit (documented DoS risk) |
-| R-4.2-5  | Residual identify timing difference for unknown numbers (§8; measured in the timing test)                                                       |
-| R-4.2-6  | Bundled dependency residuals from 4.1B remain **open**: Prisma's bundled `effect`, Next.js's bundled `minimatch`. A clean audit does not resolve them. |
-| R-4.2-7  | F8 and the other Phase 3 production prerequisites are unchanged                                                                                 |
-| R-4.2-8  | A compromised, unlocked tablet can be used in place until revoked (accepted in P4-D6)                                                           |
+| Id       | Item                                                                                                                                                                                                                                                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R-4.2-1  | Production pepper (`KIOSK_PIN_PEPPER`, version, previous peppers) must be provisioned as a secret before any PIN is issued; the synthetic test pepper is refused in production                                                                                                                                                 |
+| R-4.2-2  | P4-R2: production per-location allowlists must be configured for flag mode to say anything                                                                                                                                                                                                                                     |
+| R-4.2-3  | Retention for `kiosk_security_events` needs an Owner decision; no deletion job for `kiosk_auth_attempts` yet                                                                                                                                                                                                                   |
+| R-4.2-4  | Nonce bootstrap is bounded (≤ 10 outstanding per device, signed) but replayable (empty nonce): a captured bootstrap can exhaust the cap for 5 minutes, refresh last-seen and add network flags (review L1; needs TLS-level capture). A holder of a valid key can consume server work up to the global rate limit               |
+| R-4.2-5  | Residual identify timing difference for unknown numbers (§8; measured in the timing test)                                                                                                                                                                                                                                      |
+| R-4.2-6  | Bundled dependency residuals from 4.1B remain **open**: Prisma's bundled `effect`, Next.js's bundled `minimatch`. A clean audit does not resolve them.                                                                                                                                                                         |
+| R-4.2-7  | F8 and the other Phase 3 production prerequisites are unchanged                                                                                                                                                                                                                                                                |
+| R-4.2-8  | A compromised, unlocked tablet can be used in place until revoked (accepted in P4-D6)                                                                                                                                                                                                                                          |
+| R-4.2-9  | The per-IP enrollment limit is per address (an IPv6 client can rotate within its /64); the global limit bounds guessing (review L4)                                                                                                                                                                                            |
+| R-4.2-10 | The global enrollment limit can block all enrollments for up to an hour after 30 failures (by design, F14). Operator response: confirm the `ENROLLMENT_GLOBAL_LIMIT` notice, check the source IPs in the security log, wait for the window, then enrol (review I5)                                                             |
+| R-4.2-11 | Refused requests naming a real device are logged at most 10 per device per minute, then summarized by one `DEVICE_REFUSAL_SPIKE` event per window (review M1). A separate event type keeps a flood from masking a genuine PIN-failure `DEVICE_THROTTLED` alert, and a per-device advisory lock makes the cap exact (re-review) |

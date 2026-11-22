@@ -1713,14 +1713,16 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       try {
         const k2 = new TestKiosk(second, k.deviceId, k.key, k.credentialVersion);
         problem(await k2.identify(cred.number, cred.pin), 401, 'KIOSK_IDENTIFICATION_FAILED');
+        // The attempt after the restart is refused by the stored lock, without verification.
+        // (Counted, not ordered: it can share the last wrong attempt's millisecond.)
         expect(
-          (
-            await prisma.kioskAuthAttempt.findFirstOrThrow({
-              where: { personId: id },
-              orderBy: { occurredAt: 'desc' },
-            })
-          ).outcome,
-        ).toBe('LOCKED_DEVICE');
+          await prisma.kioskAuthAttempt.count({
+            where: { personId: id, outcome: 'LOCKED_DEVICE' },
+          }),
+        ).toBe(1);
+        expect(
+          await prisma.kioskAuthAttempt.count({ where: { personId: id, outcome: 'WRONG_PIN' } }),
+        ).toBe(5);
       } finally {
         await second.close();
       }
@@ -1929,9 +1931,15 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       ).toBe(10);
       expect(
         await prisma.kioskSecurityEvent.count({
-          where: { deviceId: k.deviceId, type: 'DEVICE_THROTTLED' },
+          where: { deviceId: k.deviceId, type: 'DEVICE_REFUSAL_SPIKE' },
         }),
       ).toBe(1);
+      // A separate type: the genuine PIN-failure throttle alert is never masked by a flood.
+      expect(
+        await prisma.kioskSecurityEvent.count({
+          where: { deviceId: k.deviceId, type: 'DEVICE_THROTTLED' },
+        }),
+      ).toBe(0);
       // The genuine device is unaffected.
       expect((await k.nonceResponse()).status).toBe(200);
     });
