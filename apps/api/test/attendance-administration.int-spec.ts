@@ -613,6 +613,17 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect((await sessions(id)).map((x) => x.status)).toEqual(['UNRESOLVED', 'OPEN']);
     });
 
+    it('re-checks the horizon under the lock: a session within its maximum is never resolved', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      captured(await k.capture(await token(cred), 'CLOCK_IN'));
+      const [s0] = await sessions(id);
+      clock.advance(15 * HOUR); // still within the 16-hour maximum
+      expect(await jobs.detection.resolveOne(s0!.id, id)).toBe(false);
+      expect((await sessions(id))[0]).toMatchObject({ status: 'OPEN' });
+      expect(await events(id)).toHaveLength(1);
+    });
+
     it('4.3B-D1/D2: an administrator closes the detected session within its horizon; the exception stays OPEN', async () => {
       const id = await person([programs.school]);
       const cred = await credential(id);
@@ -697,6 +708,10 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
   // =============================================================================================
   describe('physical recompute consumer (4.3-Q5, 4.3B-D7)', () => {
     it('projects a physical-only day from the evidence, repeatably, never marking full derivation', async () => {
+      // The next 23:00 UTC (an evening in Toronto): ten hours earlier is the same local date.
+      const now0 = clock.now().getTime();
+      const evening = Math.ceil((now0 - 23 * HOUR) / (24 * HOUR)) * 24 * HOUR + 23 * HOUR;
+      clock.advance(Math.max(0, evening - now0));
       const id = await person([programs.school]);
       const t0 = clock.now().getTime() - 10 * HOUR;
       const date = recorded(
@@ -899,6 +914,11 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         INSERT INTO kiosk_auth_attempts (id, device_id, outcome, occurred_at)
         VALUES (${randomUUID()}::uuid, ${deviceId}::uuid, 'WRONG_PIN', now() - interval '91 days'),
                (${randomUUID()}::uuid, ${deviceId}::uuid, 'WRONG_PIN', now() - interval '89 days')`;
+      // A kiosk security event older than any proposed retention: never deleted by cleanup.
+      const anyone = await prisma.person.findFirstOrThrow({ select: { id: true } });
+      await prisma.$executeRaw`
+        INSERT INTO kiosk_security_events (id, type, person_id, details, occurred_at)
+        VALUES (${randomUUID()}::uuid, 'PERSON_LOCKED', ${anyone.id}::uuid, '{}', now() - interval '400 days')`;
       const before = {
         events: await prisma.attendanceEvent.count(),
         security: await prisma.kioskSecurityEvent.count(),
