@@ -417,6 +417,11 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       'attendance_exceptions',
       'attendance_recompute_requests',
       'attendance_request_keys',
+      // Batch 4.3B (authorized): PHYSICAL-ONLY attendance days (no allocation, net, paid or
+      // approval measure) and aggregate job-run status. Still no allocation, timesheet,
+      // approval or pay table.
+      'attendance_days',
+      'attendance_job_runs',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;

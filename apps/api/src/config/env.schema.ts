@@ -214,6 +214,11 @@ export const envSchema = z
         'must be comma-separated version:base64 pairs (32-byte keys)',
       ),
     KIOSK_OFFLINE_AFTER_MINUTES: boundedInt(1, 1440, 30),
+    // Batch 4.3B (P4-D22): in-process attendance jobs. Off by default under NODE_ENV=test so that
+    // background work never interferes with test isolation; tests drive the jobs directly.
+    ATTENDANCE_JOBS_ENABLED: booleanFlag.optional(),
+    ATTENDANCE_JOBS_INTERVAL_MS: boundedInt(60_000, 86_400_000, 900_000),
+    ATTENDANCE_JOBS_BATCH_SIZE: boundedInt(1, 1_000, 100),
     MFA_ENCRYPTION_PREVIOUS_KEYS: z
       .string()
       .trim()

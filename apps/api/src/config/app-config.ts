@@ -70,6 +70,14 @@ export interface AppConfig {
     readonly previousPeppers: readonly { readonly version: number; readonly key: Buffer }[];
     readonly offlineAfterMinutes: number;
   };
+  /** Background attendance jobs (Batch 4.3B, P4-D22 option a). */
+  readonly attendanceJobs: {
+    readonly enabled: boolean;
+    /** Scheduler cadence (default 15 minutes). */
+    readonly intervalMs: number;
+    /** Items per job run (bounded batches). */
+    readonly batchSize: number;
+  };
   /** Documents (Batch 2.10). Credentials are held here only; never logged or returned. */
   readonly documents: {
     readonly storage: 'none' | 'memory' | 'local' | 'google_drive';
@@ -193,6 +201,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
         ),
       ),
       offlineAfterMinutes: env.KIOSK_OFFLINE_AFTER_MINUTES,
+    }),
+    attendanceJobs: Object.freeze({
+      enabled: env.ATTENDANCE_JOBS_ENABLED ?? env.NODE_ENV !== 'test',
+      intervalMs: env.ATTENDANCE_JOBS_INTERVAL_MS,
+      batchSize: env.ATTENDANCE_JOBS_BATCH_SIZE,
     }),
     documents: Object.freeze({
       storage: env.DOCUMENT_STORAGE,

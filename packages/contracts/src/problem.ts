@@ -123,6 +123,13 @@ export const ERROR_CODES = [
   'SESSION_MAX_EXCEEDED',
   'SESSION_RULES_UNAVAILABLE',
   'ACTION_NOT_PERMITTED',
+  // Batch 4.3B: administrative attendance entry (OPEN-DECISIONS §0g).
+  /** `attendance.manage` never applies to one's own attendance (PERMISSIONS §4). */
+  'SELF_ENTRY',
+  /** The asserted instant is invalid: in the future, or outside the applicable dates. */
+  'ATTENDANCE_TIME_INVALID',
+  /** The entry would precede later evidence or contradict it: a correction (Batch 4.6) is needed. */
+  'ATTENDANCE_CHRONOLOGY',
   /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
   /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */
