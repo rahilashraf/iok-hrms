@@ -368,6 +368,10 @@ describe('route protection', () => {
     // Phase 4, Batch 4.3A (authorized): the signed kiosk capture route only; no manual-entry,
     // correction, approval, timesheet or recalculation route (Batch 4.3B and later).
     const kioskCapture = /^POST \/api\/v1\/kiosk\/actions$/;
+    // Phase 4, Batch 4.3B (authorized): manual attendance entry and the aggregate job status only;
+    // no correction, void, approval, timesheet or recalculation route.
+    const attendanceAdmin =
+      /^(POST \/api\/v1\/attendance\/events|GET \/api\/v1\/attendance\/jobs\/status)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -381,7 +385,8 @@ describe('route protection', () => {
             !selfSchedule.test(r) &&
             !attendancePolicy.test(r) &&
             !kioskAuth.test(r) &&
-            !kioskCapture.test(r),
+            !kioskCapture.test(r) &&
+            !attendanceAdmin.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

@@ -20,6 +20,7 @@ import { AttendanceModule } from './attendance/attendance.module.js';
 import { KioskModule } from './kiosk/kiosk.module.js';
 import { AttendanceCaptureModule } from './attendance-capture/attendance-capture.module.js';
 import { AttendanceJobsModule } from './attendance-jobs/attendance-jobs.module.js';
+import { ManualAttendanceModule } from './attendance-manual/manual-attendance.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
@@ -69,6 +70,7 @@ export class AppModule {
         KioskModule,
         AttendanceCaptureModule,
         AttendanceJobsModule,
+        ManualAttendanceModule,
         NotificationsModule,
         DocumentsModule.forRoot(
           options.documentStore !== undefined ? { store: options.documentStore } : {},
