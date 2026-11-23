@@ -85,7 +85,9 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
     if (this.current) return false;
     const run = (async () => {
       if (!(await this.leader.acquire())) return;
-      await this.runAll();
+      // Leadership is re-checked between jobs: a lost lock connection stops the run (the jobs
+      // are concurrency-safe regardless, so an overlap is only wasted work).
+      await this.runAll(() => this.leader.isLeader());
     })();
     this.current = run.catch((error: unknown) => {
       this.logger.error({ event: 'attendance.jobs.tick_failed', code: errorCode(error) });
@@ -99,16 +101,19 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
   }
 
   /** Run the three jobs once, recording each (also used directly by the tests). */
-  async runAll(): Promise<Record<AttendanceJobName, JobOutcome | null>> {
-    return {
-      MISSING_CLOCK_OUT_DETECTION: await this.runJob('MISSING_CLOCK_OUT_DETECTION', (onItem) =>
-        this.detection.run(onItem),
-      ),
-      PHYSICAL_RECOMPUTE: await this.runJob('PHYSICAL_RECOMPUTE', (onItem) =>
-        this.recompute.run(onItem),
-      ),
-      SHORT_LIVED_CLEANUP: await this.runJob('SHORT_LIVED_CLEANUP', () => this.cleanup.run()),
-    };
+  async runAll(
+    proceed: () => boolean = () => true,
+  ): Promise<Record<AttendanceJobName, JobOutcome | null>> {
+    const MISSING_CLOCK_OUT_DETECTION = proceed()
+      ? await this.runJob('MISSING_CLOCK_OUT_DETECTION', (onItem) => this.detection.run(onItem))
+      : null;
+    const PHYSICAL_RECOMPUTE = proceed()
+      ? await this.runJob('PHYSICAL_RECOMPUTE', (onItem) => this.recompute.run(onItem))
+      : null;
+    const SHORT_LIVED_CLEANUP = proceed()
+      ? await this.runJob('SHORT_LIVED_CLEANUP', () => this.cleanup.run())
+      : null;
+    return { MISSING_CLOCK_OUT_DETECTION, PHYSICAL_RECOMPUTE, SHORT_LIVED_CLEANUP };
   }
 
   async runJob(
@@ -153,6 +158,7 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
       WHERE status = 'OPEN' AND horizon_at < ${now}::timestamptz`;
     const [lock] = await this.prisma.$queryRaw<{ held: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
                      AND classid = ${JOB_LEADER_LOCK.classId}::oid
                      AND objid = ${JOB_LEADER_LOCK.key}::oid) AS held`;
     const counters = (value: unknown): Record<string, number> => {

@@ -98,7 +98,8 @@ export class ManualAttendanceService {
           (stored) => manualAttendanceEventResponseSchema.parse(stored),
           async () => ({ status: 201, body: await this.apply(tx, auth, grants, body) }),
         ),
-      { lock: 'shared' },
+      // As long as capture: detection and the consumer hold the same Person lock.
+      { lock: 'shared', transaction: { maxWait: 10_000, timeout: 15_000 } },
     );
   }
 
@@ -155,12 +156,16 @@ export class ManualAttendanceService {
         detail:
           'This time is not after the latest recorded attendance. Earlier evidence can only be changed through a correction.',
       });
-    if (latestPhysical && at.getTime() <= latestPhysical.getTime()) throw chronology();
+    if (latestPhysical && at.getTime() <= latestPhysical.getTime()) {
+      // Reveal later evidence only to authority over its date as well.
+      await authorizeDates(tx, manage, personId, tz, [localDate(latestPhysical, tz)]);
+      throw chronology();
+    }
 
     const ctx: EventContext = { tx, auth, body, personId, at, now, tz, eventDate };
     switch (body.type) {
       case 'CLOCK_IN':
-        return this.clockIn(ctx, open[0] ?? null);
+        return this.clockIn(ctx, manage, open[0] ?? null);
       case 'CLOCK_OUT':
         return this.clockOut(ctx, manage, open[0] ?? null, chronology);
       case 'BREAK_START':
@@ -172,19 +177,26 @@ export class ManualAttendanceService {
 
   private async clockIn(
     c: EventContext,
+    manage: Coverage,
     open: SessionRow | null,
   ): Promise<ManualAttendanceEventResponse> {
     if (open) {
+      // Reveal another session only to authority over its dates as well.
+      await authorizeDates(c.tx, manage, c.personId, c.tz, [
+        ...datesBetween(dateOf(open.local_date), c.eventDate),
+      ]);
       throw new AppException('ALREADY_CLOCKED_IN', {
         detail: 'This Person is already clocked in.',
       });
     }
     // No overlap with any earlier session's extent (an UNRESOLVED session reaches its horizon).
-    const overlap = await c.tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM timed_sessions
+    const overlap = await c.tx.$queryRaw<{ id: string; local_date: Date }[]>`
+      SELECT id, local_date FROM timed_sessions
       WHERE person_id = ${c.personId}::uuid AND status <> 'VOID'
         AND coalesce(end_at, horizon_at) > ${c.at}::timestamptz LIMIT 1`;
-    if (overlap.length > 0) {
+    const overlapping = overlap[0];
+    if (overlapping) {
+      await authorizeDates(c.tx, manage, c.personId, c.tz, [dateOf(overlapping.local_date)]);
       throw new AppException('ATTENDANCE_CHRONOLOGY', {
         detail: 'This time falls inside an earlier session. A correction is needed instead.',
       });
@@ -469,6 +481,8 @@ async function authorizeDates(
   if (manage.org) return;
   let total = 0;
   let covered = 0;
+  // A date with no assignment in effect needs ORGANIZATION scope (4.3-Q6).
+  let unassignedDate = false;
   for (const d of new Set(dates)) {
     const rows = await tx.$queryRaw<{ covered: boolean }[]>`
       SELECT (${assignmentCoveredSql({ ...manage, programs: [] }, 'a', d)}
@@ -477,11 +491,12 @@ async function authorizeDates(
       WHERE a.person_id = ${personId}::uuid AND a.status = 'ACTIVE' AND e.status = 'ACTIVE'
         AND a.start_date <= ${d}::date AND (a.end_date IS NULL OR a.end_date >= ${d}::date)
         AND e.start_date <= ${d}::date AND (e.end_date IS NULL OR e.end_date >= ${d}::date)`;
+    if (rows.length === 0) unassignedDate = true;
     total += rows.length;
     covered += rows.filter((r) => r.covered).length;
   }
   if (covered === 0) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
-  if (covered < total) {
+  if (covered < total || unassignedDate) {
     throw new AccessRefusal(
       'FORBIDDEN',
       'This entry affects assignments outside your authority. It needs attendance authority over every affected assignment, or organization-wide.',

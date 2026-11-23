@@ -57,6 +57,14 @@ BEGIN
      OR NEW."physical_processed_generation" < OLD."physical_processed_generation" THEN
     RAISE EXCEPTION 'a physical generation never decreases' USING ERRCODE = 'check_violation';
   END IF;
+  -- One request (one statement) raises the generation by at most one.
+  IF NEW."physical_generation" > OLD."physical_generation" + 1 THEN
+    RAISE EXCEPTION 'a physical generation advances one request at a time'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW."physical_processed_at" IS NOT NULL AND NEW."physical_processed_at" < NEW."created_at" THEN
+    RAISE EXCEPTION 'physical processing cannot precede its request' USING ERRCODE = 'check_violation';
+  END IF;
   IF NEW."physical_processed_generation" = OLD."physical_processed_generation"
      AND NEW."physical_processed_at" IS DISTINCT FROM OLD."physical_processed_at" THEN
     RAISE EXCEPTION 'physical processing is recorded only with its generation'

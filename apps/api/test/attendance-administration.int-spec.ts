@@ -16,7 +16,9 @@ import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
 import { JobLeader } from '../src/attendance-jobs/job-leader.js';
+import { MissingClockOutJob } from '../src/attendance-jobs/missing-clock-out.job.js';
 import { PHYSICAL_CLAIM_LEASE_MS } from '../src/attendance-jobs/physical-recompute.job.js';
+import { AuditService } from '../src/audit/audit.service.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
@@ -505,6 +507,82 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       }
     });
 
+    it('needs authority over every affected date: a date with no assignment is ORGANIZATION-only, and another program’s session is never revealed (review M1, L1)', async () => {
+      const midnight = async () =>
+        (
+          await prisma.$queryRaw<{ mid: Date }[]>`
+            SELECT (date_trunc('day', ${clock.now()}::timestamptz AT TIME ZONE 'America/Toronto')
+                    AT TIME ZONE 'America/Toronto') AS mid`
+        )[0]!.mid.getTime();
+      if (clock.now().getTime() - (await midnight()) < 2 * HOUR) clock.advance(3 * HOUR);
+      await freshOwner();
+      const mid = await midnight();
+      const today = (
+        await prisma.$queryRaw<{ d: string }[]>`
+          SELECT to_char(attendance_local_date(${new Date(mid + HOUR)}::timestamptz), 'YYYY-MM-DD') AS d`
+      )[0]!.d;
+      const yesterday = addDays(today, -1);
+      const entry = (personId: string, type: string, ms: number) => ({
+        personId,
+        type,
+        occurredAt: isoAt(ms),
+        reason: 'Synthetic reason',
+      });
+
+      // M1: the session starts on a date where no assignment is in effect any more.
+      const p1 = await person([programs.school]);
+      recorded(await manual(schoolManager, entry(p1, 'CLOCK_IN', mid - HOUR)));
+      await prisma.$executeRaw`
+        UPDATE assignments SET start_date = ${today}::date WHERE person_id = ${p1}::uuid`;
+      problem(
+        await manual(schoolManager, entry(p1, 'CLOCK_OUT', mid + 30 * MIN)),
+        403,
+        'FORBIDDEN',
+      );
+      expect((await sessions(p1))[0]).toMatchObject({ status: 'OPEN' });
+      recorded(await manual(owner, entry(p1, 'CLOCK_OUT', mid + 30 * MIN)));
+
+      // L1: an open session on another program's date is not revealed as ALREADY_CLOCKED_IN.
+      const p2 = await person([programs.school, programs.office]);
+      const officeProgram = programs.office;
+      await prisma.$executeRaw`
+        UPDATE assignments SET end_date = ${yesterday}::date
+        WHERE person_id = ${p2}::uuid AND program_id = ${officeProgram}::uuid`;
+      await prisma.$executeRaw`
+        UPDATE assignments SET start_date = ${today}::date
+        WHERE person_id = ${p2}::uuid AND program_id = ${programs.school}::uuid`;
+      recorded(await manual(owner, entry(p2, 'CLOCK_IN', mid - HOUR)));
+      const refused = await manual(schoolManager, entry(p2, 'CLOCK_IN', mid + 30 * MIN));
+      expect(refused.status).toBe(403);
+      expect(JSON.stringify(refused.body)).not.toMatch(/clocked in|session/i);
+      problem(
+        await manual(owner, entry(p2, 'CLOCK_IN', mid + 30 * MIN)),
+        409,
+        'ALREADY_CLOCKED_IN',
+      );
+    });
+
+    it('waits for a Person lock held longer than the default transaction limit (review M3)', async () => {
+      const id = await person([programs.school]);
+      const holder = new pg.Client({ connectionString: scratch.url });
+      await holder.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT id FROM persons WHERE id = $1 FOR NO KEY UPDATE', [id]);
+        const pending = manual(owner, {
+          personId: id,
+          type: 'CLOCK_IN',
+          occurredAt: isoAt(clock.now().getTime() - HOUR),
+          reason: 'Synthetic reason',
+        }).then((r) => r);
+        await new Promise((resolve) => setTimeout(resolve, 6_500));
+        await holder.query('COMMIT');
+        recorded(await pending);
+      } finally {
+        await holder.end();
+      }
+    }, 30_000);
+
     it('refuses one’s own attendance, and a Person with no manual TIMED policy', async () => {
       const t = clock.now().getTime() - 2 * HOUR;
       const self = await person([programs.school]);
@@ -644,6 +722,29 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect(await jobs.detection.resolveOne(s0!.id, id)).toBe(true);
       const evs = await events(id);
       expect(evs[evs.length - 1]!.type).toBe('SESSION_UNRESOLVED');
+    });
+
+    it('a session waiting for later evidence never blocks the overdue sessions behind it (review L4)', async () => {
+      await jobs.detection.run(); // nothing else overdue at the start
+      const blocked = await person([programs.school]);
+      const behind = await person([programs.school]);
+      captured(await k.capture(await token(await credential(blocked)), 'CLOCK_IN'));
+      clock.advance(MIN);
+      captured(await k.capture(await token(await credential(behind)), 'CLOCK_IN'));
+      // Evidence of `blocked` stamped ahead of the detection instant (synthetic clock skew).
+      const ahead = new Date(clock.now().getTime() + 17 * HOUR + MIN);
+      await prisma.$executeRaw`
+        INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
+          local_date, actor_user_id, reason)
+        VALUES (${randomUUID()}::uuid, ${blocked}::uuid, 'BREAK_START', 'MANUAL', ${ahead}::timestamptz,
+                ${ahead}::timestamptz, attendance_local_date(${ahead}::timestamptz),
+                ${owner.user.id}::uuid, 'Synthetic clock skew')`;
+      clock.advance(17 * HOUR);
+      // One candidate per batch: the blocked session (earliest horizon) comes first.
+      const oneAtATime = new MissingClockOutJob(prisma, clock, app.get(AuditService), 1);
+      await oneAtATime.run();
+      expect((await sessions(blocked))[0]).toMatchObject({ status: 'OPEN' });
+      expect((await sessions(behind))[0]).toMatchObject({ status: 'UNRESOLVED' });
     });
 
     it('4.3B-D1/D2: an administrator closes the detected session within its horizon; the exception stays OPEN', async () => {
@@ -910,6 +1011,12 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       await expect(
         prisma.$executeRaw`UPDATE attendance_recompute_requests SET local_date = local_date + 1 WHERE id = ${req.id}::uuid`,
       ).rejects.toThrow(/never changes/);
+      await expect(
+        prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_generation = physical_generation + 2 WHERE id = ${req.id}::uuid`,
+      ).rejects.toThrow(/one request at a time/);
+      await expect(
+        prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_generation = physical_generation + 1, physical_processed_generation = physical_generation + 1, physical_processed_at = created_at - interval '1 second' WHERE id = ${req.id}::uuid`,
+      ).rejects.toThrow(/cannot precede/);
       await expect(prisma.$executeRaw`DELETE FROM attendance_days`).rejects.toThrow();
     });
   });
@@ -1022,6 +1129,14 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       const b = new JobLeader(scratch.url);
       try {
         expect(await a.acquire()).toBe(true);
+        // Bounded waits and keepalives on the lock session (review M2).
+        const session = (a as unknown as { client: pg.Client }).client;
+        expect((await session.query('SHOW statement_timeout')).rows[0]).toEqual({
+          statement_timeout: '10s',
+        });
+        expect((await session.query('SHOW tcp_keepalives_idle')).rows[0]).toEqual({
+          tcp_keepalives_idle: '30',
+        });
         expect(await b.acquire()).toBe(false);
         expect(await a.acquire()).toBe(true); // still the leader
         await a.release();

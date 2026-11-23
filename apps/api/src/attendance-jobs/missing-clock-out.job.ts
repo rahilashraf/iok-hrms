@@ -28,6 +28,9 @@ const dateOf = (d: Date) => d.toISOString().slice(0, 10);
  *   it. No CLOCK_OUT and no end time is ever invented.
  * A repeated run finds nothing (the session is no longer OPEN).
  */
+/** At most this many candidate batches per run (bounded work per tick). */
+const MAX_DETECTION_BATCHES = 20;
+
 export class MissingClockOutJob {
   constructor(
     private readonly prisma: PrismaService,
@@ -38,21 +41,32 @@ export class MissingClockOutJob {
 
   async run(onItemError?: (code: string) => Promise<void>): Promise<JobOutcome> {
     const now = this.clock.now();
-    const candidates = await this.prisma.$queryRaw<{ id: string; person_id: string }[]>`
-      SELECT id, person_id FROM timed_sessions
-      WHERE status = 'OPEN' AND horizon_at < ${now}::timestamptz
-      ORDER BY horizon_at, id LIMIT ${this.batchSize}`;
     let processed = 0;
     let failed = 0;
-    for (const c of candidates) {
-      try {
-        if (await this.resolveOne(c.id, c.person_id)) processed++;
-      } catch (error) {
-        failed++;
-        await onItemError?.(errorCode(error));
+    let seen = 0;
+    // Sessions that could not be resolved this run (waiting for later evidence, or failed) are
+    // skipped, so they never block the overdue sessions behind them (review L4). Bounded.
+    const skipped: string[] = [];
+    for (let batch = 0; batch < MAX_DETECTION_BATCHES; batch++) {
+      const candidates = await this.prisma.$queryRaw<{ id: string; person_id: string }[]>`
+        SELECT id, person_id FROM timed_sessions
+        WHERE status = 'OPEN' AND horizon_at < ${now}::timestamptz
+          AND NOT (id = ANY(${skipped}::uuid[]))
+        ORDER BY horizon_at, id LIMIT ${this.batchSize}`;
+      for (const c of candidates) {
+        seen++;
+        try {
+          if (await this.resolveOne(c.id, c.person_id)) processed++;
+          else skipped.push(c.id);
+        } catch (error) {
+          failed++;
+          skipped.push(c.id);
+          await onItemError?.(errorCode(error));
+        }
       }
+      if (candidates.length < this.batchSize) break;
     }
-    return { processed, failed, details: { candidates: candidates.length } };
+    return { processed, failed, details: { candidates: seen } };
   }
 
   /** Mark one overdue session UNRESOLVED; false when it no longer qualifies. */

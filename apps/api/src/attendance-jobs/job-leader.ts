@@ -3,6 +3,9 @@ import pg from 'pg';
 /** Advisory lock (class, key) held by the one leading API instance (P4-D22 option a). */
 export const JOB_LEADER_LOCK = { classId: 7420, key: 1 } as const;
 
+/** No leader-lock connect or query waits longer than this. */
+export const LEADER_IO_TIMEOUT_MS = 10_000;
+
 /**
  * Job leadership for the in-process attendance scheduler (Batch 4.3B; P4-D22 option a).
  *
@@ -69,7 +72,16 @@ export class JobLeader {
   }
 
   private async connect(): Promise<pg.Client> {
-    const client = new pg.Client({ connectionString: this.connectionString });
+    // Bounded waits and keepalives on both ends (review M2): a half-open connection must neither
+    // hang a tick nor keep the session lock on an orphaned server backend for hours.
+    const client = new pg.Client({
+      connectionString: this.connectionString,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
+      connectionTimeoutMillis: LEADER_IO_TIMEOUT_MS,
+      query_timeout: LEADER_IO_TIMEOUT_MS,
+      statement_timeout: LEADER_IO_TIMEOUT_MS,
+    });
     const lost = () => {
       if (this.client === client) {
         this.client = null;
@@ -80,6 +92,11 @@ export class JobLeader {
     client.on('end', lost);
     await client.connect();
     this.client = client;
+    // Server-side TCP keepalives: PostgreSQL notices a vanished leader within about a minute and
+    // ends its backend, releasing the lock (instead of the operating-system default of hours).
+    await client.query(
+      'SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3',
+    );
     return client;
   }
 
