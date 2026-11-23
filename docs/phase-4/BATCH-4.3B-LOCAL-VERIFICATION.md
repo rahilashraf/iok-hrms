@@ -35,11 +35,13 @@ Included in check 10: the 4.3B specs `attendance-administration` (25), `attendan
 
 ### 1.1 The skipped test, verified separately
 
-RM3-C ("a later JOINT holder duty in a started slot is cancelled only as the organization exception", `schedules-slot-protection-corrections.int-spec.ts`) deliberately skips when its three-hour slot, started ten minutes ago, would cross local midnight in Toronto. Separate run on the same code after Toronto midnight: _see §1.2_.
+RM3-C ("a later JOINT holder duty in a started slot is cancelled only as the organization exception", `schedules-slot-protection-corrections.int-spec.ts`) deliberately skips when its three-hour slot, started ten minutes ago, would cross local midnight in Toronto. Separate run on the same code after Toronto midnight: **passed** (§1.2).
 
 ### 1.2 RM3-C separate run
 
-_Pending at the time of writing; recorded below when complete._
+Run at 05:12 UTC (00:12 Toronto) on 2026-11-23 at `dc347ed` (no application or test changes since `e49e93c`): `schedules-slot-protection-corrections.int-spec.ts` **9 / 9 passed, 0 skipped**, including RM3-C (178 ms). With run B, every one of the 1,431 integration tests has passed on the final code.
+
+An earlier attempt to wait for midnight in the background was stopped by the session's background time limit before it ran; it produced no result and was simply restarted.
 
 ## 2. Performance (final run)
 
