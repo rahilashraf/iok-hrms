@@ -624,6 +624,28 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect(await events(id)).toHaveLength(1);
     });
 
+    it('never writes its marker before the Person’s later evidence (another instance’s clock ahead): it waits', async () => {
+      const id = await person([programs.school]);
+      const cred = await credential(id);
+      captured(await k.capture(await token(cred), 'CLOCK_IN'));
+      const [s0] = await sessions(id);
+      clock.advance(17 * HOUR);
+      // Evidence stamped one minute ahead of this instance's clock (synthetic skew).
+      const ahead = new Date(clock.now().getTime() + 60_000);
+      await prisma.$executeRaw`
+        INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
+          local_date, actor_user_id, reason)
+        VALUES (${randomUUID()}::uuid, ${id}::uuid, 'BREAK_START', 'MANUAL', ${ahead}::timestamptz,
+                ${ahead}::timestamptz, attendance_local_date(${ahead}::timestamptz),
+                ${owner.user.id}::uuid, 'Synthetic clock skew')`;
+      expect(await jobs.detection.resolveOne(s0!.id, id)).toBe(false);
+      expect((await sessions(id))[0]).toMatchObject({ status: 'OPEN' });
+      clock.advance(2 * 60_000);
+      expect(await jobs.detection.resolveOne(s0!.id, id)).toBe(true);
+      const evs = await events(id);
+      expect(evs[evs.length - 1]!.type).toBe('SESSION_UNRESOLVED');
+    });
+
     it('4.3B-D1/D2: an administrator closes the detected session within its horizon; the exception stays OPEN', async () => {
       const id = await person([programs.school]);
       const cred = await credential(id);
