@@ -105,10 +105,24 @@ export class JobLeader {
     this.client = null;
     this.leading = false;
     if (client) {
-      try {
-        await client.end();
-      } catch {
-        // already closed
+      // A half-open socket can make a graceful end wait for the operating system; give it a
+      // bounded time, then drop the socket (the server's keepalive releases the lock).
+      let timer: NodeJS.Timeout | undefined;
+      const ended = await Promise.race([
+        client.end().then(
+          () => true,
+          () => true,
+        ),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), LEADER_IO_TIMEOUT_MS);
+          timer.unref();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (!ended) {
+        (
+          client as unknown as { connection?: { stream?: { destroy(): void } } }
+        ).connection?.stream?.destroy();
       }
     }
   }
