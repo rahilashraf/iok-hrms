@@ -32,6 +32,8 @@ import { kioskEligibility } from '../kiosk/kiosk-eligibility.js';
 import { KioskIdentifyService } from '../kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { uuid7 } from '../scheduling/uuid7.js';
+import { requestRecompute } from '../attendance/recompute-requests.js';
+import { raiseException } from '../attendance/attendance-exceptions.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -49,13 +51,6 @@ type ExceptionType =
   | 'NETWORK_UNEXPECTED';
 
 /** Default severities (ARCHITECTURE §8, P4-D16). */
-const SEVERITY: Record<ExceptionType, 'INFO' | 'REVIEW' | 'BLOCKS_APPROVAL'> = {
-  MISSING_CLOCK_IN: 'REVIEW',
-  MISSING_CLOCK_OUT: 'BLOCKS_APPROVAL',
-  BREAK_END_MISSING: 'REVIEW',
-  LONG_SESSION: 'REVIEW',
-  NETWORK_UNEXPECTED: 'BLOCKS_APPROVAL',
-};
 
 const MESSAGES: Record<KioskCaptureAction, string> = {
   CLOCK_IN: 'Clocked in.',
@@ -209,6 +204,20 @@ export class AttendanceCaptureService {
             SELECT request_hash, response_status, response_body, expires_at
             FROM attendance_request_keys WHERE scope = ${scope} AND key = ${body.idempotencyKey}::uuid`;
           const previous = stored[0];
+          if (!previous) {
+            // Batch 4.3B: the stored key may have been removed by the short-lived-data cleanup
+            // (24 h, P4-D24) while immutable evidence still carries it. Such a key stays expired
+            // (the existing 409 contract), never a second use of the same key.
+            const used = await tx.$queryRaw<{ n: number }[]>`
+              SELECT 1 AS n FROM attendance_events
+              WHERE idempotency_scope = ${scope} AND idempotency_key = ${body.idempotencyKey}::uuid
+              LIMIT 1`;
+            if (used.length > 0) {
+              throw new AppException('CONFLICT', {
+                detail: 'This idempotency key has expired. Use a new key.',
+              });
+            }
+          }
           if (previous) {
             if (previous.expires_at.getTime() <= arrived.getTime()) {
               throw new AppException('CONFLICT', {
@@ -296,13 +305,8 @@ export class AttendanceCaptureService {
             eligibility.eligible && eligibility.policyActions.includes(a);
           const eventId = await this.apply(c, snapshot, allows);
 
-          for (const date of c.dates) {
-            await tx.$executeRaw`
-              INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, source_ref, created_at)
-              VALUES (${uuid7(now.getTime())}::uuid, ${personId}::uuid, ${date}::date, 'EVENT',
-                      ${eventId}::uuid, ${now}::timestamptz)
-              ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO NOTHING`;
-          }
+          // Batch 4.3B (4.3B-D7): a new input advances the pending Person-day's physical generation.
+          await requestRecompute(tx, { personId, dates: c.dates, eventId, now });
           await this.identify.consumeInteractionAction(tx, interaction);
 
           const after = await loadAttendanceState(tx, personId, now, today, { lock: false });
@@ -677,15 +681,7 @@ export class AttendanceCaptureService {
       readonly breakId?: string;
     },
   ): Promise<void> {
-    await c.tx.$executeRaw`
-      INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id,
-        session_id, break_id, dedupe_key, details, created_at, updated_at)
-      VALUES (${uuid7(c.now.getTime())}::uuid, ${c.personId}::uuid, ${input.localDate}::date,
-              ${type}::attendance_exception_type, ${SEVERITY[type]}::attendance_exception_severity,
-              ${input.eventId ?? null}::uuid, ${input.sessionId ?? null}::uuid,
-              ${input.breakId ?? null}::uuid, ${input.dedupe}, ${JSON.stringify(input.details)}::jsonb,
-              ${c.now}::timestamptz, ${c.now}::timestamptz)
-      ON CONFLICT (dedupe_key) WHERE status IN ('OPEN', 'RESOLVED', 'DISMISSED') DO NOTHING`;
+    await raiseException(c.tx, { ...input, personId: c.personId, type, now: c.now });
     c.dates.add(input.localDate);
   }
 

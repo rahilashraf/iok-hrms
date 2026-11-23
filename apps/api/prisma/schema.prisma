@@ -843,6 +843,7 @@ model Person {
   sessionBreaks        SessionBreak[]
   attendanceExceptions AttendanceException[]
   recomputeRequests    AttendanceRecomputeRequest[]
+  attendanceDays       AttendanceDay[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -2947,18 +2948,78 @@ model AttendanceException {
 
 /// Durable Person-day recompute requests (review F5; AI19). Not drained in Batch 4.3A.
 model AttendanceRecomputeRequest {
-  id          String                    @id @db.Uuid
-  personId    String                    @map("person_id") @db.Uuid
-  localDate   DateTime                  @map("local_date") @db.Date
-  reason      AttendanceRecomputeReason
-  sourceRef   String?                   @map("source_ref") @db.Uuid
-  createdAt   DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
-  processedAt DateTime?                 @map("processed_at") @db.Timestamptz(3)
+  id                          String                    @id @db.Uuid
+  personId                    String                    @map("person_id") @db.Uuid
+  localDate                   DateTime                  @map("local_date") @db.Date
+  reason                      AttendanceRecomputeReason
+  sourceRef                   String?                   @map("source_ref") @db.Uuid
+  createdAt                   DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  processedAt                 DateTime?                 @map("processed_at") @db.Timestamptz(3)
+  /// Batch 4.3B (4.3B-D7): physical generation, claiming and retry. processed_at stays reserved
+  /// for full derivation (Batch 4.5).
+  physicalGeneration          Int                       @default(1) @map("physical_generation")
+  physicalProcessedGeneration Int                       @default(0) @map("physical_processed_generation")
+  physicalProcessedAt         DateTime?                 @map("physical_processed_at") @db.Timestamptz(3)
+  physicalAttempts            Int                       @default(0) @map("physical_attempts")
+  physicalNextAttemptAt       DateTime?                 @map("physical_next_attempt_at") @db.Timestamptz(3)
+  physicalClaimedUntil        DateTime?                 @map("physical_claimed_until") @db.Timestamptz(3)
+  physicalLastError           String?                   @map("physical_last_error") @db.VarChar(64)
 
   person Person @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recompute_requests_person_id_fkey")
 
   @@index([personId, localDate], map: "attendance_recompute_requests_person_idx")
   @@map("attendance_recompute_requests")
+}
+
+enum AttendanceDayDerivationState {
+  PHYSICAL_ONLY
+
+  @@map("attendance_day_derivation_state")
+}
+
+/// Physical-only attendance day (Batch 4.3B, 4.3-Q5). Never fully derived, approvable or payable;
+/// Batch 4.5 adds the allocation-dependent measures.
+model AttendanceDay {
+  personId           String                       @map("person_id") @db.Uuid
+  localDate          DateTime                     @map("local_date") @db.Date
+  physicalVersion    Int                          @map("physical_version") @db.SmallInt
+  derivationState    AttendanceDayDerivationState @default(PHYSICAL_ONLY) @map("derivation_state")
+  sessionCount       Int                          @map("session_count")
+  closedSessionCount Int                          @map("closed_session_count")
+  physicalMinutes    Int                          @map("physical_minutes")
+  breakCount         Int                          @map("break_count")
+  breakMinutes       Int                          @map("break_minutes")
+  openSession        Boolean                      @map("open_session")
+  unresolvedSession  Boolean                      @map("unresolved_session")
+  openBreak          Boolean                      @map("open_break")
+  computedAt         DateTime                     @map("computed_at") @db.Timestamptz(3)
+  createdAt          DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime                     @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_days_person_id_fkey")
+
+  @@id([personId, localDate])
+  @@index([localDate, personId], map: "attendance_days_date_idx")
+  @@map("attendance_days")
+}
+
+/// Aggregate background-job status (Batch 4.3B, P4-D22, 4.3B-D5). No Person data.
+model AttendanceJobRun {
+  job                 String    @id @db.VarChar(40)
+  instanceId          String?   @map("instance_id") @db.VarChar(64)
+  lastStartedAt       DateTime? @map("last_started_at") @db.Timestamptz(3)
+  lastSucceededAt     DateTime? @map("last_succeeded_at") @db.Timestamptz(3)
+  lastFailedAt        DateTime? @map("last_failed_at") @db.Timestamptz(3)
+  lastError           String?   @map("last_error") @db.VarChar(64)
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  lastProcessed       Int       @default(0) @map("last_processed")
+  lastFailed          Int       @default(0) @map("last_failed")
+  totalProcessed      BigInt    @default(0) @map("total_processed")
+  totalFailed         BigInt    @default(0) @map("total_failed")
+  lastDetails         Json      @default("{}") @map("last_details")
+  updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("attendance_job_runs")
 }
 
 /// Device-scoped kiosk idempotency (24 hours; successful responses only; 4.3-Q2).
