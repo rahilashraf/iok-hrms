@@ -121,7 +121,7 @@ Derived state is a pure function of the Person's live events, so it can be rebui
 
 - **Trusted:** the server clock (the injected `Clock`) at receipt of a kiosk request. `occurred_at = received_at` for kiosk events.
 - **Untrusted:** `client_reported_at` from the kiosk. It is stored for diagnostics only and never drives attendance. If it differs from server time by more than a threshold (default 5 minutes, configurable), a `DEVICE_CLOCK_SKEW` health warning is raised on the device, not on the employee.
-- **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL.
+- **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL. Batch 4.3B (4.3-Q6, 4.3B-D1): the instant must be strictly after the Person's latest physical evidence (the `SESSION_ABANDONED`/`SESSION_UNRESOLVED` markers are not punches); a manual CLOCK_OUT may close the latest UNRESOLVED session at or before its horizon; nothing is ever inserted before later evidence (corrections: 4.6).
 - **Offline or delayed submission** (P4-D8):
   - **Approved (option a):** the kiosk never queues attendance. When it cannot reach the server, or the server refuses, it clearly shows "Not recorded — try again or tell your supervisor", and nothing is saved locally.
   - **Recovery:** a supervisor or administrator records the missed punch as an audited MANUAL event with a reason (§9), or the employee files a correction request.
@@ -421,7 +421,7 @@ The full threat model is in KIOSK-SECURITY §6.
 
 ## 15. Operations
 
-- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock (P4-D22 option a). It drains the recompute queue (§7.4) and detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
+- **Background processing** (P4-D22): a minimal in-process scheduler runs on one instance, chosen with a `pg_try_advisory_lock` leader lock (P4-D22 option a). **Implemented in Batch 4.3B** (BATCH-4.3B-NOTES §3–§7): a session advisory lock on a dedicated connection, a 15-minute non-overlapping tick, detection, the physical-only consumer (4.3-Q5, monotonic physical generation, 4.3B-D7) and short-lived cleanup; aggregate status at `GET /attendance/jobs/status`. It drains the recompute queue (§7.4) and detects missing clock-outs and unconfirmed presence every 15 minutes, and is idempotent through `dedupe_key`. No Redis.
 - **Lock isolation** (review F19): attendance capture and recomputation never take program, timetable or access-control locks. They read published state under ordinary snapshot isolation. A capture can wait only on the Person row a publication in progress has locked, bounded by that publication and measured (AT80; CONCURRENCY §3).
 - **Device outage:** an offline kiosk records nothing (P4-D8). Administrators enter missed punches as MANUAL events, with reasons. The kiosk management page shows last-seen times so that outages are noticed.
 - **Network interruption mid-request:** the kiosk retries with the same idempotency key. The server replays the stored result, and success is shown only after the server confirms persistence (FRONTEND §4).
