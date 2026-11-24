@@ -839,13 +839,15 @@ model Person {
   kioskAuthAttempts      KioskAuthAttempt[]
   kioskSecurityEvents    KioskSecurityEvent[]
 
-  attendanceEvents      AttendanceEvent[]
-  timedSessions         TimedSession[]
-  sessionBreaks         SessionBreak[]
-  attendanceExceptions  AttendanceException[]
-  recomputeRequests     AttendanceRecomputeRequest[]
-  attendanceDays        AttendanceDay[]
-  presenceConfirmations AttendancePresenceConfirmation[]
+  attendanceEvents         AttendanceEvent[]
+  timedSessions            TimedSession[]
+  sessionBreaks            SessionBreak[]
+  attendanceExceptions     AttendanceException[]
+  recomputeRequests        AttendanceRecomputeRequest[]
+  attendanceDays           AttendanceDay[]
+  presenceConfirmations    AttendancePresenceConfirmation[]
+  attendanceAllocations    AttendanceAllocation[]
+  attendanceDayAssignments AttendanceDayAssignment[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -2401,6 +2403,7 @@ model AttendancePolicyRevision {
   sessionRuleEvents     AttendanceEvent[]                @relation("AttendanceEventSessionRules")
   presenceConfirmations AttendancePresenceConfirmation[]
   sessionRuleSessions   TimedSession[]                   @relation("TimedSessionRules")
+  allocations           AttendanceAllocation[]
 
   @@unique([policyId, revision], map: "attendance_policy_revisions_number_key")
   @@map("attendance_policy_revisions")
@@ -2885,8 +2888,9 @@ model TimedSession {
   unresolvedEvent      AttendanceEvent?         @relation("TimedSessionUnresolved", fields: [unresolvedEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_unresolved_event_id_fkey")
   sessionRulesRevision AttendancePolicyRevision @relation("TimedSessionRules", fields: [sessionRulesRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_session_rules_revision_id_fkey")
 
-  breaks     SessionBreak[]
-  exceptions AttendanceException[]
+  breaks      SessionBreak[]
+  exceptions  AttendanceException[]
+  allocations AttendanceAllocation[]
 
   @@index([personId, startAt], map: "timed_sessions_person_idx")
   @@index([localDate, personId], map: "timed_sessions_date_idx")
@@ -2921,27 +2925,33 @@ model SessionBreak {
 
 /// Review items (ARCHITECTURE §8; AI9 dedupe). Lifecycle actions are Batch 4.6.
 model AttendanceException {
-  id               String                      @id @db.Uuid
-  personId         String                      @map("person_id") @db.Uuid
-  localDate        DateTime                    @map("local_date") @db.Date
-  type             AttendanceExceptionType
-  severity         AttendanceExceptionSeverity
-  status           AttendanceExceptionStatus   @default(OPEN)
-  ownerProgramId   String?                     @map("owner_program_id") @db.Uuid
-  eventId          String?                     @map("event_id") @db.Uuid
-  sessionId        String?                     @map("session_id") @db.Uuid
-  breakId          String?                     @map("break_id") @db.Uuid
-  occurrenceId     String?                     @map("occurrence_id") @db.Uuid
+  id                       String                      @id @db.Uuid
+  personId                 String                      @map("person_id") @db.Uuid
+  localDate                DateTime                    @map("local_date") @db.Date
+  type                     AttendanceExceptionType
+  severity                 AttendanceExceptionSeverity
+  status                   AttendanceExceptionStatus   @default(OPEN)
+  ownerProgramId           String?                     @map("owner_program_id") @db.Uuid
+  eventId                  String?                     @map("event_id") @db.Uuid
+  sessionId                String?                     @map("session_id") @db.Uuid
+  breakId                  String?                     @map("break_id") @db.Uuid
+  occurrenceId             String?                     @map("occurrence_id") @db.Uuid
   /// Batch 4.4: the presence confirmation subject.
-  confirmationId   String?                     @map("confirmation_id") @db.Uuid
-  dedupeKey        String                      @map("dedupe_key") @db.VarChar(200)
-  details          Json                        @default("{}")
-  resolvedById     String?                     @map("resolved_by_id") @db.Uuid
-  resolutionReason String?                     @map("resolution_reason") @db.VarChar(500)
-  resolvedAt       DateTime?                   @map("resolved_at") @db.Timestamptz(3)
-  version          Int                         @default(1)
-  createdAt        DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt        DateTime                    @default(now()) @map("updated_at") @db.Timestamptz(3)
+  confirmationId           String?                     @map("confirmation_id") @db.Uuid
+  /// Batch 4.5A: the derivation step that raised it (derivation-owned types only), and a
+  /// controlled supersession (Q4).
+  derivationOwnerDate      DateTime?                   @map("derivation_owner_date") @db.Date
+  supersededAt             DateTime?                   @map("superseded_at") @db.Timestamptz(3)
+  supersededReason         String?                     @map("superseded_reason") @db.VarChar(64)
+  supersededDerivationHash Bytes?                      @map("superseded_derivation_hash")
+  dedupeKey                String                      @map("dedupe_key") @db.VarChar(200)
+  details                  Json                        @default("{}")
+  resolvedById             String?                     @map("resolved_by_id") @db.Uuid
+  resolutionReason         String?                     @map("resolution_reason") @db.VarChar(500)
+  resolvedAt               DateTime?                   @map("resolved_at") @db.Timestamptz(3)
+  version                  Int                         @default(1)
+  createdAt                DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime                    @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   person       Person                          @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_person_id_fkey")
   ownerProgram Program?                        @relation(fields: [ownerProgramId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_owner_program_id_fkey")
@@ -2984,6 +2994,12 @@ model AttendanceRecomputeRequest {
 
 enum AttendanceDayDerivationState {
   PHYSICAL_ONLY
+  /// Batch 4.5A (Q11): a valid complete derivation.
+  FULL
+  /// Batch 4.5A (Q11): valid from closed evidence; an OPEN or UNRESOLVED session prevents finality.
+  PROVISIONAL
+  /// Batch 4.5A (Q11): a deterministic input defect; derived values stay null.
+  UNDERIVABLE
 
   @@map("attendance_day_derivation_state")
 }
@@ -2991,27 +3007,133 @@ enum AttendanceDayDerivationState {
 /// Physical-only attendance day (Batch 4.3B, 4.3-Q5). Never fully derived, approvable or payable;
 /// Batch 4.5 adds the allocation-dependent measures.
 model AttendanceDay {
-  personId           String                       @map("person_id") @db.Uuid
-  localDate          DateTime                     @map("local_date") @db.Date
-  physicalVersion    Int                          @map("physical_version") @db.SmallInt
-  derivationState    AttendanceDayDerivationState @default(PHYSICAL_ONLY) @map("derivation_state")
-  sessionCount       Int                          @map("session_count")
-  closedSessionCount Int                          @map("closed_session_count")
-  physicalMinutes    Int                          @map("physical_minutes")
-  breakCount         Int                          @map("break_count")
-  breakMinutes       Int                          @map("break_minutes")
-  openSession        Boolean                      @map("open_session")
-  unresolvedSession  Boolean                      @map("unresolved_session")
-  openBreak          Boolean                      @map("open_break")
-  computedAt         DateTime                     @map("computed_at") @db.Timestamptz(3)
-  createdAt          DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime                     @default(now()) @map("updated_at") @db.Timestamptz(3)
+  personId               String                       @map("person_id") @db.Uuid
+  localDate              DateTime                     @map("local_date") @db.Date
+  physicalVersion        Int                          @map("physical_version") @db.SmallInt
+  derivationState        AttendanceDayDerivationState @default(PHYSICAL_ONLY) @map("derivation_state")
+  sessionCount           Int                          @map("session_count")
+  closedSessionCount     Int                          @map("closed_session_count")
+  physicalMinutes        Int                          @map("physical_minutes")
+  breakCount             Int                          @map("break_count")
+  breakMinutes           Int                          @map("break_minutes")
+  openSession            Boolean                      @map("open_session")
+  unresolvedSession      Boolean                      @map("unresolved_session")
+  openBreak              Boolean                      @map("open_break")
+  computedAt             DateTime                     @map("computed_at") @db.Timestamptz(3)
+  createdAt              DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                     @default(now()) @map("updated_at") @db.Timestamptz(3)
+  /// Batch 4.5A: the full derivation (integer milliseconds; null unless FULL or PROVISIONAL).
+  derivationVersion      Int?                         @map("derivation_version") @db.SmallInt
+  derivationHash         Bytes?                       @map("derivation_hash")
+  derivedAt              DateTime?                    @map("derived_at") @db.Timestamptz(3)
+  underivableCode        String?                      @map("underivable_code") @db.VarChar(64)
+  physicalMs             BigInt?                      @map("physical_ms")
+  netUniqueMs            BigInt?                      @map("net_unique_ms")
+  uniqueScheduledMs      BigInt?                      @map("unique_scheduled_ms")
+  unscheduledMs          BigInt?                      @map("unscheduled_ms")
+  ambiguousMs            BigInt?                      @map("ambiguous_ms")
+  breakPaidMs            BigInt?                      @map("break_paid_ms")
+  breakUnpaidMs          BigInt?                      @map("break_unpaid_ms")
+  breakMixedMs           BigInt?                      @map("break_mixed_ms")
+  breakUnclassifiedMs    BigInt?                      @map("break_unclassified_ms")
+  presenceExpectedCount  Int?                         @map("presence_expected_count")
+  presenceConfirmedCount Int?                         @map("presence_confirmed_count")
+  presenceFlaggedCount   Int?                         @map("presence_flagged_count")
 
   person Person @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_days_person_id_fkey")
 
   @@id([personId, localDate])
   @@index([localDate, personId], map: "attendance_days_date_idx")
   @@map("attendance_days")
+}
+
+/// Batch 4.5A: how a piece of a closed session is allocated.
+enum AttendanceAllocationRole {
+  ORIGINAL
+  COVERAGE
+  UNSCHEDULED
+
+  @@map("attendance_allocation_role")
+}
+
+/// Batch 4.5A (Q2, AI20): the as-of overlap classification of an allocation piece.
+enum AttendanceOverlapStatus {
+  NONE
+  AUTHORIZED
+  UNAUTHORIZED
+
+  @@map("attendance_overlap_status")
+}
+
+/// Batch 4.5A: derived allocation pieces, replaced as a set per owning day by the derivation.
+/// No relation to Phase 2/3 rows on purpose (no key-share lock while the Person is held).
+model AttendanceAllocation {
+  id                      String                   @id @db.Uuid
+  personId                String                   @map("person_id") @db.Uuid
+  ownerDate               DateTime                 @map("owner_date") @db.Date
+  localDate               DateTime                 @map("local_date") @db.Date
+  sessionId               String                   @map("session_id") @db.Uuid
+  role                    AttendanceAllocationRole
+  assignmentId            String?                  @map("assignment_id") @db.Uuid
+  programId               String?                  @map("program_id") @db.Uuid
+  occurrenceId            String?                  @map("occurrence_id") @db.Uuid
+  occurrenceRevision      Int?                     @map("occurrence_revision")
+  coverageAssignmentId    String?                  @map("coverage_assignment_id") @db.Uuid
+  coverageRevision        Int?                     @map("coverage_revision")
+  releaseRequests         Json                     @default("[]") @map("release_requests")
+  segmentStartAt          DateTime?                @map("segment_start_at") @db.Timestamptz(3)
+  segmentEndAt            DateTime?                @map("segment_end_at") @db.Timestamptz(3)
+  segmentFingerprint      Bytes?                   @map("segment_fingerprint")
+  fingerprintVersion      Int?                     @map("fingerprint_version") @db.SmallInt
+  policyRevisionId        String?                  @map("policy_revision_id") @db.Uuid
+  startAt                 DateTime                 @map("start_at") @db.Timestamptz(3)
+  endAt                   DateTime                 @map("end_at") @db.Timestamptz(3)
+  netMs                   BigInt                   @map("net_ms")
+  paidBreakMs             BigInt                   @map("paid_break_ms")
+  unpaidBreakMs           BigInt                   @map("unpaid_break_ms")
+  unclassifiedBreakMs     BigInt                   @map("unclassified_break_ms")
+  overlapStatus           AttendanceOverlapStatus  @default(NONE) @map("overlap_status")
+  overlapAuthorizationIds String[]                 @default([]) @map("overlap_authorization_ids") @db.Uuid
+  ambiguous               Boolean                  @default(false)
+  declaredAssignmentId    String?                  @map("declared_assignment_id") @db.Uuid
+  derivationVersion       Int                      @map("derivation_version") @db.SmallInt
+  createdAt               DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  person         Person                    @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_person_id_fkey")
+  session        TimedSession              @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_session_id_fkey")
+  policyRevision AttendancePolicyRevision? @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_policy_revision_id_fkey")
+
+  @@index([personId, ownerDate], map: "attendance_allocations_owner_idx")
+  @@index([personId, localDate], map: "attendance_allocations_date_idx")
+  @@index([sessionId], map: "attendance_allocations_session_idx")
+  @@map("attendance_allocations")
+}
+
+/// Batch 4.5A: the assignment-day projection (P4-D17 approval unit), never deleted.
+model AttendanceDayAssignment {
+  personId               String                       @map("person_id") @db.Uuid
+  localDate              DateTime                     @map("local_date") @db.Date
+  assignmentId           String                       @map("assignment_id") @db.Uuid
+  derivationState        AttendanceDayDerivationState @map("derivation_state")
+  derivationVersion      Int                          @map("derivation_version") @db.SmallInt
+  derivationHash         Bytes?                       @map("derivation_hash")
+  underivableCode        String?                      @map("underivable_code") @db.VarChar(64)
+  attributedMs           BigInt?                      @map("attributed_ms")
+  attributedScheduledMs  BigInt?                      @map("attributed_scheduled_ms")
+  paidBreakMs            BigInt?                      @map("paid_break_ms")
+  unpaidBreakMs          BigInt?                      @map("unpaid_break_ms")
+  presenceExpectedCount  Int?                         @map("presence_expected_count")
+  presenceConfirmedCount Int?                         @map("presence_confirmed_count")
+  presenceFlaggedCount   Int?                         @map("presence_flagged_count")
+  derivedAt              DateTime                     @map("derived_at") @db.Timestamptz(3)
+  createdAt              DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime                     @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_day_assignments_person_id_fkey")
+
+  @@id([personId, localDate, assignmentId])
+  @@index([assignmentId, localDate], map: "attendance_day_assignments_assignment_idx")
+  @@map("attendance_day_assignments")
 }
 
 /// Aggregate background-job status (Batch 4.3B, P4-D22, 4.3B-D5). No Person data.
