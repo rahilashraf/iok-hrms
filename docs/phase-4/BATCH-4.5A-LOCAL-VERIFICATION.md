@@ -110,7 +110,7 @@ The 4.4 races R1–R17 pass unchanged except R14. The 4.4 deadlock fixes (F1, R1
 Each mutant was applied to the source, then run against the derivation unit tests and, if they all passed, the derivation acceptance suite (the migration spec as well for M16). The mutant was then reverted.
 
 - **First pass (before the review fixes):** 22 of 24 killed. M13 (hash omits the segment fingerprint) and M19 (assignment-day hash not clipped) survived. Both were genuine test gaps, closed by two new unit tests; both mutants were then killed.
-- **Final pass on the final code:** see §4.1.
+- **Final pass on the final code:** 24 of 24 killed (§4.1).
 
 | Id  | Mutant                                                     |
 | --- | ---------------------------------------------------------- |
@@ -141,4 +141,4 @@ Each mutant was applied to the source, then run against the derivation unit test
 
 ### 4.1 Final pass
 
-Pending at the time of writing; the result is recorded in the PR description.
+**24 of 24 killed** on the final executable code (`a17c01d`): 13 by the unit tests (M01, M03–M06, M09, M10, M13, M14, M19, M22–M24) and 11 by the acceptance suite (M02, M07, M08, M11, M12, M15–M18, M20, M21). The source was restored after each mutant (tree clean afterwards).
