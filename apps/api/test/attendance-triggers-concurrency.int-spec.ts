@@ -10,7 +10,12 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { ATTENDANCE_EVIDENCE, UNDELIVERABLE } from './support/notifications.js';
 import type { TestKiosk } from './support/kiosk.js';
-import { edt, presenceWorld, type PresenceMember } from './support/presence-world.js';
+import {
+  edt,
+  PRESENCE_RULES,
+  presenceWorld,
+  type PresenceMember,
+} from './support/presence-world.js';
 import { connect } from './support/schedule-sql.js';
 import { assignmentVersion, movePreviewToken } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -327,6 +332,7 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
       where: { personId, processedAt: null },
       orderBy: [{ localDate: 'asc' }],
     });
+  const dateOf = (r: { localDate: Date }) => r.localDate.toISOString().slice(0, 10);
   const codeOf = (r: request.Response) => (r.body as { code?: string }).code;
   async function officeDuty(m: PresenceMember, date: string, from: string, to: string) {
     const occ = await world.duty(m.office!, date, from, to, 'Office duty');
@@ -468,91 +474,65 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
     }
   });
 
-  it('C4 (Q3, P1): a prospective policy change versus the derivation and versus a FOR UPDATE writer, both orders — no deadlock, never hidden by an acknowledgement', async () => {
-    for (const first of ['policy', 'consumer'] as const) {
-      const date = nextDay();
-      const m = await world.member({ office: true });
-      moveTo(edt(date, '22:00'));
-      const tok = await world.token(k1, m.cred);
-      expect(statusOf(await send(k1.capture(tok, 'CLOCK_IN', {})))).toBe(201);
-      const [item] = await pendingOf(m.id);
-      const owner = await world.owner();
-      const tomorrow = addDays(date, 1);
-      const pid = world.must(
-        await world.call(owner)(
-          'post',
-          '/attendance/policies',
-          {
-            name: `Prospective ${randomUUID().slice(0, 6)}`,
-            reason: 'Synthetic test policy',
-            revision: {
-              mode: 'TIMED',
-              rules: {
-                rounding: 'NONE',
-                approval: { required: true, blockingExceptionTypes: [] },
-                corrections: { employeeRequestsEnabled: false },
-                recordingMethods: ['KIOSK', 'MANUAL'],
-                kioskActions: ['CLOCK', 'BREAK'],
-                timed: {
-                  graceLateMinutes: null,
-                  graceEarlyDepartureMinutes: null,
-                  earlyArrival: 'UNSCHEDULED',
-                  unscheduledTimed: 'FLAG',
-                },
-                breaks: { kioskBreaksEnabled: true, classification: 'PAID' },
-                session: { maxSessionMinutes: 600, longSessionMinutes: null, requiredBreaks: [] },
+  it('C4 (Q3, P1; review M1, M2): a policy change committed while the consumer derives the day — never hidden by the acknowledgement (presence-only day, no session)', async () => {
+    const date = nextDay();
+    const m = await world.member();
+    // A presence-only day: an early confirmation of a 23:30 responsibility, no timed session,
+    // no day row yet; only the pending request.
+    const occ = await world.duty(m.masjid, date, '23:30', '23:55', 'Late responsibility');
+    await world.publish(world.masjid, date);
+    moveTo(edt(date, '23:10'));
+    expect(statusOf(await confirm(k1, await world.token(k1, m.cred), occ.id))).toBe(201);
+    const [item] = await pendingOf(m.id);
+    expect(item).toBeDefined();
+    const owner = await world.owner();
+    const tomorrow = addDays(date, 1);
+    const pid = world.must(
+      await world.call(owner)(
+        'post',
+        '/attendance/policies',
+        {
+          name: `Prospective ${randomUUID().slice(0, 6)}`,
+          reason: 'Synthetic test policy',
+          revision: { mode: 'PRESENCE', rules: PRESENCE_RULES, effectiveFrom: tomorrow },
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => v as { id: string },
+    ).id;
+    let binding: Promise<request.Response> | null = null;
+    // The consumer has read its inputs (both watermark reads) and holds the request row; the
+    // binding commits its policy change now. Its producer finds the pending request, waits for
+    // the consumer's row lock, and inserts a NEW pending request after the acknowledgement.
+    await jobs.recompute.processOne(
+      { id: item!.id, person_id: m.id, local_date: item!.localDate },
+      {
+        beforeAcknowledge: async () => {
+          binding = send(
+            world.call(owner)(
+              'post',
+              '/attendance/policy-bindings',
+              {
+                policyId: pid,
+                level: 'ASSIGNMENT',
+                targetId: m.masjid,
+                effectiveFrom: tomorrow,
+                reason: 'Synthetic',
               },
-              effectiveFrom: tomorrow,
-            },
-          },
-          randomUUID(),
-        ),
-        201,
-        (v) => v as { id: string },
-      ).id;
-      const bindPolicy = () =>
-        send(
-          world.call(owner)(
-            'post',
-            '/attendance/policy-bindings',
-            {
-              policyId: pid,
-              level: 'ASSIGNMENT',
-              targetId: m.office,
-              effectiveFrom: tomorrow,
-              reason: 'Synthetic',
-            },
-            randomUUID(),
-          ),
-        );
-      const consumer = () =>
-        jobs.recompute.processOne({ id: item!.id, person_id: m.id, local_date: item!.localDate });
-      // A FOR UPDATE holder (as Phase 2 and publication take the Person): the policy's KEY
-      // SHARE waits for it, the consumer's NO KEY UPDATE too; neither deadlocks.
-      await lockPersons(m.id);
-      const a = first === 'policy' ? bindPolicy() : consumer();
-      await waiting(1);
-      const b = first === 'policy' ? consumer() : bindPolicy();
-      await waiting(2);
-      await release();
-      const [ra, rb] = await Promise.all([a, b]);
-      expect(statusOf((first === 'policy' ? ra : rb) as request.Response)).toBe(201);
-      // Whatever the order, the committed policy change is never hidden: a pending request
-      // remains for the day unless the consumer derived after the policy committed.
-      const pending = await pendingOf(m.id);
-      const processed = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
-        where: { id: item!.id },
-      });
-      const binding = await prisma.attendancePolicyBinding.findFirstOrThrow({
-        where: { policyId: pid },
-      });
-      expect(
-        pending.some((r) => r.reason === 'POLICY_CHANGED' || r.reason === 'EVENT') ||
-          (processed.processedAt !== null && processed.processedAt >= binding.createdAt),
-      ).toBe(true);
-      await jobs.recompute.run();
-      expect(await pendingOf(m.id)).toEqual([]);
-    }
+              randomUUID(),
+            ),
+          );
+          await waiting(1);
+        },
+      },
+    );
+    expect(statusOf(await binding!)).toBe(201);
+    const after = await pendingOf(m.id);
+    expect(after.map((r) => r.reason)).toEqual(['POLICY_CHANGED']);
+    expect(dateOf(after[0]!)).toBe(date);
+    await jobs.recompute.run();
+    expect(await pendingOf(m.id)).toEqual([]);
   });
 
   it('C5 (Q1): the publication hook refuses (409, nothing written) a busy Person no caller pre-locked; a retry succeeds', async () => {

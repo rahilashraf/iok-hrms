@@ -1473,8 +1473,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
         200,
         (v) => v,
       );
-      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
-        [date, 'OVERLAP_REVOKED'],
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'OVERLAP_REVOKED',
       ]);
       await drain();
       // Approved again at 12:00 while the session is open: 11:00–12:00 stays UNAUTHORIZED.
@@ -1483,8 +1484,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id } });
       expect(row.approvedAt.getTime()).toBeGreaterThanOrEqual(at(date, '12:00'));
       expect(row.approvedAt.getTime()).toBeLessThan(at(date, '12:01'));
-      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
-        [date, 'OVERLAP_AUTHORIZED'],
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'OVERLAP_AUTHORIZED',
       ]);
       moveTo(at(date, '15:30'));
       await clockOut(m);

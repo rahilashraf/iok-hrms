@@ -1025,6 +1025,16 @@ export function mapPolicyDatabaseError(error: unknown): unknown {
   if (error instanceof AppException) return error;
   const cause = databaseCause(error);
   const message = cause.message ?? '';
+  // Batch 4.5B-1 (review L1): the policy producer's KEY SHARE locks can meet a publication's
+  // later Person batch (40P01) or outlast the transaction limit (P2028): retryable, nothing
+  // written.
+  const prismaCode = (error as { code?: unknown }).code;
+  if (cause.code === '40P01' || prismaCode === 'P2028') {
+    return new AppException('CONFLICT', {
+      detail:
+        'Attendance was being updated for the affected people. Nothing was changed; try again.',
+    });
+  }
   if (cause.code === '23P01' && message.includes('attendance_policy_bindings')) {
     return new AppException('POLICY_BINDING_CONFLICT', {
       detail: 'Another binding for this target covers those dates.',

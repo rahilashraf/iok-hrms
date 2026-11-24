@@ -309,7 +309,7 @@ export async function requestPublicationRederivation(
 ): Promise<number> {
   const changed = materiallyChanged(input.before, input.after);
   const spans = spansOf(changed, input.before, input.after);
-  const presenceRows =
+  let presenceRows =
     input.presence && input.touched.length > 0
       ? await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
           SELECT DISTINCT p.person_id, p.occurrence_local_date AS local_date
@@ -319,11 +319,23 @@ export async function requestPublicationRederivation(
       : [];
   const persons = new Set([...spanPersons(spans), ...presenceRows.map((r) => r.person_id)]);
   if (persons.size === 0) return 0;
-  await lockLatePersonsNowait(
-    tx,
-    persons,
-    'Attendance was recorded for this schedule while it was being published. Please publish again.',
-  );
+  const busy =
+    'Attendance was recorded for this schedule while it was being published. Please publish again.';
+  await lockLatePersonsNowait(tx, persons, busy);
+  // Review L2: a confirmation by a Person nobody pre-locked may have committed between the read
+  // above and the lock; read again, and lock (NOWAIT) anyone new before using the rows.
+  if (input.presence && input.touched.length > 0) {
+    presenceRows = await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
+      SELECT DISTINCT p.person_id, p.occurrence_local_date AS local_date
+      FROM presence_confirmations p
+      WHERE p.status IN ('CONFIRMED', 'FLAGGED')
+        AND p.occurrence_id = ANY(${[...input.touched]}::uuid[])`;
+    await lockLatePersonsNowait(
+      tx,
+      presenceRows.map((r) => r.person_id).filter((p) => !persons.has(p)),
+      busy,
+    );
+  }
   const days: PersonDay[] = [
     ...presenceRows.map((r) => ({
       personId: r.person_id,
@@ -453,8 +465,9 @@ export async function requestPersonRederivation(
  * Policy revisions and bindings are prospective (`effective_from` after the organization's
  * today), so the only Person-days whose derivation can change are those dated on or after it:
  * days whose window reaches it (a day row up to two days before: a window rebuilds the
- * assignment-days two days on), sessions owned by the day before (they may run into it), early
- * presence confirmations and the projections of future days. They are found from the dated
+ * assignment-days two days on), sessions owned by the day before (they may run into it), and
+ * pending requests on those dates (early presence confirmations not derived yet, and days a
+ * consumer is deriving right now). They are found from the dated
  * rows (indexed by local date, so the selection is bounded by how few dated rows exist on or
  * after a future date, never an organization scan), kept when the Person has an assignment the
  * changed target can resolve through (currently or in its context history; ORGANIZATION: all),
@@ -490,6 +503,13 @@ export async function requestPolicyRederivation(
       UNION
       SELECT person_id, local_date FROM timed_sessions
       WHERE local_date >= ${input.effectiveFrom}::date - 1 AND status <> 'VOID'
+      -- Review M1: a pending request (an early presence confirmation's, or one a consumer is
+      -- deriving right now whose day row is not committed yet). Upserting it waits for the
+      -- consumer's row lock and then inserts a NEW pending request, so a policy change that
+      -- commits after the consumer read its inputs is never hidden by its acknowledgement.
+      UNION
+      SELECT person_id, local_date FROM attendance_recompute_requests
+      WHERE processed_at IS NULL AND local_date >= ${input.effectiveFrom}::date - 2
     )
     SELECT DISTINCT c.person_id, c.local_date FROM cand c
     WHERE EXISTS (SELECT 1 FROM t WHERE t.level = 'ORGANIZATION')
@@ -512,8 +532,11 @@ export async function requestPolicyRederivation(
   // waits for the other Person — a cycle. So every Person's KEY SHARE is taken FIRST, ascending,
   // in one statement, before any request row. KEY SHARE never conflicts with the attendance
   // actors' FOR NO KEY UPDATE (capture, consumer, jobs): they are never blocked. It waits only
-  // for a FOR UPDATE writer (Phase 2, publication), which locks Persons ascending (the shared
-  // access lock) or runs alone (the exclusive one), and never waits for policy rows.
+  // for a FOR UPDATE writer (Phase 2, publication), which never waits for policy rows. Such a
+  // writer locks Persons ascending within one statement, but a publication may lock a further
+  // ascending batch later (its M1 and presence rounds), so a cycle on Person locks alone is
+  // possible in principle (review L1): PostgreSQL then aborts one transaction, and the policy
+  // writer maps it to a retryable 409 (mapPolicyDatabaseError), nothing written.
   await tx.$queryRaw`
     SELECT id FROM persons WHERE id = ANY(${[...new Set(rows.map((r) => r.person_id))]}::uuid[])
     ORDER BY id FOR KEY SHARE`;

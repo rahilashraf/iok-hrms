@@ -678,9 +678,11 @@ export class OverlapService {
               // can change (pieces at or after its instant: sessions owned by that date or the day
               // before), in this transaction. Never retroactive: earlier pieces are unchanged.
               const effectiveDate = localDate(effectiveAt, await this.timeZone(tx));
+              // Review L3: through the authorization's last date (unbounded unless TEMPORARY):
+              // future projections and early evidence are re-derived too (the Person's own rows).
               await requestPersonRederivation(tx, {
                 personId: input.personId,
-                ranges: [{ from: effectiveDate, to: effectiveDate }],
+                ranges: [{ from: effectiveDate, to: input.validTo ?? null }],
                 reason: 'OVERLAP_AUTHORIZED',
                 sourceRef: id,
                 at: effectiveAt,
@@ -930,7 +932,12 @@ export class OverlapService {
           const effectiveDate = localDate(effectiveAt, await this.timeZone(tx));
           await requestPersonRederivation(tx, {
             personId: row.person_id,
-            ranges: [{ from: effectiveDate, to: effectiveDate }],
+            ranges: [
+              {
+                from: effectiveDate,
+                to: row.valid_to ? fromDbDate(row.valid_to) : null,
+              },
+            ],
             reason: 'OVERLAP_REVOKED',
             sourceRef: id,
             at: effectiveAt,
