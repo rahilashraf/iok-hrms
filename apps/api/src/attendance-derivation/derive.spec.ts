@@ -369,4 +369,24 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     expect(keys.every((k) => k.length <= 200)).toBe(true);
     expect(deriveWindow(canonical({ authorizations: [] }), new Set()).owners[0]!.exceptions.map((e) => e.dedupe)).toEqual(keys);
   });
+
+  it('a material change of an unworked scheduled segment (its fingerprint: e.g. the work location) changes the hash', () => {
+    const seg = segment(A, PS, at(D, '18:00'), at(D, '19:00'));
+    const base = deriveWindow(inputs({ segments: [seg] }), new Set());
+    const moved = deriveWindow(inputs({ segments: [{ ...seg, workLocationId: 'elsewhere', fingerprint: Buffer.alloc(32, 9) }] }), new Set());
+    expect(moved.owners[0]!.hash!.equals(base.owners[0]!.hash!)).toBe(false);
+    expect(moved.assignmentDays[0]!.hash!.equals(base.assignmentDays[0]!.hash!)).toBe(false);
+  });
+
+  it('P4-D17 clipping: evidence of the shared session outside an assignment’s windows does not change that assignment-day’s hash', () => {
+    const at1530 = deriveWindow(canonical(), new Set());
+    const later = canonical();
+    const at1600 = deriveWindow(
+      { ...later, sessions: [{ ...later.sessions[0]!, end: at(D, '16:00') }] },
+      new Set(),
+    );
+    const h = (r: typeof at1530) => r.assignmentDays.find((x) => x.assignmentId === B)!.hash!.toString('hex');
+    expect(h(at1600)).toBe(h(at1530));
+    expect(at1600.owners[0]!.hash!.equals(at1530.owners[0]!.hash!)).toBe(false);
+  });
 });
