@@ -67,6 +67,7 @@ export function dedupeKey(type: string, ...parts: readonly (string | number)[]):
 export const ALLOCATION_DECISIONS_INPUT = { schema: 1, items: [] as Canonical[] } as const;
 
 export type DerivedState = 'FULL' | 'PROVISIONAL' | 'UNDERIVABLE';
+export type AssignmentDayState = DerivedState | 'PHYSICAL_ONLY';
 
 export interface AllocationRow {
   readonly ownerDate: string;
@@ -130,7 +131,7 @@ export interface OwnerDayResult {
 export interface AssignmentDayResult {
   readonly date: string;
   readonly assignmentId: string;
-  readonly state: DerivedState;
+  readonly state: AssignmentDayState;
   readonly underivableCode: string | null;
   readonly attributedMs: number;
   readonly attributedScheduledMs: number;
@@ -336,6 +337,10 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
   for (const s of owned) {
     if (!inputs.sessionRules.has(s.rulesRevisionId)) return underivable('SESSION_RULES_UNAVAILABLE');
   }
+  // AI3 is a database exclusion; should evidence ever overlap, nothing is guessed (Q11).
+  if (closed.reduce((t, s) => t + (s.end - s.start), 0) !== measure(physical)) {
+    return underivable('SESSIONS_OVERLAP');
+  }
 
   const allocations: AllocationRow[] = [];
   const exceptions: RaisedException[] = [];
@@ -439,9 +444,9 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
               startAt: iso(m.p.start),
               endAt: iso(m.p.end),
               overlappingAssignments: m.unauthorizedWith.length,
+              occurrenceId: r.seg.occurrenceId,
             },
             sessionId: session.id,
-            occurrenceId: r.seg.occurrenceId,
             ownerProgramId: r.seg.programId,
           });
         }
@@ -554,9 +559,8 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
           localDate: r.seg.localDate,
           derivationOwnerDate: date,
           dedupe: dedupeKey('LOCATION_MISMATCH', eventId, r.seg.key),
-          details: { at: iso(at) },
+          details: { at: iso(at), occurrenceId: r.seg.occurrenceId },
           eventId,
-          occurrenceId: r.seg.occurrenceId,
           ownerProgramId: r.seg.programId,
         });
       }
@@ -763,13 +767,37 @@ export function deriveWindow(
       const touchingSessions = inputs.sessions.filter(
         (s) =>
           aSegs.some((g) =>
-            overlaps({ start: g.start, end: g.end }, { start: s.start, end: s.end ?? Number.MAX_SAFE_INTEGER }),
+            overlaps({ start: g.start, end: g.end }, { start: s.start, end: s.end ?? s.horizon }),
           ) || aAllocs.some((a) => a.sessionId === s.id),
       );
       const relevantOwners = new Set(touchingSessions.map((s) => s.ownerDate));
       const unresolved = aSegs.find((s) => !s.resolution.ok);
       const underivableOwner = [...relevantOwners].find((d) => ownerState.get(d) === 'UNDERIVABLE');
       const aPresence = presence.filter((p) => p.assignmentId === assignmentId);
+      const notDerived = [...relevantOwners].find((d) => {
+        const st = ownerState.get(d);
+        return st !== 'FULL' && st !== 'PROVISIONAL' && st !== 'UNDERIVABLE';
+      });
+      if (!unresolved && !underivableOwner && notDerived) {
+        // A contributing owner day has no valid derivation yet (pending, or physical-only after
+        // a transient failure): no value may stand (Q11), and the day is not provisional.
+        segmentDateComplete = false;
+        assignmentDays.push({
+          date,
+          assignmentId,
+          state: 'PHYSICAL_ONLY',
+          underivableCode: null,
+          attributedMs: 0,
+          attributedScheduledMs: 0,
+          paidBreakMs: 0,
+          unpaidBreakMs: 0,
+          presenceExpected: 0,
+          presenceConfirmed: 0,
+          presenceFlagged: 0,
+          hash: null,
+        });
+        continue;
+      }
       if (unresolved || underivableOwner) {
         segmentDateComplete = false;
         assignmentDays.push({
@@ -791,8 +819,8 @@ export function deriveWindow(
       }
       const provisional =
         touchingSessions.some((s) => s.status !== 'CLOSED') ||
-        // A contributing owner day that is provisional, or not (yet) fully derived.
-        [...relevantOwners].some((d) => ownerState.get(d) !== 'FULL');
+        // A contributing owner day that is provisional (open or unresolved evidence).
+        [...relevantOwners].some((d) => ownerState.get(d) === 'PROVISIONAL');
       const allocated = union(aAllocs.map((a) => ({ start: a.start, end: a.end })));
       const unpaidParts: Interval[] = [];
       const paidParts: Interval[] = [];
@@ -888,7 +916,7 @@ export function deriveWindow(
     // owner day is not validly derived (nothing would be certain yet).
     for (const seg of segs.filter(timed)) {
       const touchingSessions = inputs.sessions.filter((s) =>
-        overlaps({ start: seg.start, end: seg.end }, { start: s.start, end: s.end ?? Number.MAX_SAFE_INTEGER }),
+        overlaps({ start: seg.start, end: seg.end }, { start: s.start, end: s.end ?? s.horizon }),
       );
       const uncertain =
         touchingSessions.some((s) => s.status !== 'CLOSED') ||
@@ -905,8 +933,10 @@ export function deriveWindow(
         (a) => a.segmentKeyOrFingerprint === fp && a.segmentStart === seg.start && a.segmentEnd === seg.end,
       );
       if (pieces.length === 0) continue;
-      const first = Math.min(...pieces.map((p) => p.start));
-      const last = Math.max(...pieces.map((p) => p.end));
+      const firstPiece = pieces.reduce((a, b) => (b.start < a.start ? b : a));
+      const lastPiece = pieces.reduce((a, b) => (b.end > a.end ? b : a));
+      const first = firstPiece.start;
+      const last = lastPiece.end;
       const r = seg.resolution as { graceLateMinutes: number | null; graceEarlyMinutes: number | null };
       if (r.graceLateMinutes !== null && first > seg.start + r.graceLateMinutes * 60_000) {
         segmentExceptions.push({
@@ -914,8 +944,8 @@ export function deriveWindow(
           localDate: date,
           derivationOwnerDate: date,
           dedupe: dedupeKey('LATE_START', inputs.personId, seg.key, iso(first)),
-          details: { scheduledAt: iso(seg.start), firstAt: iso(first) },
-          occurrenceId: seg.occurrenceId,
+          details: { scheduledAt: iso(seg.start), firstAt: iso(first), occurrenceId: seg.occurrenceId },
+          sessionId: firstPiece.sessionId,
           ownerProgramId: seg.programId,
         });
       }
@@ -925,8 +955,8 @@ export function deriveWindow(
           localDate: date,
           derivationOwnerDate: date,
           dedupe: dedupeKey('EARLY_DEPARTURE', inputs.personId, seg.key, iso(last)),
-          details: { scheduledEndAt: iso(seg.end), lastAt: iso(last) },
-          occurrenceId: seg.occurrenceId,
+          details: { scheduledEndAt: iso(seg.end), lastAt: iso(last), occurrenceId: seg.occurrenceId },
+          sessionId: lastPiece.sessionId,
           ownerProgramId: seg.programId,
         });
       }

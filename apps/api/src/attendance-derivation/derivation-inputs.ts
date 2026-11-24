@@ -1,4 +1,5 @@
 import type { AttendancePolicyRules } from '@iok/contracts';
+import { contextAt } from '../attendance/assignment-context.js';
 import { fromDbDate } from '../common/local-date.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import {
@@ -41,6 +42,8 @@ export interface SessionFact {
   readonly status: 'OPEN' | 'CLOSED' | 'UNRESOLVED';
   readonly start: number;
   readonly end: number | null;
+  /** The latest instant the session can cover while it has no end (AI3; ≤ start + 24 h). */
+  readonly horizon: number;
   readonly startEventId: string;
   readonly endEventId: string | null;
   readonly rulesRevisionId: string;
@@ -173,6 +176,49 @@ export function shiftDate(date: string, days: number): string {
   return d;
 }
 
+/**
+ * Review F3: a watermark of the derivation inputs the Person lock does NOT serialize (published
+ * duties and coverage, release requests, slots, overlap authorizations, the Person's assignments
+ * and their context history, policy bindings and revisions). Read before the window is loaded and
+ * again before it is written: under READ COMMITTED each statement sees the latest commits, so a
+ * change committed in between would otherwise yield a result built from mixed inputs. A changed
+ * watermark rolls the window back for a retry (nothing is acknowledged).
+ */
+export async function inputWatermark(tx: Tx, personId: string, center: string): Promise<string> {
+  const from = shiftDate(center, -3);
+  const to = shiftDate(center, 3);
+  const rows = await tx.$queryRaw<{ w: string | null }[]>`
+    WITH occ AS (
+      SELECT o.id FROM shift_occurrences o
+      WHERE o.person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT c.occurrence_id FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      WHERE c.substitute_person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+    )
+    SELECT md5(concat_ws('|',
+      (SELECT string_agg(concat_ws(',', o.id, o.published_revision, o.published_live, o.version), ';' ORDER BY o.id)
+         FROM shift_occurrences o WHERE o.id IN (SELECT id FROM occ)),
+      (SELECT string_agg(concat_ws(',', c.id, c.published_revision, c.published_status, c.version), ';' ORDER BY c.id)
+         FROM coverage_assignments c WHERE c.occurrence_id IN (SELECT id FROM occ)),
+      (SELECT string_agg(concat_ws(',', q.id, q.published_revision, q.version), ';' ORDER BY q.id)
+         FROM coverage_requirements q WHERE q.occurrence_id IN (SELECT id FROM occ)),
+      (SELECT string_agg(concat_ws(',', r.id, r.management, r.version), ';' ORDER BY r.id)
+         FROM responsibility_slots r WHERE r.id IN (SELECT o.slot_id FROM shift_occurrences o WHERE o.id IN (SELECT id FROM occ))),
+      (SELECT string_agg(concat_ws(',', a.id, a.version), ';' ORDER BY a.id)
+         FROM overlap_authorizations a WHERE a.person_id = ${personId}::uuid),
+      (SELECT string_agg(concat_ws(',', a.id, a.version), ';' ORDER BY a.id)
+         FROM assignments a WHERE a.person_id = ${personId}::uuid),
+      (SELECT concat_ws(',', count(*), max(h.recorded_at), max(h.valid_to))
+         FROM assignment_context_history h WHERE h.person_id = ${personId}::uuid),
+      (SELECT concat_ws(',', count(*), max(b.created_at), sum(b.version), max(b.effective_to))
+         FROM attendance_policy_bindings b),
+      (SELECT concat_ws(',', count(*), max(v.created_at), max(v.effective_to))
+         FROM attendance_policy_revisions v)
+    )) AS w`;
+  return rows[0]?.w ?? '';
+}
+
 export async function loadWindow(tx: Tx, personId: string, center: string): Promise<WindowInputs> {
   const owners = [shiftDate(center, -1), center, shiftDate(center, 1)];
   const aggregateDates = datesBetween(shiftDate(center, -2), shiftDate(center, 2));
@@ -191,6 +237,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       status: 'OPEN' | 'CLOSED' | 'UNRESOLVED';
       start_at: Date;
       end_at: Date | null;
+      horizon_at: Date;
       start_event_id: string;
       end_event_id: string | null;
       session_rules_revision_id: string;
@@ -200,7 +247,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       breaks: { id: string; s: string; e: string | null }[];
     }[]
   >`
-    SELECT s.id, s.local_date, s.status::text AS status, s.start_at, s.end_at, s.start_event_id,
+    SELECT s.id, s.local_date, s.status::text AS status, s.start_at, s.end_at, s.horizon_at, s.start_event_id,
            s.end_event_id, s.session_rules_revision_id,
            ds.work_location_id AS start_location, de.work_location_id AS end_location,
            es.declared_assignment_id,
@@ -224,6 +271,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     status: s.status,
     start: ms(s.start_at),
     end: s.end_at ? ms(s.end_at) : null,
+    horizon: ms(s.horizon_at),
     startEventId: s.start_event_id,
     endEventId: s.end_event_id,
     rulesRevisionId: s.session_rules_revision_id,
@@ -299,16 +347,25 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       releaseRequests,
     });
     const outcome = resolveFromFacts(policyFacts, assignmentId, s.localDate, new Date(s.startAt));
-    const resolution: SegmentResolution = outcome.ok
-      ? {
-          ok: true,
-          revisionId: outcome.resolution.revisionId,
-          mode: outcome.resolution.mode,
-          classification: outcome.resolution.rules.breaks?.classification ?? null,
-          graceLateMinutes: outcome.resolution.rules.timed?.graceLateMinutes ?? null,
-          graceEarlyMinutes: outcome.resolution.rules.timed?.graceEarlyDepartureMinutes ?? null,
-        }
-      : { ok: false, code: outcome.code };
+    const facts = policyFacts.assignments.get(assignmentId);
+    // Q7: the assignment's historical context at the segment's start must be reliably recorded,
+    // whatever policy level wins (an ASSIGNMENT binding does not consult it); never invented.
+    const context = facts ? contextAt(facts.intervals, new Date(s.startAt)) : { kind: 'UNKNOWN' as const };
+    const resolution: SegmentResolution = !outcome.ok
+      ? { ok: false, code: outcome.code }
+      : context.kind === 'UNKNOWN'
+        ? { ok: false, code: 'ASSIGNMENT_CONTEXT_UNRECORDED' }
+        : outcome.resolution.mode === 'TIMED' && !outcome.resolution.rules.breaks
+          ? // A TIMED policy without break rules cannot classify a break (Q5 spirit): fail closed.
+            { ok: false, code: 'BREAK_CLASSIFICATION_MISSING' }
+          : {
+              ok: true,
+              revisionId: outcome.resolution.revisionId,
+              mode: outcome.resolution.mode,
+              classification: outcome.resolution.rules.breaks?.classification ?? null,
+              graceLateMinutes: outcome.resolution.rules.timed?.graceLateMinutes ?? null,
+              graceEarlyMinutes: outcome.resolution.rules.timed?.graceEarlyDepartureMinutes ?? null,
+            };
     return {
       key: `${role}:${s.occurrenceId}:${s.coverageAssignmentId ?? '-'}:${startAt}:${endAt}`,
       role,

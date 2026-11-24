@@ -142,6 +142,7 @@ function session(start: number, end: number | null, breaks: [number, number][] =
     status: end === null ? 'OPEN' : 'CLOSED',
     start,
     end,
+    horizon: start + 16 * H,
     startEventId: '0193c000-0000-7000-8000-00000000e001',
     endEventId: end === null ? null : '0193c000-0000-7000-8000-00000000e002',
     rulesRevisionId: 'pO-r',
@@ -388,5 +389,43 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     const h = (r: typeof at1530) => r.assignmentDays.find((x) => x.assignmentId === B)!.hash!.toString('hex');
     expect(h(at1600)).toBe(h(at1530));
     expect(at1600.owners[0]!.hash!.equals(at1530.owners[0]!.hash!)).toBe(false);
+  });
+
+  it('review F2: an open session is bounded by its horizon — it never makes a later date provisional', () => {
+    const D2 = '2027-06-17';
+    const r = deriveWindow(
+      inputs({
+        aggregateDates: [D, D2],
+        storedDayStates: new Map([[D2, 'FULL']]),
+        sessions: [session(at(D, '08:00'), null)],
+        segments: [segment(A, PS, at(D2, '09:00'), at(D2, '12:00'), { localDate: D2 })],
+      }),
+      new Set(),
+    );
+    expect(r.assignmentDays.find((x) => x.date === D2)!.state).toBe('FULL');
+    expect(r.segmentExceptionDates).toContain(D2);
+  });
+
+  it('review F5: an assignment-day reached by an owner day without a valid derivation is PHYSICAL_ONLY, never PROVISIONAL', () => {
+    const prev = '2027-06-14';
+    const overnight = session(at(prev, '22:00'), at(D, '02:00'), [], { ownerDate: prev });
+    const r = deriveWindow(
+      inputs({
+        storedDayStates: new Map([[prev, 'PHYSICAL_ONLY']]),
+        sessions: [overnight],
+        segments: [segment(A, PS, at(D, '00:00'), at(D, '02:00'))],
+      }),
+      new Set(),
+    );
+    const ad = r.assignmentDays.find((x) => x.assignmentId === A)!;
+    expect([ad.state, ad.hash]).toEqual(['PHYSICAL_ONLY', null]);
+  });
+
+  it('review F11: overlapping closed sessions (should the AI3 exclusion ever be bypassed) make the day UNDERIVABLE', () => {
+    const r = deriveWindow(
+      inputs({ sessions: [session(at(D, '08:00'), at(D, '12:00')), session(at(D, '11:00'), at(D, '13:00'))] }),
+      new Set(),
+    );
+    expect([r.owners[0]!.state, r.owners[0]!.underivableCode]).toEqual(['UNDERIVABLE', 'SESSIONS_OVERLAP']);
   });
 });

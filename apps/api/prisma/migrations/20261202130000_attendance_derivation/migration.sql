@@ -42,6 +42,10 @@ ALTER TABLE "attendance_days"
   ADD COLUMN "presence_confirmed_count" INTEGER,
   ADD COLUMN "presence_flagged_count" INTEGER;
 
+-- Job status counts UNDERIVABLE days (aggregate only) without scanning the table.
+CREATE INDEX "attendance_days_underivable_idx" ON "attendance_days"("local_date")
+  WHERE "derivation_state" = 'UNDERIVABLE';
+
 ALTER TABLE "attendance_days" ADD CONSTRAINT "attendance_days_derivation_check" CHECK (
   (
     "derivation_state" = 'PHYSICAL_ONLY'

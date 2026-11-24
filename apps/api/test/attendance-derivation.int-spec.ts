@@ -1111,6 +1111,37 @@ describe('full attendance derivation (PostgreSQL)', () => {
       }
     });
 
+    it('review F3: an input the Person lock does not serialize, committed while the window is read, rolls the derivation back for a retry', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      let calls = 0;
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${m.id}::uuid FOR NO KEY UPDATE`;
+          const spy = new Proxy(tx, {
+            get(target, key) {
+              if (key === '$queryRaw') {
+                return async (...args: unknown[]) => {
+                  calls++;
+                  // After the first watermark read: an authorization revocation commits on
+                  // another connection (no Person lock is involved).
+                  if (calls === 3) await revokeAt(auth, at(date, '12:00'));
+                  return (target.$queryRaw as (...a: unknown[]) => Promise<unknown>)(...args);
+                };
+              }
+              return Reflect.get(target, key) as unknown;
+            },
+          });
+          await deriveAndStore(spy, m.id, date, clock.now(), [date]);
+        }),
+      ).rejects.toMatchObject({ code: 'DERIVATION_INPUT_CHANGED' });
+      // Nothing was written; the queue derives it consistently afterwards.
+      expect(await allocations(m.id)).toEqual([]);
+      await drain();
+      const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h.map((a) => a.overlapStatus)).toEqual(['AUTHORIZED', 'UNAUTHORIZED']);
+    });
+
     it('a worker that claimed and stopped: the lease expires and another worker derives the day', async () => {
       const m = await member(['school']);
       const date = nextDay();

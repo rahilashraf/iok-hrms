@@ -12,7 +12,7 @@ import {
   deriveWindow,
 } from './derive.js';
 import { PRESENCE_FINGERPRINT_VERSION } from '../attendance-presence/presence-responsibilities.js';
-import { type SessionFact, loadWindow } from './derivation-inputs.js';
+import { type SessionFact, inputWatermark, loadWindow } from './derivation-inputs.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -108,7 +108,8 @@ async function supersedeCancelledPrompts(
   >`
     SELECT x.id, x.local_date, x.occurrence_id, o.published_live AS live, o.person_id AS holder,
            EXISTS (SELECT 1 FROM coverage_assignments c
-                   WHERE c.occurrence_id = x.occurrence_id AND c.substitute_person_id = ${personId}::uuid) AS had_coverage
+                   WHERE c.occurrence_id = x.occurrence_id AND c.substitute_person_id = ${personId}::uuid
+                     AND c.published_revision IS NOT NULL) AS had_coverage
     FROM attendance_exceptions x JOIN shift_occurrences o ON o.id = x.occurrence_id
     WHERE x.person_id = ${personId}::uuid AND x.type = 'PRESENCE_NOT_CONFIRMED' AND x.status = 'OPEN'
       AND x.local_date = ANY(${[...dates]}::date[])`;
@@ -121,8 +122,9 @@ async function supersedeCancelledPrompts(
     } else if (r.holder !== personId && r.had_coverage && !mine.some((s) => s.role === 'COVERAGE')) {
       reason = 'PUBLISHED_COVERAGE_WITHDRAWN';
     }
-    if (reason === null) continue;
+    // The causal derivation is recorded (Q4): no superseding without it.
     const hash = hashes.get(r.local_date.toISOString().slice(0, 10)) ?? null;
+    if (reason === null || hash === null) continue;
     await tx.$executeRaw`
       UPDATE attendance_exceptions
       SET status = 'SUPERSEDED', superseded_at = ${now}::timestamptz, superseded_reason = ${reason},
@@ -198,7 +200,8 @@ async function upsertAssignmentDays(
   at: Date,
 ): Promise<void> {
   if (rows.length === 0) return;
-  const v = (r: AssignmentDayResult, n: number) => (r.state === 'UNDERIVABLE' ? null : n);
+  const v = (r: AssignmentDayResult, n: number) =>
+    r.state === 'FULL' || r.state === 'PROVISIONAL' ? n : null;
   await tx.$executeRaw`
     INSERT INTO attendance_day_assignments (person_id, local_date, assignment_id, derivation_state,
       derivation_version, derivation_hash, underivable_code, attributed_ms, attributed_scheduled_ms,
@@ -302,6 +305,7 @@ export async function deriveAndStore(
   pendingDates: readonly string[] = [center],
 ): Promise<StoredWindow> {
   await enableDerivationWrites(tx);
+  const watermark = await inputWatermark(tx, personId, center);
   const loaded = await loadWindow(tx, personId, center);
   // Only Person-days with evidence, a request or an earlier row get a day row: a neighbouring
   // date with nothing on it is derived (it may own nothing) but not materialized.
@@ -314,6 +318,12 @@ export async function deriveAndStore(
   );
   const inputs = { ...loaded, owners: materialized };
   const result = deriveWindow(inputs, loaded.existingAssignmentDays);
+  // Review F3: nothing the Person lock does not serialize changed while the inputs were read.
+  if ((await inputWatermark(tx, personId, center)) !== watermark) {
+    throw Object.assign(new Error('derivation inputs changed while they were read'), {
+      code: 'DERIVATION_INPUT_CHANGED',
+    });
+  }
 
   for (const o of result.owners) {
     // The physical projection (4.3B semantics, physical version 1) and the full derivation of
@@ -378,7 +388,8 @@ export async function deriveAndStore(
   await supersedeStaleSegments(
     tx,
     personId,
-    result.segmentExceptionDates,
+    // Only dates whose own derivation (and causal hash) is part of this window (Q4).
+    result.segmentExceptionDates.filter((d) => ownerHashes.get(d)),
     result.segmentExceptions.map((e) => e.dedupe),
     ownerHashes,
     at,
