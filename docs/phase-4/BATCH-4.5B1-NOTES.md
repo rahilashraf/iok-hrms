@@ -165,6 +165,9 @@ All approved; the test changes follow the decisions and weaken no unchanged rule
 - **N-B4** (resolved by this batch): the late-lock defect. Fixed and regression-tested (G1–G4); closed only on merge.
 - **PB1** (resolved): the P1 implicit-key-share ordering (§6).
 - **PB2** (open): application/database clock skew. Overlap instants and evidence now share the application clock; request `created_at` from a publication is still the database transaction start, and the queue lease uses the application clock (existing residuals).
+- **PB4** (open, **Owner decision**, review M3): slot management is read from the working slot by the derivation but from the published slot revision by the fingerprint. A working-only change enqueues nothing. Options and recommendation: BATCH-4.5B1-SECURITY-REVIEW §1.
+- **PB5** (open): a slot-only management change enqueues requests but raises no warning (review L4).
+- **PB6** (open): the warning reveals to a publisher that a holder or substitute has overlapping evidence, in any program (Q8: occurrence ids only); revisit with the 4.5B-2 privacy rules.
 - **PB3** (open): `ATTENDANCE_EVIDENCE_AFFECTED` is evaluated for manual publication only (Q7). An impact or Move change to a duty with evidence is recomputed but not warned; only unstarted duties move, so the evidence is early confirmations or an open early session.
 
 **Carried forward unchanged:** R-4.5A-1…8 except R-4.5A-5, which is closed by these triggers on merge (Phase 2/3 changes now enqueue). Plus the 4.3B L2 wording, N09, the session-rules prefetch race, the application-clock lease, the meanings of 409 (now also the W2 and NOWAIT refusals), today's-age protection, preservation holds, attendance-evidence retention, safeguarding, direct/session database connections, F8 role separation, the bundled dependencies, kiosk nonce-bootstrap replay and IPv6 throttling, the 4.4 publication NOWAIT limitation, historical-context limitations, and every production restriction.
