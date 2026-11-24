@@ -209,6 +209,33 @@ Evidence: `attendance-presence.int-spec.ts` (I), `attendance-presence-concurrenc
 
 Not claimed in 4.4: manual responsibility confirmation (4.4-Q8, deferred); exception review actions and linking of unscheduled evidence (4.6); presence counts in day summaries (4.5).
 
+### 1.6 Batch 4.5A acceptance status
+
+Backend evidence: `attendance-derivation.int-spec.ts` (I, C), `attendance-derivation-migration.int-spec.ts` (I), `src/attendance-derivation/*.spec.ts` (U), `attendance-derivation-performance.perf-spec.ts` (P). Browser parts and 4.5B/4.6 parts are not claimed.
+
+| AT                     | Status             | 4.5A evidence                                                                                                                             | Remaining                                                                 |
+| ---------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| AT14                   | Complete (API)     | Unscheduled row, `UNSCHEDULED_ATTENDANCE`, no assignment or occurrence created; kiosk declaration stored as a hint, never applied (I)     | —                                                                         |
+| AT15                   | Complete           | Paid break not subtracted from physical or net unique; evidence kept (I, U)                                                               | —                                                                         |
+| AT16                   | Complete           | Unpaid break under both policies: unique 6.5 h, School 6.5 h, Hifdh 1.5 h, one clock-in (I, U)                                            | —                                                                         |
+| AT17                   | Complete (derived) | Auto-closed break evidence used as stored; nothing double-deducted (U, 4.3A I)                                                            | —                                                                         |
+| AT18                   | Complete           | 22:00–06:00 owned by the start date; allocations on the segments' dates; both assignment-days (I)                                         | —                                                                         |
+| AT19                   | Complete (derived) | Autumn 9 h and spring 7 h derived from instants (U); 4.3A/4.3B instants (I)                                                               | —                                                                         |
+| AT20                   | Complete           | One clock-in, allocations to both assignments, AUTHORIZED (I)                                                                             | —                                                                         |
+| AT21                   | Partial            | Unique 7 h, attributed 7 h + 2 h, never 9 h unique (I, U)                                                                                 | Timesheet and browser (4.8); API read (4.5B)                              |
+| AT21b                  | Partial            | Unique scheduled 7 h, attributed scheduled 9 h; PRESENCE adds no scheduled time and appears as counts (I)                                 | Day view API (4.5B), browser (4.8)                                        |
+| AT27                   | Complete           | A draft re-time changes no allocation or scheduled time (I)                                                                               | —                                                                         |
+| AT28                   | Complete           | ORIGINAL minus RELEASED; COVERAGE to the substitute's assignment; UNCOVERED never allocated; EXPLORING keeps the holder (I)               | —                                                                         |
+| AT29                   | Complete           | Both pieces AUTHORIZED with the shared authorization id (I)                                                                               | —                                                                         |
+| AT30                   | Partial            | Allocations kept; `UNAUTHORIZED_OVERLAP` BLOCKS_APPROVAL per side (I, U)                                                                  | Approval block (4.6)                                                      |
+| AT31                   | Partial            | Pieces of one assignment published under different programs keep each segment's program (U); kiosk and manual boundaries (4.3A/4.3B I)    | Mid-day transfer end to end with the 4.5B assignment trigger              |
+| AT59                   | Complete           | `LOCATION_MISMATCH` INFO only (I)                                                                                                         | —                                                                         |
+| AT74                   | Partial            | Revoked at 12:00: morning AUTHORIZED, afternoon UNAUTHORIZED; as-of (U boundaries, I); approval after an instant never authorizes it (Q2) | Revocation enqueues a recompute (4.5B)                                    |
+| AT76                   | Partial            | Durable requests drained; full acknowledgement only with the newest generation; physical-only fallback; lease expiry; races (I, C)        | Phase 3 publication path (4.5B); `409 ATTENDANCE_RECOMPUTE_PENDING` (4.6) |
+| AT79                   | Complete           | Mixed break: unique not reduced, only the unpaid attribution reduced; `REQUIRED_BREAK_NOT_TAKEN` (I, U)                                   | —                                                                         |
+| AT85                   | Deferred           | —                                                                                                                                         | 4.6 (Q3)                                                                  |
+| AT60, AT61, AT75, AT80 | Not in 4.5A        | —                                                                                                                                         | 4.5B (AT75 approval part 4.6)                                             |
+
 ## 2. Deterministic concurrency tests
 
 Every race in CONCURRENCY §4 is a barrier test.

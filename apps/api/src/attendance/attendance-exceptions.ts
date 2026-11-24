@@ -18,14 +18,38 @@ export type PresenceExceptionType =
   | 'PRESENCE_NOT_CONFIRMED'
   | 'SCHEDULE_CHANGED_AFTER_CAPTURE';
 
-export type RaisedExceptionType = PhysicalExceptionType | PresenceExceptionType;
+/** Batch 4.5A: the exceptions the full derivation raises (and may supersede, Q4). */
+export type DerivationExceptionType =
+  | 'UNSCHEDULED_ATTENDANCE'
+  | 'AMBIGUOUS_ALLOCATION'
+  | 'LATE_START'
+  | 'EARLY_DEPARTURE'
+  | 'UNAUTHORIZED_OVERLAP'
+  | 'REQUIRED_BREAK_NOT_TAKEN'
+  | 'LOCATION_MISMATCH';
+
+export const DERIVATION_EXCEPTION_TYPES: readonly DerivationExceptionType[] = [
+  'UNSCHEDULED_ATTENDANCE',
+  'AMBIGUOUS_ALLOCATION',
+  'LATE_START',
+  'EARLY_DEPARTURE',
+  'UNAUTHORIZED_OVERLAP',
+  'REQUIRED_BREAK_NOT_TAKEN',
+  'LOCATION_MISMATCH',
+];
+
+export type RaisedExceptionType =
+  PhysicalExceptionType | PresenceExceptionType | DerivationExceptionType;
 
 /**
  * P4-D16 default severities (ARCHITECTURE §8; event-specific exceptions only). Review prompts,
  * never misconduct. SCHEDULE_CHANGED_AFTER_CAPTURE is REVIEW: approval invalidation (when it
  * becomes BLOCKS) is Batch 4.5/4.6.
  */
-export const EXCEPTION_SEVERITY: Record<RaisedExceptionType, 'REVIEW' | 'BLOCKS_APPROVAL'> = {
+export const EXCEPTION_SEVERITY: Record<
+  RaisedExceptionType,
+  'INFO' | 'REVIEW' | 'BLOCKS_APPROVAL'
+> = {
   MISSING_CLOCK_IN: 'REVIEW',
   MISSING_CLOCK_OUT: 'BLOCKS_APPROVAL',
   BREAK_END_MISSING: 'REVIEW',
@@ -35,6 +59,14 @@ export const EXCEPTION_SEVERITY: Record<RaisedExceptionType, 'REVIEW' | 'BLOCKS_
   UNSCHEDULED_PRESENCE: 'BLOCKS_APPROVAL',
   PRESENCE_NOT_CONFIRMED: 'REVIEW',
   SCHEDULE_CHANGED_AFTER_CAPTURE: 'REVIEW',
+  // Batch 4.5A (P4-D13 grace: classification only; P4-D27 location: INFO only).
+  UNSCHEDULED_ATTENDANCE: 'BLOCKS_APPROVAL',
+  AMBIGUOUS_ALLOCATION: 'BLOCKS_APPROVAL',
+  LATE_START: 'INFO',
+  EARLY_DEPARTURE: 'INFO',
+  UNAUTHORIZED_OVERLAP: 'BLOCKS_APPROVAL',
+  REQUIRED_BREAK_NOT_TAKEN: 'REVIEW',
+  LOCATION_MISMATCH: 'INFO',
 };
 
 /**
@@ -58,19 +90,21 @@ export async function raiseException(
     readonly occurrenceId?: string;
     readonly confirmationId?: string;
     readonly ownerProgramId?: string | null;
+    /** Batch 4.5A: the derivation step that raised it (derivation types only). */
+    readonly derivationOwnerDate?: string | null;
   },
 ): Promise<boolean> {
   const inserted = await tx.$executeRaw`
     INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id,
-      session_id, break_id, occurrence_id, confirmation_id, owner_program_id, dedupe_key, details,
-      created_at, updated_at)
+      session_id, break_id, occurrence_id, confirmation_id, owner_program_id, derivation_owner_date,
+      dedupe_key, details, created_at, updated_at)
     VALUES (${uuid7(input.now.getTime())}::uuid, ${input.personId}::uuid, ${input.localDate}::date,
             ${input.type}::attendance_exception_type,
             ${EXCEPTION_SEVERITY[input.type]}::attendance_exception_severity,
             ${input.eventId ?? null}::uuid, ${input.sessionId ?? null}::uuid,
             ${input.breakId ?? null}::uuid, ${input.occurrenceId ?? null}::uuid,
             ${input.confirmationId ?? null}::uuid, ${input.ownerProgramId ?? null}::uuid,
-            ${input.dedupe}, ${JSON.stringify(input.details)}::jsonb,
+            ${input.derivationOwnerDate ?? null}::date, ${input.dedupe}, ${JSON.stringify(input.details)}::jsonb,
             ${input.now}::timestamptz, ${input.now}::timestamptz)
     ON CONFLICT (dedupe_key) WHERE status IN ('OPEN', 'RESOLVED', 'DISMISSED') DO NOTHING`;
   return inserted > 0;

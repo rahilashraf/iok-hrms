@@ -68,6 +68,13 @@ export async function forPerson(
   personId: string,
   from: string,
   to: string,
+  /**
+   * Batch 4.5A (internal): `overlaps: false` skips the `overlapAuthorizationIds` enrichment
+   * (left empty). The attendance derivation classifies overlaps itself, as of each instant
+   * (Q2), and never uses these current-status ids. `coverSought: false` skips the EXPLORING
+   * read (informational; `coverSought` stays false). Defaults: both enriched, as before.
+   */
+  options: { readonly overlaps?: boolean; readonly coverSought?: boolean } = {},
 ): Promise<DerivedSegment[]> {
   const duties = await reader.$queryRaw<DutyRow[]>`
     SELECT o.id, o.person_id, o.published_revision AS revision, r.assignment_id, r.program_id,
@@ -100,7 +107,7 @@ export async function forPerson(
   // R12.3 coverSought: an EXPLORING request (working state; informational only) overlapping an
   // ORIGINAL segment. Never absence.
   const exploring =
-    duties.length === 0
+    duties.length === 0 || options.coverSought === false
       ? []
       : await reader.$queryRaw<{ occurrence_id: string; s: Date; e: Date }[]>`
           SELECT occurrence_id, start_at AS s, end_at AS e FROM coverage_requirements
@@ -185,7 +192,7 @@ export async function forPerson(
   // published state, coverage included). Only overlaps that intersect the segment count, so a
   // holder released from the overlapping part carries none.
   const timed = out.filter((x) => x.role !== 'UNCOVERED');
-  if (timed.length > 1) {
+  if (timed.length > 1 && options.overlaps !== false) {
     const lo = new Date(Math.min(...timed.map((x) => Date.parse(x.startAt))));
     const hi = new Date(Math.max(...timed.map((x) => Date.parse(x.endAt))));
     const pairs = await overlapPairs(

@@ -556,14 +556,16 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
       where: { personId: m.id, localDate: new Date(`${date}T00:00:00Z`), processedAt: null },
     });
-    // The confirmation advanced the generation after the processed one: still pending.
+    // Batch 4.5A: the processed request was acknowledged (fully derived) with what it saw; the
+    // confirmation that waited for the Person opened a NEW pending request: never lost.
     expect(req.physicalGeneration).toBeGreaterThan(req.physicalProcessedGeneration);
+    expect(req.id).not.toBe(claimed!.id);
     await jobs.recompute.run();
     const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
       where: { id: req.id },
     });
     expect(after.physicalProcessedGeneration).toBe(after.physicalGeneration);
-    expect(after.processedAt).toBeNull();
+    expect(after.processedAt).not.toBeNull();
   });
 
   it('R15: two late confirmations of one occurrence after the prompt — one FLAGGED record, one 409', async () => {

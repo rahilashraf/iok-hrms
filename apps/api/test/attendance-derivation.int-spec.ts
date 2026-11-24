@@ -1,0 +1,1346 @@
+import { randomUUID } from 'node:crypto';
+import type { INestApplication } from '@nestjs/common';
+import type pg from 'pg';
+import type request from 'supertest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  type AttendancePolicyRules,
+  attendanceIdentitySchema,
+  coverageAssignmentSchema,
+  coverageRequirementSchema,
+  createKioskDeviceResponseSchema,
+  issuePinResponseSchema,
+  kioskIdentifyResponseSchema,
+  manualAttendanceEventResponseSchema,
+} from '@iok/contracts';
+import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
+import {
+  PHYSICAL_CLAIM_LEASE_MS,
+  PhysicalRecomputeJob,
+} from '../src/attendance-jobs/physical-recompute.job.js';
+import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
+import { ManualClock } from '../src/common/clock.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
+import { startApp, testConfig } from './helpers.js';
+import { type Actor, actorWith } from './support/access.js';
+import { signIn } from './support/identity.js';
+import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
+import { ackUndeliverable } from './support/notifications.js';
+import { withPreviewToken } from './support/publication.js';
+import { connect } from './support/schedule-sql.js';
+import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
+import { timetableClient } from './support/timetable.js';
+import { addDays } from './support/work.js';
+
+/**
+ * Phase 4, Batch 4.5A: the full attendance derivation (ARCHITECTURE §5, §7; OPEN-DECISIONS §0i,
+ * Q2–Q11; P4-D13, D14, D15, D27, D29, D33). Real API (manual and kiosk evidence), real Phase 3
+ * scheduling, coverage, overlap authorizations and publication, the real recompute consumer, a
+ * PostgreSQL scratch database and synthetic data only.
+ *
+ * The clock starts at 2027-06-01 12:00 Toronto (EDT); policies take effect the next day. Each
+ * scenario uses its own Person and a fresh later date, then moves the clock forward past the
+ * evidence it records (manual entries are past instants).
+ */
+describe('full attendance derivation (PostgreSQL)', () => {
+  const clock = new ManualClock(Date.UTC(2027, 5, 1, 16, 0, 0));
+  let scratch: ScratchDatabase;
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let t: ReturnType<typeof timetableClient>;
+  let jobs: AttendanceJobsService;
+  let owner: Actor;
+  let locationId: string;
+  let otherLocationId: string;
+  let position: string;
+  const programs: Record<'school' | 'hifdh' | 'hifdhPaid' | 'graced' | 'masjid', string> = {
+    school: '',
+    hifdh: '',
+    hifdhPaid: '',
+    graced: '',
+    masjid: '',
+  };
+  let k: TestKiosk;
+  let holder: pg.Client;
+  const START = '2027-06-01';
+  const d = (n: number) => addDays(START, n);
+  const MIN = 60_000;
+  const H = 60 * MIN;
+  const at = (date: string, hhmm: string, offset = '-04:00') =>
+    Date.parse(`${date}T${hhmm}:00.000${offset}`);
+  let day = 8;
+  const today = () =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(clock.now());
+  const nextDay = () => {
+    while (d(day) <= today()) day++;
+    return d(day++);
+  };
+
+  const base = {
+    rounding: 'NONE' as const,
+    approval: { required: true, blockingExceptionTypes: [] },
+    corrections: { employeeRequestsEnabled: false },
+  };
+  const timed = (
+    classification: 'PAID' | 'UNPAID',
+    grace: number | null = null,
+  ): AttendancePolicyRules => ({
+    ...base,
+    recordingMethods: ['KIOSK', 'MANUAL'],
+    kioskActions: ['CLOCK', 'BREAK'],
+    timed: {
+      graceLateMinutes: grace,
+      graceEarlyDepartureMinutes: grace,
+      earlyArrival: 'UNSCHEDULED',
+      unscheduledTimed: 'FLAG',
+    },
+    breaks: { kioskBreaksEnabled: true, classification },
+    session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
+  });
+  /** The organization default: NONE, whole-session rules only, no break classification (Q5). */
+  const orgRules = {
+    ...base,
+    recordingMethods: ['MANUAL'],
+    kioskActions: [],
+    session: {
+      maxSessionMinutes: 960,
+      longSessionMinutes: 900,
+      requiredBreaks: [{ afterMinutes: 360, minUnpaidMinutes: 30 }],
+    },
+  } satisfies AttendancePolicyRules;
+  const presenceRules = {
+    ...base,
+    recordingMethods: ['KIOSK'],
+    kioskActions: ['PRESENCE'],
+    presence: {
+      windowBeforeMinutes: 30,
+      windowAfterMinutes: 60,
+      outsideWindow: 'FLAG',
+      unscheduled: 'FLAG',
+      notConfirmedException: true,
+    },
+  } satisfies AttendancePolicyRules;
+
+  const call = (actor: Actor) => t.call.bind(null, actor);
+  const ok = <T>(res: request.Response, status: number, parse: (v: unknown) => T): T => {
+    if (res.status !== status)
+      throw new Error(`expected ${status}, got ${res.status}: ${res.text.slice(0, 600)}`);
+    return parse(res.body);
+  };
+  let ownerSignedInAt = 0;
+  async function freshOwner(): Promise<void> {
+    if (clock.now().getTime() - ownerSignedInAt < 10 * MIN) return;
+    owner = { user: owner.user, session: await signIn(app, owner.user) };
+    ownerSignedInAt = clock.now().getTime();
+  }
+  function moveTo(instant: number): void {
+    const delta = instant - clock.now().getTime();
+    if (delta > 0) clock.advance(delta);
+  }
+
+  async function policy(mode: 'TIMED' | 'PRESENCE' | 'NONE', rules: AttendancePolicyRules) {
+    return ok(
+      await call(owner)(
+        'post',
+        '/attendance/policies',
+        {
+          name: `Derivation ${mode} ${t.letters()}`,
+          reason: 'Synthetic test policy',
+          revision: { mode, rules, effectiveFrom: d(1) },
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => v as { id: string },
+    ).id;
+  }
+  async function bind(policyId: string, level: string, targetId?: string) {
+    ok(
+      await call(owner)(
+        'post',
+        '/attendance/policy-bindings',
+        {
+          policyId,
+          level,
+          ...(targetId ? { targetId } : {}),
+          effectiveFrom: d(1),
+          reason: 'Synthetic',
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => v,
+    );
+  }
+
+  interface Member {
+    readonly id: string;
+    readonly a: Partial<Record<keyof typeof programs, string>>;
+    readonly cred?: { number: string; pin: string };
+  }
+  async function member(
+    list: (keyof typeof programs)[],
+    opts: { pin?: boolean; workLocationId?: string } = {},
+  ): Promise<Member> {
+    await freshOwner();
+    const id = await t.person(owner, 'KNOWN_ADULT');
+    const eng = await t.engagement(owner, id, { kind: 'EMPLOYMENT', startDate: d(-60) });
+    const a: Member['a'] = {};
+    for (const p of list) {
+      a[p] = (
+        await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs[p],
+          startDate: d(-60),
+          ...(opts.workLocationId ? { workLocationId: opts.workLocationId } : {}),
+        })
+      ).id;
+    }
+    if (!opts.pin) return { id, a };
+    const identity = ok(
+      await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
+      200,
+      (v) => attendanceIdentitySchema.parse(v),
+    );
+    const issued = ok(
+      await call(owner)(
+        'post',
+        `/attendance/identities/${id}/pin`,
+        { reason: 'Synthetic' },
+        randomUUID(),
+      ),
+      200,
+      (v) => issuePinResponseSchema.parse(v),
+    );
+    return { id, a, cred: { number: identity.attendanceNumber as string, pin: issued.pin } };
+  }
+  async function duty(
+    assignmentId: string,
+    date: string,
+    from: string,
+    to: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    await freshOwner();
+    return t.duty(owner, {
+      assignmentId,
+      localDate: date,
+      localStartTime: from,
+      localEndTime: to,
+      label: 'Synthetic duty',
+      ...extra,
+    });
+  }
+  async function publish(programId: string, date: string, to = date) {
+    await freshOwner();
+    const body = await withPreviewToken(t, owner, ackUndeliverable({ programId, from: date, to }));
+    ok(await call(owner)('post', '/schedules/publications', body, randomUUID()), 201, (v) => v);
+  }
+  async function authorize(m: Member, a: string, b: string): Promise<string> {
+    await freshOwner();
+    return ok(
+      await call(owner)('post', '/schedules/overlap-authorizations', {
+        personId: m.id,
+        assignmentAId: a,
+        assignmentBId: b,
+        kind: 'STANDING',
+        compatibilityStatement: 'Synthetic: the duties share one classroom.',
+        reason: 'Synthetic overlap approval',
+      }),
+      201,
+      (v) => v as { id: string },
+    ).id;
+  }
+  /** Revoke at a chosen instant (the API stamps database time; the test clock lives in 2027). */
+  async function revokeAt(authorizationId: string, instant: number) {
+    await prisma.$executeRaw`
+      UPDATE overlap_authorizations SET status = 'REVOKED', revoked_at = ${new Date(instant)}::timestamptz,
+        revoked_by_id = ${owner.user.id}::uuid, revoke_reason = 'Synthetic revocation',
+        version = version + 1
+      WHERE id = ${authorizationId}::uuid`;
+  }
+  async function manual(personId: string, type: string, instant: number) {
+    await freshOwner();
+    return ok(
+      await call(owner)(
+        'post',
+        '/attendance/events',
+        { personId, type, occurredAt: new Date(instant).toISOString(), reason: 'Synthetic reason' },
+        randomUUID(),
+      ),
+      201,
+      (v) => manualAttendanceEventResponseSchema.parse(v),
+    );
+  }
+  /** One closed session (with optional breaks) recorded as manual evidence. */
+  async function session(
+    personId: string,
+    from: number,
+    to: number,
+    breaks: [number, number][] = [],
+  ) {
+    moveTo(to + MIN);
+    await manual(personId, 'CLOCK_IN', from);
+    for (const [s, e] of breaks) {
+      await manual(personId, 'BREAK_START', s);
+      await manual(personId, 'BREAK_END', e);
+    }
+    await manual(personId, 'CLOCK_OUT', to);
+  }
+  async function drain(): Promise<void> {
+    for (let i = 0; i < 20; i++) {
+      const r = await jobs.recompute.run();
+      if ((r.details?.claimed ?? 0) === 0) return;
+    }
+  }
+  const dayRow = (personId: string, date: string) =>
+    prisma.attendanceDay.findUniqueOrThrow({
+      where: { personId_localDate: { personId, localDate: new Date(`${date}T00:00:00Z`) } },
+    });
+  const assignmentDay = (personId: string, date: string, assignmentId: string) =>
+    prisma.attendanceDayAssignment.findUniqueOrThrow({
+      where: {
+        personId_localDate_assignmentId: {
+          personId,
+          localDate: new Date(`${date}T00:00:00Z`),
+          assignmentId,
+        },
+      },
+    });
+  const allocations = (personId: string) =>
+    prisma.attendanceAllocation.findMany({
+      where: { personId },
+      orderBy: [{ startAt: 'asc' }, { role: 'asc' }, { assignmentId: 'asc' }],
+    });
+  const exceptions = (personId: string, type?: string) =>
+    prisma.attendanceException.findMany({
+      where: { personId, ...(type ? { type: type as never } : {}) },
+      orderBy: { createdAt: 'asc' },
+    });
+  const ms = (n: bigint | null | undefined) => (n === null || n === undefined ? null : Number(n));
+  /** School 08:30–15:30 and Hifdh 11:00–13:00, both published, overlap authorized. */
+  async function schoolHifdh(hifdh: 'hifdh' | 'hifdhPaid' = 'hifdh') {
+    const m = await member(['school', hifdh]);
+    const date = nextDay();
+    const auth = await authorize(m, m.a.school!, m.a[hifdh]!);
+    const school = await duty(m.a.school!, date, '08:30', '15:30');
+    const hif = await duty(m.a[hifdh]!, date, '11:00', '13:00');
+    await publish(programs.school, date);
+    await publish(programs[hifdh], date);
+    return { m, date, auth, school, hif };
+  }
+
+  beforeAll(async () => {
+    scratch = await createScratchDatabase('derivation');
+    app = await startApp(
+      testConfig({
+        DATABASE_URL: scratch.url,
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        RATE_LIMIT_MAX: '100000',
+        TRUST_PROXY_HOPS: '1',
+      }),
+      { clock },
+    );
+    prisma = app.get(PrismaService);
+    jobs = app.get(AttendanceJobsService);
+    t = timetableClient(app);
+    owner = await actorWith(app, ['OWNER'], 'Synthetic Owner');
+    ownerSignedInAt = clock.now().getTime();
+    locationId = await t.location(owner);
+    otherLocationId = await t.location(owner);
+    position = await t.position(owner, `Synthetic Teacher ${t.letters()}`);
+    for (const p of Object.keys(programs) as (keyof typeof programs)[]) {
+      programs[p] = await t.program(owner, `Synthetic ${p} ${t.letters()}`);
+    }
+    await bind(await policy('NONE', orgRules), 'ORGANIZATION');
+    await bind(await policy('TIMED', timed('UNPAID')), 'PROGRAM', programs.school);
+    await bind(await policy('TIMED', timed('UNPAID')), 'PROGRAM', programs.hifdh);
+    await bind(await policy('TIMED', timed('PAID')), 'PROGRAM', programs.hifdhPaid);
+    await bind(await policy('TIMED', timed('UNPAID', 5)), 'PROGRAM', programs.graced);
+    await bind(await policy('PRESENCE', presenceRules), 'PROGRAM', programs.masjid);
+    clock.advance(2 * 86_400_000);
+    await freshOwner();
+    const created = ok(
+      await call(owner)(
+        'post',
+        '/attendance/kiosks',
+        {
+          name: `Derivation kiosk ${t.letters()}`,
+          workLocationId: locationId,
+          permittedActions: ['CLOCK', 'BREAK', 'PRESENCE'],
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => createKioskDeviceResponseSchema.parse(v),
+    );
+    const key = await newKioskKey();
+    const res = await enrollRequest(app, created.enrollmentCode, key, {
+      'x-forwarded-for': '198.51.100.77',
+    });
+    expect(res.status).toBe(200);
+    k = new TestKiosk(app, created.device.id, key, 1);
+    k.tick = () => clock.advance(1);
+    holder = await connect(scratch.url);
+  }, 300_000);
+
+  afterEach(async () => {
+    await holder?.query('ROLLBACK');
+  });
+
+  afterAll(async () => {
+    await holder?.end();
+    if (prisma) {
+      const violations = await prisma.$queryRaw<
+        unknown[]
+      >`SELECT * FROM attendance_invariant_violations`;
+      expect(violations).toEqual([]);
+    }
+    await app?.close();
+    await scratch?.drop();
+  });
+
+  // =============================================================================================
+  describe('the canonical School/Hifdh example (HRMS-SPEC case 1)', () => {
+    it('AT20, AT21, AT21b, AT29: one clock-in — physical 7 h, unique 7 h, School 7 h + Hifdh 2 h; scheduled 7 h unique, 9 h attributed', async () => {
+      const { m, date, auth, school, hif } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect(dayR.derivationState).toBe('FULL');
+      expect(ms(dayR.physicalMs)).toBe(7 * H);
+      expect(ms(dayR.netUniqueMs)).toBe(7 * H); // never 9 h
+      expect(ms(dayR.uniqueScheduledMs)).toBe(7 * H);
+      expect(ms(dayR.unscheduledMs)).toBe(0);
+      expect(dayR.physicalMinutes).toBe(420);
+      const s = await assignmentDay(m.id, date, m.a.school!);
+      const h = await assignmentDay(m.id, date, m.a.hifdh!);
+      expect([ms(s.attributedMs), ms(h.attributedMs)]).toEqual([7 * H, 2 * H]);
+      expect([ms(s.attributedScheduledMs), ms(h.attributedScheduledMs)]).toEqual([7 * H, 2 * H]);
+      expect(ms(s.attributedScheduledMs)! + ms(h.attributedScheduledMs)!).toBe(9 * H);
+      expect([s.derivationState, h.derivationState]).toEqual(['FULL', 'FULL']);
+      // The School allocation is cut where the overlap starts and ends; the overlap is AUTHORIZED
+      // by the shared authorization (AT29); both allocations are kept.
+      const allocs = await allocations(m.id);
+      expect(
+        allocs.map((a) => [
+          a.occurrenceId === school.id ? 'S' : a.occurrenceId === hif.id ? 'H' : '?',
+          new Date(a.startAt).toISOString(),
+          new Date(a.endAt).toISOString(),
+          a.overlapStatus,
+          a.overlapAuthorizationIds,
+        ]),
+      ).toEqual([
+        [
+          'S',
+          new Date(at(date, '08:30')).toISOString(),
+          new Date(at(date, '11:00')).toISOString(),
+          'NONE',
+          [],
+        ],
+        [
+          'S',
+          new Date(at(date, '11:00')).toISOString(),
+          new Date(at(date, '13:00')).toISOString(),
+          'AUTHORIZED',
+          [auth],
+        ],
+        [
+          'H',
+          new Date(at(date, '11:00')).toISOString(),
+          new Date(at(date, '13:00')).toISOString(),
+          'AUTHORIZED',
+          [auth],
+        ],
+        [
+          'S',
+          new Date(at(date, '13:00')).toISOString(),
+          new Date(at(date, '15:30')).toISOString(),
+          'NONE',
+          [],
+        ],
+      ]);
+      expect(
+        allocs.every((a) => a.role === 'ORIGINAL' && a.segmentFingerprint?.length === 32),
+      ).toBe(true);
+      // No unscheduled or overlap exception; the 7 h session took no unpaid break (REVIEW).
+      const types = (await exceptions(m.id)).map((x) => x.type).sort();
+      expect(types).toEqual(['REQUIRED_BREAK_NOT_TAKEN']);
+      const req = await prisma.attendanceRecomputeRequest.findMany({ where: { personId: m.id } });
+      expect(
+        req.every(
+          (r) => r.processedAt !== null && r.physicalProcessedGeneration === r.physicalGeneration,
+        ),
+      ).toBe(true);
+    });
+
+    it('AT16: an unpaid break under both policies is subtracted once — unique 6.5 h, School 6.5 h, Hifdh 1.5 h', async () => {
+      const { m, date } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'), [
+        [at(date, '12:00'), at(date, '12:30')],
+      ]);
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect(ms(dayR.physicalMs)).toBe(7 * H);
+      expect(ms(dayR.netUniqueMs)).toBe(6.5 * H);
+      expect(ms(dayR.breakUnpaidMs)).toBe(30 * MIN);
+      expect(ms(dayR.breakMixedMs)).toBe(0);
+      expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(6.5 * H);
+      expect(ms((await assignmentDay(m.id, date, m.a.hifdh!)).attributedMs)).toBe(1.5 * H);
+      expect(ms((await assignmentDay(m.id, date, m.a.hifdh!)).unpaidBreakMs)).toBe(30 * MIN);
+      // The required 30-minute unpaid break was taken: no exception (Owner clarification).
+      expect(await exceptions(m.id, 'REQUIRED_BREAK_NOT_TAKEN')).toEqual([]);
+      // Break evidence is unchanged.
+      const b = await prisma.sessionBreak.findFirstOrThrow({ where: { personId: m.id } });
+      expect([b.startAt.getTime(), b.endAt?.getTime()]).toEqual([
+        at(date, '12:00'),
+        at(date, '12:30'),
+      ]);
+    });
+
+    it('AT79: a break paid under one allocation and unpaid under the other reduces only the unpaid attribution and not unique time; REQUIRED_BREAK_NOT_TAKEN (REVIEW)', async () => {
+      const { m, date } = await schoolHifdh('hifdhPaid');
+      await session(m.id, at(date, '08:30'), at(date, '15:30'), [
+        [at(date, '12:00'), at(date, '12:30')],
+      ]);
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect(ms(dayR.netUniqueMs)).toBe(7 * H);
+      expect(ms(dayR.breakMixedMs)).toBe(30 * MIN);
+      expect(ms(dayR.breakUnpaidMs)).toBe(0);
+      expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(6.5 * H);
+      const hp = await assignmentDay(m.id, date, m.a.hifdhPaid!);
+      expect([ms(hp.attributedMs), ms(hp.paidBreakMs), ms(hp.unpaidBreakMs)]).toEqual([
+        2 * H,
+        30 * MIN,
+        0,
+      ]);
+      const rb = await exceptions(m.id, 'REQUIRED_BREAK_NOT_TAKEN');
+      expect(rb).toHaveLength(1);
+      expect(rb[0]).toMatchObject({ severity: 'REVIEW', status: 'OPEN' });
+      expect(rb[0]!.details).toMatchObject({
+        meaning: 'REQUIRED_UNPAID_BREAK_NOT_SATISFIED',
+        unpaidBreakMinutes: 0,
+      });
+    });
+  });
+
+  // =============================================================================================
+  describe('breaks, unscheduled time and ambiguity', () => {
+    it('AT15: a paid break is not subtracted; physical and net unique durations keep it; evidence kept', async () => {
+      const m = await member(['hifdhPaid']);
+      const date = nextDay();
+      await duty(m.a.hifdhPaid!, date, '09:00', '12:00');
+      await publish(programs.hifdhPaid, date);
+      await session(m.id, at(date, '09:00'), at(date, '12:00'), [
+        [at(date, '10:00'), at(date, '10:30')],
+      ]);
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect([ms(dayR.physicalMs), ms(dayR.netUniqueMs), ms(dayR.breakPaidMs)]).toEqual([
+        3 * H,
+        3 * H,
+        30 * MIN,
+      ]);
+      expect(ms((await assignmentDay(m.id, date, m.a.hifdhPaid!)).attributedMs)).toBe(3 * H);
+    });
+
+    it('AT14: time with no TIMED segment is UNSCHEDULED with an exception, no assignment and no occurrence; the declaration is stored, never applied', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      moveTo(at(date, '09:00'));
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect(
+        (await k.capture(who.interactionToken, 'CLOCK_IN', { declaredAssignmentId: m.a.school }))
+          .status,
+      ).toBe(201);
+      moveTo(at(date, '10:00'));
+      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who2.interactionToken, 'CLOCK_OUT')).status).toBe(201);
+      const occurrences = await prisma.shiftOccurrence.count();
+      await drain();
+      expect(await prisma.shiftOccurrence.count()).toBe(occurrences);
+      const allocs = await allocations(m.id);
+      expect(allocs).toHaveLength(1);
+      expect(allocs[0]).toMatchObject({
+        role: 'UNSCHEDULED',
+        assignmentId: null,
+        occurrenceId: null,
+        ambiguous: false,
+        declaredAssignmentId: m.a.school, // a hint for review only
+      });
+      const x = await exceptions(m.id, 'UNSCHEDULED_ATTENDANCE');
+      expect(x).toHaveLength(1);
+      expect(x[0]).toMatchObject({ severity: 'BLOCKS_APPROVAL', ownerProgramId: null });
+      const dayR = await dayRow(m.id, date);
+      expect([ms(dayR.unscheduledMs), ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs)]).toEqual([
+        H,
+        0,
+        H,
+      ]);
+      // The School assignment-day attributes nothing (the declaration is not applied).
+      const sd = await prisma.attendanceDayAssignment.findMany({ where: { personId: m.id } });
+      expect(sd.every((r) => Number(r.attributedMs ?? 0) === 0)).toBe(true);
+    });
+
+    it('P4-D15: with two TIMED assignments that could receive it, unscheduled time is AMBIGUOUS — never chosen', async () => {
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      await session(m.id, at(date, '16:00'), at(date, '17:00'));
+      await drain();
+      const allocs = await allocations(m.id);
+      expect(allocs.map((a) => [a.role, a.ambiguous, a.assignmentId])).toEqual([
+        ['UNSCHEDULED', true, null],
+      ]);
+      expect((await exceptions(m.id)).map((x) => x.type)).toEqual(['AMBIGUOUS_ALLOCATION']);
+      expect(ms((await dayRow(m.id, date)).ambiguousMs)).toBe(H);
+    });
+
+    it('P4-D13: early arrival is unscheduled; grace periods classify late start and early departure (INFO) and never change durations', async () => {
+      const m = await member(['graced']);
+      const date = nextDay();
+      await duty(m.a.graced!, date, '09:00', '12:00');
+      await publish(programs.graced, date);
+      // Early by 30 min; leaves 10 min early (beyond the 5-minute grace).
+      await session(m.id, at(date, '08:30'), at(date, '11:50'));
+      await drain();
+      const allocs = await allocations(m.id);
+      expect(allocs.map((a) => a.role)).toEqual(['UNSCHEDULED', 'ORIGINAL']);
+      expect(ms((await assignmentDay(m.id, date, m.a.graced!)).attributedMs)).toBe(
+        2 * H + 50 * MIN,
+      );
+      const types = (await exceptions(m.id)).map((x) => [x.type, x.severity]);
+      expect(types).toContainEqual(['UNSCHEDULED_ATTENDANCE', 'BLOCKS_APPROVAL']);
+      expect(types).toContainEqual(['EARLY_DEPARTURE', 'INFO']);
+      expect(types.some(([t0]) => t0 === 'LATE_START')).toBe(false);
+      // A late start: 09:10 > 09:00 + 5 min.
+      const m2 = await member(['graced']);
+      const date2 = nextDay();
+      await duty(m2.a.graced!, date2, '09:00', '12:00');
+      await publish(programs.graced, date2);
+      await session(m2.id, at(date2, '09:10'), at(date2, '12:00'));
+      await drain();
+      expect((await exceptions(m2.id)).map((x) => [x.type, x.severity])).toEqual([
+        ['LATE_START', 'INFO'],
+      ]);
+    });
+
+    it('Q5: a break in unallocated time under an organization revision without a classification is UNCLASSIFIED — neither assumed unpaid nor deducted', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      await session(m.id, at(date, '09:00'), at(date, '11:00'), [
+        [at(date, '10:00'), at(date, '10:20')],
+      ]);
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect([ms(dayR.netUniqueMs), ms(dayR.breakUnclassifiedMs), ms(dayR.breakUnpaidMs)]).toEqual([
+        2 * H,
+        20 * MIN,
+        0,
+      ]);
+      const [a] = await allocations(m.id);
+      expect([a!.role, ms(a!.unclassifiedBreakMs), ms(a!.unpaidBreakMs), ms(a!.netMs)]).toEqual([
+        'UNSCHEDULED',
+        20 * MIN,
+        0,
+        2 * H,
+      ]);
+      expect((await exceptions(m.id)).map((x) => x.type)).toEqual(['UNSCHEDULED_ATTENDANCE']);
+    });
+  });
+
+  // =============================================================================================
+  describe('published-only matching (AT27, AT28)', () => {
+    it('AT27: a draft change to a duty changes no allocation until it is published', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      // Draft: 09:00–15:00 (not published).
+      const o = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      await freshOwner();
+      ok(
+        await call(owner)('patch', `/schedules/occurrences/${occ.id}`, {
+          version: o.version,
+          localStartTime: '09:00',
+          localEndTime: '15:00',
+          reason: 'Synthetic draft re-time',
+        }),
+        200,
+        (v) => v,
+      );
+      await session(m.id, at(date, '09:00'), at(date, '15:00'));
+      await drain();
+      expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(3 * H);
+      expect(ms((await dayRow(m.id, date)).uniqueScheduledMs)).toBe(3 * H);
+      expect(ms((await dayRow(m.id, date)).unscheduledMs)).toBe(3 * H);
+    });
+
+    it('AT28: ORIGINAL minus RELEASED for the holder, COVERAGE for the substitute, UNCOVERED never allocated, EXPLORING keeps the holder', async () => {
+      const holder = await member(['school']);
+      const sub = await member(['school']);
+      const date = nextDay();
+      const occ = await duty(holder.a.school!, date, '09:00', '15:00');
+      const uncovered = await duty(holder.a.school!, nextDay(), '09:00', '12:00');
+      const exploring = await duty(holder.a.school!, nextDay(), '09:00', '12:00');
+      await publish(programs.school, date, addDays(date, 2));
+      await freshOwner();
+      // 11:00–13:00 released and covered by the substitute.
+      const req = coverageRequirementSchema.parse(
+        ok(
+          await call(owner)('post', `/schedules/occurrences/${occ.id}/coverage-requirements`, {
+            reasonCategory: 'ILLNESS',
+            releaseState: 'RELEASED',
+            localStartTime: '11:00',
+            localEndTime: '13:00',
+          }),
+          201,
+          (v) => v,
+        ),
+      );
+      const cov = coverageAssignmentSchema.parse(
+        ok(
+          await call(owner)('post', `/schedules/coverage-requirements/${req.id}/assignments`, {
+            substituteAssignmentId: sub.a.school,
+            localStartTime: '11:00',
+            localEndTime: '13:00',
+            payArrangement: 'SEPARATELY_PAID',
+          }),
+          201,
+          (v) => v,
+        ),
+      );
+      // Released, nobody covering; and an EXPLORING request.
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${uncovered.id}/coverage-requirements`, {
+          reasonCategory: 'ILLNESS',
+          releaseState: 'RELEASED',
+        }),
+        201,
+        (v) => v,
+      );
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${exploring.id}/coverage-requirements`, {
+          reasonCategory: 'ILLNESS',
+          releaseState: 'EXPLORING',
+        }),
+        201,
+        (v) => v,
+      );
+      await publish(programs.school, date, addDays(date, 2));
+      await session(holder.id, at(date, '09:00'), at(date, '15:00'));
+      await session(sub.id, at(date, '11:00'), at(date, '13:00'));
+      await session(holder.id, at(addDays(date, 1), '09:00'), at(addDays(date, 1), '12:00'));
+      await session(holder.id, at(addDays(date, 2), '09:00'), at(addDays(date, 2), '12:00'));
+      await drain();
+      const h = await allocations(holder.id);
+      const onDate = (x: typeof h, dt: string) =>
+        x
+          .filter((a) => a.localDate.toISOString().slice(0, 10) === dt)
+          .map((a) => [a.role, new Date(a.startAt).toISOString()]);
+      expect(onDate(h, date)).toEqual([
+        ['ORIGINAL', new Date(at(date, '09:00')).toISOString()],
+        ['UNSCHEDULED', new Date(at(date, '11:00')).toISOString()],
+        ['ORIGINAL', new Date(at(date, '13:00')).toISOString()],
+      ]);
+      const s = await allocations(sub.id);
+      expect(s.map((a) => [a.role, a.assignmentId, a.coverageAssignmentId])).toEqual([
+        ['COVERAGE', sub.a.school, cov.id],
+      ]);
+      expect(ms((await assignmentDay(sub.id, date, sub.a.school!)).attributedMs)).toBe(2 * H);
+      // UNCOVERED: the holder's released interval is unscheduled for him and allocated to nobody.
+      expect(onDate(h, addDays(date, 1)).map((x) => x[0])).toEqual(['UNSCHEDULED']);
+      // EXPLORING never releases the holder.
+      expect(onDate(h, addDays(date, 2)).map((x) => x[0])).toEqual(['ORIGINAL']);
+      expect(
+        ms((await assignmentDay(holder.id, date, holder.a.school!)).attributedScheduledMs),
+      ).toBe(4 * H);
+    });
+  });
+
+  // =============================================================================================
+  describe('as-of overlap classification (Q2, AT30, AT74)', () => {
+    it('AT74, AT30: an authorization revoked at 12:00 leaves the morning AUTHORIZED and the afternoon UNAUTHORIZED, with an exception per side; both allocations kept', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await revokeAt(auth, at(date, '12:00'));
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const allocs = (await allocations(m.id)).filter(
+        (a) => a.startAt.getTime() >= at(date, '11:00') && a.endAt.getTime() <= at(date, '13:00'),
+      );
+      expect(
+        allocs
+          .map((a) => [
+            a.assignmentId === m.a.school ? 'S' : 'H',
+            new Date(a.startAt).toISOString(),
+            a.overlapStatus,
+          ])
+          .sort((x, y) => (x[1]! + x[0]!).localeCompare(y[1]! + y[0]!)),
+      ).toEqual(
+        [
+          ['H', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
+          ['S', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
+          ['H', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
+          ['S', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
+        ].sort((x, y) => (x[1]! + x[0]!).localeCompare(y[1]! + y[0]!)),
+      );
+      const x = await exceptions(m.id, 'UNAUTHORIZED_OVERLAP');
+      expect(x).toHaveLength(2);
+      expect(x.every((e) => e.severity === 'BLOCKS_APPROVAL')).toBe(true);
+      expect(new Set(x.map((e) => e.ownerProgramId))).toEqual(
+        new Set([programs.school, programs.hifdh]),
+      );
+      // Attribution is unchanged by the classification (allocations are kept, never removed).
+      expect(ms((await assignmentDay(m.id, date, m.a.hifdh!)).attributedMs)).toBe(2 * H);
+    });
+
+    it('Q2: an authorization approved during the session authorizes only the later instants — never retroactively', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await revokeAt(auth, at(date, '08:00'));
+      // A second authorization approved at 12:00 (inserted with that approval instant).
+      const later = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
+          program_a_id, program_b_id, kind, compatibility_statement, reason, approver_scope,
+          approved_by_id, approved_at, status, version)
+        SELECT ${later}::uuid, person_id, assignment_a_id, assignment_b_id, program_a_id, program_b_id,
+          kind, compatibility_statement, reason, approver_scope, approved_by_id,
+          ${new Date(at(date, '12:00'))}::timestamptz, 'ACTIVE', 1
+        FROM overlap_authorizations WHERE id = ${auth}::uuid`;
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(
+        h.map((a) => [
+          new Date(a.startAt).toISOString(),
+          a.overlapStatus,
+          a.overlapAuthorizationIds,
+        ]),
+      ).toEqual([
+        [new Date(at(date, '11:00')).toISOString(), 'UNAUTHORIZED', []],
+        [new Date(at(date, '12:00')).toISOString(), 'AUTHORIZED', [later]],
+      ]);
+    });
+  });
+
+  // =============================================================================================
+  describe('overnight and daylight saving (AT18, AT19)', () => {
+    it('AT18: 22:00–06:00 belongs to its start date; allocations keep their segments’ dates', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      const next = addDays(date, 1);
+      nextDay();
+      await duty(m.a.school!, date, '22:00', '23:59');
+      await duty(m.a.school!, next, '01:00', '06:00');
+      await publish(programs.school, date, next);
+      await session(m.id, at(date, '22:00'), at(next, '06:00'));
+      await drain();
+      const first = await dayRow(m.id, date);
+      expect([first.sessionCount, ms(first.physicalMs)]).toEqual([1, 8 * H]);
+      const allocs = await allocations(m.id);
+      expect(
+        allocs.map((a) => [
+          a.role,
+          a.ownerDate.toISOString().slice(0, 10),
+          a.localDate.toISOString().slice(0, 10),
+        ]),
+      ).toEqual([
+        ['ORIGINAL', date, date],
+        ['UNSCHEDULED', date, date],
+        ['ORIGINAL', date, next],
+      ]);
+      expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(H + 59 * MIN);
+      expect(ms((await assignmentDay(m.id, next, m.a.school!)).attributedMs)).toBe(5 * H);
+      const second = await dayRow(m.id, next);
+      expect([second.sessionCount, ms(second.physicalMs), ms(second.uniqueScheduledMs)]).toEqual([
+        0,
+        0,
+        5 * H,
+      ]);
+    });
+  });
+
+  // =============================================================================================
+  describe('presence counts and exception supersession (Q4, Q10)', () => {
+    it('Q4: a cause that disappears on re-derivation is SUPERSEDED with its reason and causal hash; the original is preserved; nothing else supersedes', async () => {
+      // Two TIMED assignments: unscheduled time is AMBIGUOUS. One assignment is then cancelled
+      // (a Phase 2 change), so the same interval has a single candidate on re-derivation.
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      await drain();
+      const [first] = await exceptions(m.id, 'AMBIGUOUS_ALLOCATION');
+      expect(first).toMatchObject({
+        status: 'OPEN',
+        derivationOwnerDate: new Date(`${date}T00:00:00Z`),
+      });
+      await freshOwner();
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { id: m.a.hifdh! } });
+      ok(
+        await call(owner)(
+          'post',
+          `/assignments/${m.a.hifdh}/cancel`,
+          { version: a.version, reason: 'Synthetic cancel' },
+          randomUUID(),
+        ),
+        200,
+        (v) => v,
+      );
+      // New evidence of the same day re-derives it (the 4.5B assignment trigger is not in this batch).
+      await session(m.id, at(date, '11:00'), at(date, '11:30'));
+      await drain();
+      const old = (await exceptions(m.id, 'AMBIGUOUS_ALLOCATION')).find((x) => x.id === first!.id)!;
+      expect(old).toMatchObject({
+        status: 'SUPERSEDED',
+        supersededReason: 'CAUSE_NO_LONGER_DERIVED',
+      });
+      expect(old.details).toEqual(first!.details);
+      expect(old.dedupeKey).toBe(first!.dedupeKey);
+      expect(Buffer.from(old.supersededDerivationHash!)).toEqual(
+        Buffer.from((await dayRow(m.id, date)).derivationHash!),
+      );
+      const now = await exceptions(m.id, 'UNSCHEDULED_ATTENDANCE');
+      expect(now.map((x) => x.status)).toEqual(['OPEN', 'OPEN']); // 09:00–10:00 and 11:00–11:30
+      // Outside the derivation nothing may supersede, and capture-time exceptions never are.
+      await expect(
+        prisma.$executeRaw`UPDATE attendance_exceptions SET status = 'SUPERSEDED', superseded_at = now(), superseded_reason = 'CAUSE_NO_LONGER_DERIVED' WHERE id = ${now[0]!.id}::uuid`,
+      ).rejects.toThrow(/only the derivation supersedes/);
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('iok.attendance_derivation', 'on', true)`;
+          await tx.$executeRaw`
+            INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, session_id, dedupe_key, details, created_at, updated_at)
+            SELECT ${randomUUID()}::uuid, person_id, local_date, 'MISSING_CLOCK_OUT', 'BLOCKS_APPROVAL', id, ${'X:' + randomUUID()}, '{}', now(), now()
+            FROM timed_sessions WHERE person_id = ${m.id}::uuid LIMIT 1`;
+          await tx.$executeRaw`UPDATE attendance_exceptions SET status = 'SUPERSEDED', superseded_at = now(), superseded_reason = 'CAUSE_NO_LONGER_DERIVED' WHERE person_id = ${m.id}::uuid AND type = 'MISSING_CLOCK_OUT'`;
+        }),
+      ).rejects.toThrow(/cannot be superseded by derivation/);
+    });
+
+    it('Q10: expected, CONFIRMED and FLAGGED presence counts are separate; PRESENCE adds no scheduled or worked time', async () => {
+      const m = await member(['masjid'], { pin: true });
+      const date = nextDay();
+      const onTime = await duty(m.a.masjid!, date, '13:00', '13:20');
+      const early = await duty(m.a.masjid!, date, '18:00', '18:20');
+      await duty(m.a.masjid!, date, '20:00', '20:20');
+      await publish(programs.masjid, date);
+      moveTo(at(date, '13:05'));
+      const confirm = async (occurrenceId: string) => {
+        const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+          kioskIdentifyResponseSchema.parse(v),
+        );
+        return k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId });
+      };
+      expect((await confirm(onTime.id)).status).toBe(201);
+      expect((await confirm(early.id)).status).toBe(201); // hours early: FLAGGED (R-4.4-2)
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect([
+        dayR.presenceExpectedCount,
+        dayR.presenceConfirmedCount,
+        dayR.presenceFlaggedCount,
+      ]).toEqual([3, 1, 1]);
+      expect([ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs), ms(dayR.physicalMs)]).toEqual([
+        0, 0, 0,
+      ]);
+      const ad = await assignmentDay(m.id, date, m.a.masjid!);
+      expect([
+        ad.presenceExpectedCount,
+        ad.presenceConfirmedCount,
+        ad.presenceFlaggedCount,
+        ms(ad.attributedScheduledMs),
+      ]).toEqual([3, 1, 1, 0]);
+    });
+
+    it('Q4: PRESENCE_NOT_CONFIRMED is superseded only by a published cancellation or release — a re-timed responsibility keeps it OPEN', async () => {
+      // Detection raises the prompt after a window closes, when Phase 3 no longer allows ordinary
+      // edits of the started duty; to exercise the supersession predicate itself, the prompts are
+      // fixtures raised for not-yet-started duties (synthetic), which can still be changed.
+      const m = await member(['masjid']);
+      const date = nextDay();
+      nextDay();
+      const cancelled = await duty(m.a.masjid!, date, '13:00', '13:20');
+      const retimed = await duty(m.a.masjid!, date, '15:00', '15:20');
+      await publish(programs.masjid, date);
+      for (const occ of [cancelled, retimed]) {
+        await prisma.$executeRaw`
+          INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, occurrence_id,
+            dedupe_key, details, created_at, updated_at)
+          VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${date}::date, 'PRESENCE_NOT_CONFIRMED', 'REVIEW',
+            ${occ.id}::uuid, ${'PRESENCE_NOT_CONFIRMED:fixture:' + occ.id}, '{"role":"ORIGINAL"}',
+            ${clock.now()}::timestamptz, ${clock.now()}::timestamptz)`;
+      }
+      await freshOwner();
+      const c = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: cancelled.id } });
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${cancelled.id}/cancel`, {
+          version: c.version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+        (v) => v,
+      );
+      const r = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: retimed.id } });
+      ok(
+        await call(owner)('patch', `/schedules/occurrences/${retimed.id}`, {
+          version: r.version,
+          localStartTime: '15:30',
+          localEndTime: '15:50',
+          reason: 'Synthetic re-time',
+        }),
+        200,
+        (v) => v,
+      );
+      await publish(programs.masjid, date);
+      // The 4.5B publication trigger is not in this batch: the test writes the request it will.
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${date}::date, 'PUBLICATION', ${clock.now()}::timestamptz)`;
+      await drain();
+      const x = await exceptions(m.id, 'PRESENCE_NOT_CONFIRMED');
+      const byOcc = new Map(x.map((e) => [e.occurrenceId, e]));
+      expect(byOcc.get(cancelled.id)).toMatchObject({
+        status: 'SUPERSEDED',
+        supersededReason: 'PUBLISHED_CANCELLATION',
+      });
+      expect(byOcc.get(retimed.id)).toMatchObject({ status: 'OPEN', supersededReason: null });
+    });
+  });
+
+  // =============================================================================================
+  describe('reproducibility, location and the queue (AT59, AT76)', () => {
+    it('re-deriving unchanged inputs gives byte-identical hashes; evidence outside an assignment’s windows changes only the Person-day hash (clipping)', async () => {
+      const { m, date } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const snapshot = async () => ({
+        day: Buffer.from((await dayRow(m.id, date)).derivationHash!).toString('hex'),
+        school: Buffer.from(
+          (await assignmentDay(m.id, date, m.a.school!)).derivationHash!,
+        ).toString('hex'),
+        hifdh: Buffer.from((await assignmentDay(m.id, date, m.a.hifdh!)).derivationHash!).toString(
+          'hex',
+        ),
+      });
+      const before = await snapshot();
+      await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM persons WHERE id = ${m.id}::uuid FOR NO KEY UPDATE`;
+        await deriveAndStore(tx, m.id, date, clock.now(), [date]);
+      });
+      expect(await snapshot()).toEqual(before);
+      // A later unscheduled session the same day: a material change of the Person-day only.
+      await session(m.id, at(date, '17:00'), at(date, '17:30'));
+      await drain();
+      const after = await snapshot();
+      expect(after.day).not.toBe(before.day);
+      expect([after.school, after.hifdh]).toEqual([before.school, before.hifdh]);
+    });
+
+    it('AT59: a kiosk location different from the duty’s work location raises LOCATION_MISMATCH (INFO) only', async () => {
+      await freshOwner();
+      ok(
+        await call(owner)(
+          'post',
+          `/organization/programs/${programs.school}/work-locations`,
+          { workLocationId: otherLocationId, startDate: d(-60) },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      await duty(m.a.school!, date, '09:00', '12:00', { workLocationId: otherLocationId });
+      await publish(programs.school, date);
+      moveTo(at(date, '09:00'));
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who.interactionToken, 'CLOCK_IN')).status).toBe(201);
+      moveTo(at(date, '12:00'));
+      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who2.interactionToken, 'CLOCK_OUT')).status).toBe(201);
+      await drain();
+      const x = await exceptions(m.id, 'LOCATION_MISMATCH');
+      // The clock-in fell inside the duty (the clock-out, a few milliseconds after its end, did not).
+      expect(x.map((e) => [e.severity, e.ownerProgramId])).toEqual([['INFO', programs.school]]);
+      expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBeGreaterThan(0);
+    });
+
+    it('AT76: a transient failure keeps the physical projection (physical-only fallback), acknowledges nothing fully, and the retry derives FULL', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      await session(m.id, at(date, '09:00'), at(date, '12:00'));
+      const original = jobs.recompute.processOne.bind(jobs.recompute);
+      const spy = (jobs.recompute.processOne = (item, hooks) =>
+        original(item, {
+          ...hooks,
+          beforeAcknowledge: () =>
+            Promise.reject(Object.assign(new Error('boom'), { code: 'P2034' })),
+        }));
+      void spy;
+      await jobs.recompute.run();
+      jobs.recompute.processOne = original;
+      const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
+        where: { personId: m.id },
+      });
+      expect(req).toMatchObject({
+        processedAt: null,
+        physicalAttempts: 1,
+        physicalLastError: 'E_P2034',
+      });
+      expect(req.physicalProcessedGeneration).toBe(req.physicalGeneration);
+      const fallback = await dayRow(m.id, date);
+      expect(fallback).toMatchObject({
+        derivationState: 'PHYSICAL_ONLY',
+        physicalMinutes: 180,
+        netUniqueMs: null,
+      });
+      expect(await allocations(m.id)).toEqual([]);
+      clock.advance(5 * MIN);
+      await drain();
+      const done = await dayRow(m.id, date);
+      expect(done.derivationState).toBe('FULL');
+      expect(ms(done.netUniqueMs)).toBe(3 * H);
+      expect(
+        (await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: m.id } }))
+          .processedAt,
+      ).not.toBeNull();
+    });
+
+    it('Q11: an OPEN session makes the day PROVISIONAL from the closed evidence only — never a FULL figure', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      await duty(m.a.school!, date, '09:00', '17:00');
+      await publish(programs.school, date);
+      moveTo(at(date, '14:00'));
+      await manual(m.id, 'CLOCK_IN', at(date, '09:00'));
+      await manual(m.id, 'CLOCK_OUT', at(date, '11:00'));
+      await manual(m.id, 'CLOCK_IN', at(date, '12:00'));
+      await drain();
+      const dayR = await dayRow(m.id, date);
+      expect([dayR.derivationState, ms(dayR.physicalMs), dayR.openSession]).toEqual([
+        'PROVISIONAL',
+        2 * H,
+        true,
+      ]);
+      expect((await assignmentDay(m.id, date, m.a.school!)).derivationState).toBe('PROVISIONAL');
+      // Late start / early departure are not judged while a session of the duty is open.
+      expect(await exceptions(m.id, 'EARLY_DEPARTURE')).toEqual([]);
+    });
+  });
+
+  // =============================================================================================
+  describe('races (deterministic barriers; the Person row is the single serialization point)', () => {
+    async function waiting(n = 1): Promise<void> {
+      for (let i = 0; i < 400; i++) {
+        await holder.query('SELECT pg_stat_clear_snapshot()');
+        const r = await holder.query<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+        );
+        if (Number(r.rows[0]?.n) >= n) return;
+        await new Promise((r2) => setTimeout(r2, 25));
+      }
+      throw new Error(`expected ${n} waiting transaction(s)`);
+    }
+    const lockPerson = async (personId: string) => {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM persons WHERE id = $1 FOR UPDATE', [personId]);
+    };
+    const pendingItems = async (personId: string) =>
+      (
+        await prisma.attendanceRecomputeRequest.findMany({
+          where: { personId, processedAt: null },
+          orderBy: { localDate: 'asc' },
+        })
+      ).map((r) => ({ id: r.id, person_id: personId, local_date: r.localDate }));
+    const invariants = () =>
+      prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
+
+    it('two workers on neighbouring windows of one overnight session are serialized: each allocation written once, every request acknowledged', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      const next = addDays(date, 1);
+      nextDay();
+      await duty(m.a.school!, date, '22:00', '23:59');
+      await duty(m.a.school!, next, '01:00', '06:00');
+      await publish(programs.school, date, next);
+      await session(m.id, at(date, '22:00'), at(next, '06:00'));
+      const items = await pendingItems(m.id);
+      expect(items.map((x) => x.local_date.toISOString().slice(0, 10))).toEqual([date, next]);
+      const a = new PhysicalRecomputeJob(prisma, clock, 50);
+      const b = new PhysicalRecomputeJob(prisma, clock, 50);
+      await lockPerson(m.id);
+      const x = a.processOne(items[0]!);
+      await waiting(1);
+      const y = b.processOne(items[1]!);
+      await waiting(2);
+      await holder.query('COMMIT');
+      const results = [await x, await y];
+      // The first window (date ± 1) acknowledged both requests; the second found nothing left.
+      expect(results).toEqual([true, false]);
+      expect(await pendingItems(m.id)).toEqual([]);
+      const allocs = await allocations(m.id);
+      expect(allocs.filter((r) => r.role !== 'UNSCHEDULED')).toHaveLength(2);
+      expect(ms((await assignmentDay(m.id, next, m.a.school!)).attributedMs)).toBe(5 * H);
+      expect(await invariants()).toEqual([]);
+    });
+
+    it('break evidence races the derivation, both orders: the derived day never hides the break', async () => {
+      for (const first of ['EVIDENCE', 'CONSUMER'] as const) {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '09:00', '17:00');
+        await publish(programs.school, date);
+        moveTo(at(date, '13:00'));
+        await manual(m.id, 'CLOCK_IN', at(date, '09:00'));
+        const [item] = await pendingItems(m.id);
+        await lockPerson(m.id);
+        const evidence = () => manual(m.id, 'BREAK_START', at(date, '12:00'));
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'EVIDENCE' ? evidence() : consumer();
+        await waiting(1);
+        const y = first === 'EVIDENCE' ? consumer() : evidence();
+        await waiting(2);
+        await holder.query('COMMIT');
+        await Promise.all([x, y]);
+        const pending = await pendingItems(m.id);
+        // Consumer first: the break opened a new pending request (never lost); evidence first: the
+        // consumer saw the break.
+        expect(pending.length).toBe(first === 'CONSUMER' ? 1 : 0);
+        await drain();
+        const dayR = await dayRow(m.id, date);
+        expect([dayR.derivationState, dayR.openBreak, dayR.breakCount]).toEqual([
+          'PROVISIONAL',
+          true,
+          1,
+        ]);
+        expect(await pendingItems(m.id)).toEqual([]);
+      }
+    });
+
+    it('an overlap revocation races the derivation, both orders: serialized on the Person, no deadlock; the derivation reflects exactly what committed before it', async () => {
+      for (const first of ['REVOKE', 'CONSUMER'] as const) {
+        const { m, date, auth } = await schoolHifdh();
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        const [item] = await pendingItems(m.id);
+        await freshOwner();
+        const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id: auth } });
+        await lockPerson(m.id);
+        // Started now (a supertest request is only sent once awaited).
+        const revoke = async (): Promise<request.Response> =>
+          await call(owner)('post', `/schedules/overlap-authorizations/${auth}/revoke`, {
+            version: row.version,
+            reason: 'Synthetic revocation',
+          });
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'REVOKE' ? revoke() : consumer();
+        await waiting(1);
+        const y = first === 'REVOKE' ? consumer() : revoke();
+        await waiting(2);
+        await holder.query('COMMIT');
+        const [rx, ry] = await Promise.all([x, y]);
+        const revoked = first === 'REVOKE' ? rx : ry;
+        expect((revoked as request.Response).status).toBe(200);
+        const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+        // The API stamps the revocation with database time (before the 2027 test instants): once
+        // it committed first, the whole overlap is UNAUTHORIZED; a derivation that ran first saw
+        // it authorized (its later recompute trigger is Batch 4.5B).
+        expect(h.map((a) => a.overlapStatus)).toEqual([
+          first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED',
+        ]);
+      }
+    });
+
+    it('a publication races the derivation of the same Person, both orders: serialized, both succeed', async () => {
+      for (const first of ['PUBLISH', 'CONSUMER'] as const) {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '09:00', '12:00');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '09:00'), at(date, '12:00'));
+        const later = nextDay();
+        await duty(m.a.school!, later, '09:00', '12:00');
+        const [item] = await pendingItems(m.id);
+        await freshOwner();
+        const body = await withPreviewToken(
+          t,
+          owner,
+          ackUndeliverable({ programId: programs.school, from: later, to: later }),
+        );
+        await lockPerson(m.id);
+        const pub = async (): Promise<request.Response> =>
+          await call(owner)('post', '/schedules/publications', body, randomUUID());
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'PUBLISH' ? pub() : consumer();
+        await waiting(1);
+        const y = first === 'PUBLISH' ? consumer() : pub();
+        await waiting(2);
+        await holder.query('COMMIT');
+        const [rx, ry] = await Promise.all([x, y]);
+        expect(((first === 'PUBLISH' ? rx : ry) as request.Response).status).toBe(201);
+        expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+      }
+    });
+
+    it('review F3: an input the Person lock does not serialize, committed while the window is read, rolls the derivation back for a retry', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      let calls = 0;
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${m.id}::uuid FOR NO KEY UPDATE`;
+          const spy = new Proxy(tx, {
+            get(target, key) {
+              if (key === '$queryRaw') {
+                return async (...args: unknown[]) => {
+                  calls++;
+                  // After the first watermark read: an authorization revocation commits on
+                  // another connection (no Person lock is involved).
+                  if (calls === 3) await revokeAt(auth, at(date, '12:00'));
+                  return (target.$queryRaw as (...a: unknown[]) => Promise<unknown>)(...args);
+                };
+              }
+              return Reflect.get(target, key) as unknown;
+            },
+          });
+          await deriveAndStore(spy, m.id, date, clock.now(), [date]);
+        }),
+      ).rejects.toMatchObject({ code: 'DERIVATION_INPUT_CHANGED' });
+      // Nothing was written; the queue derives it consistently afterwards.
+      expect(await allocations(m.id)).toEqual([]);
+      await drain();
+      const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h.map((a) => a.overlapStatus)).toEqual(['AUTHORIZED', 'UNAUTHORIZED']);
+    });
+
+    it('a worker that claimed and stopped: the lease expires and another worker derives the day', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      const a = new PhysicalRecomputeJob(prisma, clock, 50);
+      const b = new PhysicalRecomputeJob(prisma, clock, 50);
+      const [mine] = await pendingItems(m.id);
+      expect((await a.claim(1000)).some((c) => c.id === mine!.id)).toBe(true);
+      expect((await b.claim(1000)).some((c) => c.id === mine!.id)).toBe(false);
+      clock.advance(PHYSICAL_CLAIM_LEASE_MS + 1);
+      const claimed = (await b.claim(1000)).filter((c) => c.person_id === m.id);
+      expect(claimed.map((c) => c.id)).toEqual([mine!.id]);
+      expect(await b.processOne(claimed[0]!)).toBe(true);
+      expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+      // The stopped worker resumes later: nothing is left for it to acknowledge.
+      expect(await a.processOne(mine!)).toBe(false);
+    });
+  });
+});

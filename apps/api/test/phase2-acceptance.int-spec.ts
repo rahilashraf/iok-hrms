@@ -425,6 +425,10 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // Batch 4.4 (authorized): durable detection progress (aggregate, no Person data).
       // `presence_confirmations` matches no pay or attendance pattern; it carries no duration.
       'attendance_job_watermarks',
+      // Batch 4.5A (authorized): derived allocations and assignment-day projections (worked and
+      // scheduled durations, no pay, rate, approval or timesheet table).
+      'attendance_allocations',
+      'attendance_day_assignments',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;

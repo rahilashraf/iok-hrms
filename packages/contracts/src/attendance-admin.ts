@@ -97,6 +97,18 @@ export const attendanceJobsStatusSchema = z
         retrying: z.number().int().nonnegative(),
       })
       .strict(),
+    /**
+     * Batch 4.5A (additive): requests not yet fully derived (`processed_at` null), those in retry,
+     * and the number of Person-days recorded UNDERIVABLE (aggregate only, no identifiers).
+     */
+    derivationBacklog: z
+      .object({
+        pending: z.number().int().nonnegative(),
+        oldestPendingAt: nullableInstant,
+        retrying: z.number().int().nonnegative(),
+        underivableDays: z.number().int().nonnegative(),
+      })
+      .strict(),
     overdueOpenSessions: z.number().int().nonnegative(),
   })
   .strict();

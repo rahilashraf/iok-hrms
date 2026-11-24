@@ -167,6 +167,13 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
              count(*) FILTER (WHERE physical_attempts > 0)::int AS retrying
       FROM attendance_recompute_requests
       WHERE processed_at IS NULL AND physical_generation > physical_processed_generation`;
+    const [derivation] = await this.prisma.$queryRaw<
+      { pending: number; oldest: Date | null; retrying: number; underivable: number }[]
+    >`
+      SELECT count(*)::int AS pending, min(created_at) AS oldest,
+             count(*) FILTER (WHERE physical_attempts > 0)::int AS retrying,
+             (SELECT count(*)::int FROM attendance_days WHERE derivation_state = 'UNDERIVABLE') AS underivable
+      FROM attendance_recompute_requests WHERE processed_at IS NULL`;
     const [overdue] = await this.prisma.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM timed_sessions
       WHERE status = 'OPEN' AND horizon_at < ${now}::timestamptz`;
@@ -211,6 +218,12 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
         pending: backlog?.pending ?? 0,
         oldestPendingAt: iso(backlog?.oldest ?? null),
         retrying: backlog?.retrying ?? 0,
+      },
+      derivationBacklog: {
+        pending: derivation?.pending ?? 0,
+        oldestPendingAt: iso(derivation?.oldest ?? null),
+        retrying: derivation?.retrying ?? 0,
+        underivableDays: derivation?.underivable ?? 0,
       },
       overdueOpenSessions: overdue?.n ?? 0,
     };
