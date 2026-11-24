@@ -12,6 +12,8 @@ import { dropDatabase } from './support/scratch-database.js';
 const run = promisify(execFile);
 /** The last migration on `main` at Batch 4.3A acceptance (rahilashraf/iok-hrms#44). */
 const LAST_4_3A = '20261128120000_attendance_capture';
+/** This batch's own migration: the upgrade under test stops here (later batches change tables). */
+const THIS_4_3B = '20261130120000_attendance_physical_jobs';
 
 /**
  * Batch 4.3B migration (`20261130120000_attendance_physical_jobs`): an upgrade of a populated
@@ -95,7 +97,7 @@ describe('Batch 4.3B physical-day and jobs migration (PostgreSQL)', () => {
     const before = await fingerprint();
     const guardsBefore = await guards();
 
-    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+    cleanups.push(await deployMigrationsThrough(THIS_4_3B, env));
     expect(await fingerprint()).toEqual(before);
     expect(await guards()).toEqual(guardsBefore);
 
@@ -119,6 +121,8 @@ describe('Batch 4.3B physical-day and jobs migration (PostgreSQL)', () => {
     await expect(db.$executeRaw`DELETE FROM attendance_recompute_requests`).rejects.toThrow();
     expect(await db.$queryRaw`SELECT invariant FROM attendance_invariant_violations`).toEqual([]);
 
+    // Later migrations (Batch 4.4 onwards) still apply on top, and a repeat deploy is a no-op.
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     const { stdout } = await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
       env,
       cwd: process.cwd(),
