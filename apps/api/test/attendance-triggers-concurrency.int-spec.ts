@@ -599,4 +599,141 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
     expect((await pendingOf(m.id)).map((r) => r.reason)).toEqual(['PUBLICATION']);
     await jobs.recompute.run();
   });
+  it('C6 (PB1): the policy producer never holds a request row while it waits for a Person — no cycle with a FOR UPDATE writer upserting that request', async () => {
+    const date = nextDay();
+    const x = await world.member({ office: true });
+    const y = await world.member({ office: true });
+    const [a, b] = [x, y].sort((p, q) => (p.id < q.id ? -1 : 1)) as [
+      PresenceMember,
+      PresenceMember,
+    ];
+    moveTo(edt(date, '20:00'));
+    for (const m of [a, b]) {
+      expect(statusOf(await send(k1.capture(await world.token(k1, m.cred), 'CLOCK_IN', {})))).toBe(
+        201,
+      );
+    }
+    await jobs.recompute.run();
+    // A pending request for the lower Person only (a break started).
+    expect(statusOf(await send(k1.capture(await world.token(k1, a.cred), 'BREAK_START', {})))).toBe(
+      201,
+    );
+    expect((await pendingOf(a.id)).length).toBe(1);
+    expect(await pendingOf(b.id)).toEqual([]);
+    // One policy bound to both Persons' assignments; a revision then affects both.
+    const owner = await world.owner();
+    const tomorrow = addDays(date, 1);
+    const rules = {
+      rounding: 'NONE',
+      approval: { required: true, blockingExceptionTypes: [] },
+      corrections: { employeeRequestsEnabled: false },
+      recordingMethods: ['KIOSK', 'MANUAL'],
+      kioskActions: ['CLOCK', 'BREAK'],
+      timed: {
+        graceLateMinutes: null,
+        graceEarlyDepartureMinutes: null,
+        earlyArrival: 'UNSCHEDULED',
+        unscheduledTimed: 'FLAG',
+      },
+      breaks: { kioskBreaksEnabled: true, classification: 'PAID' },
+      session: { maxSessionMinutes: 600, longSessionMinutes: null, requiredBreaks: [] },
+    };
+    const pid = world.must(
+      await world.call(owner)(
+        'post',
+        '/attendance/policies',
+        {
+          name: `PB1 ${randomUUID().slice(0, 6)}`,
+          reason: 'Synthetic test policy',
+          revision: { mode: 'TIMED', rules, effectiveFrom: tomorrow },
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => v as { id: string },
+    ).id;
+    for (const m of [a, b]) {
+      world.must(
+        await world.call(owner)(
+          'post',
+          '/attendance/policy-bindings',
+          {
+            policyId: pid,
+            level: 'ASSIGNMENT',
+            targetId: m.office,
+            effectiveFrom: tomorrow,
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+    }
+    await jobs.recompute.run();
+    expect(statusOf(await send(k1.capture(await world.token(k1, a.cred), 'BREAK_END', {})))).toBe(
+      201,
+    );
+    expect((await pendingOf(a.id)).length).toBe(1);
+    expect(await pendingOf(b.id)).toEqual([]);
+    const policyRow = await prisma.attendancePolicy.findUniqueOrThrow({ where: { id: pid } });
+    // A FOR UPDATE writer (as a publication) holds both Persons, ascending.
+    await lockPersons(a.id, b.id);
+    const revise = send(
+      world.call(owner)(
+        'post',
+        `/attendance/policies/${pid}/revisions`,
+        {
+          version: policyRow.version,
+          mode: 'TIMED',
+          rules,
+          effectiveFrom: addDays(date, 2),
+          reason: 'Synthetic revision',
+        },
+        randomUUID(),
+      ),
+    );
+    await waiting(1);
+    // The writer now upserts the lower Person's pending request (as the publication hook
+    // does). Before the fix the policy transaction already held that row (updated without a
+    // Person lock) and waited for the higher Person's KEY SHARE: a deadlock. Now it holds no
+    // request row while it waits, so the upsert proceeds at once.
+    await holder.query(
+      `INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+       VALUES (gen_random_uuid(), $1, $2::date, 'PUBLICATION', $3)
+       ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO UPDATE
+         SET physical_generation = attendance_recompute_requests.physical_generation + 1,
+             physical_next_attempt_at = NULL`,
+      [a.id, date, clock.now()],
+    );
+    await release();
+    expect(statusOf(await revise)).toBe(201);
+    // Both Persons' days are requested (the higher one's by the policy).
+    expect((await pendingOf(b.id)).map((r) => r.reason)).toEqual(['POLICY_CHANGED']);
+    await jobs.recompute.run();
+  });
+
+  it('C7 (Q1): a substitute of unchanged published coverage is locked before the duties, so a re-timing publication waits for their capture instead of refusing', async () => {
+    const date = nextDay();
+    const holderM = await world.member();
+    const sub = await world.member({ supply: true });
+    const occ = await world.duty(holderM.masjid, date, '13:00', '14:00', 'Covered');
+    await world.publish(world.masjid, date);
+    await world.releaseAndCover(occ.id, sub.masjid, { from: '13:30', to: '14:00' });
+    await world.publish(world.masjid, date);
+    // A pending re-time of the duty (the coverage is unchanged and published).
+    await world.moveDuty(occ.id, '12:50', '14:00');
+    const body = await world.publicationBody(world.masjid, date);
+    const publisher = await world.owner();
+    // The substitute is held as a capture holds them (FOR NO KEY UPDATE).
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM persons WHERE id = $1 FOR NO KEY UPDATE', [sub.id]);
+    const pub = send(world.call(publisher)('post', '/schedules/publications', body, randomUUID()));
+    // With the superset lock the publication waits for the substitute before any duty lock
+    // (without it, the hook's NOWAIT backstop would refuse it with 409).
+    await waiting(1);
+    await release();
+    expect(statusOf(await pub)).toBe(201);
+    await jobs.recompute.run();
+  });
 });

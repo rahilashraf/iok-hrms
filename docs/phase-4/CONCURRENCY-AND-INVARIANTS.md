@@ -76,6 +76,14 @@
 
 **Batch 4.5A (implemented):** the completed consumer keeps the 4.3B order: the claim locks only request rows (`SKIP LOCKED`); each window runs (4) Person `FOR NO KEY UPDATE` → the Person's pending requests of the window `FOR UPDATE` → plain reads of Phase 2/3, policy and overlap data → attendance writes (allocations, days, assignment-days, exceptions) → the acknowledgement, which re-checks each request's generation. Allocations carry no foreign key to Phase 2/3 rows, so the consumer takes no key-share lock on a duty, coverage or assignment row while holding the Person (the 4.4 F1 cycle class cannot form). A later input waits for the Person and opens a new pending request. Barrier tests: `attendance-derivation.int-spec.ts` (races block) and the updated 4.3B/4.4 consumer races.
 
+**Batch 4.5B-1 (implemented; BATCH-4.5B1-NOTES §3, §6):**
+
+- **R1:** no multi-Person writer waits for a Person while it holds a duty, coverage, slot or template row; a Person found late is locked `NOWAIT` (retryable `409 CONFLICT`, everything rolled back). **Correction:** attendance rows other than allocations DO reference duty and coverage rows by foreign key (exceptions, events and presence confirmations), so capture and the consumer may wait for a key-share lock on them while holding their Person — the reason for R1.
+- **R2:** writers under the shared access lock lock Persons ascending. **R3:** writers under the exclusive access lock (workforce impact, Move) run alone among writers; their order is "subject, then the rest ascending".
+- **Q1/Q2:** publication locks the superset of holders and substitutes before slots and duties; workforce-impact `apply` locks every target, substitute and holder before its duty locks (the former REASSIGN_COVERAGE-target and successor late locks, which deadlocked against a confirming substitute, are NOWAIT backstops now).
+- **Producers:** publication, overlap and assignment producers hold their Persons (the 4.3B contract). **P1 (policy):** no Person serialization lock; the request foreign key's KEY SHARE is taken ascending in one statement before any request row (finding PB1); KEY SHARE never conflicts with the attendance actors' `FOR NO KEY UPDATE`.
+- Barrier tests: `attendance-triggers-concurrency.int-spec.ts` (G1–G4, C1–C5) and the 4.5B-1 block of `attendance-derivation.int-spec.ts`.
+
 **Batch 4.3B (implemented):**
 
 - **Manual entry** (`POST /attendance/events`): (1) access lock (shared) → (2) idempotency (user, key) → (4) the Person row `FOR NO KEY UPDATE` → (6) the open session and break `FOR UPDATE` → inserts (event, session or break transition, exceptions, recompute request with a generation bump, audit).

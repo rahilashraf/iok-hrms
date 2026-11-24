@@ -77,6 +77,15 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 - invalidate affected approvals;
 - audit `attendance.event.manual`, `.corrected` or `.voided` with the reason.
 
+## 5a. Phase 3 contract additions (Batch 4.5B-1, OPEN-DECISIONS §0j)
+
+All additive except the opaque preview-token format:
+
+- **`ATTENDANCE_EVIDENCE_AFFECTED`** joins the publication warning codes (8 codes; `acknowledgeWarnings` stays `max(10)`). Subjects are occurrence ids only. Manual publication only (Q7). `409 WARNINGS_UNACKNOWLEDGED` with `publicationWarnings` when it is not acknowledged, or when evidence was recorded after the preview and nothing else changed (W2, Q6); any other change after the preview stays `409 PUBLICATION_PREVIEW_STALE`.
+- **Preview token `pp2.<43>.<43>`** (G7): the first HMAC over the whole reviewed state authorizes; the second (the state without the attendance warning) only classifies a refusal. `pp1` tokens are still accepted as input and never match.
+- **`attendanceDaysAffected`** (Q9, informational, not a gate, outside the tokens): `scheduleImpactPreview.counts.attendanceDaysAffected` and `moveFutureDutiesPreview.attendanceDaysAffected`, the distinct evidence-or-projection-bearing Person-days the change would send for recomputation. No identities.
+- The attendance read endpoints of §6 are **4.5B-2** (not implemented).
+
 ## 6. Reads
 
 | Method and path                                                       | Authorization                                     | Response                                                                                                                                                                                                                                                                            |

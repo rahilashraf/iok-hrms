@@ -1577,8 +1577,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const date = nextDay();
       await duty(m.a.school!, date, '23:00', '23:59');
       await publish(programs.school, date);
+      // An unrelated Person with evidence on the same dates (another program).
+      const other = await member(['hifdh'], { pin: true });
       moveTo(at(date, '22:00'));
       await clockIn(m);
+      await clockIn(other);
       await drain();
       const tomorrow = addDays(date, 1);
       await freshOwner();
@@ -1622,8 +1625,8 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
         [date, 'POLICY_CHANGED'],
       ]);
-      // An unrelated Person gets nothing.
-      const other = await member(['hifdh']);
+      // The unrelated Person (evidence, but no assignment the target resolves through) gets
+      // nothing.
       expect(await pendingOf(other.id)).toEqual([]);
     });
   });
