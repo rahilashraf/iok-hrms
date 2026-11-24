@@ -192,6 +192,16 @@ export async function inputWatermark(tx: Tx, personId: string, center: string): 
       SELECT o.id FROM shift_occurrences o
       WHERE o.person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
       UNION
+      -- Review N2: also by the published revision's date (what forPerson reads).
+      SELECT o.id FROM shift_occurrences o
+      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
+      WHERE o.person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT c.occurrence_id FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
+      WHERE c.substitute_person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
       SELECT c.occurrence_id FROM coverage_assignments c
       JOIN shift_occurrences o ON o.id = c.occurrence_id
       WHERE c.substitute_person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
@@ -214,7 +224,8 @@ export async function inputWatermark(tx: Tx, personId: string, center: string): 
       (SELECT concat_ws(',', count(*), max(b.created_at), sum(b.version), max(b.effective_to))
          FROM attendance_policy_bindings b),
       (SELECT concat_ws(',', count(*), max(v.created_at), max(v.effective_to))
-         FROM attendance_policy_revisions v)
+         FROM attendance_policy_revisions v),
+      (SELECT string_agg(timezone, ',') FROM organizations)
     )) AS w`;
   return rows[0]?.w ?? '';
 }

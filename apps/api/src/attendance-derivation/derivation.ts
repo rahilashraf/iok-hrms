@@ -384,14 +384,23 @@ export async function deriveAndStore(
   }
 
   const ownerHashes = new Map(result.owners.map((o) => [o.date, o.hash]));
+  const segmentHashes = new Map<string, Buffer | null>();
+  for (const d of result.segmentExceptionDates) {
+    const own = ownerHashes.get(d) ?? null;
+    const day = result.assignmentDays
+      .filter((r) => r.date === d && r.hash !== null)
+      .sort((x, y) => x.assignmentId.localeCompare(y.assignmentId))[0]?.hash;
+    segmentHashes.set(d, own ?? day ?? null);
+  }
   await raiseAll(tx, personId, result.segmentExceptions, at);
   await supersedeStaleSegments(
     tx,
     personId,
-    // Only dates whose own derivation (and causal hash) is part of this window (Q4).
-    result.segmentExceptionDates.filter((d) => ownerHashes.get(d)),
+    // Every fully evaluated date of the window, with its causal derivation (Q4; review N1):
+    // the owner day's hash, or else the hash of an assignment-day this window rebuilt.
+    result.segmentExceptionDates.filter((d) => segmentHashes.get(d)),
     result.segmentExceptions.map((e) => e.dedupe),
-    ownerHashes,
+    segmentHashes,
     at,
   );
 
