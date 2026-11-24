@@ -159,7 +159,13 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await call(owner)(
         'post',
         '/attendance/policy-bindings',
-        { policyId, level, ...(targetId ? { targetId } : {}), effectiveFrom: d(1), reason: 'Synthetic' },
+        {
+          policyId,
+          level,
+          ...(targetId ? { targetId } : {}),
+          effectiveFrom: d(1),
+          reason: 'Synthetic',
+        },
         randomUUID(),
       ),
       201,
@@ -197,7 +203,12 @@ describe('full attendance derivation (PostgreSQL)', () => {
       (v) => attendanceIdentitySchema.parse(v),
     );
     const issued = ok(
-      await call(owner)('post', `/attendance/identities/${id}/pin`, { reason: 'Synthetic' }, randomUUID()),
+      await call(owner)(
+        'post',
+        `/attendance/identities/${id}/pin`,
+        { reason: 'Synthetic' },
+        randomUUID(),
+      ),
       200,
       (v) => issuePinResponseSchema.parse(v),
     );
@@ -262,7 +273,12 @@ describe('full attendance derivation (PostgreSQL)', () => {
     );
   }
   /** One closed session (with optional breaks) recorded as manual evidence. */
-  async function session(personId: string, from: number, to: number, breaks: [number, number][] = []) {
+  async function session(
+    personId: string,
+    from: number,
+    to: number,
+    breaks: [number, number][] = [],
+  ) {
     moveTo(to + MIN);
     await manual(personId, 'CLOCK_IN', from);
     for (const [s, e] of breaks) {
@@ -376,7 +392,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
   afterAll(async () => {
     await holder?.end();
     if (prisma) {
-      const violations = await prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
+      const violations = await prisma.$queryRaw<
+        unknown[]
+      >`SELECT * FROM attendance_invariant_violations`;
       expect(violations).toEqual([]);
     }
     await app?.close();
@@ -414,22 +432,54 @@ describe('full attendance derivation (PostgreSQL)', () => {
           a.overlapAuthorizationIds,
         ]),
       ).toEqual([
-        ['S', new Date(at(date, '08:30')).toISOString(), new Date(at(date, '11:00')).toISOString(), 'NONE', []],
-        ['S', new Date(at(date, '11:00')).toISOString(), new Date(at(date, '13:00')).toISOString(), 'AUTHORIZED', [auth]],
-        ['H', new Date(at(date, '11:00')).toISOString(), new Date(at(date, '13:00')).toISOString(), 'AUTHORIZED', [auth]],
-        ['S', new Date(at(date, '13:00')).toISOString(), new Date(at(date, '15:30')).toISOString(), 'NONE', []],
+        [
+          'S',
+          new Date(at(date, '08:30')).toISOString(),
+          new Date(at(date, '11:00')).toISOString(),
+          'NONE',
+          [],
+        ],
+        [
+          'S',
+          new Date(at(date, '11:00')).toISOString(),
+          new Date(at(date, '13:00')).toISOString(),
+          'AUTHORIZED',
+          [auth],
+        ],
+        [
+          'H',
+          new Date(at(date, '11:00')).toISOString(),
+          new Date(at(date, '13:00')).toISOString(),
+          'AUTHORIZED',
+          [auth],
+        ],
+        [
+          'S',
+          new Date(at(date, '13:00')).toISOString(),
+          new Date(at(date, '15:30')).toISOString(),
+          'NONE',
+          [],
+        ],
       ]);
-      expect(allocs.every((a) => a.role === 'ORIGINAL' && a.segmentFingerprint?.length === 32)).toBe(true);
+      expect(
+        allocs.every((a) => a.role === 'ORIGINAL' && a.segmentFingerprint?.length === 32),
+      ).toBe(true);
       // No unscheduled or overlap exception; the 7 h session took no unpaid break (REVIEW).
       const types = (await exceptions(m.id)).map((x) => x.type).sort();
       expect(types).toEqual(['REQUIRED_BREAK_NOT_TAKEN']);
       const req = await prisma.attendanceRecomputeRequest.findMany({ where: { personId: m.id } });
-      expect(req.every((r) => r.processedAt !== null && r.physicalProcessedGeneration === r.physicalGeneration)).toBe(true);
+      expect(
+        req.every(
+          (r) => r.processedAt !== null && r.physicalProcessedGeneration === r.physicalGeneration,
+        ),
+      ).toBe(true);
     });
 
     it('AT16: an unpaid break under both policies is subtracted once — unique 6.5 h, School 6.5 h, Hifdh 1.5 h', async () => {
       const { m, date } = await schoolHifdh();
-      await session(m.id, at(date, '08:30'), at(date, '15:30'), [[at(date, '12:00'), at(date, '12:30')]]);
+      await session(m.id, at(date, '08:30'), at(date, '15:30'), [
+        [at(date, '12:00'), at(date, '12:30')],
+      ]);
       await drain();
       const dayR = await dayRow(m.id, date);
       expect(ms(dayR.physicalMs)).toBe(7 * H);
@@ -443,12 +493,17 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect(await exceptions(m.id, 'REQUIRED_BREAK_NOT_TAKEN')).toEqual([]);
       // Break evidence is unchanged.
       const b = await prisma.sessionBreak.findFirstOrThrow({ where: { personId: m.id } });
-      expect([b.startAt.getTime(), b.endAt?.getTime()]).toEqual([at(date, '12:00'), at(date, '12:30')]);
+      expect([b.startAt.getTime(), b.endAt?.getTime()]).toEqual([
+        at(date, '12:00'),
+        at(date, '12:30'),
+      ]);
     });
 
     it('AT79: a break paid under one allocation and unpaid under the other reduces only the unpaid attribution and not unique time; REQUIRED_BREAK_NOT_TAKEN (REVIEW)', async () => {
       const { m, date } = await schoolHifdh('hifdhPaid');
-      await session(m.id, at(date, '08:30'), at(date, '15:30'), [[at(date, '12:00'), at(date, '12:30')]]);
+      await session(m.id, at(date, '08:30'), at(date, '15:30'), [
+        [at(date, '12:00'), at(date, '12:30')],
+      ]);
       await drain();
       const dayR = await dayRow(m.id, date);
       expect(ms(dayR.netUniqueMs)).toBe(7 * H);
@@ -456,11 +511,18 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect(ms(dayR.breakUnpaidMs)).toBe(0);
       expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(6.5 * H);
       const hp = await assignmentDay(m.id, date, m.a.hifdhPaid!);
-      expect([ms(hp.attributedMs), ms(hp.paidBreakMs), ms(hp.unpaidBreakMs)]).toEqual([2 * H, 30 * MIN, 0]);
+      expect([ms(hp.attributedMs), ms(hp.paidBreakMs), ms(hp.unpaidBreakMs)]).toEqual([
+        2 * H,
+        30 * MIN,
+        0,
+      ]);
       const rb = await exceptions(m.id, 'REQUIRED_BREAK_NOT_TAKEN');
       expect(rb).toHaveLength(1);
       expect(rb[0]).toMatchObject({ severity: 'REVIEW', status: 'OPEN' });
-      expect(rb[0]!.details).toMatchObject({ meaning: 'REQUIRED_UNPAID_BREAK_NOT_SATISFIED', unpaidBreakMinutes: 0 });
+      expect(rb[0]!.details).toMatchObject({
+        meaning: 'REQUIRED_UNPAID_BREAK_NOT_SATISFIED',
+        unpaidBreakMinutes: 0,
+      });
     });
   });
 
@@ -471,10 +533,16 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const date = nextDay();
       await duty(m.a.hifdhPaid!, date, '09:00', '12:00');
       await publish(programs.hifdhPaid, date);
-      await session(m.id, at(date, '09:00'), at(date, '12:00'), [[at(date, '10:00'), at(date, '10:30')]]);
+      await session(m.id, at(date, '09:00'), at(date, '12:00'), [
+        [at(date, '10:00'), at(date, '10:30')],
+      ]);
       await drain();
       const dayR = await dayRow(m.id, date);
-      expect([ms(dayR.physicalMs), ms(dayR.netUniqueMs), ms(dayR.breakPaidMs)]).toEqual([3 * H, 3 * H, 30 * MIN]);
+      expect([ms(dayR.physicalMs), ms(dayR.netUniqueMs), ms(dayR.breakPaidMs)]).toEqual([
+        3 * H,
+        3 * H,
+        30 * MIN,
+      ]);
       expect(ms((await assignmentDay(m.id, date, m.a.hifdhPaid!)).attributedMs)).toBe(3 * H);
     });
 
@@ -482,10 +550,17 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const m = await member(['school'], { pin: true });
       const date = nextDay();
       moveTo(at(date, '09:00'));
-      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) => kioskIdentifyResponseSchema.parse(v));
-      expect((await k.capture(who.interactionToken, 'CLOCK_IN', { declaredAssignmentId: m.a.school })).status).toBe(201);
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect(
+        (await k.capture(who.interactionToken, 'CLOCK_IN', { declaredAssignmentId: m.a.school }))
+          .status,
+      ).toBe(201);
       moveTo(at(date, '10:00'));
-      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) => kioskIdentifyResponseSchema.parse(v));
+      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
       expect((await k.capture(who2.interactionToken, 'CLOCK_OUT')).status).toBe(201);
       const occurrences = await prisma.shiftOccurrence.count();
       await drain();
@@ -503,7 +578,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect(x).toHaveLength(1);
       expect(x[0]).toMatchObject({ severity: 'BLOCKS_APPROVAL', ownerProgramId: null });
       const dayR = await dayRow(m.id, date);
-      expect([ms(dayR.unscheduledMs), ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs)]).toEqual([H, 0, H]);
+      expect([ms(dayR.unscheduledMs), ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs)]).toEqual([
+        H,
+        0,
+        H,
+      ]);
       // The School assignment-day attributes nothing (the declaration is not applied).
       const sd = await prisma.attendanceDayAssignment.findMany({ where: { personId: m.id } });
       expect(sd.every((r) => Number(r.attributedMs ?? 0) === 0)).toBe(true);
@@ -515,7 +594,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await session(m.id, at(date, '16:00'), at(date, '17:00'));
       await drain();
       const allocs = await allocations(m.id);
-      expect(allocs.map((a) => [a.role, a.ambiguous, a.assignmentId])).toEqual([['UNSCHEDULED', true, null]]);
+      expect(allocs.map((a) => [a.role, a.ambiguous, a.assignmentId])).toEqual([
+        ['UNSCHEDULED', true, null],
+      ]);
       expect((await exceptions(m.id)).map((x) => x.type)).toEqual(['AMBIGUOUS_ALLOCATION']);
       expect(ms((await dayRow(m.id, date)).ambiguousMs)).toBe(H);
     });
@@ -530,7 +611,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await drain();
       const allocs = await allocations(m.id);
       expect(allocs.map((a) => a.role)).toEqual(['UNSCHEDULED', 'ORIGINAL']);
-      expect(ms((await assignmentDay(m.id, date, m.a.graced!)).attributedMs)).toBe(2 * H + 50 * MIN);
+      expect(ms((await assignmentDay(m.id, date, m.a.graced!)).attributedMs)).toBe(
+        2 * H + 50 * MIN,
+      );
       const types = (await exceptions(m.id)).map((x) => [x.type, x.severity]);
       expect(types).toContainEqual(['UNSCHEDULED_ATTENDANCE', 'BLOCKS_APPROVAL']);
       expect(types).toContainEqual(['EARLY_DEPARTURE', 'INFO']);
@@ -542,16 +625,24 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await publish(programs.graced, date2);
       await session(m2.id, at(date2, '09:10'), at(date2, '12:00'));
       await drain();
-      expect((await exceptions(m2.id)).map((x) => [x.type, x.severity])).toEqual([['LATE_START', 'INFO']]);
+      expect((await exceptions(m2.id)).map((x) => [x.type, x.severity])).toEqual([
+        ['LATE_START', 'INFO'],
+      ]);
     });
 
     it('Q5: a break in unallocated time under an organization revision without a classification is UNCLASSIFIED — neither assumed unpaid nor deducted', async () => {
       const m = await member(['school']);
       const date = nextDay();
-      await session(m.id, at(date, '09:00'), at(date, '11:00'), [[at(date, '10:00'), at(date, '10:20')]]);
+      await session(m.id, at(date, '09:00'), at(date, '11:00'), [
+        [at(date, '10:00'), at(date, '10:20')],
+      ]);
       await drain();
       const dayR = await dayRow(m.id, date);
-      expect([ms(dayR.netUniqueMs), ms(dayR.breakUnclassifiedMs), ms(dayR.breakUnpaidMs)]).toEqual([2 * H, 20 * MIN, 0]);
+      expect([ms(dayR.netUniqueMs), ms(dayR.breakUnclassifiedMs), ms(dayR.breakUnpaidMs)]).toEqual([
+        2 * H,
+        20 * MIN,
+        0,
+      ]);
       const [a] = await allocations(m.id);
       expect([a!.role, ms(a!.unclassifiedBreakMs), ms(a!.unpaidBreakMs), ms(a!.netMs)]).toEqual([
         'UNSCHEDULED',
@@ -649,7 +740,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await drain();
       const h = await allocations(holder.id);
       const onDate = (x: typeof h, dt: string) =>
-        x.filter((a) => a.localDate.toISOString().slice(0, 10) === dt).map((a) => [a.role, new Date(a.startAt).toISOString()]);
+        x
+          .filter((a) => a.localDate.toISOString().slice(0, 10) === dt)
+          .map((a) => [a.role, new Date(a.startAt).toISOString()]);
       expect(onDate(h, date)).toEqual([
         ['ORIGINAL', new Date(at(date, '09:00')).toISOString()],
         ['UNSCHEDULED', new Date(at(date, '11:00')).toISOString()],
@@ -664,7 +757,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect(onDate(h, addDays(date, 1)).map((x) => x[0])).toEqual(['UNSCHEDULED']);
       // EXPLORING never releases the holder.
       expect(onDate(h, addDays(date, 2)).map((x) => x[0])).toEqual(['ORIGINAL']);
-      expect(ms((await assignmentDay(holder.id, date, holder.a.school!)).attributedScheduledMs)).toBe(4 * H);
+      expect(
+        ms((await assignmentDay(holder.id, date, holder.a.school!)).attributedScheduledMs),
+      ).toBe(4 * H);
     });
   });
 
@@ -675,21 +770,31 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await revokeAt(auth, at(date, '12:00'));
       await session(m.id, at(date, '08:30'), at(date, '15:30'));
       await drain();
-      const allocs = (await allocations(m.id)).filter((a) => a.startAt.getTime() >= at(date, '11:00') && a.endAt.getTime() <= at(date, '13:00'));
+      const allocs = (await allocations(m.id)).filter(
+        (a) => a.startAt.getTime() >= at(date, '11:00') && a.endAt.getTime() <= at(date, '13:00'),
+      );
       expect(
         allocs
-          .map((a) => [a.assignmentId === m.a.school ? 'S' : 'H', new Date(a.startAt).toISOString(), a.overlapStatus])
+          .map((a) => [
+            a.assignmentId === m.a.school ? 'S' : 'H',
+            new Date(a.startAt).toISOString(),
+            a.overlapStatus,
+          ])
           .sort((x, y) => (x[1]! + x[0]!).localeCompare(y[1]! + y[0]!)),
-      ).toEqual([
-        ['H', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
-        ['S', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
-        ['H', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
-        ['S', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
-      ].sort((x, y) => (x[1]! + x[0]!).localeCompare(y[1]! + y[0]!)));
+      ).toEqual(
+        [
+          ['H', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
+          ['S', new Date(at(date, '11:00')).toISOString(), 'AUTHORIZED'],
+          ['H', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
+          ['S', new Date(at(date, '12:00')).toISOString(), 'UNAUTHORIZED'],
+        ].sort((x, y) => (x[1]! + x[0]!).localeCompare(y[1]! + y[0]!)),
+      );
       const x = await exceptions(m.id, 'UNAUTHORIZED_OVERLAP');
       expect(x).toHaveLength(2);
       expect(x.every((e) => e.severity === 'BLOCKS_APPROVAL')).toBe(true);
-      expect(new Set(x.map((e) => e.ownerProgramId))).toEqual(new Set([programs.school, programs.hifdh]));
+      expect(new Set(x.map((e) => e.ownerProgramId))).toEqual(
+        new Set([programs.school, programs.hifdh]),
+      );
       // Attribution is unchanged by the classification (allocations are kept, never removed).
       expect(ms((await assignmentDay(m.id, date, m.a.hifdh!)).attributedMs)).toBe(2 * H);
     });
@@ -710,7 +815,13 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await session(m.id, at(date, '08:30'), at(date, '15:30'));
       await drain();
       const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
-      expect(h.map((a) => [new Date(a.startAt).toISOString(), a.overlapStatus, a.overlapAuthorizationIds])).toEqual([
+      expect(
+        h.map((a) => [
+          new Date(a.startAt).toISOString(),
+          a.overlapStatus,
+          a.overlapAuthorizationIds,
+        ]),
+      ).toEqual([
         [new Date(at(date, '11:00')).toISOString(), 'UNAUTHORIZED', []],
         [new Date(at(date, '12:00')).toISOString(), 'AUTHORIZED', [later]],
       ]);
@@ -733,7 +844,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect([first.sessionCount, ms(first.physicalMs)]).toEqual([1, 8 * H]);
       const allocs = await allocations(m.id);
       expect(
-        allocs.map((a) => [a.role, a.ownerDate.toISOString().slice(0, 10), a.localDate.toISOString().slice(0, 10)]),
+        allocs.map((a) => [
+          a.role,
+          a.ownerDate.toISOString().slice(0, 10),
+          a.localDate.toISOString().slice(0, 10),
+        ]),
       ).toEqual([
         ['ORIGINAL', date, date],
         ['UNSCHEDULED', date, date],
@@ -742,7 +857,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect(ms((await assignmentDay(m.id, date, m.a.school!)).attributedMs)).toBe(H + 59 * MIN);
       expect(ms((await assignmentDay(m.id, next, m.a.school!)).attributedMs)).toBe(5 * H);
       const second = await dayRow(m.id, next);
-      expect([second.sessionCount, ms(second.physicalMs), ms(second.uniqueScheduledMs)]).toEqual([0, 0, 5 * H]);
+      expect([second.sessionCount, ms(second.physicalMs), ms(second.uniqueScheduledMs)]).toEqual([
+        0,
+        0,
+        5 * H,
+      ]);
     });
   });
 
@@ -756,11 +875,19 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await session(m.id, at(date, '09:00'), at(date, '10:00'));
       await drain();
       const [first] = await exceptions(m.id, 'AMBIGUOUS_ALLOCATION');
-      expect(first).toMatchObject({ status: 'OPEN', derivationOwnerDate: new Date(`${date}T00:00:00Z`) });
+      expect(first).toMatchObject({
+        status: 'OPEN',
+        derivationOwnerDate: new Date(`${date}T00:00:00Z`),
+      });
       await freshOwner();
       const a = await prisma.assignment.findUniqueOrThrow({ where: { id: m.a.hifdh! } });
       ok(
-        await call(owner)('post', `/assignments/${m.a.hifdh}/cancel`, { version: a.version, reason: 'Synthetic cancel' }, randomUUID()),
+        await call(owner)(
+          'post',
+          `/assignments/${m.a.hifdh}/cancel`,
+          { version: a.version, reason: 'Synthetic cancel' },
+          randomUUID(),
+        ),
         200,
         (v) => v,
       );
@@ -768,7 +895,10 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await session(m.id, at(date, '11:00'), at(date, '11:30'));
       await drain();
       const old = (await exceptions(m.id, 'AMBIGUOUS_ALLOCATION')).find((x) => x.id === first!.id)!;
-      expect(old).toMatchObject({ status: 'SUPERSEDED', supersededReason: 'CAUSE_NO_LONGER_DERIVED' });
+      expect(old).toMatchObject({
+        status: 'SUPERSEDED',
+        supersededReason: 'CAUSE_NO_LONGER_DERIVED',
+      });
       expect(old.details).toEqual(first!.details);
       expect(old.dedupeKey).toBe(first!.dedupeKey);
       expect(Buffer.from(old.supersededDerivationHash!)).toEqual(
@@ -801,17 +931,30 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await publish(programs.masjid, date);
       moveTo(at(date, '13:05'));
       const confirm = async (occurrenceId: string) => {
-        const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) => kioskIdentifyResponseSchema.parse(v));
+        const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+          kioskIdentifyResponseSchema.parse(v),
+        );
         return k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId });
       };
       expect((await confirm(onTime.id)).status).toBe(201);
       expect((await confirm(early.id)).status).toBe(201); // hours early: FLAGGED (R-4.4-2)
       await drain();
       const dayR = await dayRow(m.id, date);
-      expect([dayR.presenceExpectedCount, dayR.presenceConfirmedCount, dayR.presenceFlaggedCount]).toEqual([3, 1, 1]);
-      expect([ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs), ms(dayR.physicalMs)]).toEqual([0, 0, 0]);
+      expect([
+        dayR.presenceExpectedCount,
+        dayR.presenceConfirmedCount,
+        dayR.presenceFlaggedCount,
+      ]).toEqual([3, 1, 1]);
+      expect([ms(dayR.uniqueScheduledMs), ms(dayR.netUniqueMs), ms(dayR.physicalMs)]).toEqual([
+        0, 0, 0,
+      ]);
       const ad = await assignmentDay(m.id, date, m.a.masjid!);
-      expect([ad.presenceExpectedCount, ad.presenceConfirmedCount, ad.presenceFlaggedCount, ms(ad.attributedScheduledMs)]).toEqual([3, 1, 1, 0]);
+      expect([
+        ad.presenceExpectedCount,
+        ad.presenceConfirmedCount,
+        ad.presenceFlaggedCount,
+        ms(ad.attributedScheduledMs),
+      ]).toEqual([3, 1, 1, 0]);
     });
 
     it('Q4: PRESENCE_NOT_CONFIRMED is superseded only by a published cancellation or release — a re-timed responsibility keeps it OPEN', async () => {
@@ -862,7 +1005,10 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await drain();
       const x = await exceptions(m.id, 'PRESENCE_NOT_CONFIRMED');
       const byOcc = new Map(x.map((e) => [e.occurrenceId, e]));
-      expect(byOcc.get(cancelled.id)).toMatchObject({ status: 'SUPERSEDED', supersededReason: 'PUBLISHED_CANCELLATION' });
+      expect(byOcc.get(cancelled.id)).toMatchObject({
+        status: 'SUPERSEDED',
+        supersededReason: 'PUBLISHED_CANCELLATION',
+      });
       expect(byOcc.get(retimed.id)).toMatchObject({ status: 'OPEN', supersededReason: null });
     });
   });
@@ -875,8 +1021,12 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await drain();
       const snapshot = async () => ({
         day: Buffer.from((await dayRow(m.id, date)).derivationHash!).toString('hex'),
-        school: Buffer.from((await assignmentDay(m.id, date, m.a.school!)).derivationHash!).toString('hex'),
-        hifdh: Buffer.from((await assignmentDay(m.id, date, m.a.hifdh!)).derivationHash!).toString('hex'),
+        school: Buffer.from(
+          (await assignmentDay(m.id, date, m.a.school!)).derivationHash!,
+        ).toString('hex'),
+        hifdh: Buffer.from((await assignmentDay(m.id, date, m.a.hifdh!)).derivationHash!).toString(
+          'hex',
+        ),
       });
       const before = await snapshot();
       await prisma.$transaction(async (tx) => {
@@ -909,10 +1059,14 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await duty(m.a.school!, date, '09:00', '12:00', { workLocationId: otherLocationId });
       await publish(programs.school, date);
       moveTo(at(date, '09:00'));
-      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) => kioskIdentifyResponseSchema.parse(v));
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
       expect((await k.capture(who.interactionToken, 'CLOCK_IN')).status).toBe(201);
       moveTo(at(date, '12:00'));
-      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) => kioskIdentifyResponseSchema.parse(v));
+      const who2 = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
       expect((await k.capture(who2.interactionToken, 'CLOCK_OUT')).status).toBe(201);
       await drain();
       const x = await exceptions(m.id, 'LOCATION_MISMATCH');
@@ -931,23 +1085,37 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const spy = (jobs.recompute.processOne = (item, hooks) =>
         original(item, {
           ...hooks,
-          beforeAcknowledge: () => Promise.reject(Object.assign(new Error('boom'), { code: 'P2034' })),
+          beforeAcknowledge: () =>
+            Promise.reject(Object.assign(new Error('boom'), { code: 'P2034' })),
         }));
       void spy;
       await jobs.recompute.run();
       jobs.recompute.processOne = original;
-      const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: m.id } });
-      expect(req).toMatchObject({ processedAt: null, physicalAttempts: 1, physicalLastError: 'E_P2034' });
+      const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
+        where: { personId: m.id },
+      });
+      expect(req).toMatchObject({
+        processedAt: null,
+        physicalAttempts: 1,
+        physicalLastError: 'E_P2034',
+      });
       expect(req.physicalProcessedGeneration).toBe(req.physicalGeneration);
       const fallback = await dayRow(m.id, date);
-      expect(fallback).toMatchObject({ derivationState: 'PHYSICAL_ONLY', physicalMinutes: 180, netUniqueMs: null });
+      expect(fallback).toMatchObject({
+        derivationState: 'PHYSICAL_ONLY',
+        physicalMinutes: 180,
+        netUniqueMs: null,
+      });
       expect(await allocations(m.id)).toEqual([]);
       clock.advance(5 * MIN);
       await drain();
       const done = await dayRow(m.id, date);
       expect(done.derivationState).toBe('FULL');
       expect(ms(done.netUniqueMs)).toBe(3 * H);
-      expect((await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: m.id } })).processedAt).not.toBeNull();
+      expect(
+        (await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: m.id } }))
+          .processedAt,
+      ).not.toBeNull();
     });
 
     it('Q11: an OPEN session makes the day PROVISIONAL from the closed evidence only — never a FULL figure', async () => {
@@ -961,7 +1129,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await manual(m.id, 'CLOCK_IN', at(date, '12:00'));
       await drain();
       const dayR = await dayRow(m.id, date);
-      expect([dayR.derivationState, ms(dayR.physicalMs), dayR.openSession]).toEqual(['PROVISIONAL', 2 * H, true]);
+      expect([dayR.derivationState, ms(dayR.physicalMs), dayR.openSession]).toEqual([
+        'PROVISIONAL',
+        2 * H,
+        true,
+      ]);
       expect((await assignmentDay(m.id, date, m.a.school!)).derivationState).toBe('PROVISIONAL');
       // Late start / early departure are not judged while a session of the duty is open.
       expect(await exceptions(m.id, 'EARLY_DEPARTURE')).toEqual([]);
@@ -993,7 +1165,8 @@ describe('full attendance derivation (PostgreSQL)', () => {
           orderBy: { localDate: 'asc' },
         })
       ).map((r) => ({ id: r.id, person_id: personId, local_date: r.localDate }));
-    const invariants = () => prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
+    const invariants = () =>
+      prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
 
     it('two workers on neighbouring windows of one overnight session are serialized: each allocation written once, every request acknowledged', async () => {
       const m = await member(['school']);
@@ -1048,7 +1221,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
         expect(pending.length).toBe(first === 'CONSUMER' ? 1 : 0);
         await drain();
         const dayR = await dayRow(m.id, date);
-        expect([dayR.derivationState, dayR.openBreak, dayR.breakCount]).toEqual(['PROVISIONAL', true, 1]);
+        expect([dayR.derivationState, dayR.openBreak, dayR.breakCount]).toEqual([
+          'PROVISIONAL',
+          true,
+          1,
+        ]);
         expect(await pendingItems(m.id)).toEqual([]);
       }
     });
@@ -1080,7 +1257,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
         // The API stamps the revocation with database time (before the 2027 test instants): once
         // it committed first, the whole overlap is UNAUTHORIZED; a derivation that ran first saw
         // it authorized (its later recompute trigger is Batch 4.5B).
-        expect(h.map((a) => a.overlapStatus)).toEqual([first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED']);
+        expect(h.map((a) => a.overlapStatus)).toEqual([
+          first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED',
+        ]);
       }
     });
 
@@ -1095,7 +1274,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
         await duty(m.a.school!, later, '09:00', '12:00');
         const [item] = await pendingItems(m.id);
         await freshOwner();
-        const body = await withPreviewToken(t, owner, ackUndeliverable({ programId: programs.school, from: later, to: later }));
+        const body = await withPreviewToken(
+          t,
+          owner,
+          ackUndeliverable({ programId: programs.school, from: later, to: later }),
+        );
         await lockPerson(m.id);
         const pub = async (): Promise<request.Response> =>
           await call(owner)('post', '/schedules/publications', body, randomUUID());

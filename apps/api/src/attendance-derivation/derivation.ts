@@ -119,7 +119,11 @@ async function supersedeCancelledPrompts(
     if (!r.live) reason = 'PUBLISHED_CANCELLATION';
     else if (r.holder === personId && !mine.some((s) => s.role === 'ORIGINAL')) {
       reason = 'PUBLISHED_RELEASE';
-    } else if (r.holder !== personId && r.had_coverage && !mine.some((s) => s.role === 'COVERAGE')) {
+    } else if (
+      r.holder !== personId &&
+      r.had_coverage &&
+      !mine.some((s) => s.role === 'COVERAGE')
+    ) {
       reason = 'PUBLISHED_COVERAGE_WITHDRAWN';
     }
     // The causal derivation is recorded (Q4): no superseding without it.

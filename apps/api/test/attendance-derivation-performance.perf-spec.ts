@@ -77,7 +77,12 @@ describe('attendance derivation performance (PostgreSQL)', () => {
     ...base,
     recordingMethods: ['KIOSK', 'MANUAL'],
     kioskActions: ['CLOCK', 'BREAK'],
-    timed: { graceLateMinutes: 5, graceEarlyDepartureMinutes: 5, earlyArrival: 'UNSCHEDULED', unscheduledTimed: 'FLAG' },
+    timed: {
+      graceLateMinutes: 5,
+      graceEarlyDepartureMinutes: 5,
+      earlyArrival: 'UNSCHEDULED',
+      unscheduledTimed: 'FLAG',
+    },
     breaks: { kioskBreaksEnabled: true, classification: 'UNPAID' },
     session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
   } satisfies AttendancePolicyRules;
@@ -85,14 +90,22 @@ describe('attendance derivation performance (PostgreSQL)', () => {
     ...base,
     recordingMethods: ['MANUAL'],
     kioskActions: [],
-    session: { maxSessionMinutes: 960, longSessionMinutes: 900, requiredBreaks: [{ afterMinutes: 360, minUnpaidMinutes: 30 }] },
+    session: {
+      maxSessionMinutes: 960,
+      longSessionMinutes: 900,
+      requiredBreaks: [{ afterMinutes: 360, minUnpaidMinutes: 30 }],
+    },
   } satisfies AttendancePolicyRules;
 
   async function policy(mode: 'TIMED' | 'NONE', rules: AttendancePolicyRules) {
     const res = await call(owner)(
       'post',
       '/attendance/policies',
-      { name: `Perf ${mode} ${t.letters()}`, reason: 'Synthetic', revision: { mode, rules, effectiveFrom: d(1) } },
+      {
+        name: `Perf ${mode} ${t.letters()}`,
+        reason: 'Synthetic',
+        revision: { mode, rules, effectiveFrom: d(1) },
+      },
       randomUUID(),
     );
     expect(res.status).toBe(201);
@@ -102,7 +115,13 @@ describe('attendance derivation performance (PostgreSQL)', () => {
     const res = await call(owner)(
       'post',
       '/attendance/policy-bindings',
-      { policyId, level, ...(targetId ? { targetId } : {}), effectiveFrom: d(1), reason: 'Synthetic' },
+      {
+        policyId,
+        level,
+        ...(targetId ? { targetId } : {}),
+        effectiveFrom: d(1),
+        reason: 'Synthetic',
+      },
       randomUUID(),
     );
     expect(res.status).toBe(201);
@@ -114,7 +133,8 @@ describe('attendance derivation performance (PostgreSQL)', () => {
       { personId, type, occurredAt: new Date(instant).toISOString(), reason: 'Synthetic' },
       randomUUID(),
     );
-    if (res.status !== 201) throw new Error(`manual ${type}: ${res.status} ${res.text.slice(0, 300)}`);
+    if (res.status !== 201)
+      throw new Error(`manual ${type}: ${res.status} ${res.text.slice(0, 300)}`);
   }
 
   beforeAll(async () => {
@@ -146,18 +166,34 @@ describe('attendance derivation performance (PostgreSQL)', () => {
       const o = await fresh();
       const id = await t.person(o, 'KNOWN_ADULT');
       const eng = await t.engagement(o, id, { kind: 'EMPLOYMENT', startDate: d(-60) });
-      const a = (await t.assignment(o, eng.id, { positionId: position, programId: school, startDate: d(-60) })).id;
+      const a = (
+        await t.assignment(o, eng.id, {
+          positionId: position,
+          programId: school,
+          startDate: d(-60),
+        })
+      ).id;
       if (i >= PERSONS) {
         const identity = attendanceIdentitySchema.parse(
-          (await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' })).body,
+          (await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }))
+            .body,
         );
         const pin = issuePinResponseSchema.parse(
-          (await call(o)('post', `/attendance/identities/${id}/pin`, { reason: 'Synthetic' }, randomUUID())).body,
+          (
+            await call(o)(
+              'post',
+              `/attendance/identities/${id}/pin`,
+              { reason: 'Synthetic' },
+              randomUUID(),
+            )
+          ).body,
         ).pin;
         kioskPeople.push({ number: identity.attendanceNumber as string, pin });
         continue;
       }
-      const b = (await t.assignment(o, eng.id, { positionId: position, programId: hifdh, startDate: d(-60) })).id;
+      const b = (
+        await t.assignment(o, eng.id, { positionId: position, programId: hifdh, startDate: d(-60) })
+      ).id;
       const auth = await call(o)('post', '/schedules/overlap-authorizations', {
         personId: id,
         assignmentAId: a,
@@ -167,12 +203,28 @@ describe('attendance derivation performance (PostgreSQL)', () => {
         reason: 'Synthetic',
       });
       expect(auth.status).toBe(201);
-      await t.duty(o, { assignmentId: a, localDate: DATE, localStartTime: '08:30', localEndTime: '15:30', label: 'School' });
-      await t.duty(o, { assignmentId: b, localDate: DATE, localStartTime: '11:00', localEndTime: '13:00', label: 'Hifdh' });
+      await t.duty(o, {
+        assignmentId: a,
+        localDate: DATE,
+        localStartTime: '08:30',
+        localEndTime: '15:30',
+        label: 'School',
+      });
+      await t.duty(o, {
+        assignmentId: b,
+        localDate: DATE,
+        localStartTime: '11:00',
+        localEndTime: '13:00',
+        label: 'Hifdh',
+      });
       people.push(id);
     }
     for (const programId of [school, hifdh]) {
-      const body = await withPreviewToken(t, await fresh(), ackUndeliverable({ programId, from: DATE, to: DATE }));
+      const body = await withPreviewToken(
+        t,
+        await fresh(),
+        ackUndeliverable({ programId, from: DATE, to: DATE }),
+      );
       const res = await call(owner)('post', '/schedules/publications', body, randomUUID());
       expect(res.status).toBe(201);
     }
@@ -189,19 +241,26 @@ describe('attendance derivation performance (PostgreSQL)', () => {
         await call(await fresh())(
           'post',
           '/attendance/kiosks',
-          { name: `Perf kiosk ${t.letters()}`, workLocationId: location, permittedActions: ['CLOCK', 'BREAK'] },
+          {
+            name: `Perf kiosk ${t.letters()}`,
+            workLocationId: location,
+            permittedActions: ['CLOCK', 'BREAK'],
+          },
           randomUUID(),
         )
       ).body,
     );
     const key = await newKioskKey();
-    expect((await enrollRequest(app, created.enrollmentCode, key, { 'x-forwarded-for': '198.51.100.9' })).status).toBe(200);
+    expect(
+      (await enrollRequest(app, created.enrollmentCode, key, { 'x-forwarded-for': '198.51.100.9' }))
+        .status,
+    ).toBe(200);
     k = new TestKiosk(app, created.device.id, key, 1);
     k.tick = () => clock.advance(1);
   }, 3_600_000);
 
   afterAll(async () => {
-    console.log('DERIVATION-PERF', JSON.stringify(report));
+    process.stdout.write(`DERIVATION-PERF ${JSON.stringify(report)}\n`);
     await app?.close();
     await scratch?.drop();
   });

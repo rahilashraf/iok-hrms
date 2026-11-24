@@ -509,7 +509,9 @@ describe('attendance administration and jobs concurrency (PostgreSQL)', () => {
     await waiting(2);
     await holder.query('COMMIT');
     expect([await x, await y]).toEqual([true, false]);
-    const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({ where: { id: req.id } });
+    const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
+      where: { id: req.id },
+    });
     expect(after.physicalProcessedGeneration).toBe(after.physicalGeneration);
     expect(after.processedAt).not.toBeNull();
   });

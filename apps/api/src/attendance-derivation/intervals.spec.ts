@@ -86,7 +86,8 @@ describe('canonical half-open interval arithmetic (Batch 4.5A)', () => {
       // Inclusion–exclusion: |A ∪ B| = |A| + |B| − |A ∩ B|.
       expect(measure(union(a, b))).toBe(measure(a) + measure(b) - measure(intersect(a, b)));
       // Results are canonical.
-      for (const s of [union(a, b), intersect(a, b), subtract(a, b)]) expect(normalize(s)).toEqual(s);
+      for (const s of [union(a, b), intersect(a, b), subtract(a, b)])
+        expect(normalize(s)).toEqual(s);
     }
   });
 

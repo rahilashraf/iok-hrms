@@ -198,7 +198,9 @@ export function authorizationInForce(
   // ONE_TIME: each side named, with its interval inside the approved one.
   const named = (s: SegmentFact) => {
     if (s.role === 'COVERAGE') {
-      const approved = s.coverageAssignmentId ? auth.coverages.get(s.coverageAssignmentId) : undefined;
+      const approved = s.coverageAssignmentId
+        ? auth.coverages.get(s.coverageAssignmentId)
+        : undefined;
       return approved !== undefined && s.start >= approved.start && s.end <= approved.end;
     }
     const approved = auth.occurrences.get(s.occurrenceId);
@@ -335,7 +337,8 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
   });
   if (unresolved && !unresolved.resolution.ok) return underivable(unresolved.resolution.code);
   for (const s of owned) {
-    if (!inputs.sessionRules.has(s.rulesRevisionId)) return underivable('SESSION_RULES_UNAVAILABLE');
+    if (!inputs.sessionRules.has(s.rulesRevisionId))
+      return underivable('SESSION_RULES_UNAVAILABLE');
   }
   // AI3 is a database exclusion; should evidence ever overlap, nothing is guessed (Q11).
   if (closed.reduce((t, s) => t + (s.end - s.start), 0) !== measure(physical)) {
@@ -395,7 +398,12 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
         pieces.push(
           missing.length === 0
             ? { p, status: 'AUTHORIZED', ids: [...ids].sort(), unauthorizedWith: [] }
-            : { p, status: 'UNAUTHORIZED', ids: [], unauthorizedWith: [...new Set(missing)].sort() },
+            : {
+                p,
+                status: 'UNAUTHORIZED',
+                ids: [],
+                unauthorizedWith: [...new Set(missing)].sort(),
+              },
         );
       }
       // Merge adjacent pieces with the same classification (canonical rows).
@@ -439,7 +447,14 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
             type: 'UNAUTHORIZED_OVERLAP',
             localDate: r.seg.localDate,
             derivationOwnerDate: date,
-            dedupe: dedupeKey('UNAUTHORIZED_OVERLAP', session.id, r.seg.key, iso(m.p.start), iso(m.p.end), m.unauthorizedWith.join(',')),
+            dedupe: dedupeKey(
+              'UNAUTHORIZED_OVERLAP',
+              session.id,
+              r.seg.key,
+              iso(m.p.start),
+              iso(m.p.end),
+              m.unauthorizedWith.join(','),
+            ),
             details: {
               startAt: iso(m.p.start),
               endAt: iso(m.p.end),
@@ -480,7 +495,12 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
         type: ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE',
         localDate: date,
         derivationOwnerDate: date,
-        dedupe: dedupeKey(ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE', session.id, iso(u.start), iso(u.end)),
+        dedupe: dedupeKey(
+          ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE',
+          session.id,
+          iso(u.start),
+          iso(u.end),
+        ),
         details: {
           startAt: iso(u.start),
           endAt: iso(u.end),
@@ -595,9 +615,7 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
     presenceConfirmed: confirmed,
     presenceFlagged: flagged,
   };
-  const assignmentIds = [
-    ...new Set([...touching, ...mine].map((s) => s.assignmentId)),
-  ].sort();
+  const assignmentIds = [...new Set([...touching, ...mine].map((s) => s.assignmentId))].sort();
   const hash = derivationHash({
     kind: 'PERSON_DAY',
     version: DERIVATION_VERSION,
@@ -622,9 +640,7 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
       .sort((x, y) => x.start - y.start || x.key.localeCompare(y.key))
       .map(segmentCanonical),
     assignments: assignmentIds.map((id) => assignmentCanonical(inputs, id)),
-    authorizations: [
-      ...new Set(allocations.flatMap((a) => [...a.overlapAuthorizationIds])),
-    ]
+    authorizations: [...new Set(allocations.flatMap((a) => [...a.overlapAuthorizationIds]))]
       .sort()
       .map((id) => {
         const a = inputs.authorizations.find((x) => x.id === id)!;
@@ -763,7 +779,10 @@ export function deriveWindow(
       const aSegs = segs.filter((s) => s.assignmentId === assignmentId);
       const aAllocs = allocs
         .filter((a) => a.assignmentId === assignmentId)
-        .sort((x, y) => x.start - y.start || x.segmentKeyOrFingerprint.localeCompare(y.segmentKeyOrFingerprint));
+        .sort(
+          (x, y) =>
+            x.start - y.start || x.segmentKeyOrFingerprint.localeCompare(y.segmentKeyOrFingerprint),
+        );
       const touchingSessions = inputs.sessions.filter(
         (s) =>
           aSegs.some((g) =>
@@ -805,7 +824,9 @@ export function deriveWindow(
           assignmentId,
           state: 'UNDERIVABLE',
           underivableCode:
-            unresolved && !unresolved.resolution.ok ? unresolved.resolution.code : 'OWNER_DAY_UNDERIVABLE',
+            unresolved && !unresolved.resolution.ok
+              ? unresolved.resolution.code
+              : 'OWNER_DAY_UNDERIVABLE',
           attributedMs: 0,
           attributedScheduledMs: 0,
           paidBreakMs: 0,
@@ -844,16 +865,24 @@ export function deriveWindow(
       // The assignment-day hash (P4-D17, review F6): this assignment's allocations, segments and
       // confirmations, the Person-level session and break intervals CLIPPED to them, the ids of
       // the events bounding them, the assignment inputs (Q7) and the empty decision input (Q3).
-      const windows = union(timedSegs.map((s) => ({ start: s.start, end: s.end })), allocated);
+      const windows = union(
+        timedSegs.map((s) => ({ start: s.start, end: s.end })),
+        allocated,
+      );
       const clippedSessions = touchingSessions
         .filter((s) => s.status === 'CLOSED')
         .map((s) => ({
           id: s.id,
-          intervals: intersect([{ start: s.start, end: s.end! }], windows).map((i) => [iso(i.start), iso(i.end)]),
+          intervals: intersect([{ start: s.start, end: s.end! }], windows).map((i) => [
+            iso(i.start),
+            iso(i.end),
+          ]),
           breaks: intersect(breaksOf(s), windows).map((i) => [iso(i.start), iso(i.end)]),
           events: [
             ...(windows.some((w) => s.start >= w.start && s.start < w.end) ? [s.startEventId] : []),
-            ...(s.end !== null && s.endEventId !== null && windows.some((w) => s.end! > w.start && s.end! <= w.end)
+            ...(s.end !== null &&
+            s.endEventId !== null &&
+            windows.some((w) => s.end! > w.start && s.end! <= w.end)
               ? [s.endEventId]
               : []),
           ],
@@ -930,21 +959,31 @@ export function deriveWindow(
       }
       const fp = seg.fingerprint.toString('hex');
       const pieces = all.filter(
-        (a) => a.segmentKeyOrFingerprint === fp && a.segmentStart === seg.start && a.segmentEnd === seg.end,
+        (a) =>
+          a.segmentKeyOrFingerprint === fp &&
+          a.segmentStart === seg.start &&
+          a.segmentEnd === seg.end,
       );
       if (pieces.length === 0) continue;
       const firstPiece = pieces.reduce((a, b) => (b.start < a.start ? b : a));
       const lastPiece = pieces.reduce((a, b) => (b.end > a.end ? b : a));
       const first = firstPiece.start;
       const last = lastPiece.end;
-      const r = seg.resolution as { graceLateMinutes: number | null; graceEarlyMinutes: number | null };
+      const r = seg.resolution as {
+        graceLateMinutes: number | null;
+        graceEarlyMinutes: number | null;
+      };
       if (r.graceLateMinutes !== null && first > seg.start + r.graceLateMinutes * 60_000) {
         segmentExceptions.push({
           type: 'LATE_START',
           localDate: date,
           derivationOwnerDate: date,
           dedupe: dedupeKey('LATE_START', inputs.personId, seg.key, iso(first)),
-          details: { scheduledAt: iso(seg.start), firstAt: iso(first), occurrenceId: seg.occurrenceId },
+          details: {
+            scheduledAt: iso(seg.start),
+            firstAt: iso(first),
+            occurrenceId: seg.occurrenceId,
+          },
           sessionId: firstPiece.sessionId,
           ownerProgramId: seg.programId,
         });
@@ -955,7 +994,11 @@ export function deriveWindow(
           localDate: date,
           derivationOwnerDate: date,
           dedupe: dedupeKey('EARLY_DEPARTURE', inputs.personId, seg.key, iso(last)),
-          details: { scheduledEndAt: iso(seg.end), lastAt: iso(last), occurrenceId: seg.occurrenceId },
+          details: {
+            scheduledEndAt: iso(seg.end),
+            lastAt: iso(last),
+            occurrenceId: seg.occurrenceId,
+          },
           sessionId: lastPiece.sessionId,
           ownerProgramId: seg.programId,
         });

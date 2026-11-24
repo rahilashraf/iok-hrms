@@ -39,16 +39,17 @@ export const DERIVATION_EXCEPTION_TYPES: readonly DerivationExceptionType[] = [
 ];
 
 export type RaisedExceptionType =
-  | PhysicalExceptionType
-  | PresenceExceptionType
-  | DerivationExceptionType;
+  PhysicalExceptionType | PresenceExceptionType | DerivationExceptionType;
 
 /**
  * P4-D16 default severities (ARCHITECTURE §8; event-specific exceptions only). Review prompts,
  * never misconduct. SCHEDULE_CHANGED_AFTER_CAPTURE is REVIEW: approval invalidation (when it
  * becomes BLOCKS) is Batch 4.5/4.6.
  */
-export const EXCEPTION_SEVERITY: Record<RaisedExceptionType, 'INFO' | 'REVIEW' | 'BLOCKS_APPROVAL'> = {
+export const EXCEPTION_SEVERITY: Record<
+  RaisedExceptionType,
+  'INFO' | 'REVIEW' | 'BLOCKS_APPROVAL'
+> = {
   MISSING_CLOCK_IN: 'REVIEW',
   MISSING_CLOCK_OUT: 'BLOCKS_APPROVAL',
   BREAK_END_MISSING: 'REVIEW',

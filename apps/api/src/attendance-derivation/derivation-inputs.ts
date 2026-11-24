@@ -147,14 +147,20 @@ export interface WindowInputs {
   /** Published segments whose policy could not be established, by date (fail closed). */
   readonly authorizations: readonly AuthorizationFact[];
   readonly orgManagedSlots: ReadonlySet<string>;
-  readonly occurrenceIntervals: ReadonlyMap<string, { readonly start: number; readonly end: number }>;
+  readonly occurrenceIntervals: ReadonlyMap<
+    string,
+    { readonly start: number; readonly end: number }
+  >;
   readonly sessionRules: ReadonlyMap<
     string,
     { readonly classification: BreakClass | null; readonly rules: AttendancePolicyRules | null }
   >;
   readonly presence: readonly PresenceResponsibility[];
   /** Live confirmations by occurrence: CONFIRMED or FLAGGED. */
-  readonly confirmations: ReadonlyMap<string, { readonly id: string; readonly status: 'CONFIRMED' | 'FLAGGED' }>;
+  readonly confirmations: ReadonlyMap<
+    string,
+    { readonly id: string; readonly status: 'CONFIRMED' | 'FLAGGED' }
+  >;
   readonly storedAllocations: readonly StoredAllocation[];
   /** Stored day states for center − 3 … center + 3 (absent: no row). */
   readonly storedDayStates: ReadonlyMap<string, string>;
@@ -236,7 +242,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const outerFrom = shiftDate(center, -3);
   const outerTo = shiftDate(center, 3);
 
-  const org = await tx.$queryRaw<{ tz: string }[]>`SELECT timezone AS tz FROM organizations LIMIT 1`;
+  const org = await tx.$queryRaw<
+    { tz: string }[]
+  >`SELECT timezone AS tz FROM organizations LIMIT 1`;
   const timeZone = org[0]?.tz ?? 'America/Toronto';
 
   // Sessions of the seven owner dates (outer ones only for their allocations' context: open
@@ -361,7 +369,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     const facts = policyFacts.assignments.get(assignmentId);
     // Q7: the assignment's historical context at the segment's start must be reliably recorded,
     // whatever policy level wins (an ASSIGNMENT binding does not consult it); never invented.
-    const context = facts ? contextAt(facts.intervals, new Date(s.startAt)) : { kind: 'UNKNOWN' as const };
+    const context = facts
+      ? contextAt(facts.intervals, new Date(s.startAt))
+      : { kind: 'UNKNOWN' as const };
     const resolution: SegmentResolution = !outcome.ok
       ? { ok: false, code: outcome.code }
       : context.kind === 'UNKNOWN'
@@ -407,7 +417,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const occurrenceIntervals = new Map(
     occurrenceRows.map((r) => [r.id, { start: ms(r.s), end: ms(r.e) }]),
   );
-  const slotIds = [...new Set(segments.map((s) => s.slotId).filter((x): x is string => x !== null))];
+  const slotIds = [
+    ...new Set(segments.map((s) => s.slotId).filter((x): x is string => x !== null)),
+  ];
   const slotRows =
     slotIds.length === 0
       ? []
@@ -439,7 +451,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const authItems =
     authIds.length === 0
       ? []
-      : await tx.$queryRaw<{ authorization_id: string; kind: string; item_id: string; s: Date; e: Date }[]>`
+      : await tx.$queryRaw<
+          { authorization_id: string; kind: string; item_id: string; s: Date; e: Date }[]
+        >`
           SELECT authorization_id, 'OCCURRENCE' AS kind, occurrence_id AS item_id,
                  approved_start_at AS s, approved_end_at AS e
           FROM overlap_authorization_occurrences WHERE authorization_id = ANY(${authIds}::uuid[])
@@ -497,7 +511,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const confirmationRows =
     presence.length === 0
       ? []
-      : await tx.$queryRaw<{ id: string; occurrence_id: string; status: 'CONFIRMED' | 'FLAGGED' }[]>`
+      : await tx.$queryRaw<
+          { id: string; occurrence_id: string; status: 'CONFIRMED' | 'FLAGGED' }[]
+        >`
           SELECT id, occurrence_id, status::text AS status FROM presence_confirmations
           WHERE person_id = ${personId}::uuid
             AND occurrence_id = ANY(${presence.map((p) => p.occurrenceId)}::uuid[])

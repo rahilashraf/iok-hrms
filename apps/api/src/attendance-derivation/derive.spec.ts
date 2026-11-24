@@ -24,10 +24,14 @@ const PH = '0193c000-0000-7000-8000-0000000000c2';
 const POS = '0193c000-0000-7000-8000-0000000000b1';
 const H = 3_600_000;
 const MIN = 60_000;
-const at = (date: string, hhmm: string, off = '-04:00') => Date.parse(`${date}T${hhmm}:00.000${off}`);
+const at = (date: string, hhmm: string, off = '-04:00') =>
+  Date.parse(`${date}T${hhmm}:00.000${off}`);
 const D = '2027-06-15';
 
-const timedRules = (classification: 'PAID' | 'UNPAID', grace: number | null = null): AttendancePolicyRules => ({
+const timedRules = (
+  classification: 'PAID' | 'UNPAID',
+  grace: number | null = null,
+): AttendancePolicyRules => ({
   recordingMethods: ['KIOSK', 'MANUAL'],
   kioskActions: ['CLOCK', 'BREAK'],
   rounding: 'NONE',
@@ -75,7 +79,15 @@ function facts(): PolicyFacts {
     effectiveTo: null,
   });
   const revision = (policy: string, mode: 'TIMED' | 'NONE', rules: AttendancePolicyRules) => [
-    { id: `${policy}-r`, policyId: policy, revision: 1, effectiveFrom: '2027-01-01', effectiveTo: null, mode, rules },
+    {
+      id: `${policy}-r`,
+      policyId: policy,
+      revision: 1,
+      effectiveFrom: '2027-01-01',
+      effectiveTo: null,
+      mode,
+      rules,
+    },
   ];
   return {
     organizationId: ORG,
@@ -91,7 +103,14 @@ function facts(): PolicyFacts {
     revisions: new Map([
       ['pS', revision('pS', 'TIMED', timedRules('UNPAID'))],
       ['pH', revision('pH', 'TIMED', timedRules('UNPAID'))],
-      ['pO', revision('pO', 'NONE', { ...timedRules('UNPAID'), breaks: undefined, timed: undefined } as AttendancePolicyRules)],
+      [
+        'pO',
+        revision('pO', 'NONE', {
+          ...timedRules('UNPAID'),
+          breaks: undefined,
+          timed: undefined,
+        }),
+      ],
     ]),
   };
 }
@@ -104,7 +123,8 @@ function segment(
   end: number,
   over: Partial<SegmentFact> = {},
 ): SegmentFact {
-  const occ = over.occurrenceId ?? `0193c000-0000-7000-8000-${(++fp).toString(16).padStart(12, '0')}`;
+  const occ =
+    over.occurrenceId ?? `0193c000-0000-7000-8000-${(++fp).toString(16).padStart(12, '0')}`;
   const fingerprint = Buffer.alloc(32, 0);
   fingerprint.write(`${occ}:${start}:${end}`.slice(0, 32));
   return {
@@ -135,7 +155,12 @@ function segment(
   };
 }
 
-function session(start: number, end: number | null, breaks: [number, number][] = [], over: Partial<SessionFact> = {}): SessionFact {
+function session(
+  start: number,
+  end: number | null,
+  breaks: [number, number][] = [],
+  over: Partial<SessionFact> = {},
+): SessionFact {
   return {
     id: over.id ?? `0193c000-0000-7000-8000-${(++fp).toString(16).padStart(12, '0')}`,
     ownerDate: D,
@@ -185,7 +210,17 @@ function inputs(over: Partial<WindowInputs> = {}): WindowInputs {
     authorizations: [],
     orgManagedSlots: new Set(),
     occurrenceIntervals: new Map(),
-    sessionRules: new Map([['pO-r', { classification: null, rules: { session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] } } as unknown as AttendancePolicyRules }]]),
+    sessionRules: new Map([
+      [
+        'pO-r',
+        {
+          classification: null,
+          rules: {
+            session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
+          } as unknown as AttendancePolicyRules,
+        },
+      ],
+    ]),
     presence: [],
     confirmations: new Map(),
     storedAllocations: [],
@@ -203,10 +238,17 @@ function inputs(over: Partial<WindowInputs> = {}): WindowInputs {
 }
 
 const canonical = (extra: Partial<WindowInputs> = {}, sOver: Partial<SegmentFact> = {}) => {
-  const school = segment(A, PS, at(D, '08:30'), at(D, '15:30'), { occurrenceId: '0193c000-0000-7000-8000-00000000aaaa', ...sOver });
-  const hifdh = segment(B, PH, at(D, '11:00'), at(D, '13:00'), { occurrenceId: '0193c000-0000-7000-8000-00000000bbbb' });
+  const school = segment(A, PS, at(D, '08:30'), at(D, '15:30'), {
+    occurrenceId: '0193c000-0000-7000-8000-00000000aaaa',
+    ...sOver,
+  });
+  const hifdh = segment(B, PH, at(D, '11:00'), at(D, '13:00'), {
+    occurrenceId: '0193c000-0000-7000-8000-00000000bbbb',
+  });
   return inputs({
-    sessions: [session(at(D, '08:30'), at(D, '15:30'), [], { id: '0193c000-0000-7000-8000-00000000cccc' })],
+    sessions: [
+      session(at(D, '08:30'), at(D, '15:30'), [], { id: '0193c000-0000-7000-8000-00000000cccc' }),
+    ],
     segments: [school, hifdh],
     authorizations: [auth()],
     ...extra,
@@ -217,38 +259,59 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
   it('canonical School/Hifdh: unique 7 h, attributed 7 h + 2 h, scheduled 7 h unique / 9 h attributed; deterministic hashes', () => {
     const r = deriveWindow(canonical(), new Set());
     const [o] = r.owners;
-    expect([o!.state, o!.physicalMs, o!.netUniqueMs, o!.uniqueScheduledMs]).toEqual(['FULL', 7 * H, 7 * H, 7 * H]);
+    expect([o!.state, o!.physicalMs, o!.netUniqueMs, o!.uniqueScheduledMs]).toEqual([
+      'FULL',
+      7 * H,
+      7 * H,
+      7 * H,
+    ]);
     const byA = new Map(r.assignmentDays.map((x) => [x.assignmentId, x]));
     expect([byA.get(A)!.attributedMs, byA.get(B)!.attributedMs]).toEqual([7 * H, 2 * H]);
     expect(byA.get(A)!.attributedScheduledMs + byA.get(B)!.attributedScheduledMs).toBe(9 * H);
     const again = deriveWindow(canonical(), new Set());
     expect(again.owners[0]!.hash!.equals(o!.hash!)).toBe(true);
-    expect(again.assignmentDays.map((x) => x.hash!.toString('hex'))).toEqual(r.assignmentDays.map((x) => x.hash!.toString('hex')));
+    expect(again.assignmentDays.map((x) => x.hash!.toString('hex'))).toEqual(
+      r.assignmentDays.map((x) => x.hash!.toString('hex')),
+    );
   });
 
   it('cosmetic: a new occurrence or coverage revision with the same fingerprint changes no hash; a material re-time does', () => {
     const base = deriveWindow(canonical(), new Set());
-    const cosmetic = deriveWindow(canonical({}, { occurrenceRevision: 7, coverageRevision: null }), new Set());
+    const cosmetic = deriveWindow(
+      canonical({}, { occurrenceRevision: 7, coverageRevision: null }),
+      new Set(),
+    );
     expect(cosmetic.owners[0]!.hash!.equals(base.owners[0]!.hash!)).toBe(true);
     const fp2 = Buffer.alloc(32, 7);
-    const material = deriveWindow(canonical({}, { end: at(D, '15:00'), fingerprint: fp2 }), new Set());
+    const material = deriveWindow(
+      canonical({}, { end: at(D, '15:00'), fingerprint: fp2 }),
+      new Set(),
+    );
     expect(material.owners[0]!.hash!.equals(base.owners[0]!.hash!)).toBe(false);
   });
 
   it('Q2 boundaries: revoked at 12:00 → [11:00,12:00) AUTHORIZED, [12:00,13:00) UNAUTHORIZED; approved at 12:00 → the reverse', () => {
-    const revoked = deriveWindow(canonical({ authorizations: [auth({ revokedAt: at(D, '12:00') })] }), new Set());
+    const revoked = deriveWindow(
+      canonical({ authorizations: [auth({ revokedAt: at(D, '12:00') })] }),
+      new Set(),
+    );
     const h1 = revoked.owners[0]!.allocations.filter((a) => a.segment?.assignmentId === B);
     expect(h1.map((a) => [a.start, a.overlapStatus])).toEqual([
       [at(D, '11:00'), 'AUTHORIZED'],
       [at(D, '12:00'), 'UNAUTHORIZED'],
     ]);
-    const approved = deriveWindow(canonical({ authorizations: [auth({ approvedAt: at(D, '12:00') })] }), new Set());
+    const approved = deriveWindow(
+      canonical({ authorizations: [auth({ approvedAt: at(D, '12:00') })] }),
+      new Set(),
+    );
     const h2 = approved.owners[0]!.allocations.filter((a) => a.segment?.assignmentId === B);
     expect(h2.map((a) => [a.start, a.overlapStatus])).toEqual([
       [at(D, '11:00'), 'UNAUTHORIZED'],
       [at(D, '12:00'), 'AUTHORIZED'],
     ]);
-    expect(approved.owners[0]!.exceptions.filter((e) => e.type === 'UNAUTHORIZED_OVERLAP')).toHaveLength(2);
+    expect(
+      approved.owners[0]!.exceptions.filter((e) => e.type === 'UNAUTHORIZED_OVERLAP'),
+    ).toHaveLength(2);
   });
 
   it('authorization applicability: programs, TEMPORARY validity, organization-managed slots and ONE_TIME naming', () => {
@@ -258,13 +321,44 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     const none = new Set<string>();
     const occ = new Map();
     expect(authorizationInForce(auth(), s, h, t, none, occ)).toBe(true);
-    expect(authorizationInForce(auth({ programA: PH, programB: PS }), s, h, t, none, occ)).toBe(false);
-    expect(authorizationInForce(auth({ kind: 'TEMPORARY', validFrom: '2027-06-16', validTo: '2027-06-20' }), s, h, t, none, occ)).toBe(false);
-    expect(authorizationInForce(auth({ kind: 'TEMPORARY', validFrom: D, validTo: D }), s, h, t, none, occ)).toBe(true);
-    expect(authorizationInForce(auth({ kind: 'STANDING', validFrom: '2027-06-16' }), s, h, t, none, occ)).toBe(false);
+    expect(authorizationInForce(auth({ programA: PH, programB: PS }), s, h, t, none, occ)).toBe(
+      false,
+    );
+    expect(
+      authorizationInForce(
+        auth({ kind: 'TEMPORARY', validFrom: '2027-06-16', validTo: '2027-06-20' }),
+        s,
+        h,
+        t,
+        none,
+        occ,
+      ),
+    ).toBe(false);
+    expect(
+      authorizationInForce(
+        auth({ kind: 'TEMPORARY', validFrom: D, validTo: D }),
+        s,
+        h,
+        t,
+        none,
+        occ,
+      ),
+    ).toBe(true);
+    expect(
+      authorizationInForce(auth({ kind: 'STANDING', validFrom: '2027-06-16' }), s, h, t, none, occ),
+    ).toBe(false);
     const slotted = { ...s, slotId: 'slot-1' };
     expect(authorizationInForce(auth(), slotted, h, t, new Set(['slot-1']), occ)).toBe(false);
-    expect(authorizationInForce(auth({ approverScope: 'ORGANIZATION' }), slotted, h, t, new Set(['slot-1']), occ)).toBe(true);
+    expect(
+      authorizationInForce(
+        auth({ approverScope: 'ORGANIZATION' }),
+        slotted,
+        h,
+        t,
+        new Set(['slot-1']),
+        occ,
+      ),
+    ).toBe(true);
     const whole = new Map([
       [s.occurrenceId, { start: s.start, end: s.end }],
       [h.occurrenceId, { start: h.start, end: h.end }],
@@ -277,14 +371,32 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
       ]),
     });
     expect(authorizationInForce(oneTime, s, h, t, none, whole)).toBe(true);
-    expect(authorizationInForce(auth({ kind: 'ONE_TIME', occurrences: new Map([[s.occurrenceId, { start: s.start, end: s.end }]]) }), s, h, t, none, whole)).toBe(false);
+    expect(
+      authorizationInForce(
+        auth({
+          kind: 'ONE_TIME',
+          occurrences: new Map([[s.occurrenceId, { start: s.start, end: s.end }]]),
+        }),
+        s,
+        h,
+        t,
+        none,
+        whole,
+      ),
+    ).toBe(false);
   });
 
   it('Q7/Q11: a segment whose policy cannot be established makes the day UNDERIVABLE — no allocation, no zero, no exception', () => {
     const bad = canonical();
-    const segs = bad.segments.map((s, k) => (k === 1 ? { ...s, resolution: { ok: false as const, code: 'POLICY_CONTEXT_UNRELIABLE' } } : s));
+    const segs = bad.segments.map((s, k) =>
+      k === 1 ? { ...s, resolution: { ok: false as const, code: 'POLICY_CONTEXT_UNRELIABLE' } } : s,
+    );
     const r = deriveWindow({ ...bad, segments: segs }, new Set());
-    expect([r.owners[0]!.state, r.owners[0]!.underivableCode, r.owners[0]!.hash]).toEqual(['UNDERIVABLE', 'POLICY_CONTEXT_UNRELIABLE', null]);
+    expect([r.owners[0]!.state, r.owners[0]!.underivableCode, r.owners[0]!.hash]).toEqual([
+      'UNDERIVABLE',
+      'POLICY_CONTEXT_UNRELIABLE',
+      null,
+    ]);
     expect(r.owners[0]!.allocations).toEqual([]);
     expect(r.owners[0]!.exceptions).toEqual([]);
     const hifdhDay = r.assignmentDays.find((x) => x.assignmentId === B)!;
@@ -322,16 +434,38 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     const spring = '2027-03-13';
     const s2 = at(spring, '22:00', '-05:00');
     const e2 = at('2027-03-14', '06:00', '-04:00');
-    const r2 = deriveWindow(inputs({ center: spring, owners: [spring], aggregateDates: [spring], sessions: [session(s2, e2, [], { ownerDate: spring })] }), new Set());
+    const r2 = deriveWindow(
+      inputs({
+        center: spring,
+        owners: [spring],
+        aggregateDates: [spring],
+        sessions: [session(s2, e2, [], { ownerDate: spring })],
+      }),
+      new Set(),
+    );
     expect(r2.owners[0]!.physicalMs).toBe(7 * H);
   });
 
   it('AT79 and the required-break clarification: a mixed break is not deducted from unique time and does not satisfy the unpaid minimum', () => {
     const base = canonical();
     const paidH = base.segments.map((s) =>
-      s.assignmentId === B ? { ...s, resolution: { ...(s.resolution as object), classification: 'PAID' } as SegmentFact['resolution'] } : s,
+      s.assignmentId === B
+        ? {
+            ...s,
+            resolution: {
+              ...(s.resolution as object),
+              classification: 'PAID',
+            } as SegmentFact['resolution'],
+          }
+        : s,
     );
-    const rules = { session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [{ afterMinutes: 360, minUnpaidMinutes: 30 }] } } as unknown as AttendancePolicyRules;
+    const rules = {
+      session: {
+        maxSessionMinutes: 960,
+        longSessionMinutes: null,
+        requiredBreaks: [{ afterMinutes: 360, minUnpaidMinutes: 30 }],
+      },
+    } as unknown as AttendancePolicyRules;
     const r = deriveWindow(
       {
         ...base,
@@ -352,7 +486,10 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     const r = deriveWindow(
       inputs({
         sessions: [session(at(D, '09:00'), at(D, '15:00'))],
-        segments: [segment(A, PS, at(D, '09:00'), at(D, '12:00')), segment(A, PH, at(D, '12:00'), at(D, '15:00'))],
+        segments: [
+          segment(A, PS, at(D, '09:00'), at(D, '12:00')),
+          segment(A, PH, at(D, '12:00'), at(D, '15:00')),
+        ],
       }),
       new Set(),
     );
@@ -368,13 +505,22 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
     const keys = r.owners[0]!.exceptions.map((e) => e.dedupe);
     expect(keys.length).toBeGreaterThan(0);
     expect(keys.every((k) => k.length <= 200)).toBe(true);
-    expect(deriveWindow(canonical({ authorizations: [] }), new Set()).owners[0]!.exceptions.map((e) => e.dedupe)).toEqual(keys);
+    expect(
+      deriveWindow(canonical({ authorizations: [] }), new Set()).owners[0]!.exceptions.map(
+        (e) => e.dedupe,
+      ),
+    ).toEqual(keys);
   });
 
   it('a material change of an unworked scheduled segment (its fingerprint: e.g. the work location) changes the hash', () => {
     const seg = segment(A, PS, at(D, '18:00'), at(D, '19:00'));
     const base = deriveWindow(inputs({ segments: [seg] }), new Set());
-    const moved = deriveWindow(inputs({ segments: [{ ...seg, workLocationId: 'elsewhere', fingerprint: Buffer.alloc(32, 9) }] }), new Set());
+    const moved = deriveWindow(
+      inputs({
+        segments: [{ ...seg, workLocationId: 'elsewhere', fingerprint: Buffer.alloc(32, 9) }],
+      }),
+      new Set(),
+    );
     expect(moved.owners[0]!.hash!.equals(base.owners[0]!.hash!)).toBe(false);
     expect(moved.assignmentDays[0]!.hash!.equals(base.assignmentDays[0]!.hash!)).toBe(false);
   });
@@ -386,7 +532,8 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
       { ...later, sessions: [{ ...later.sessions[0]!, end: at(D, '16:00') }] },
       new Set(),
     );
-    const h = (r: typeof at1530) => r.assignmentDays.find((x) => x.assignmentId === B)!.hash!.toString('hex');
+    const h = (r: typeof at1530) =>
+      r.assignmentDays.find((x) => x.assignmentId === B)!.hash!.toString('hex');
     expect(h(at1600)).toBe(h(at1530));
     expect(at1600.owners[0]!.hash!.equals(at1530.owners[0]!.hash!)).toBe(false);
   });
@@ -423,9 +570,17 @@ describe('deriveWindow (pure, Batch 4.5A)', () => {
 
   it('review F11: overlapping closed sessions (should the AI3 exclusion ever be bypassed) make the day UNDERIVABLE', () => {
     const r = deriveWindow(
-      inputs({ sessions: [session(at(D, '08:00'), at(D, '12:00')), session(at(D, '11:00'), at(D, '13:00'))] }),
+      inputs({
+        sessions: [
+          session(at(D, '08:00'), at(D, '12:00')),
+          session(at(D, '11:00'), at(D, '13:00')),
+        ],
+      }),
       new Set(),
     );
-    expect([r.owners[0]!.state, r.owners[0]!.underivableCode]).toEqual(['UNDERIVABLE', 'SESSIONS_OVERLAP']);
+    expect([r.owners[0]!.state, r.owners[0]!.underivableCode]).toEqual([
+      'UNDERIVABLE',
+      'SESSIONS_OVERLAP',
+    ]);
   });
 });

@@ -21,16 +21,16 @@ Owner decisions: OPEN-DECISIONS §0i (Q1–Q11 and the required-break clarificat
 
 ## 2. Owner decisions applied (OPEN-DECISIONS §0i)
 
-| Decision | Where |
-|---|---|
+| Decision                      | Where                                                                                                                                                                                    |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Q2 strict as-of authorization | `authorizationInForce`: approved ≤ T < revoked, plus programs, validity dates, organization-slot scope and ONE_TIME naming; allocations are cut at every approval and revocation instant |
-| Q3 deferred decisions | `ALLOCATION_DECISIONS_INPUT = { schema: 1, items: [] }` in every hash; no table, no workflow |
-| Q4 controlled supersession | `supersedeStale`, `supersedeStaleSegments`, `supersedeCancelledPrompts`; database guard enforces who, what and why |
-| Q5 unclassified breaks | a break in unallocated time follows the session's ORGANIZATION revision; without a classification it is UNCLASSIFIED and never deducted |
-| Q7 current assignment fields | the assignment's id, dates and status are hashed; context comes only from `assignment_context_history`; any unresolvable segment makes the day UNDERIVABLE |
-| Q10 presence counts | `presence_expected_count`, `presence_confirmed_count` (CONFIRMED only), `presence_flagged_count` |
-| Q11 states and milliseconds | `PHYSICAL_ONLY`, `FULL`, `PROVISIONAL`, `UNDERIVABLE`; `*_ms` BIGINT columns; minutes only from the union |
-| Required-break rule | `REQUIRED_BREAK_NOT_TAKEN` counts only break time unpaid under every overlapping allocation; details `meaning: REQUIRED_UNPAID_BREAK_NOT_SATISFIED` |
+| Q3 deferred decisions         | `ALLOCATION_DECISIONS_INPUT = { schema: 1, items: [] }` in every hash; no table, no workflow                                                                                             |
+| Q4 controlled supersession    | `supersedeStale`, `supersedeStaleSegments`, `supersedeCancelledPrompts`; database guard enforces who, what and why                                                                       |
+| Q5 unclassified breaks        | a break in unallocated time follows the session's ORGANIZATION revision; without a classification it is UNCLASSIFIED and never deducted                                                  |
+| Q7 current assignment fields  | the assignment's id, dates and status are hashed; context comes only from `assignment_context_history`; any unresolvable segment makes the day UNDERIVABLE                               |
+| Q10 presence counts           | `presence_expected_count`, `presence_confirmed_count` (CONFIRMED only), `presence_flagged_count`                                                                                         |
+| Q11 states and milliseconds   | `PHYSICAL_ONLY`, `FULL`, `PROVISIONAL`, `UNDERIVABLE`; `*_ms` BIGINT columns; minutes only from the union                                                                                |
+| Required-break rule           | `REQUIRED_BREAK_NOT_TAKEN` counts only break time unpaid under every overlapping allocation; details `meaning: REQUIRED_UNPAID_BREAK_NOT_SATISFIED`                                      |
 
 ## 3. Calculation rules
 

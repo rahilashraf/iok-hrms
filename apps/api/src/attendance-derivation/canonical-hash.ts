@@ -11,12 +11,7 @@ import { createHash } from 'node:crypto';
 export const DERIVATION_HASH_DOMAIN = 'IOK-ATT-DERIV-1';
 
 export type Canonical =
-  | null
-  | boolean
-  | number
-  | string
-  | readonly Canonical[]
-  | { readonly [key: string]: Canonical };
+  null | boolean | number | string | readonly Canonical[] | { readonly [key: string]: Canonical };
 
 export function canonicalJson(value: Canonical): string {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') {
@@ -28,14 +23,20 @@ export function canonicalJson(value: Canonical): string {
     }
     return String(value);
   }
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  if (Array.isArray(value)) {
+    return `[${(value as readonly Canonical[]).map((v) => canonicalJson(v)).join(',')}]`;
+  }
   const obj = value as { readonly [key: string]: Canonical };
   const keys = Object.keys(obj).sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k]!)}`).join(',')}}`;
 }
 
 export function derivationHash(value: Canonical): Buffer {
-  return createHash('sha256').update(DERIVATION_HASH_DOMAIN).update('\n').update(canonicalJson(value)).digest();
+  return createHash('sha256')
+    .update(DERIVATION_HASH_DOMAIN)
+    .update('\n')
+    .update(canonicalJson(value))
+    .digest();
 }
 
 /** An instant in its canonical form. */

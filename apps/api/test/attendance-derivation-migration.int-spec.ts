@@ -123,7 +123,9 @@ describe('Batch 4.5A attendance derivation migration (PostgreSQL)', () => {
     expect(
       await db.$queryRaw`SELECT derivation_owner_date, superseded_at FROM attendance_exceptions`,
     ).toEqual([{ derivation_owner_date: null, superseded_at: null }]);
-    expect(await db.$queryRaw`SELECT count(*)::int AS n FROM attendance_allocations`).toEqual([{ n: 0 }]);
+    expect(await db.$queryRaw`SELECT count(*)::int AS n FROM attendance_allocations`).toEqual([
+      { n: 0 },
+    ]);
     expect(await db.$queryRaw`SELECT count(*)::int AS n FROM attendance_day_assignments`).toEqual([
       { n: 0 },
     ]);
@@ -143,8 +145,9 @@ describe('Batch 4.5A attendance derivation migration (PostgreSQL)', () => {
       db.$executeRaw`UPDATE attendance_days SET derivation_state = 'FULL'`,
     ).rejects.toThrow(/attendance_days_derivation_check/);
     await expect(
-      db.$executeRaw`DELETE FROM attendance_allocations`.then(() =>
-        db.$executeRaw`
+      db.$executeRaw`DELETE FROM attendance_allocations`.then(
+        () =>
+          db.$executeRaw`
           INSERT INTO attendance_allocations (id, person_id, owner_date, local_date, session_id, role, start_at,
             end_at, net_ms, paid_break_ms, unpaid_break_ms, unclassified_break_ms, derivation_version)
           VALUES (${randomUUID()}::uuid, ${person}::uuid, current_date, current_date, ${randomUUID()}::uuid,

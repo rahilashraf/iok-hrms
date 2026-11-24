@@ -142,14 +142,21 @@ export class PhysicalRecomputeJob {
       await this.prisma.$transaction(
         async (tx) => {
           await tx.$queryRaw`SELECT id FROM persons WHERE id = ${item.person_id}::uuid FOR NO KEY UPDATE`;
-          const rows = await tx.$queryRaw<{ generation: number; processed: number; done: boolean }[]>`
+          const rows = await tx.$queryRaw<
+            { generation: number; processed: number; done: boolean }[]
+          >`
             SELECT physical_generation AS generation, physical_processed_generation AS processed,
                    processed_at IS NOT NULL AS done
             FROM attendance_recompute_requests WHERE id = ${item.id}::uuid FOR UPDATE`;
           const r = rows[0];
           if (!r || r.done) return;
           const at = this.clock.now();
-          await storePhysicalOnly(tx, item.person_id, item.local_date.toISOString().slice(0, 10), at);
+          await storePhysicalOnly(
+            tx,
+            item.person_id,
+            item.local_date.toISOString().slice(0, 10),
+            at,
+          );
           if (r.generation > r.processed) {
             await tx.$executeRaw`
               UPDATE attendance_recompute_requests
