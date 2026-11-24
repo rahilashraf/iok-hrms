@@ -925,6 +925,32 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(after.publishedRevision).toBeGreaterThan(c?.occurrenceRevision as number);
       await jobs.recompute.run();
       expect(await exceptions(imam.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toEqual([]);
+      // A move to another work location is a change of the responsibility (review F2).
+      await freshOwner();
+      const elsewhere = await t.location(owner);
+      t.ok(
+        await call(owner)(
+          'post',
+          `/organization/programs/${masjid}/work-locations`,
+          { workLocationId: elsewhere, startDate: d(-60) },
+          randomUUID(),
+        ),
+        201,
+      );
+      o = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      t.ok(
+        await call(owner)('patch', `/schedules/occurrences/${occ.id}`, {
+          version: o.version,
+          workLocationId: elsewhere,
+          reason: 'Synthetic relocation',
+        }),
+        200,
+      );
+      await publish(masjid, date);
+      await jobs.recompute.run();
+      expect(
+        (await exceptions(imam.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).map((x) => x.details),
+      ).toEqual([{ change: 'EXPECTATION_CHANGED' }]);
     });
 
     it('AT26b: a duplicate is 409 ALREADY_CONFIRMED with the earlier time; nothing is written or consumed', async () => {

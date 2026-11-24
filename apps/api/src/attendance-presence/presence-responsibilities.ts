@@ -33,6 +33,8 @@ export interface PresenceContext {
   readonly role: 'ORIGINAL' | 'COVERAGE';
   readonly assignmentId: string;
   readonly occurrenceRevision: number;
+  /** Where the responsibility is held (the duty's published work location; review F2). */
+  readonly workLocationId: string | null;
   readonly segments: readonly PresenceSegmentPart[];
   readonly releaseRequests: readonly { readonly id: string; readonly revision: number }[];
 }
@@ -70,8 +72,8 @@ const ROLE_ORDER = { ORIGINAL: 0, COVERAGE: 1 } as const;
 
 /**
  * The canonical fingerprint of a presence context (SHA-256, version 1): the SUBSTANCE of the
- * expectation — Person, occurrence, role, assignment, every segment interval with its coverage
- * assignment, and the published release requests. Revision numbers are stored in the context for
+ * expectation — Person, occurrence, role, assignment, work location, every segment interval with
+ * its coverage assignment, and the published release requests. Revision numbers are stored in the context for
  * reproducibility but are not part of the fingerprint, so a republication that changes nothing
  * the Person must do (a discarded draft, a label edit) never reads as a schedule change, while a
  * re-timing, cancellation, release, coverage or reassignment always does.
@@ -89,6 +91,7 @@ export function presenceFingerprint(
         occurrenceId,
         context.role,
         context.assignmentId,
+        context.workLocationId,
         context.segments.map((s) => [s.startAt, s.endAt, s.coverageAssignmentId]),
         context.releaseRequests.map((r) => r.id),
       ]),
@@ -180,6 +183,7 @@ export async function presenceResponsibilities(
       role: anchor.seg.role,
       assignmentId: anchor.seg.assignmentId,
       occurrenceRevision: anchor.seg.occurrenceRevision,
+      workLocationId: anchor.seg.workLocationId,
       segments: parts.map((x) => ({
         startAt: isoOf(x.seg.startAt),
         endAt: isoOf(x.seg.endAt),

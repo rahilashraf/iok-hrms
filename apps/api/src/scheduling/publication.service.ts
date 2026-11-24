@@ -69,6 +69,7 @@ import {
 } from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
+import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, SchedulingService } from './scheduling.service.js';
 import { daysBetween } from './wall-time.js';
@@ -880,6 +881,22 @@ export class PublicationService {
       .filter((r) => r.subject_type === 'OCCURRENCE')
       .map((r) => r.id)
       .sort();
+    // Batch 4.4 (review F1): Persons with live presence confirmations of what is published here
+    // (for example the substitute of unchanged published coverage) are locked now, with the other
+    // Persons and before slots and duties, so the publication hook never locks a Person late.
+    await PublicationService.lockPersonIds(
+      tx,
+      (
+        await lockPresencePersons(tx, {
+          occurrenceIds: dutyIds,
+          requirementIds: rows
+            .filter((r) => r.subject_type === 'COVERAGE_REQUIREMENT')
+            .map((r) => r.id),
+          coverageIds: rows.filter((r) => r.subject_type === 'COVERAGE').map((r) => r.id),
+        })
+      ).filter((p) => !locked.has(p)),
+      locked,
+    );
     if (slotIds.length > 0) {
       await tx.$queryRaw`SELECT id FROM responsibility_slots WHERE id = ANY(${slotIds}::uuid[]) ORDER BY id FOR UPDATE`;
     }

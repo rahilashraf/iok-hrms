@@ -6,6 +6,37 @@ import { presenceResponsibilities } from './presence-responsibilities.js';
 type Tx = Prisma.TransactionClient;
 
 /**
+ * Batch 4.4 (review F1): the Persons with a live scheduled confirmation of any of these
+ * occurrences (directly, or through these release requests or coverage), locked ascending
+ * `FOR UPDATE`. Every `writePublication` caller calls this BEFORE it locks slot, duty, request or
+ * coverage rows, so the publication hook below never takes a Person lock after a duty lock
+ * (capture, detection and the consumer hold a Person and then take `FOR KEY SHARE` on the duty
+ * through their foreign keys; a late Person lock would close a cycle). Returns the locked ids.
+ */
+export async function lockPresencePersons(
+  tx: Tx,
+  input: {
+    readonly occurrenceIds: readonly string[];
+    readonly requirementIds?: readonly string[];
+    readonly coverageIds?: readonly string[];
+  },
+): Promise<string[]> {
+  const occ = [...input.occurrenceIds];
+  const req = [...(input.requirementIds ?? [])];
+  const cov = [...(input.coverageIds ?? [])];
+  if (occ.length === 0 && req.length === 0 && cov.length === 0) return [];
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM persons WHERE id IN (
+      SELECT p.person_id FROM presence_confirmations p
+      WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND p.occurrence_id IN (
+        SELECT unnest(${occ}::uuid[])
+        UNION SELECT occurrence_id FROM coverage_requirements WHERE id = ANY(${req}::uuid[])
+        UNION SELECT occurrence_id FROM coverage_assignments WHERE id = ANY(${cov}::uuid[])))
+    ORDER BY id FOR UPDATE`;
+  return rows.map((r) => r.id);
+}
+
+/**
  * Batch 4.4, Owner decision 4.4-Q1 (option A, narrowly scoped): the minimum Phase 3 publication
  * integration for live presence confirmations.
  *
@@ -16,10 +47,10 @@ type Tx = Prisma.TransactionClient;
  * (the duty itself, or a release request or coverage of it), it inserts or advances the durable
  * recompute request (reason PUBLICATION). The confirmation itself is never changed.
  *
- * Lock order: the publication's callers already hold these Persons `FOR UPDATE` (holder and
- * substitutes of everything they publish); they are locked again here, ascending, so a gap in a
- * caller can never let a request row be written without its Person lock (the 4.3B producer
- * order). Re-locking a row this transaction holds is a no-op.
+ * Lock order (review F1): every caller has already locked these Persons with
+ * {@link lockPresencePersons} before its slot and duty locks; they are locked again here only as
+ * a no-op safety net, so a request row is never written without its Person lock (the 4.3B
+ * producer order).
  *
  * Nothing else of Batch 4.5 is done here: no timed or allocation recomputation, no preview
  * warning, no approval invalidation. Returns the number of Person-days requested.
@@ -52,15 +83,18 @@ export async function requestPresenceReconciliation(
   if (rows.length === 0) return 0;
   const persons = [...new Set(rows.map((r) => r.person_id))].sort();
   await tx.$queryRaw`SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR UPDATE`;
-  for (const r of rows) {
-    await tx.$executeRaw`
-      INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, source_ref, created_at)
-      VALUES (${uuid7(input.at.getTime())}::uuid, ${r.person_id}::uuid, ${r.local_date}::date,
-              'PUBLICATION', ${input.publicationId}::uuid, ${input.at}::timestamptz)
-      ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO UPDATE
-        SET physical_generation = attendance_recompute_requests.physical_generation + 1,
-            physical_next_attempt_at = NULL`;
-  }
+  // One statement for every Person-day (review F5); each row is distinct, so each pending
+  // request's generation advances exactly once.
+  await tx.$executeRaw`
+    INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, source_ref, created_at)
+    SELECT x.id, x.person_id, x.local_date, 'PUBLICATION', ${input.publicationId}::uuid, ${input.at}::timestamptz
+    FROM unnest(${rows.map(() => uuid7(input.at.getTime()))}::uuid[],
+                ${rows.map((r) => r.person_id)}::uuid[],
+                ${rows.map((r) => r.local_date.toISOString().slice(0, 10))}::date[])
+      AS x(id, person_id, local_date)
+    ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO UPDATE
+      SET physical_generation = attendance_recompute_requests.physical_generation + 1,
+          physical_next_attempt_at = NULL`;
   return rows.length;
 }
 

@@ -590,6 +590,52 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     expect((await exceptions(m.id, 'PRESENCE_NOT_CONFIRMED'))[0]?.status).toBe('OPEN');
   });
 
+  it('R17 (review F1): a substitute confirming while a publication relabels their covered duties — no lock cycle', async () => {
+    const date = nextDay();
+    const holderM = await world.member();
+    const sub = await world.member({ supply: true });
+    const o1 = await world.duty(holderM.masjid, date, '13:00', '13:30', 'One');
+    const o2 = await world.duty(holderM.masjid, date, '13:40', '14:10', 'Two');
+    await world.publish(world.masjid, date);
+    await world.releaseAndCover(o1.id, sub.masjid, { from: '13:00', to: '13:30' });
+    await world.releaseAndCover(o2.id, sub.masjid, { from: '13:40', to: '14:10' });
+    await world.publish(world.masjid, date);
+    moveTo(edt(date, '12:50'));
+    expect(statusOf(await confirm(k1, await world.token(k1, sub.cred), o1.id))).toBe(201);
+    // Pending label-only edits of both duties (the substitute's coverage is unchanged).
+    const owner = await world.owner();
+    for (const [o, label] of [
+      [o1.id, 'One (edited)'],
+      [o2.id, 'Two (edited)'],
+    ] as const) {
+      const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o } });
+      expect(
+        statusOf(
+          await world.call(owner)('patch', `/schedules/occurrences/${o}`, {
+            version: row.version,
+            label,
+            reason: 'Synthetic relabel',
+          }),
+        ),
+      ).toBe(200);
+    }
+    const body = await world.publicationBody(world.masjid, date);
+    const t = await world.token(k2, sub.cred);
+    // The capture holds the substitute first; the publication queues behind it. Before the fix
+    // the publication locked the duties first and the capture's foreign key then waited on them.
+    await lockPersons(sub.id);
+    const capture = confirm(k2, t, o2.id);
+    await waiting(1);
+    const pub = send(world.sendPublication(body));
+    await waiting(2);
+    await release();
+    const [rc, rp] = await Promise.all([capture, pub]);
+    expect([statusOf(rc), statusOf(rp)]).toEqual([201, 201]);
+    await jobs.recompute.run();
+    // A label edit changes nothing the substitute must do.
+    expect(await exceptions(sub.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toEqual([]);
+  });
+
   it('R16: concurrent unscheduled confirmations are separate audited evidence; a repeated key is one', async () => {
     const { m } = await scheduled();
     const t1 = await world.token(k1, m.cred);

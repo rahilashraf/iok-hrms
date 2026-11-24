@@ -350,13 +350,16 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
   const publishedAt = published[0]?.published_at ?? new Date();
   // Batch 4.4 (4.4-Q1): Person-days with live presence confirmations of anything published here
   // get a durable recompute request; reconciliation runs after commit (never in this transaction).
-  await requestPresenceReconciliation(tx, {
-    occurrenceIds,
-    requirementIds,
-    coverageIds,
-    publicationId: id,
-    at: publishedAt,
-  });
+  // A discard restores the published values (P35-4): nothing a Person must do changes, so there
+  // is nothing to reconcile, and the discard path takes no Person locks before its duty lock.
+  if (w.kind !== 'DISCARD')
+    await requestPresenceReconciliation(tx, {
+      occurrenceIds,
+      requirementIds,
+      coverageIds,
+      publicationId: id,
+      at: publishedAt,
+    });
   return {
     id,
     publishedAt,
