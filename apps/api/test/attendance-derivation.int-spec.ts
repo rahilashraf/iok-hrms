@@ -1141,6 +1141,494 @@ describe('full attendance derivation (PostgreSQL)', () => {
   });
 
   // =============================================================================================
+  // Batch 4.5B-1 (OPEN-DECISIONS §0j): durable recompute triggers, the attendance-evidence
+  // publication warning (P4-D20 option B, W2) and the informational impact counts.
+  // =============================================================================================
+  describe('Batch 4.5B-1: recompute triggers, publication warning and impact counts', () => {
+    const requestsOf = (personId: string) =>
+      prisma.attendanceRecomputeRequest.findMany({
+        where: { personId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    const pendingOf = async (personId: string) =>
+      (await requestsOf(personId)).filter((r) => r.processedAt === null);
+    const dateOf = (r: { localDate: Date }) => r.localDate.toISOString().slice(0, 10);
+    async function clockIn(m: Member) {
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who.interactionToken, 'CLOCK_IN')).status).toBe(201);
+    }
+    async function clockOut(m: Member) {
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who.interactionToken, 'CLOCK_OUT')).status).toBe(201);
+    }
+    async function edit(occurrenceId: string, body: Record<string, unknown>) {
+      await freshOwner();
+      const occ = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occurrenceId } });
+      ok(
+        await call(owner)('patch', `/schedules/occurrences/${occurrenceId}`, {
+          version: occ.version,
+          reason: 'Synthetic change',
+          ...body,
+        }),
+        200,
+        (v) => v,
+      );
+    }
+    async function previewOf(programId: string, date: string) {
+      await freshOwner();
+      return ok(
+        await call(owner)(
+          'get',
+          `/schedules/publications/preview?programId=${programId}&from=${date}&to=${date}`,
+        ),
+        200,
+        (v) =>
+          v as {
+            previewToken: string;
+            warnings: { code: string; subjectIds: string[] }[];
+          },
+      );
+    }
+    const attendanceWarning = (p: { warnings: { code: string; subjectIds: string[] }[] }) =>
+      p.warnings.find((w) => w.code === 'ATTENDANCE_EVIDENCE_AFFECTED') ?? null;
+    async function sendPublication(
+      programId: string,
+      date: string,
+      token: string,
+      acknowledge: string[],
+    ) {
+      await freshOwner();
+      return call(owner)(
+        'post',
+        '/schedules/publications',
+        { programId, from: date, to: date, previewToken: token, acknowledgeWarnings: acknowledge },
+        randomUUID(),
+      );
+    }
+    const UND = 'UNDELIVERABLE_RECIPIENTS';
+    const EVID = 'ATTENDANCE_EVIDENCE_AFFECTED';
+    /** A school member clocked in early (08:50) for a 09:00–12:00 duty: open, unstarted duty. */
+    async function arrivedEarly() {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      await drain();
+      return { m, date, occ };
+    }
+
+    it('AT60: a material re-time of a duty with evidence needs the acknowledgement; afterwards the processed day is re-derived', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      // The day was processed (PROVISIONAL: the session is open); nothing is pending.
+      expect(await pendingOf(m.id)).toEqual([]);
+      await edit(occ.id, { localStartTime: '09:30', localEndTime: '12:00' });
+      const p = await previewOf(programs.school, date);
+      // Subjects are occurrence ids only (no Person, time or name).
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      const refused = await sendPublication(programs.school, date, p.previewToken, [UND]);
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        409,
+        'WARNINGS_UNACKNOWLEDGED',
+      ]);
+      // Nothing was published or requested.
+      expect(await pendingOf(m.id)).toEqual([]);
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID, EVID])).status,
+      ).toBe(201);
+      // The durable request, written by the publication (the evidence is preserved).
+      const pending = await pendingOf(m.id);
+      expect(pending.map((r) => [dateOf(r), r.reason])).toEqual([[date, 'PUBLICATION']]);
+      moveTo(at(date, '12:00'));
+      await clockOut(m);
+      await drain();
+      const school = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.school);
+      expect(school.map((a) => [a.startAt.getTime(), a.endAt.getTime()])).toEqual([
+        [at(date, '09:30'), at(date, '12:00')],
+      ]);
+      expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+    });
+
+    it('a cosmetic label change raises no warning and enqueues nothing; the hash is unchanged', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      await edit(occ.id, { label: 'Synthetic relabelled duty' });
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toBeNull();
+      expect((await sendPublication(programs.school, date, p.previewToken, [UND])).status).toBe(
+        201,
+      );
+      expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    it('a cancellation with evidence warns; after publication the time becomes unscheduled', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${occ.id}/cancel`, {
+          version: (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } }))
+            .version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+        (v) => v,
+      );
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toEqual([date]);
+      moveTo(at(date, '10:00'));
+      await clockOut(m);
+      await drain();
+      expect((await allocations(m.id)).map((a) => a.role)).toEqual(['UNSCHEDULED']);
+    });
+
+    it('a coverage-only change (AT75) warns and re-derives both the holder and the substitute', async () => {
+      const m = await member(['school'], { pin: true });
+      const sub = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      await clockIn(sub);
+      await drain();
+      const before = (await dayRow(m.id, date)).derivationHash;
+      await freshOwner();
+      const req = coverageRequirementSchema.parse(
+        ok(
+          await call(owner)('post', `/schedules/occurrences/${occ.id}/coverage-requirements`, {
+            reasonCategory: 'ILLNESS',
+            releaseState: 'RELEASED',
+            localStartTime: '10:00',
+            localEndTime: '12:00',
+          }),
+          201,
+          (v) => v,
+        ),
+      );
+      ok(
+        await call(owner)('post', `/schedules/coverage-requirements/${req.id}/assignments`, {
+          substituteAssignmentId: sub.a.school,
+          localStartTime: '10:00',
+          localEndTime: '12:00',
+          payArrangement: 'SEPARATELY_PAID',
+        }),
+        201,
+        (v) => coverageAssignmentSchema.parse(v),
+      );
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toEqual([date]);
+      expect((await pendingOf(sub.id)).map(dateOf)).toEqual([date]);
+      moveTo(at(date, '12:00'));
+      await clockOut(m);
+      await clockOut(sub);
+      await drain();
+      expect((await dayRow(m.id, date)).derivationHash).not.toEqual(before);
+      const subAlloc = (await allocations(sub.id)).filter((a) => a.role === 'COVERAGE');
+      expect(subAlloc.map((a) => [a.startAt.getTime(), a.endAt.getTime()])).toEqual([
+        [at(date, '10:00'), at(date, '12:00')],
+      ]);
+    });
+
+    it('W2: evidence recorded after the preview gives WARNINGS_UNACKNOWLEDGED; another change after it stays PUBLICATION_PREVIEW_STALE', async () => {
+      // New evidence only.
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      await edit(occ.id, { localStartTime: '09:15', localEndTime: '12:00' });
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toBeNull();
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      const r = await sendPublication(programs.school, date, p.previewToken, [UND, EVID]);
+      expect([r.status, (r.body as { code?: string }).code]).toEqual([
+        409,
+        'WARNINGS_UNACKNOWLEDGED',
+      ]);
+      expect((r.body as { publicationWarnings?: unknown }).publicationWarnings).toEqual([
+        { code: EVID, subjectIds: [occ.id] },
+      ]);
+      // An unrelated change after the preview (another duty edited): stale, as before.
+      const other = await duty(m.a.school!, date, '13:00', '14:00');
+      const p2 = await previewOf(programs.school, date);
+      await edit(other.id, { localStartTime: '13:30', localEndTime: '14:00' });
+      const r2 = await sendPublication(programs.school, date, p2.previewToken, [UND, EVID]);
+      expect([r2.status, (r2.body as { code?: string }).code]).toEqual([
+        409,
+        'PUBLICATION_PREVIEW_STALE',
+      ]);
+      // Neither published anything.
+      const occRow = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      expect(occRow.publishedRevision).not.toBe(occRow.revision);
+    });
+
+    it('a discard of a pending change enqueues nothing (no material published change)', async () => {
+      const { m, occ } = await arrivedEarly();
+      await edit(occ.id, { localStartTime: '09:30', localEndTime: '12:00' });
+      await freshOwner();
+      const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${occ.id}/discard-change`, {
+          version: row.version,
+        }),
+        200,
+        (v) => v,
+      );
+      expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    it('an overnight session: re-timing the next-day duty requests the owner date (the day before)', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const next = addDays(date, 1);
+      nextDay();
+      const occ = await duty(m.a.school!, next, '01:00', '03:00');
+      await publish(programs.school, next);
+      // An open overnight session (owned by `date`) running into the next-day duty.
+      moveTo(at(date, '22:00'));
+      await clockIn(m);
+      await drain();
+      moveTo(at(next, '00:40'));
+      await edit(occ.id, { localStartTime: '00:50', localEndTime: '03:00' });
+      const p = await previewOf(programs.school, next);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, next, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toContain(date);
+    });
+
+    it('AT61: the impact preview counts affected attendance days (no identities); Move counts too', async () => {
+      const m = await member(['school', 'hifdh'], { pin: true });
+      const date = nextDay();
+      await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      await session(m.id, at(date, '09:00'), at(date, '12:00'));
+      // A date far from every derived window (no evidence or projection on it).
+      nextDay();
+      nextDay();
+      nextDay();
+      const later = nextDay();
+      await duty(m.a.school!, later, '09:00', '12:00');
+      await publish(programs.school, later);
+      await drain();
+      await freshOwner();
+      const preview = ok(
+        await call(owner)(
+          'get',
+          `/assignments/${m.a.school}/schedule-impact?change=END&date=${addDays(date, -1)}`,
+        ),
+        200,
+        (v) => v as { counts: { attendanceDaysAffected: number } },
+      );
+      // The evidence day (and its derived neighbours) would be recomputed; no Person ids.
+      expect(preview.counts.attendanceDaysAffected).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(preview.counts)).not.toContain(m.id);
+      const mp = ok(
+        await call(owner)(
+          'get',
+          `/schedules/assignments/${m.a.school}/move-future-duties/preview?toAssignmentId=${m.a.hifdh}&fromDate=${later}`,
+        ),
+        200,
+        (v) => v as { attendanceDaysAffected: number },
+      );
+      expect(mp.attendanceDaysAffected).toBe(0);
+    });
+
+    it('AT74/Q5: an approval takes effect at the application clock after the Person lock, never retroactively; the creation and revocation enqueue the day', async () => {
+      const m = await member(['school', 'hifdh'], { pin: true });
+      const date = nextDay();
+      // A first authorization lets the overlap be published; it is revoked at 10:00.
+      const first = await authorize(m, m.a.school!, m.a.hifdh!);
+      await duty(m.a.school!, date, '08:30', '15:30');
+      await duty(m.a.hifdh!, date, '11:00', '13:00');
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      moveTo(at(date, '08:30'));
+      await clockIn(m);
+      await drain();
+      moveTo(at(date, '10:00'));
+      await freshOwner();
+      const firstRow = await prisma.overlapAuthorization.findUniqueOrThrow({
+        where: { id: first },
+      });
+      ok(
+        await call(owner)('post', `/schedules/overlap-authorizations/${first}/revoke`, {
+          version: firstRow.version,
+          reason: 'Synthetic revocation',
+        }),
+        200,
+        (v) => v,
+      );
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'OVERLAP_REVOKED'],
+      ]);
+      await drain();
+      // Approved again at 12:00 while the session is open: 11:00–12:00 stays UNAUTHORIZED.
+      moveTo(at(date, '12:00'));
+      const id = await authorize(m, m.a.school!, m.a.hifdh!);
+      const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id } });
+      expect(row.approvedAt.getTime()).toBeGreaterThanOrEqual(at(date, '12:00'));
+      expect(row.approvedAt.getTime()).toBeLessThan(at(date, '12:01'));
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'OVERLAP_AUTHORIZED'],
+      ]);
+      moveTo(at(date, '15:30'));
+      await clockOut(m);
+      await drain();
+      const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h.map((a) => [a.startAt.getTime(), a.overlapStatus])).toEqual([
+        [at(date, '11:00'), 'UNAUTHORIZED'],
+        [row.approvedAt.getTime(), 'AUTHORIZED'],
+      ]);
+      // A later revocation (after the session) changes nothing earlier (Q2).
+      moveTo(at(date, '16:00'));
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/schedules/overlap-authorizations/${id}/revoke`, {
+          version: row.version,
+          reason: 'Synthetic revocation',
+        }),
+        200,
+        (v) => v,
+      );
+      await drain();
+      const h2 = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h2.map((a) => a.overlapStatus)).toEqual(['UNAUTHORIZED', 'AUTHORIZED']);
+    });
+
+    it('AT31 (Q7): an assignment end moved back over processed evidence re-derives those days; a backdated assignment does too', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      // Unscheduled evidence (no duty): the assignment is a candidate for it (P4-D15).
+      await session(m.id, at(date, '09:00'), at(date, '12:00'));
+      await drain();
+      expect(await pendingOf(m.id)).toEqual([]);
+      // Ending the assignment the day before the evidence, after the fact (Q7: current dates).
+      await freshOwner();
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { id: m.a.school! } });
+      const endBody = {
+        version: a.version,
+        endDate: addDays(date, -1),
+        endReasonCategory: 'COMPLETED',
+        reason: 'Synthetic end',
+      };
+      const first = await call(owner)('post', `/assignments/${a.id}/end`, endBody);
+      const token = (first.body as { scheduleImpact?: { impactToken?: string } }).scheduleImpact
+        ?.impactToken;
+      const res = token
+        ? await call(owner)(
+            'post',
+            `/assignments/${a.id}/end`,
+            {
+              ...endBody,
+              scheduleResolution: {
+                impactToken: token,
+                uncovered: { action: 'CANCEL' },
+                acknowledgeWarnings: [UND],
+              },
+            },
+            randomUUID(),
+          )
+        : first;
+      expect(res.status).toBe(200);
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'ASSIGNMENT_CHANGED',
+      ]);
+      await drain();
+      expect(await pendingOf(m.id)).toEqual([]);
+      expect((await allocations(m.id)).map((x) => x.role)).toEqual(['UNSCHEDULED']);
+      // A backdated new assignment far from the evidence requests nothing; one covering the
+      // evidence day requests it again (it is a new candidate for the unscheduled time).
+      const eng = a.engagementId;
+      await t.assignment(owner, eng, {
+        positionId: position,
+        programId: programs.hifdh,
+        startDate: addDays(date, -40),
+        endDate: addDays(date, -35),
+      });
+      expect(await pendingOf(m.id)).toEqual([]);
+      await t.assignment(owner, eng, {
+        positionId: position,
+        programId: programs.hifdh,
+        startDate: addDays(date, -1),
+      });
+      const after = (await pendingOf(m.id)).map((r) => [dateOf(r), r.reason]);
+      expect(after).toContainEqual([date, 'ASSIGNMENT_CHANGED']);
+      expect(new Set(after.map((x) => x[1]))).toEqual(new Set(['ASSIGNMENT_CHANGED']));
+    });
+
+    it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      await duty(m.a.school!, date, '23:00', '23:59');
+      await publish(programs.school, date);
+      moveTo(at(date, '22:00'));
+      await clockIn(m);
+      await drain();
+      const tomorrow = addDays(date, 1);
+      await freshOwner();
+      const pid = ok(
+        await call(owner)(
+          'post',
+          '/attendance/policies',
+          {
+            name: `Derivation prospective ${t.letters()}`,
+            reason: 'Synthetic test policy',
+            revision: { mode: 'TIMED', rules: timed('PAID'), effectiveFrom: tomorrow },
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { id: string },
+      ).id;
+      // A raw connection holds the Person as the attendance actors do (capture, the consumer:
+      // FOR NO KEY UPDATE). The policy write takes no Person serialization lock (P1), only the
+      // KEY SHARE of its requests' foreign key, which never conflicts with it: no wait.
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM persons WHERE id = $1 FOR NO KEY UPDATE', [m.id]);
+      ok(
+        await call(owner)(
+          'post',
+          '/attendance/policy-bindings',
+          {
+            policyId: pid,
+            level: 'ASSIGNMENT',
+            targetId: m.a.school,
+            effectiveFrom: tomorrow,
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+      await holder.query('COMMIT');
+      // The open session owned by today runs into the binding's first day.
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'POLICY_CHANGED'],
+      ]);
+      // An unrelated Person gets nothing.
+      const other = await member(['hifdh']);
+      expect(await pendingOf(other.id)).toEqual([]);
+    });
+  });
+
+  // =============================================================================================
   describe('races (deterministic barriers; the Person row is the single serialization point)', () => {
     async function waiting(n = 1): Promise<void> {
       for (let i = 0; i < 400; i++) {

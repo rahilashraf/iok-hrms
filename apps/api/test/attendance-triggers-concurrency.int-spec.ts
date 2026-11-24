@@ -4,10 +4,11 @@ import type pg from 'pg';
 import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
+import { requestPublicationRederivation } from '../src/attendance/schedule-evidence.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
-import { UNDELIVERABLE } from './support/notifications.js';
+import { ATTENDANCE_EVIDENCE, UNDELIVERABLE } from './support/notifications.js';
 import type { TestKiosk } from './support/kiosk.js';
 import { edt, presenceWorld, type PresenceMember } from './support/presence-world.js';
 import { connect } from './support/schedule-sql.js';
@@ -64,6 +65,7 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
     new Promise((resolve, reject) => {
       t.then(resolve, reject);
     });
+  let debugPending: Promise<request.Response | unknown>[] = [];
   async function waiting(n = 1): Promise<void> {
     for (let i = 0; i < 400; i++) {
       await holder.query('SELECT pg_stat_clear_snapshot()');
@@ -74,7 +76,20 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
       if (Number(r.rows[0]?.n) >= n) return;
       await new Promise((r2) => setTimeout(r2, 25));
     }
-    throw new Error(`expected ${n} waiting request(s)`);
+    await holder.query('COMMIT').catch(() => undefined);
+    const done = await Promise.allSettled(debugPending);
+    throw new Error(
+      `expected ${n} waiting request(s): ${JSON.stringify(
+        done.map((d) =>
+          d.status === 'fulfilled'
+            ? [
+                (d.value as request.Response)?.status,
+                JSON.stringify((d.value as request.Response)?.body ?? d.value).slice(0, 300),
+              ]
+            : String(d.reason).slice(0, 300),
+        ),
+      )}`,
+    );
   }
   const lockPersons = async (...ids: string[]) => {
     await holder.query('BEGIN');
@@ -303,5 +318,285 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
       expect(statusOf(rm) === 200 || statusOf(rc) === 201).toBe(true);
       await jobs.recompute.run();
     }
+  });
+  // -------------------------------------------------------------------------------------------
+  // Publication, Phase 2, overlap and policy producers against capture and the consumer.
+  // -------------------------------------------------------------------------------------------
+  const pendingOf = (personId: string) =>
+    prisma.attendanceRecomputeRequest.findMany({
+      where: { personId, processedAt: null },
+      orderBy: [{ localDate: 'asc' }],
+    });
+  const codeOf = (r: request.Response) => (r.body as { code?: string }).code;
+  async function officeDuty(m: PresenceMember, date: string, from: string, to: string) {
+    const occ = await world.duty(m.office!, date, from, to, 'Office duty');
+    await world.publish(world.office, date);
+    return occ;
+  }
+  /** The publication request for `date`, previewed now (before any racing evidence). */
+  async function previewedBody(programId: string, date: string) {
+    const body = await world.publicationBody(programId, date);
+    return { ...body, acknowledgeWarnings: [UNDELIVERABLE, ATTENDANCE_EVIDENCE] };
+  }
+
+  it('C1: a re-timing publication versus a clock-in on the duty, both orders — no deadlock; evidence after the preview is never published unacknowledged', async () => {
+    for (const first of ['capture', 'publication'] as const) {
+      const date = nextDay();
+      const m = await world.member({ office: true });
+      const occ = await officeDuty(m, date, '09:00', '12:00');
+      await world.moveDuty(occ.id, '09:30', '12:00');
+      const body = await previewedBody(world.office, date);
+      moveTo(edt(date, '08:50'));
+      const tok = await world.token(k1, m.cred);
+      const publisher = await world.owner();
+      await lockPersons(m.id);
+      const pub = () =>
+        send(world.call(publisher)('post', '/schedules/publications', body, randomUUID()));
+      const cap = () => send(k1.capture(tok, 'CLOCK_IN', {}));
+      const a = first === 'capture' ? cap() : pub();
+      await waiting(1);
+      const b = first === 'capture' ? pub() : cap();
+      debugPending = [a, b];
+      await waiting(2);
+      await release();
+      const [ra, rb] = await Promise.all([a, b]);
+      const [rc, rp] = first === 'capture' ? [ra, rb] : [rb, ra];
+      expect(statusOf(rc)).toBe(201);
+      if (first === 'capture') {
+        // The preview did not show the evidence: refused (W2), then published once reviewed.
+        expect([statusOf(rp), codeOf(rp)]).toEqual([409, 'WARNINGS_UNACKNOWLEDGED']);
+        expect((await pendingOf(m.id)).map((r) => r.reason)).toEqual(['EVENT']);
+        await world.publish(world.office, date);
+      } else {
+        expect(statusOf(rp)).toBe(201);
+      }
+      expect((await pendingOf(m.id)).length).toBe(1);
+      await jobs.recompute.run();
+      expect(await pendingOf(m.id)).toEqual([]);
+    }
+  });
+
+  it('C2: an assignment end versus a clock-in, both orders — serialized on the Person; the day is requested either way', async () => {
+    for (const first of ['capture', 'end'] as const) {
+      const date = nextDay();
+      const m = await world.member({ office: true });
+      moveTo(edt(date, '09:00'));
+      const tok = await world.token(k1, m.cred);
+      const owner = await world.owner();
+      const version = await assignmentVersion(app, m.office!);
+      const end = () =>
+        send(
+          world.call(owner)('post', `/assignments/${m.office!}/end`, {
+            endReasonCategory: 'COMPLETED',
+            reason: 'Synthetic end',
+            endDate: addDays(date, -1),
+            version,
+          }),
+        );
+      await lockPersons(m.id);
+      const cap = () => send(k1.capture(tok, 'CLOCK_IN', {}));
+      const a = first === 'capture' ? cap() : end();
+      await waiting(1);
+      const b = first === 'capture' ? end() : cap();
+      await waiting(2);
+      await release();
+      const [ra, rb] = await Promise.all([a, b]);
+      const [rc, re] = first === 'capture' ? [ra, rb] : [rb, ra];
+      expect(statusOf(re)).toBe(200);
+      if (first === 'capture') {
+        // Captured while in effect; the end then requests the evidence day (ASSIGNMENT_CHANGED
+        // joins the capture's pending request: one request per Person-day).
+        expect(statusOf(rc)).toBe(201);
+        expect((await pendingOf(m.id)).map((r) => r.physicalGeneration)).toEqual([2]);
+      } else {
+        // Ended first: the office assignment is no longer in effect for the clock-in (the
+        // masjid one is PRESENCE only), refused (the 4.3A eligibility refusal) with nothing
+        // recorded.
+        expect(statusOf(rc)).toBe(403);
+        expect(await pendingOf(m.id)).toEqual([]);
+      }
+      await jobs.recompute.run();
+    }
+  });
+
+  it('C3: an overlap authorization versus the derivation of the same Person, both orders — serialized, never retroactive', async () => {
+    for (const first of ['approve', 'consumer'] as const) {
+      const date = nextDay();
+      const m = await world.member({ office: true });
+      moveTo(edt(date, '09:00'));
+      const tok = await world.token(k1, m.cred);
+      expect(statusOf(await send(k1.capture(tok, 'CLOCK_IN', {})))).toBe(201);
+      const [item] = await pendingOf(m.id);
+      const owner = await world.owner();
+      const approve = async () =>
+        send(
+          world.call(owner)('post', '/schedules/overlap-authorizations', {
+            personId: m.id,
+            assignmentAId: m.masjid,
+            assignmentBId: m.office,
+            kind: 'STANDING',
+            compatibilityStatement: 'Synthetic: compatible duties.',
+            reason: 'Synthetic overlap approval',
+          }),
+        );
+      const consumer = () =>
+        jobs.recompute.processOne({
+          id: item!.id,
+          person_id: m.id,
+          local_date: item!.localDate,
+        });
+      await lockPersons(m.id);
+      const a = first === 'approve' ? approve() : consumer();
+      await waiting(1);
+      const b = first === 'approve' ? consumer() : approve();
+      debugPending = [a, b];
+      await waiting(2);
+      await release();
+      const [ra, rb] = await Promise.all([a, b]);
+      const approved = (first === 'approve' ? ra : rb) as request.Response;
+      expect(statusOf(approved)).toBe(201);
+      const row = await prisma.overlapAuthorization.findUniqueOrThrow({
+        where: { id: (approved.body as { id: string }).id },
+      });
+      // The approval instant is the application clock read after the Person lock.
+      expect(row.approvedAt.getTime()).toBeGreaterThanOrEqual(edt(date, '09:00'));
+      // The approval's own request: joined to, or created after, the consumer's.
+      const pending = await pendingOf(m.id);
+      expect(pending.length).toBeLessThanOrEqual(1);
+      await jobs.recompute.run();
+      expect(await pendingOf(m.id)).toEqual([]);
+    }
+  });
+
+  it('C4 (Q3, P1): a prospective policy change versus the derivation and versus a FOR UPDATE writer, both orders — no deadlock, never hidden by an acknowledgement', async () => {
+    for (const first of ['policy', 'consumer'] as const) {
+      const date = nextDay();
+      const m = await world.member({ office: true });
+      moveTo(edt(date, '22:00'));
+      const tok = await world.token(k1, m.cred);
+      expect(statusOf(await send(k1.capture(tok, 'CLOCK_IN', {})))).toBe(201);
+      const [item] = await pendingOf(m.id);
+      const owner = await world.owner();
+      const tomorrow = addDays(date, 1);
+      const pid = world.must(
+        await world.call(owner)(
+          'post',
+          '/attendance/policies',
+          {
+            name: `Prospective ${randomUUID().slice(0, 6)}`,
+            reason: 'Synthetic test policy',
+            revision: {
+              mode: 'TIMED',
+              rules: {
+                rounding: 'NONE',
+                approval: { required: true, blockingExceptionTypes: [] },
+                corrections: { employeeRequestsEnabled: false },
+                recordingMethods: ['KIOSK', 'MANUAL'],
+                kioskActions: ['CLOCK', 'BREAK'],
+                timed: {
+                  graceLateMinutes: null,
+                  graceEarlyDepartureMinutes: null,
+                  earlyArrival: 'UNSCHEDULED',
+                  unscheduledTimed: 'FLAG',
+                },
+                breaks: { kioskBreaksEnabled: true, classification: 'PAID' },
+                session: { maxSessionMinutes: 600, longSessionMinutes: null, requiredBreaks: [] },
+              },
+              effectiveFrom: tomorrow,
+            },
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { id: string },
+      ).id;
+      const bindPolicy = () =>
+        send(
+          world.call(owner)(
+            'post',
+            '/attendance/policy-bindings',
+            {
+              policyId: pid,
+              level: 'ASSIGNMENT',
+              targetId: m.office,
+              effectiveFrom: tomorrow,
+              reason: 'Synthetic',
+            },
+            randomUUID(),
+          ),
+        );
+      const consumer = () =>
+        jobs.recompute.processOne({ id: item!.id, person_id: m.id, local_date: item!.localDate });
+      // A FOR UPDATE holder (as Phase 2 and publication take the Person): the policy's KEY
+      // SHARE waits for it, the consumer's NO KEY UPDATE too; neither deadlocks.
+      await lockPersons(m.id);
+      const a = first === 'policy' ? bindPolicy() : consumer();
+      await waiting(1);
+      const b = first === 'policy' ? consumer() : bindPolicy();
+      await waiting(2);
+      await release();
+      const [ra, rb] = await Promise.all([a, b]);
+      expect(statusOf((first === 'policy' ? ra : rb) as request.Response)).toBe(201);
+      // Whatever the order, the committed policy change is never hidden: a pending request
+      // remains for the day unless the consumer derived after the policy committed.
+      const pending = await pendingOf(m.id);
+      const processed = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
+        where: { id: item!.id },
+      });
+      const binding = await prisma.attendancePolicyBinding.findFirstOrThrow({
+        where: { policyId: pid },
+      });
+      expect(
+        pending.some((r) => r.reason === 'POLICY_CHANGED' || r.reason === 'EVENT') ||
+          (processed.processedAt !== null && processed.processedAt >= binding.createdAt),
+      ).toBe(true);
+      await jobs.recompute.run();
+      expect(await pendingOf(m.id)).toEqual([]);
+    }
+  });
+
+  it('C5 (Q1): the publication hook refuses (409, nothing written) a busy Person no caller pre-locked; a retry succeeds', async () => {
+    const date = nextDay();
+    const m = await world.member({ office: true });
+    const occ = await officeDuty(m, date, '09:00', '12:00');
+    moveTo(edt(date, '08:50'));
+    const tok = await world.token(k1, m.cred);
+    expect(statusOf(await send(k1.capture(tok, 'CLOCK_IN', {})))).toBe(201);
+    await jobs.recompute.run();
+    const before = {
+      keys: new Map([[occ.id, 'before']]),
+      spans: new Map([
+        [
+          occ.id,
+          [
+            {
+              occurrenceId: occ.id,
+              personId: m.id,
+              start: new Date(edt(date, '09:00')),
+              end: new Date(edt(date, '12:00')),
+            },
+          ],
+        ],
+      ]),
+    };
+    const after = { keys: new Map([[occ.id, 'after']]), spans: new Map() };
+    const run = () =>
+      prisma.$transaction((tx) =>
+        requestPublicationRederivation(tx, {
+          before,
+          after,
+          touched: [occ.id],
+          presence: false,
+          publicationId: randomUUID(),
+          at: clock.now(),
+        }),
+      );
+    await lockPersons(m.id);
+    await expect(run()).rejects.toMatchObject({ code: 'CONFLICT' });
+    await release();
+    expect(await pendingOf(m.id)).toEqual([]);
+    expect(await run()).toBe(1);
+    expect((await pendingOf(m.id)).map((r) => r.reason)).toEqual(['PUBLICATION']);
+    await jobs.recompute.run();
   });
 });

@@ -447,7 +447,8 @@ export async function requestPersonRederivation(
 
 /**
  * Batch 4.5B-1 (OPEN-DECISIONS §0i Q6, §0j Q3 — producer P1, an explicit exception to the
- * Person-lock producer contract): the narrow prospective policy-change producer.
+ * Person-lock producer contract: no Person serialization lock, only the KEY SHARE its foreign
+ * key needs, taken ascending first): the narrow prospective policy-change producer.
  *
  * Policy revisions and bindings are prospective (`effective_from` after the organization's
  * today), so the only Person-days whose derivation can change are those dated on or after it:
@@ -459,8 +460,9 @@ export async function requestPersonRederivation(
  * changed target can resolve through (currently or in its context history; ORGANIZATION: all),
  * and requested in the policy transaction.
  *
- * **No Person lock (P1).** The writer holds the binding-target advisory lock and the policy row
- * and must never wait for a Person after them. Safety does not depend on the Person lock:
+ * **No Person serialization lock (P1).** The writer holds the binding-target advisory lock and
+ * the policy row; it takes only the Persons' KEY SHARE (see below). Safety does not depend on
+ * the Person lock:
  * the upsert waits on a request row the consumer holds and then inserts a NEW pending request
  * (the processed one is final), so a committed policy change is never hidden by an earlier
  * acknowledgement; a policy change committed while a window is read is caught by the
@@ -502,6 +504,19 @@ export async function requestPolicyRederivation(
                  WHERE h.assignment_id = a.id AND h.program_id = t.id)))
          WHERE a.person_id = c.person_id)
     ORDER BY c.person_id, c.local_date`;
+  if (rows.length === 0) return 0;
+  // The P1 ordering proof (4.5B-1 finding PB1). Inserting a request takes a KEY SHARE lock on
+  // its Person (the foreign key). Taken implicitly, row by row, it can interleave with request
+  // rows this transaction already holds: a publication holding two Persons FOR UPDATE and
+  // upserting one of their requests would wait for this transaction, while this transaction
+  // waits for the other Person — a cycle. So every Person's KEY SHARE is taken FIRST, ascending,
+  // in one statement, before any request row. KEY SHARE never conflicts with the attendance
+  // actors' FOR NO KEY UPDATE (capture, consumer, jobs): they are never blocked. It waits only
+  // for a FOR UPDATE writer (Phase 2, publication), which locks Persons ascending (the shared
+  // access lock) or runs alone (the exclusive one), and never waits for policy rows.
+  await tx.$queryRaw`
+    SELECT id FROM persons WHERE id = ANY(${[...new Set(rows.map((r) => r.person_id))]}::uuid[])
+    ORDER BY id FOR KEY SHARE`;
   return upsertRequests(
     tx,
     rows.map((r) => ({ personId: r.person_id, date: r.local_date.toISOString().slice(0, 10) })),
