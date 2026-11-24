@@ -140,6 +140,13 @@ function notPermitted(): AppException {
 }
 
 const iso = (d: Date) => d.toISOString();
+/** Batch 4.4: no current kiosk eligibility is consulted for a scheduled presence confirmation. */
+const NO_KIOSK_ELIGIBILITY = Object.freeze({
+  eligible: false,
+  policyActions: [] as KioskAction[],
+  revisionIds: [] as string[],
+  presenceRevisionIds: [] as string[],
+});
 const dateOf = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
@@ -303,7 +310,13 @@ export class AttendanceCaptureService {
           const snapshot = await loadAttendanceState(tx, personId, now, today, {
             lock: !presenceOnly,
           });
-          const eligibility = await kioskEligibility(tx, personId, now, tz);
+          // Batch 4.4: a scheduled presence confirmation is authorized by the occurrence's own
+          // historical policy (re-derived below), not by today's kiosk eligibility, so that read
+          // is skipped under the Person lock (CONCURRENCY §6 lock-hold budget).
+          const scheduledPresence = presenceOnly && (body.occurrenceId ?? null) !== null;
+          const eligibility = scheduledPresence
+            ? NO_KIOSK_ELIGIBILITY
+            : await kioskEligibility(tx, personId, now, tz);
           await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null, {
             // Review L5: closing an open session is never blocked by an assignment that ended.
             closing: body.action === 'CLOCK_OUT' || body.action === 'BREAK_END',
@@ -331,7 +344,10 @@ export class AttendanceCaptureService {
           await requestRecompute(tx, { personId, dates: c.dates, eventId, now });
           await this.identify.consumeInteractionAction(tx, interaction);
 
-          const after = await loadAttendanceState(tx, personId, now, today, { lock: false });
+          // A presence confirmation never changes timed state: the state read above is current.
+          const after = presenceOnly
+            ? snapshot
+            : await loadAttendanceState(tx, personId, now, today, { lock: false });
           const response: KioskCaptureResponse = {
             result: 'RECORDED',
             action: body.action,

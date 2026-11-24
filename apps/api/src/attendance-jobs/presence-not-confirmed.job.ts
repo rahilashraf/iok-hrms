@@ -93,6 +93,10 @@ export class PresenceNotConfirmedJob {
         WHERE o.published_live AND o.published_start_at <= ${to}::timestamptz
           AND o.published_end_at > ${lo}::timestamptz
           AND o.published_start_at > ${from}::timestamptz - interval '2 days'
+          -- A prefilter only (re-checked under the Person lock): already confirmed is not due.
+          AND NOT EXISTS (SELECT 1 FROM presence_confirmations p
+                          WHERE p.person_id = o.person_id AND p.occurrence_id = o.id
+                            AND p.status IN ('CONFIRMED', 'FLAGGED'))
         UNION
         SELECT c.substitute_person_id, r.local_date
         FROM shift_occurrences o
@@ -101,6 +105,9 @@ export class PresenceNotConfirmedJob {
         WHERE o.published_live AND o.published_start_at <= ${to}::timestamptz
           AND o.published_end_at > ${lo}::timestamptz
           AND o.published_start_at > ${from}::timestamptz - interval '2 days'
+          AND NOT EXISTS (SELECT 1 FROM presence_confirmations p
+                          WHERE p.person_id = c.substitute_person_id AND p.occurrence_id = o.id
+                            AND p.status IN ('CONFIRMED', 'FLAGGED'))
       ) x
       ORDER BY x.person_id, date`;
   }
