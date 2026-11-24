@@ -23,7 +23,14 @@ export interface DutyProjection {
     personId: string;
     assignmentId: string;
     interval: Interval;
+    /** Batch 4.4 (4.4-Q2): the coverage's published revision. */
+    revision: number;
   }[];
+  /**
+   * Batch 4.4 (4.4-Q2): the published RELEASED requests (id and published revision) the holder's
+   * intervals were derived from, ordered by id.
+   */
+  readonly releasedRequests: { id: string; revision: number }[];
   readonly uncovered: Interval[];
 }
 
@@ -38,10 +45,14 @@ export async function publishedProjection(
   >`
     SELECT id, person_id, published_start_at AS s, published_end_at AS e, published_live AS live
     FROM shift_occurrences WHERE id = ANY(${ids}::uuid[]) ORDER BY id`;
-  const requests = await reader.$queryRaw<{ occurrence_id: string; s: Date; e: Date }[]>`
-    SELECT occurrence_id, published_start_at AS s, published_end_at AS e
+  const requests = await reader.$queryRaw<
+    { id: string; occurrence_id: string; s: Date; e: Date; revision: number }[]
+  >`
+    SELECT id, occurrence_id, published_start_at AS s, published_end_at AS e,
+           published_revision AS revision
     FROM coverage_requirements
-    WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_release_state = 'RELEASED'`;
+    WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_release_state = 'RELEASED'
+    ORDER BY id`;
   const coverage = await reader.$queryRaw<
     {
       id: string;
@@ -50,10 +61,12 @@ export async function publishedProjection(
       assignment_id: string;
       s: Date;
       e: Date;
+      revision: number;
     }[]
   >`
     SELECT id, occurrence_id, substitute_person_id AS person_id,
-           substitute_assignment_id AS assignment_id, start_at AS s, end_at AS e
+           substitute_assignment_id AS assignment_id, start_at AS s, end_at AS e,
+           published_revision AS revision
     FROM coverage_assignments
     WHERE occurrence_id = ANY(${ids}::uuid[]) AND published_status = 'CONFIRMED'
     ORDER BY start_at, id`;
@@ -75,9 +88,15 @@ export async function publishedProjection(
             personId: c.person_id,
             assignmentId: c.assignment_id,
             interval: iv(c.s, c.e),
+            revision: c.revision,
           }))
         : [],
       uncovered: live ? subtract(released, confirmed) : [],
+      releasedRequests: live
+        ? requests
+            .filter((q) => q.occurrence_id === d.id)
+            .map((q) => ({ id: q.id, revision: q.revision }))
+        : [],
     };
   });
 }

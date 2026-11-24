@@ -720,9 +720,12 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         'displayName',
         'expiresAt',
         'interactionToken',
+        'presenceChoices',
         'state',
       ]);
       expect(res.actions).toEqual(['CLOCK', 'BREAK']);
+      // Batch 4.4: a TIMED-only Person has no presence choices.
+      expect(res.presenceChoices).toEqual([]);
       // Batch 4.3A: the Person's own state (no session yet).
       expect(res.state).toEqual({
         session: 'NONE',

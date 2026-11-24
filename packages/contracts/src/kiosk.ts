@@ -372,12 +372,37 @@ export const kioskAttendanceStateSchema = z.strictObject({
 });
 export type KioskAttendanceState = z.infer<typeof kioskAttendanceStateSchema>;
 
+/** Batch 4.4 (4.4-Q3): at most this many presence choices are listed after identification. */
+export const KIOSK_PRESENCE_CHOICES_MAX = 20;
+
+/**
+ * Batch 4.4 (4.4-Q7): one published responsibility the identified Person may confirm. Only the
+ * Person's own eligible, unconfirmed PRESENCE occurrences from today or yesterday whose window
+ * has opened. `label` is the duty's label; `slotLabel` and `congregation` are the Phase 3 slot's
+ * series and congregation keys (configuration, not display names: the Batch 4.7 kiosk formats
+ * them) or null for a duty without a slot. `startAt`/`endAt` are the Person's own segment (for a
+ * substitute, the covered part; for a holder released at the start, the remaining part).
+ * `withinWindow` says whether confirming now falls inside the confirmation window (P4-D11).
+ */
+export const kioskPresenceChoiceSchema = z.strictObject({
+  occurrenceId: z.uuid(),
+  label: z.string().nullable(),
+  slotLabel: z.string().nullable(),
+  congregation: z.string().nullable(),
+  startAt: isoDateTime,
+  endAt: isoDateTime,
+  withinWindow: z.boolean(),
+});
+export type KioskPresenceChoice = z.infer<typeof kioskPresenceChoiceSchema>;
+
 export const kioskIdentifyResponseSchema = z.strictObject({
   interactionToken: z.string(),
   expiresAt: isoDateTime,
   displayName: z.string(),
   state: kioskAttendanceStateSchema,
   actions: z.array(kioskActionSchema),
+  /** Batch 4.4: the Person's own presence choices (empty unless PRESENCE is offered). */
+  presenceChoices: z.array(kioskPresenceChoiceSchema).max(KIOSK_PRESENCE_CHOICES_MAX),
 });
 export type KioskIdentifyResponse = z.infer<typeof kioskIdentifyResponseSchema>;
 
@@ -461,7 +486,7 @@ export function trivialPinReason(pin: string, attendanceNumber: string | null): 
 // Attendance capture (API-CONTRACTS §3; Batch 4.3A; OPEN-DECISIONS §0f).
 // ------------------------------------------------------------------------------------------------
 
-/** The timed-attendance actions of Batch 4.3A (PRESENCE_CONFIRM is Batch 4.4). */
+/** The timed-attendance actions of Batch 4.3A and the presence confirmation of Batch 4.4. */
 export const KIOSK_CAPTURE_ACTIONS = [
   'CLOCK_IN',
   'CLOCK_OUT',
@@ -469,6 +494,7 @@ export const KIOSK_CAPTURE_ACTIONS = [
   'BREAK_END',
   'RECORD_ORPHAN_CLOCK_OUT',
   'START_NEW_AFTER_STALE',
+  'PRESENCE_CONFIRM',
 ] as const;
 export const kioskCaptureActionSchema = z.enum(KIOSK_CAPTURE_ACTIONS);
 export type KioskCaptureAction = z.infer<typeof kioskCaptureActionSchema>;
@@ -480,15 +506,59 @@ export type KioskCaptureAction = z.infer<typeof kioskCaptureActionSchema>;
  * device clock, untrusted and diagnostic only: the server receipt time is recorded. The optional
  * `declaredAssignmentId` is the employee's declaration (P4-D15), stored but never applied.
  */
-export const kioskCaptureRequestSchema = z.strictObject({
-  idempotencyKey: z.uuid(),
-  action: kioskCaptureActionSchema,
-  clientTime: isoDateTime.nullable().optional(),
-  declaredAssignmentId: z.uuid().nullable().optional(),
-});
+export const kioskCaptureRequestSchema = z
+  .strictObject({
+    idempotencyKey: z.uuid(),
+    action: kioskCaptureActionSchema,
+    clientTime: isoDateTime.nullable().optional(),
+    declaredAssignmentId: z.uuid().nullable().optional(),
+    /**
+     * Batch 4.4 (4.4-Q6, Q7): required for PRESENCE_CONFIRM and refused otherwise. A published
+     * occurrence id confirms that responsibility; an explicit `null` records unscheduled presence,
+     * which is never matched to any occurrence. Part of the signed body and the request fingerprint.
+     */
+    occurrenceId: z.uuid().nullable().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.action === 'PRESENCE_CONFIRM') {
+      if (v.occurrenceId === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['occurrenceId'],
+          message: 'is required for PRESENCE_CONFIRM (null for unscheduled presence)',
+        });
+      }
+      // The published occurrence decides attribution (4.4-Q7): no employee declaration.
+      if (v.declaredAssignmentId !== undefined && v.declaredAssignmentId !== null) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['declaredAssignmentId'],
+          message: 'is not accepted for PRESENCE_CONFIRM',
+        });
+      }
+    } else if (v.occurrenceId !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['occurrenceId'],
+        message: 'is only for PRESENCE_CONFIRM',
+      });
+    }
+  });
 export type KioskCaptureRequest = z.infer<typeof kioskCaptureRequestSchema>;
 
 /** Returned only after the capture committed; a replay returns it again (`Idempotency-Replayed`). */
+/**
+ * Batch 4.4 (4.4-Q7): the recorded presence confirmation. `occurrenceId` is null for unscheduled
+ * presence; `withinWindow` is null when there is no window (unscheduled). FLAGGED evidence is
+ * recorded for review (P4-D11), never refused for its timing.
+ */
+export const kioskPresenceResultSchema = z.strictObject({
+  occurrenceId: z.uuid().nullable(),
+  status: z.enum(['CONFIRMED', 'FLAGGED']),
+  withinWindow: z.boolean().nullable(),
+});
+export type KioskPresenceResult = z.infer<typeof kioskPresenceResultSchema>;
+
 export const kioskCaptureResponseSchema = z.strictObject({
   result: z.literal('RECORDED'),
   action: kioskCaptureActionSchema,
@@ -496,5 +566,7 @@ export const kioskCaptureResponseSchema = z.strictObject({
   recordedAt: isoDateTime,
   state: kioskAttendanceStateSchema,
   message: z.string(),
+  /** Batch 4.4: present for PRESENCE_CONFIRM only. */
+  presence: kioskPresenceResultSchema.optional(),
 });
 export type KioskCaptureResponse = z.infer<typeof kioskCaptureResponseSchema>;

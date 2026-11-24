@@ -123,6 +123,11 @@ export const ERROR_CODES = [
   'SESSION_MAX_EXCEEDED',
   'SESSION_RULES_UNAVAILABLE',
   'ACTION_NOT_PERMITTED',
+  // Batch 4.4: responsibility check-ins (4.4-Q7).
+  /** This Person already has a live confirmation of the occurrence; nothing was recorded. */
+  'ALREADY_CONFIRMED',
+  /** The occurrence is not one this Person may confirm (deliberately non-disclosing). */
+  'OCCURRENCE_NOT_ELIGIBLE',
   // Batch 4.3B: administrative attendance entry (OPEN-DECISIONS §0g).
   /** `attendance.manage` never applies to one's own attendance (PERMISSIONS §4). */
   'SELF_ENTRY',
@@ -207,6 +212,8 @@ export const problemDetailsSchema = z
     attendancePolicyDiagnostic: attendancePolicyDiagnosticSchema.optional(),
     /** Batch 4.3A: the authenticated Person's own kiosk state with a refused capture. */
     attendanceState: kioskAttendanceStateSchema.optional(),
+    /** Batch 4.4: with `ALREADY_CONFIRMED`, when the existing confirmation was recorded. */
+    presenceConfirmedAt: z.iso.datetime({ offset: true }).optional(),
   })
   .strict();
 export type ProblemDetails = z.infer<typeof problemDetailsSchema>;

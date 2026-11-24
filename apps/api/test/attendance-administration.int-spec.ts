@@ -1116,6 +1116,7 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         'MISSING_CLOCK_OUT_DETECTION',
         'PHYSICAL_RECOMPUTE',
         'SHORT_LIVED_CLEANUP',
+        'PRESENCE_NOT_CONFIRMED_DETECTION',
       ]);
       expect(status.jobs.every((j) => j.lastSucceededAt !== null)).toBe(true);
       const people = await prisma.person.findMany({ select: { id: true } });

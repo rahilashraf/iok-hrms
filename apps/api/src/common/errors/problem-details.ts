@@ -174,6 +174,9 @@ export function buildProblem(error: NormalizedError, correlationId: string, inst
     ...(error.schedule?.attendanceState
       ? { attendanceState: { ...error.schedule.attendanceState } }
       : {}),
+    ...(error.schedule?.presenceConfirmedAt
+      ? { presenceConfirmedAt: error.schedule.presenceConfirmedAt }
+      : {}),
   };
   return problem;
 }

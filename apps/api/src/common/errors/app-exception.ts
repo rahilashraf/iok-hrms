@@ -85,6 +85,8 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   SESSION_MAX_EXCEEDED: { status: 409, title: 'Session limit exceeded' },
   SESSION_RULES_UNAVAILABLE: { status: 409, title: 'Clocking in is not configured' },
   ACTION_NOT_PERMITTED: { status: 403, title: 'Action not permitted' },
+  ALREADY_CONFIRMED: { status: 409, title: 'Already confirmed' },
+  OCCURRENCE_NOT_ELIGIBLE: { status: 409, title: 'Not available to confirm' },
   SELF_ENTRY: { status: 403, title: 'Not permitted for your own attendance' },
   ATTENDANCE_TIME_INVALID: { status: 400, title: 'Invalid attendance time' },
   ATTENDANCE_CHRONOLOGY: { status: 409, title: 'Attendance sequence conflict' },
@@ -142,6 +144,8 @@ export interface ScheduleExtension {
   readonly attendancePolicyDiagnostic?: AttendancePolicyDiagnostic;
   /** Batch 4.3A: the authenticated Person's own kiosk state with a refused capture. */
   readonly attendanceState?: KioskAttendanceState;
+  /** Batch 4.4: with `ALREADY_CONFIRMED`, the existing confirmation's instant (ISO). */
+  readonly presenceConfirmedAt?: string;
 }
 
 /**
