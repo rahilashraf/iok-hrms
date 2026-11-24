@@ -210,6 +210,8 @@ The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** rec
 
 ## 6. Presence confirmations
 
+**Implemented in Batch 4.4** (OPEN-DECISIONS §0h, BATCH-4.4-NOTES): published-only eligibility through `forPerson`, the window from the Person's own earliest eligible segment (4.4-Q4), the stored published identity and fingerprint (4.4-Q2), unscheduled presence with `occurrenceId: null` (4.4-Q6), detection with a durable watermark (4.4-Q5), and the minimal publication hook with consumer-side reconciliation for `SCHEDULE_CHANGED_AFTER_CAPTURE` (4.4-Q1). Manual presence is deferred (4.4-Q8).
+
 - **Unit:** one Person and one **published** occurrence segment (ORIGINAL or COVERAGE) of an assignment whose policy is PRESENCE (approved).
 - **Record:** a `presence_confirmations` row derived from the `PRESENCE_CONFIRM` event. It has `status` CONFIRMED, FLAGGED, REJECTED or SUPERSEDED, the `occurrence_id`, the `occurrence_revision` seen at confirmation, `segment_role`, `coverage_assignment_id` and the assignment.
 - **Uniqueness:** a partial unique index allows one live (CONFIRMED or FLAGGED) confirmation per (person, occurrence).
