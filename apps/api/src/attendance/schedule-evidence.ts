@@ -423,3 +423,90 @@ export function assignmentChangeRanges(
   if (contextFrom !== null) out.push({ from: contextFrom, to: null });
   return out;
 }
+
+/**
+ * Batch 4.5B-1: the recompute producer for a change that concerns one Person (an overlap
+ * authorization created or revoked, an assignment or engagement change). The caller holds the
+ * Person's lock (the 4.3B producer contract, unchanged), so no evidence of the Person can change
+ * before it commits; the requests commit or roll back with the change itself. Returns the
+ * number of Person-days requested.
+ */
+export async function requestPersonRederivation(
+  tx: Tx,
+  input: {
+    readonly personId: string;
+    readonly ranges: readonly DateRange[];
+    readonly reason: 'OVERLAP_AUTHORIZED' | 'OVERLAP_REVOKED' | 'ASSIGNMENT_CHANGED';
+    readonly sourceRef: string | null;
+    readonly at: Date;
+  },
+): Promise<number> {
+  const days = await personEpbDays(tx, input.personId, input.ranges);
+  return upsertRequests(tx, days, input.reason, input.sourceRef, input.at);
+}
+
+/**
+ * Batch 4.5B-1 (OPEN-DECISIONS §0i Q6, §0j Q3 — producer P1, an explicit exception to the
+ * Person-lock producer contract): the narrow prospective policy-change producer.
+ *
+ * Policy revisions and bindings are prospective (`effective_from` after the organization's
+ * today), so the only Person-days whose derivation can change are those dated on or after it:
+ * days whose window reaches it (a day row up to two days before: a window rebuilds the
+ * assignment-days two days on), sessions owned by the day before (they may run into it), early
+ * presence confirmations and the projections of future days. They are found from the dated
+ * rows (indexed by local date, so the selection is bounded by how few dated rows exist on or
+ * after a future date, never an organization scan), kept when the Person has an assignment the
+ * changed target can resolve through (currently or in its context history; ORGANIZATION: all),
+ * and requested in the policy transaction.
+ *
+ * **No Person lock (P1).** The writer holds the binding-target advisory lock and the policy row
+ * and must never wait for a Person after them. Safety does not depend on the Person lock:
+ * the upsert waits on a request row the consumer holds and then inserts a NEW pending request
+ * (the processed one is final), so a committed policy change is never hidden by an earlier
+ * acknowledgement; a policy change committed while a window is read is caught by the
+ * consumer's input watermark (bindings and revisions are in it: `DERIVATION_INPUT_CHANGED`,
+ * nothing written, retried); the rows are written in one sorted statement; and a failure rolls
+ * back the policy change and its requests together. Returns the number of Person-days.
+ */
+export async function requestPolicyRederivation(
+  tx: Tx,
+  input: {
+    readonly effectiveFrom: string;
+    readonly targets: readonly { readonly level: string; readonly targetId: string }[];
+    readonly sourceRef: string;
+    readonly at: Date;
+  },
+): Promise<number> {
+  if (input.targets.length === 0) return 0;
+  const rows = await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
+    WITH t AS (
+      SELECT * FROM unnest(${input.targets.map((x) => x.level)}::text[],
+                           ${input.targets.map((x) => x.targetId)}::uuid[]) AS t(level, id)
+    ), cand AS (
+      SELECT person_id, local_date FROM attendance_days
+      WHERE local_date >= ${input.effectiveFrom}::date - 2
+      UNION
+      SELECT person_id, local_date FROM timed_sessions
+      WHERE local_date >= ${input.effectiveFrom}::date - 1 AND status <> 'VOID'
+    )
+    SELECT DISTINCT c.person_id, c.local_date FROM cand c
+    WHERE EXISTS (SELECT 1 FROM t WHERE t.level = 'ORGANIZATION')
+       OR EXISTS (
+         SELECT 1 FROM assignments a JOIN t ON
+           (t.level = 'ASSIGNMENT' AND a.id = t.id)
+           OR (t.level = 'POSITION' AND (a.position_id = t.id OR EXISTS (
+                 SELECT 1 FROM assignment_context_history h
+                 WHERE h.assignment_id = a.id AND h.position_id = t.id)))
+           OR (t.level = 'PROGRAM' AND (a.program_id = t.id OR EXISTS (
+                 SELECT 1 FROM assignment_context_history h
+                 WHERE h.assignment_id = a.id AND h.program_id = t.id)))
+         WHERE a.person_id = c.person_id)
+    ORDER BY c.person_id, c.local_date`;
+  return upsertRequests(
+    tx,
+    rows.map((r) => ({ personId: r.person_id, date: r.local_date.toISOString().slice(0, 10) })),
+    'POLICY_CHANGED',
+    input.sourceRef,
+    input.at,
+  );
+}

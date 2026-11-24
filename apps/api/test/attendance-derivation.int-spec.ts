@@ -1253,13 +1253,18 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const [rx, ry] = await Promise.all([x, y]);
         const revoked = first === 'REVOKE' ? rx : ry;
         expect((revoked as request.Response).status).toBe(200);
+        await jobs.recompute.run();
         const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
-        // The API stamps the revocation with database time (before the 2027 test instants): once
-        // it committed first, the whole overlap is UNAUTHORIZED; a derivation that ran first saw
-        // it authorized (its later recompute trigger is Batch 4.5B).
-        expect(h.map((a) => a.overlapStatus)).toEqual([
-          first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED',
-        ]);
+        // Batch 4.5B-1 (Q5, approved change): the revocation takes effect at the application
+        // clock instant read after the Person lock (here after the session), never at an earlier
+        // database time; it is not retroactive (Q2), so the whole session stays AUTHORIZED in
+        // both orders. (Before 4.5B-1 the database-time stamp preceded the 2027 test instants
+        // and made the revocation retroactive when it committed first.)
+        const revokedAt = (
+          await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id: auth } })
+        ).revokedAt;
+        expect(revokedAt!.getTime()).toBeGreaterThan(at(date, '15:30'));
+        expect(h.map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
       }
     });
 

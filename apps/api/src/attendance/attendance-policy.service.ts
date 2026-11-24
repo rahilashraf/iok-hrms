@@ -1,3 +1,4 @@
+import { requestPolicyRederivation } from './schedule-evidence.js';
 import { Injectable } from '@nestjs/common';
 import {
   type AttendanceBindingLevel,
@@ -445,6 +446,19 @@ export class AttendancePolicyService {
             input.reason,
             now,
           );
+          // Batch 4.5B-1 (Q3 P1, Q6): every target this policy is bound to on or after the
+          // revision's first day.
+          await requestPolicyRederivation(tx, {
+            effectiveFrom: input.effectiveFrom,
+            targets: (
+              await tx.$queryRaw<{ level: string; target_id: string }[]>`
+                SELECT level::text AS level, target_id FROM attendance_policy_bindings
+                WHERE policy_id = ${policyId}::uuid
+                  AND (effective_to IS NULL OR effective_to >= ${input.effectiveFrom}::date)`
+            ).map((b) => ({ level: b.level, targetId: b.target_id })),
+            sourceRef: policyId,
+            at: now,
+          });
           await tx.$executeRaw`
             UPDATE attendance_policies
             SET version = version + 1, updated_at = ${now}::timestamptz,
@@ -538,6 +552,13 @@ export class AttendancePolicyService {
             supersedesId: null,
             reason: input.reason,
           });
+          // Batch 4.5B-1 (Q3 P1, Q6): the bound target, from the binding's first day.
+          await requestPolicyRederivation(tx, {
+            effectiveFrom: input.effectiveFrom,
+            targets: [{ level, targetId }],
+            sourceRef: id,
+            at: this.clock.now(),
+          });
           await this.audit.record(
             {
               action: 'attendance.policy_binding.created',
@@ -616,6 +637,13 @@ export class AttendancePolicyService {
         effectiveFrom: input.effectiveFrom,
         supersedesId: id,
         reason: input.reason,
+      });
+      // Batch 4.5B-1 (Q3 P1, Q6): the bound target, from the replacement's first day.
+      await requestPolicyRederivation(tx, {
+        effectiveFrom: input.effectiveFrom,
+        targets: [{ level: current.level, targetId: current.target_id }],
+        sourceRef: successor,
+        at: this.clock.now(),
       });
       await this.audit.record(
         {

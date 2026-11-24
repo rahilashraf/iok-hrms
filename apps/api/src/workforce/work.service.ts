@@ -27,6 +27,11 @@ import { AuthorizationService } from '../access/authorization.service.js';
 import { ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
+import {
+  assignmentChangeRanges,
+  type DateRange,
+  requestPersonRederivation,
+} from '../attendance/schedule-evidence.js';
 import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { parseIdempotencyKey } from '../common/idempotency/idempotency.js';
@@ -1843,7 +1848,7 @@ export class WorkService {
     });
   }
 
-  private reviseAssignment(
+  private async reviseAssignment(
     tx: Tx,
     auth: AuthContext,
     a: Assignment,
@@ -1852,7 +1857,14 @@ export class WorkService {
     reason?: string,
     recordedAt?: Date,
   ): Promise<void> {
-    return this.people.revise(tx, auth, {
+    // Batch 4.5B-1 (Q7 requirement, AT31): the state before this change is the latest revision.
+    const prior = (
+      await tx.$queryRaw<{ snapshot: Record<string, unknown> }[]>`
+        SELECT snapshot FROM workforce_revisions
+        WHERE entity_type = 'assignment' AND entity_id = ${a.id}::uuid
+        ORDER BY revision DESC LIMIT 1`
+    )[0]?.snapshot;
+    await this.people.revise(tx, auth, {
       entityType: 'assignment',
       entityId: a.id,
       personId: person.id,
@@ -1872,6 +1884,55 @@ export class WorkService {
       subjectAgeProtected: person.age_protected,
       reason,
       recordedAt,
+    });
+    await this.rederiveAssignment(tx, a, person.id, prior ?? null, recordedAt);
+  }
+
+  /**
+   * Batch 4.5B-1 (OPEN-DECISIONS §0i Q7 requirement, §0j; AT31): every assignment change that
+   * can alter a derived attendance day writes durable recompute requests in this transaction —
+   * dates, status and context (program and position) compared with the state before. The
+   * dates, status, kind and location have no effective-time history (Q7 limitation, residual
+   * N-B3); the derivation reads their current values and fails safe (UNDERIVABLE) where they
+   * are insufficient. The Person is locked first by every caller (forPerson), so no evidence of
+   * theirs changes before this commits. Only evidence-or-projection-bearing days are requested.
+   */
+  private async rederiveAssignment(
+    tx: Tx,
+    a: Assignment,
+    personId: string,
+    prior: Record<string, unknown> | null,
+    recordedAt?: Date,
+  ): Promise<void> {
+    const at = recordedAt ?? this.clock.now();
+    const after = { start: a.startDate, end: a.endDate, status: a.status };
+    let ranges: DateRange[];
+    if (!prior) {
+      // A new assignment (possibly backdated): every day it covers can change (candidates for
+      // unscheduled time, ambiguity).
+      ranges = [{ from: a.startDate, to: a.endDate }];
+    } else {
+      const before = {
+        start: String(prior.startDate),
+        end: prior.endDate === null || prior.endDate === undefined ? null : String(prior.endDate),
+        status: String(prior.status),
+      };
+      const contextChanged = prior.programId !== a.program.id || prior.positionId !== a.position.id;
+      const contextFrom = contextChanged
+        ? (
+            await tx.$queryRaw<{ d: string }[]>`
+              SELECT attendance_local_date(${at}::timestamptz)::text AS d`
+          )[0]!.d
+        : null;
+      ranges = assignmentChangeRanges(before, after, contextFrom);
+    }
+    if (ranges.length === 0) return;
+    await requestPersonRederivation(tx, {
+      personId,
+      ranges,
+      reason: 'ASSIGNMENT_CHANGED',
+      sourceRef: a.id,
+      at,
     });
   }
 
