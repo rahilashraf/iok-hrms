@@ -61,7 +61,7 @@ A scheduled confirmation stores (DATA-MODEL §5): `occurrence_id`, the **publish
 
 **Window (P4-D11, 4.4-Q4):** `[anchor − windowBeforeMinutes, anchor + windowAfterMinutes]`, both ends inclusive, from the historical policy revision (initially 30/60). Inside: CONFIRMED. Outside (early or late): FLAGGED (`OUTSIDE_WINDOW`) with `PRESENCE_OUTSIDE_WINDOW` — never refused for timing.
 
-**Fingerprint version 1** is SHA-256 over a domain label, the Person, the occurrence, the role, the assignment, every segment's start, end and coverage assignment, and the published release-request ids. It deliberately covers the **substance of the expectation**, not revision numbers: a republication that changes nothing a Person must do (a discarded draft republished, a label or location edit) does not change it, while a re-timing, cancellation, release, coverage, re-coverage or reassignment does. The revisions themselves are stored (columns and `segment_context`) so the exact published state is reproducible.
+**Fingerprint version 1** is SHA-256 over a domain label, the Person, the occurrence, the role, the assignment, the duty's published work location, every segment's start, end and coverage assignment, and the published release-request ids. It covers the **substance of the expectation**, not revision numbers. A republication that changes nothing a Person must do (a discarded draft, a label edit) does not change it. A re-timing, relocation, cancellation, release, coverage, re-coverage or reassignment does. The revisions themselves are stored (columns and `segment_context`), so the exact published state is reproducible. The Owner is asked to confirm this reading of 4.4-Q2 (review F2, R-4.4-1).
 
 **How Batch 4.5 reuses this without rewriting history:** confirmations are immutable evidence (guard); 4.5 reads `segment_context`/`segment_fingerprint` as the recorded expectation and compares it with its own derivation; a later fingerprint algorithm gets a new version number, and version 1 rows are compared with the version 1 algorithm (kept). No stored confirmation is recomputed or rewritten.
 
@@ -97,15 +97,15 @@ Exceptions are review prompts, never misconduct. A late confirmation never resol
 
 ## 8. Publication boundary (4.4-Q1)
 
-**Hook:** `writePublication` is the single writer of published duty, release-request and coverage state. All four entry points call it: publication, discard, workforce-impact resolutions and Move Future Duties. Inside the publication transaction, after the published state is written, `requestPresenceReconciliation` finds the Person-days that have a live confirmation of any occurrence published there (directly, or through a published release request or coverage of it). It then locks those Persons ascending `FOR UPDATE`, which is a no-op where the caller already holds them, and inserts or advances their recompute requests (reason `PUBLICATION`, source the publication id).
+**Hook:** `writePublication` is the single writer of published duty, release-request and coverage state. Its entry points are publication, discard, workforce-impact resolutions and Move Future Duties. Inside the publication transaction, after the published state is written, `requestPresenceReconciliation` finds the Person-days that have a live confirmation of any occurrence published there (directly, or through a published release request or coverage of it). It inserts or advances their recompute requests in one statement (reason `PUBLICATION`, source the publication id). A discard restores published values, so it is skipped.
 
-**Entry-point review:**
+**Lock order (review F1, re-review R1–R3).** Capture, the consumer and detection hold a Person and then take `FOR KEY SHARE` on the duty through their foreign keys, so a publication must never lock a Person after its duty rows.
 
-- **Publication** locks the holders and substitutes of everything pending in its scope.
-- **Discard** holds the exclusive access lock and the duty rows. The hook's own ascending Person lock covers it: a capture never waits on duty rows or the access lock, so no cycle is possible.
-- **Workforce-impact resolutions** run under the Phase 2 Person lock and lock the substitutes.
-
-No path writes a request row without its Person lock.
+- **Publication** (`publishLocked`): the Persons with live confirmations of pending duties, requests and coverage join the single ascending `lockPersons` set, taken before slots and duties.
+- **Workforce-impact `apply`** (Phase 2 end, transfer and cancel): `lockPresencePersons` runs for the affected duties and the coverage the assignment provides, before the duty locks.
+- **Move Future Duties:** the same, for the duties that may move.
+- **Safety net:** the hook locks again with `FOR UPDATE NOWAIT`. It is a no-op when the Persons are already held; if a confirmation committed in between and another transaction holds that Person, the publication is refused with a retryable `409 CONFLICT` and never waits while holding duty rows.
+- **Test:** race R17 reproduces the cycle (the publication fails without the fix).
 
 **Reconciliation:** the 4.3B consumer, in the same transaction that acknowledges the generation (Person lock, then request row), calls `reconcilePresence`. Each live confirmation of the Person-day is compared with the expectation re-derived from current published state. On a mismatch it raises `SCHEDULE_CHANGED_AFTER_CAPTURE`, deduplicated by (confirmation, new fingerprint), with details `EXPECTATION_CHANGED` or `NO_LONGER_EXPECTED`. It runs for every consumed request of the day, so it is restart-safe and idempotent. The confirmation and its event are never changed.
 
@@ -146,7 +146,7 @@ The Person row is the serialization point, as in 4.3A/4.3B. Capture, detection a
 - confirmation first: it records the old published revision, and the publication's request makes the consumer raise `SCHEDULE_CHANGED_AFTER_CAPTURE`;
 - publication first: the confirmation sees the new published state.
 
-Lock order is unchanged: device → Person → token → reads → inserts. The publication hook takes Persons in ascending order after the duties; the consumer takes the Person, then the request row. Race tests R1–R16: BATCH-4.4-LOCAL-VERIFICATION §3.
+Lock order for capture is unchanged: device → Person → token → reads → inserts. Publication and workforce-impact paths take presence Persons before duties (§8); the consumer takes the Person, then the request row. Race tests R1–R17: BATCH-4.4-LOCAL-VERIFICATION §3.
 
 ## 13. Residuals
 
