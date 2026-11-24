@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import type { KioskPresenceChoice } from '@iok/contracts';
 import { KIOSK_PRESENCE_CHOICES_MAX } from '@iok/contracts';
 import { contextAt } from '../attendance/assignment-context.js';
-import { loadPolicyFacts, previousDate, resolveFromFacts } from '../attendance/policy-resolution.js';
+import {
+  loadPolicyFacts,
+  previousDate,
+  resolveFromFacts,
+} from '../attendance/policy-resolution.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { type DerivedSegment, forPerson } from '../scheduling/expected-work.js';
 
@@ -64,7 +68,14 @@ export interface PresenceResponsibility {
 
 const ROLE_ORDER = { ORIGINAL: 0, COVERAGE: 1 } as const;
 
-/** The canonical fingerprint of a presence context (SHA-256, version 1). */
+/**
+ * The canonical fingerprint of a presence context (SHA-256, version 1): the SUBSTANCE of the
+ * expectation — Person, occurrence, role, assignment, every segment interval with its coverage
+ * assignment, and the published release requests. Revision numbers are stored in the context for
+ * reproducibility but are not part of the fingerprint, so a republication that changes nothing
+ * the Person must do (a discarded draft, a label edit) never reads as a schedule change, while a
+ * re-timing, cancellation, release, coverage or reassignment always does.
+ */
 export function presenceFingerprint(
   personId: string,
   occurrenceId: string,
@@ -76,16 +87,10 @@ export function presenceFingerprint(
         FINGERPRINT_DOMAIN,
         personId,
         occurrenceId,
-        context.occurrenceRevision,
         context.role,
         context.assignmentId,
-        context.segments.map((s) => [
-          s.startAt,
-          s.endAt,
-          s.coverageAssignmentId,
-          s.coverageRevision,
-        ]),
-        context.releaseRequests.map((r) => [r.id, r.revision]),
+        context.segments.map((s) => [s.startAt, s.endAt, s.coverageAssignmentId]),
+        context.releaseRequests.map((r) => r.id),
       ]),
     )
     .digest();
@@ -273,16 +278,18 @@ export async function presenceChoices(
   /** The organization-local date of `now`. */
   today: string,
 ): Promise<KioskPresenceChoice[]> {
-  const open = (await presenceResponsibilities(reader, personId, previousDate(today), today)).filter(
-    (r) => r.windowOpensAt.getTime() <= now.getTime(),
-  );
+  const open = (
+    await presenceResponsibilities(reader, personId, previousDate(today), today)
+  ).filter((r) => r.windowOpensAt.getTime() <= now.getTime());
   if (open.length === 0) return [];
   const confirmed = await liveConfirmations(
     reader,
     personId,
     open.map((r) => r.occurrenceId),
   );
-  const shown = open.filter((r) => !confirmed.has(r.occurrenceId)).slice(0, KIOSK_PRESENCE_CHOICES_MAX);
+  const shown = open
+    .filter((r) => !confirmed.has(r.occurrenceId))
+    .slice(0, KIOSK_PRESENCE_CHOICES_MAX);
   const slotIds = [...new Set(shown.map((r) => r.slotId).filter((s): s is string => s !== null))];
   const slots = new Map<string, { series: string; congregation: string }>();
   if (slotIds.length > 0) {

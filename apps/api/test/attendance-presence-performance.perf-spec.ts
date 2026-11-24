@@ -134,7 +134,9 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     const many: number[] = [];
     const m = members[PERSONS - 1]!;
     for (let i = 0; i < 30; i++) {
-      const [ms, res] = await timed(() => kiosks[i % kiosks.length]!.identify(m.cred.number, m.cred.pin));
+      const [ms, res] = await timed(() =>
+        kiosks[i % kiosks.length]!.identify(m.cred.number, m.cred.pin),
+      );
       // Six eligible occurrences; at 13:05 the windows of three have opened (listed).
       expect((res.body as { presenceChoices: unknown[] }).presenceChoices).toHaveLength(3);
       many.push(ms);
@@ -152,7 +154,11 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
       const m = members[i]!;
       const token = await world.token(k, m.cred);
       const key = randomUUID();
-      const body = { idempotencyKey: key, action: 'PRESENCE_CONFIRM', occurrenceId: duties.get(m.id) };
+      const body = {
+        idempotencyKey: key,
+        action: 'PRESENCE_CONFIRM',
+        occurrenceId: duties.get(m.id),
+      };
       const [ms, res] = await timed(() =>
         k.call('post', KIOSK_ROUTES.actions, body, { interaction: token }),
       );
@@ -184,7 +190,11 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
       const prepared = await k.prepareSigned(
         'post',
         KIOSK_ROUTES.actions,
-        { idempotencyKey: randomUUID(), action: 'PRESENCE_CONFIRM', occurrenceId: duties.get(m.id) },
+        {
+          idempotencyKey: randomUUID(),
+          action: 'PRESENCE_CONFIRM',
+          occurrenceId: duties.get(m.id),
+        },
         n,
         { interaction: token },
       );
@@ -239,7 +249,8 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     // New duties tomorrow for the first 50 Persons, confirmed while every job runs.
     const next = addDays(DATE, 1);
     const ids: string[] = [];
-    for (let i = 0; i < 50; i++) ids.push((await world.duty(members[i]!.masjid, next, '09:00', '09:30')).id);
+    for (let i = 0; i < 50; i++)
+      ids.push((await world.duty(members[i]!.masjid, next, '09:00', '09:30')).id);
     await world.publish(world.masjid, next);
     clock.advance(edt(next, '08:50') - clock.now().getTime());
     const background = jobs.runAll();
@@ -247,7 +258,9 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     for (let i = 0; i < 50; i++) {
       const k = kiosks[i % kiosks.length]!;
       const token = await world.token(k, members[i]!.cred);
-      const [ms, r] = await timed(() => k.capture(token, 'PRESENCE_CONFIRM', { occurrenceId: ids[i] }));
+      const [ms, r] = await timed(() =>
+        k.capture(token, 'PRESENCE_CONFIRM', { occurrenceId: ids[i] }),
+      );
       expect(r.status, r.text.slice(0, 200)).toBe(201);
       during.push(ms);
     }
@@ -260,7 +273,8 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     // behind it on one of those Persons (AT80: measured, the wait is the publication's).
     const later = addDays(DATE, 2);
     const laterIds: string[] = [];
-    for (const m of members) laterIds.push((await world.duty(m.masjid, later, '10:00', '10:30')).id);
+    for (const m of members)
+      laterIds.push((await world.duty(m.masjid, later, '10:00', '10:30')).id);
     await world.publish(world.masjid, later);
     for (const id of laterIds) await world.moveDuty(id, '10:05', '10:35');
     clock.advance(edt(later, '09:40') - clock.now().getTime());

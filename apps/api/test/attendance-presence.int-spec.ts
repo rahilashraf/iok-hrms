@@ -63,7 +63,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
    * Toronto date (a scenario may have moved the clock several days ahead).
    */
   const nextDay = () => {
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(clock.now());
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(
+      clock.now(),
+    );
     while (d(day) <= today) day++;
     return d(day++);
   };
@@ -107,7 +109,8 @@ describe('responsibility check-ins (PostgreSQL)', () => {
 
   const call = (actor: Actor) => t.call.bind(null, actor);
   const ok = <T>(res: request.Response, status: number, parse: (v: unknown) => T): T => {
-    if (res.status !== status) throw new Error(`expected ${status}, got ${res.status}: ${res.text.slice(0, 600)}`);
+    if (res.status !== status)
+      throw new Error(`expected ${status}, got ${res.status}: ${res.text.slice(0, 600)}`);
     return parse(res.body);
   };
   const problem = (res: request.Response, status: number, code: string) => {
@@ -235,7 +238,11 @@ describe('responsibility check-ins (PostgreSQL)', () => {
   }
   async function publish(programId: string, date: string) {
     await freshOwner();
-    const body = await withPreviewToken(t, owner, ackUndeliverable({ programId, from: date, to: date }));
+    const body = await withPreviewToken(
+      t,
+      owner,
+      ackUndeliverable({ programId, from: date, to: date }),
+    );
     const res = await call(owner)('post', '/schedules/publications', body, randomUUID());
     expect({ status: res.status, body: res.text.slice(0, 900) }).toMatchObject({ status: 201 });
   }
@@ -468,9 +475,15 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(req?.processedAt).toBeNull();
       await jobs.recompute.run();
       const dayRow = await prisma.attendanceDay.findUniqueOrThrow({
-        where: { personId_localDate: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`) } },
+        where: {
+          personId_localDate: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`) },
+        },
       });
-      expect(dayRow).toMatchObject({ derivationState: 'PHYSICAL_ONLY', physicalMinutes: 0, sessionCount: 0 });
+      expect(dayRow).toMatchObject({
+        derivationState: 'PHYSICAL_ONLY',
+        physicalMinutes: 0,
+        sessionCount: 0,
+      });
       expect(await exceptions(imam.id)).toEqual([]);
       const audit = await prisma.auditEvent.findFirst({
         where: { subjectId: res.eventId, action: 'attendance.event.captured' },
@@ -497,27 +510,34 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       const earlyRes = captured(
         await k.capture(early.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occC.id }),
       );
-      expect(earlyRes.presence).toEqual({ occurrenceId: occC.id, status: 'FLAGGED', withinWindow: false });
+      expect(earlyRes.presence).toEqual({
+        occurrenceId: occC.id,
+        status: 'FLAGGED',
+        withinWindow: false,
+      });
       const whoA = await identify(a.cred);
       moveTo(at(date, '14:30'));
       expect(
-        captured(await k.capture(whoA.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occA.id }))
-          .presence,
+        captured(
+          await k.capture(whoA.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occA.id }),
+        ).presence,
       ).toEqual({ occurrenceId: occA.id, status: 'CONFIRMED', withinWindow: true });
       moveTo(at(date, '16:00') - 1_000);
       const whoB = await identify(b.cred);
       moveTo(at(date, '16:00'));
       expect(
-        captured(await k.capture(whoB.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occB.id }))
-          .presence,
+        captured(
+          await k.capture(whoB.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occB.id }),
+        ).presence,
       ).toEqual({ occurrenceId: occB.id, status: 'CONFIRMED', withinWindow: true });
       const whoE = await identify(e.cred);
       // Listed (its window has opened); confirming now would still be inside at this instant.
       expect(whoE.presenceChoices.map((x) => x.occurrenceId)).toEqual([occE.id]);
       moveTo(at(date, '16:00') + 1);
       expect(
-        captured(await k.capture(whoE.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occE.id }))
-          .presence,
+        captured(
+          await k.capture(whoE.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occE.id }),
+        ).presence,
       ).toEqual({ occurrenceId: occE.id, status: 'FLAGGED', withinWindow: false });
       const flaggedC = await exceptions(c.id, 'PRESENCE_OUTSIDE_WINDOW');
       expect(flaggedC).toHaveLength(1);
@@ -528,11 +548,17 @@ describe('responsibility check-ins (PostgreSQL)', () => {
         ownerProgramId: masjid,
         details: { timing: 'EARLY' },
       });
-      expect((await exceptions(e.id, 'PRESENCE_OUTSIDE_WINDOW'))[0]?.details).toEqual({ timing: 'LATE' });
+      expect((await exceptions(e.id, 'PRESENCE_OUTSIDE_WINDOW'))[0]?.details).toEqual({
+        timing: 'LATE',
+      });
       expect(await exceptions(a.id)).toEqual([]);
       expect(await exceptions(b.id)).toEqual([]);
       const [cc] = await confirmations(c.id);
-      expect(cc).toMatchObject({ status: 'FLAGGED', flagReason: 'OUTSIDE_WINDOW', withinWindow: false });
+      expect(cc).toMatchObject({
+        status: 'FLAGGED',
+        flagReason: 'OUTSIDE_WINDOW',
+        withinWindow: false,
+      });
     });
 
     it('AT23: confirming during an open office session, and during an open break, changes no timed row', async () => {
@@ -564,11 +590,16 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       clock.advance(1_000);
       const [openBreak] = await prisma.sessionBreak.findMany({ where: { personId: imam.id } });
       expect(
-        captured(await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ2.id }))
-          .state,
+        captured(
+          await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ2.id }),
+        ).state,
       ).toMatchObject({ session: 'OPEN', break: 'OPEN' });
-      expect(await prisma.sessionBreak.findMany({ where: { personId: imam.id } })).toEqual([openBreak]);
-      expect(await prisma.timedSession.findMany({ where: { personId: imam.id } })).toEqual([before]);
+      expect(await prisma.sessionBreak.findMany({ where: { personId: imam.id } })).toEqual([
+        openBreak,
+      ]);
+      expect(await prisma.timedSession.findMany({ where: { personId: imam.id } })).toEqual([
+        before,
+      ]);
       // The physical day counts the session only; presence adds nothing.
       clock.advance(1_000);
       captured(await k.capture(who.interactionToken, 'BREAK_END'));
@@ -577,10 +608,15 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       captured(await k.capture(who.interactionToken, 'CLOCK_OUT'));
       await jobs.recompute.run();
       const dayRow = await prisma.attendanceDay.findUniqueOrThrow({
-        where: { personId_localDate: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`) } },
+        where: {
+          personId_localDate: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`) },
+        },
       });
       expect(dayRow).toMatchObject({ sessionCount: 1, physicalMinutes: 8 * 60 });
-      expect((await confirmations(imam.id)).map((c) => c.status)).toEqual(['CONFIRMED', 'CONFIRMED']);
+      expect((await confirmations(imam.id)).map((c) => c.status)).toEqual([
+        'CONFIRMED',
+        'CONFIRMED',
+      ]);
     });
   });
 
@@ -616,18 +652,24 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       await publish(masjid, date);
       moveTo(at(date, '14:05'));
       const who = await identify(imam.cred);
-      expect(who.presenceChoices.map((c) => [c.slotLabel, c.congregation, c.withinWindow])).toEqual([
-        ['salah:jumuah', 'main', true],
-        ['salah:jumuah', 'second', true],
-      ]);
+      expect(who.presenceChoices.map((c) => [c.slotLabel, c.congregation, c.withinWindow])).toEqual(
+        [
+          ['salah:jumuah', 'main', true],
+          ['salah:jumuah', 'second', true],
+        ],
+      );
       const [first, second] = who.presenceChoices;
       expect(first?.occurrenceId).not.toBe(second?.occurrenceId);
       captured(
-        await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: first?.occurrenceId }),
+        await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', {
+          occurrenceId: first?.occurrenceId,
+        }),
       );
       const again = await identify(imam.cred);
       expect(again.presenceChoices.map((c) => c.occurrenceId)).toEqual([second?.occurrenceId]);
-      expect((await confirmations(imam.id)).map((c) => c.occurrenceId)).toEqual([first?.occurrenceId]);
+      expect((await confirmations(imam.id)).map((c) => c.occurrenceId)).toEqual([
+        first?.occurrenceId,
+      ]);
     });
 
     it('AT25b: JOINT holders each confirm their own occurrence; neither satisfies or reaches the other', async () => {
@@ -707,7 +749,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       // An unpublished (draft) release and coverage: still the holder's.
       const { coverageId } = await releaseAndCover(occ.id, sub.masjid);
       moveTo(at(date, '13:00'));
-      expect((await identify(holder.cred)).presenceChoices.map((c) => c.occurrenceId)).toEqual([occ.id]);
+      expect((await identify(holder.cred)).presenceChoices.map((c) => c.occurrenceId)).toEqual([
+        occ.id,
+      ]);
       expect((await identify(sub.cred)).presenceChoices).toEqual([]);
       problem(await confirm(sub, occ.id), 409, 'OCCURRENCE_NOT_ELIGIBLE');
       // Published: the substitute's responsibility, under the substitute's own assignment.
@@ -716,7 +760,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       problem(await confirm(holder, occ.id), 409, 'OCCURRENCE_NOT_ELIGIBLE');
       const subWho = await identify(sub.cred);
       expect(subWho.presenceChoices.map((c) => c.occurrenceId)).toEqual([occ.id]);
-      captured(await k.capture(subWho.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ.id }));
+      captured(
+        await k.capture(subWho.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ.id }),
+      );
       const [c] = await confirmations(sub.id);
       expect(c).toMatchObject({
         segmentRole: 'COVERAGE',
@@ -743,7 +789,11 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect((await identify(holder.cred)).presenceChoices).toEqual([]);
       const subChoices = (await identify(sub.cred)).presenceChoices;
       expect(subChoices.map((c) => [c.startAt, c.endAt, c.withinWindow])).toEqual([
-        [new Date(at(date, '10:00')).toISOString(), new Date(at(date, '11:00')).toISOString(), true],
+        [
+          new Date(at(date, '10:00')).toISOString(),
+          new Date(at(date, '11:00')).toISOString(),
+          true,
+        ],
       ]);
       moveTo(at(date, '10:35'));
       const holderChoices = (await identify(holder.cred)).presenceChoices;
@@ -771,7 +821,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       await cancelDuty(occ.id);
       // The cancellation is a draft: the published duty is still the responsibility.
       moveTo(at(date, '13:00'));
-      expect((await identify(imam.cred)).presenceChoices.map((c) => c.occurrenceId)).toEqual([occ.id]);
+      expect((await identify(imam.cred)).presenceChoices.map((c) => c.occurrenceId)).toEqual([
+        occ.id,
+      ]);
       await publish(masjid, date);
       expect((await identify(imam.cred)).presenceChoices).toEqual([]);
       const p = problem(await confirm(imam, occ.id), 409, 'OCCURRENCE_NOT_ELIGIBLE');
@@ -795,7 +847,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
         where: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`), processedAt: null },
       });
-      expect(req.reason === 'PUBLICATION' || req.physicalGeneration > req.physicalProcessedGeneration).toBe(true);
+      expect(
+        req.reason === 'PUBLICATION' || req.physicalGeneration > req.physicalProcessedGeneration,
+      ).toBe(true);
       await jobs.recompute.run();
       await jobs.recompute.run();
       const changed = await exceptions(imam.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE');
@@ -829,6 +883,50 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(changed[0]?.details).toEqual({ change: 'EXPECTATION_CHANGED' });
     });
 
+    it('a republication that changes nothing the Person must do (discarded draft, label edit) raises nothing', async () => {
+      const date = nextDay();
+      const imam = await member();
+      const occ = await duty(imam.masjid, date, '18:00', '18:30', 'Before');
+      await publish(masjid, date);
+      moveTo(at(date, '17:40'));
+      captured(await confirm(imam, occ.id));
+      // A draft re-timing, discarded: the restored duty is republished under a new revision.
+      await freshOwner();
+      let o = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      t.ok(
+        await call(owner)('patch', `/schedules/occurrences/${occ.id}`, {
+          version: o.version,
+          localStartTime: '18:10',
+          localEndTime: '18:40',
+          reason: 'Synthetic draft',
+        }),
+        200,
+      );
+      o = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      t.ok(
+        await call(owner)('post', `/schedules/occurrences/${occ.id}/discard-change`, {
+          version: o.version,
+        }),
+        200,
+      );
+      // A label-only edit, published.
+      o = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      t.ok(
+        await call(owner)('patch', `/schedules/occurrences/${occ.id}`, {
+          version: o.version,
+          label: 'After',
+          reason: 'Synthetic relabel',
+        }),
+        200,
+      );
+      await publish(masjid, date);
+      const after = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      const [c] = await confirmations(imam.id);
+      expect(after.publishedRevision).toBeGreaterThan(c?.occurrenceRevision as number);
+      await jobs.recompute.run();
+      expect(await exceptions(imam.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toEqual([]);
+    });
+
     it('AT26b: a duplicate is 409 ALREADY_CONFIRMED with the earlier time; nothing is written or consumed', async () => {
       const date = nextDay();
       const imam = await member();
@@ -839,8 +937,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       const first = captured(
         await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ.id }),
       );
-      const left = (await prisma.kioskInteractionToken.findFirst({ where: { deviceId: k.deviceId } }))
-        ?.actionsRemaining;
+      const left = (
+        await prisma.kioskInteractionToken.findFirst({ where: { deviceId: k.deviceId } })
+      )?.actionsRemaining;
       const p = problem(
         await k.capture(who.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: occ.id }),
         409,
@@ -982,12 +1081,19 @@ describe('responsibility check-ins (PostgreSQL)', () => {
         })
       ).id;
       const num = ok(
-        await call(owner)('post', `/attendance/identities/${timedOnly}/number`, { reason: 'Synthetic' }),
+        await call(owner)('post', `/attendance/identities/${timedOnly}/number`, {
+          reason: 'Synthetic',
+        }),
         200,
         (v) => attendanceIdentitySchema.parse(v),
       );
       const pin = ok(
-        await call(owner)('post', `/attendance/identities/${timedOnly}/pin`, { reason: 'Synthetic' }, randomUUID()),
+        await call(owner)(
+          'post',
+          `/attendance/identities/${timedOnly}/pin`,
+          { reason: 'Synthetic' },
+          randomUUID(),
+        ),
         200,
         (v) => issuePinResponseSchema.parse(v),
       );
@@ -1016,7 +1122,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(onClockOnly.actions).toEqual(['CLOCK']);
       expect(onClockOnly.presenceChoices).toEqual([]);
       problem(
-        await clockOnly.capture(onClockOnly.interactionToken, 'PRESENCE_CONFIRM', { occurrenceId: null }),
+        await clockOnly.capture(onClockOnly.interactionToken, 'PRESENCE_CONFIRM', {
+          occurrenceId: null,
+        }),
         403,
         'ACTION_NOT_PERMITTED',
       );
@@ -1029,9 +1137,14 @@ describe('responsibility check-ins (PostgreSQL)', () => {
         { action: 'PRESENCE_CONFIRM', occurrenceId: 'not-a-uuid' },
       ]) {
         problem(
-          await k.call('post', '/kiosk/actions', { idempotencyKey: randomUUID(), ...body }, {
-            interaction: who2.interactionToken,
-          }),
+          await k.call(
+            'post',
+            '/kiosk/actions',
+            { idempotencyKey: randomUUID(), ...body },
+            {
+              interaction: who2.interactionToken,
+            },
+          ),
           400,
           'VALIDATION_FAILED',
         );
@@ -1079,9 +1192,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(await exceptions(cancelled.id)).toEqual([]);
       expect(await exceptions(holder.id)).toEqual([]);
       // The substitute had the responsibility and did not confirm.
-      expect((await exceptions(sub.id, 'PRESENCE_NOT_CONFIRMED')).map((x) => x.occurrenceId)).toEqual([
-        occCovered.id,
-      ]);
+      expect(
+        (await exceptions(sub.id, 'PRESENCE_NOT_CONFIRMED')).map((x) => x.occurrenceId),
+      ).toEqual([occCovered.id]);
       // No synthetic evidence; repeated runs add nothing.
       expect(await events(missed.id)).toEqual([]);
       await detectAll();
@@ -1153,9 +1266,9 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       }
       expect(runs).toBeGreaterThanOrEqual(2);
       expect(total).toBeGreaterThanOrEqual(1);
-      expect((await exceptions(imam.id, 'PRESENCE_NOT_CONFIRMED')).map((x) => x.occurrenceId)).toEqual([
-        occ.id,
-      ]);
+      expect(
+        (await exceptions(imam.id, 'PRESENCE_NOT_CONFIRMED')).map((x) => x.occurrenceId),
+      ).toEqual([occ.id]);
       const [wm] = await prisma.$queryRaw<{ watermark: Date }[]>`
         SELECT watermark FROM attendance_job_watermarks WHERE job = 'PRESENCE_NOT_CONFIRMED_DETECTION'`;
       expect(wm?.watermark.getTime()).toBe(clock.now().getTime());
@@ -1203,13 +1316,15 @@ describe('responsibility check-ins (PostgreSQL)', () => {
             decode(repeat('ab', 32), 'hex'), ${occB.id}::uuid, 1)`,
       ).toMatch(/own published occurrence/);
       // Evidence never changes; nothing is deleted; status only moves to a 4.6 review outcome.
-      expect(await tryRaw`UPDATE presence_confirmations SET within_window = false WHERE id = ${cb?.id}::uuid`).toMatch(
-        /never changes/,
+      expect(
+        await tryRaw`UPDATE presence_confirmations SET within_window = false WHERE id = ${cb?.id}::uuid`,
+      ).toMatch(/never changes/);
+      expect(
+        await tryRaw`UPDATE presence_confirmations SET status = 'FLAGGED' WHERE id = ${cb?.id}::uuid`,
+      ).toMatch(/not allowed/);
+      expect(await tryRaw`DELETE FROM presence_confirmations WHERE id = ${cb?.id}::uuid`).toMatch(
+        /never deleted/,
       );
-      expect(await tryRaw`UPDATE presence_confirmations SET status = 'FLAGGED' WHERE id = ${cb?.id}::uuid`).toMatch(
-        /not allowed/,
-      );
-      expect(await tryRaw`DELETE FROM presence_confirmations WHERE id = ${cb?.id}::uuid`).toMatch(/never deleted/);
       // AI5: a second live confirmation of the same (Person, occurrence), on a second valid
       // event of B, is refused by the partial unique index (rolled back, nothing kept).
       const second = randomUUID();

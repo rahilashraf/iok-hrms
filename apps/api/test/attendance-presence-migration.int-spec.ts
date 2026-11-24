@@ -127,7 +127,9 @@ describe('Batch 4.4 presence confirmation migration (PostgreSQL)', () => {
     ]);
 
     // New: no confirmations; the activation boundary is the migration instant.
-    expect(await db.$queryRaw`SELECT count(*)::int AS n FROM presence_confirmations`).toEqual([{ n: 0 }]);
+    expect(await db.$queryRaw`SELECT count(*)::int AS n FROM presence_confirmations`).toEqual([
+      { n: 0 },
+    ]);
     const [wm] = await db.$queryRaw<{ job: string; activated_at: Date; watermark: Date }[]>`
       SELECT job, activated_at, watermark FROM attendance_job_watermarks`;
     expect(wm?.job).toBe('PRESENCE_NOT_CONFIRMED_DETECTION');
@@ -154,7 +156,9 @@ describe('Batch 4.4 presence confirmation migration (PostgreSQL)', () => {
     // The job status accepts the new job and still refuses an unknown one; the watermark only
     // moves forward.
     await db.$executeRaw`INSERT INTO attendance_job_runs (job) VALUES ('PRESENCE_NOT_CONFIRMED_DETECTION')`;
-    await expect(db.$executeRaw`INSERT INTO attendance_job_runs (job) VALUES ('OTHER')`).rejects.toThrow();
+    await expect(
+      db.$executeRaw`INSERT INTO attendance_job_runs (job) VALUES ('OTHER')`,
+    ).rejects.toThrow();
     await expect(
       db.$executeRaw`UPDATE attendance_job_watermarks SET activated_at = activated_at + interval '1 second'`,
     ).rejects.toThrow(/never changes/);

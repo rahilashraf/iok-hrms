@@ -50,12 +50,7 @@ const CAPTURE_IDEMPOTENCY_LOCK_CLASS = 7_411;
 const REQUEST_KEY_TTL_MS = 24 * 3_600_000;
 
 type EventType =
-  | 'CLOCK_IN'
-  | 'CLOCK_OUT'
-  | 'BREAK_START'
-  | 'BREAK_END'
-  | 'SESSION_ABANDONED'
-  | 'PRESENCE_CONFIRM';
+  'CLOCK_IN' | 'CLOCK_OUT' | 'BREAK_START' | 'BREAK_END' | 'SESSION_ABANDONED' | 'PRESENCE_CONFIRM';
 type ExceptionType = RaisedExceptionType;
 
 /** Default severities (ARCHITECTURE §8, P4-D16). */

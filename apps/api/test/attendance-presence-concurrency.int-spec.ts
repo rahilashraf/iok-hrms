@@ -46,7 +46,9 @@ describe('responsibility check-in races (PostgreSQL)', () => {
   let k2: TestKiosk;
   let day = 8;
   const nextDay = () => {
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(clock.now());
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(
+      clock.now(),
+    );
     while (addDays(START, day) <= today) day++;
     return addDays(START, day++);
   };
@@ -89,7 +91,10 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       }),
     );
   const confirmations = (personId: string) =>
-    prisma.attendancePresenceConfirmation.findMany({ where: { personId }, orderBy: { createdAt: 'asc' } });
+    prisma.attendancePresenceConfirmation.findMany({
+      where: { personId },
+      orderBy: { createdAt: 'asc' },
+    });
   const exceptions = (personId: string, type: string) =>
     prisma.attendanceException.findMany({ where: { personId, type: type as never } });
   const events = (personId: string) => prisma.attendanceEvent.count({ where: { personId } });
@@ -137,9 +142,9 @@ describe('responsibility check-in races (PostgreSQL)', () => {
 
   afterAll(async () => {
     if (prisma) {
-      expect(await prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`).toEqual(
-        [],
-      );
+      expect(
+        await prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`,
+      ).toEqual([]);
     }
     await holder?.end();
     await app?.close();
@@ -190,9 +195,11 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const body = await world.publicationBody(world.masjid, date);
       const t = await world.token(k1, m.cred);
       await lockPersons(m.id);
-      const firstReq = first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
+      const firstReq =
+        first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
       await waiting(1);
-      const second = first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
+      const second =
+        first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
       await waiting(2);
       await release();
       const [r1, r2] = await Promise.all([firstReq, second]);
@@ -222,9 +229,11 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const body = await world.publicationBody(world.masjid, date);
       const t = await world.token(k1, m.cred);
       await lockPersons(m.id);
-      const a = first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
+      const a =
+        first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
       await waiting(1);
-      const b = first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
+      const b =
+        first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
       await waiting(2);
       await release();
       const [ra, rb] = await Promise.all([a, b]);
@@ -234,7 +243,11 @@ describe('responsibility check-in races (PostgreSQL)', () => {
         expect(await confirmations(m.id)).toHaveLength(1);
         expect(await exceptions(m.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toHaveLength(1);
       } else {
-        expect([statusOf(ra), statusOf(rb), codeOf(rb)]).toEqual([201, 409, 'OCCURRENCE_NOT_ELIGIBLE']);
+        expect([statusOf(ra), statusOf(rb), codeOf(rb)]).toEqual([
+          201,
+          409,
+          'OCCURRENCE_NOT_ELIGIBLE',
+        ]);
         expect(await events(m.id)).toBe(0);
       }
     }
@@ -249,9 +262,11 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const t = await world.token(k1, m.cred);
       const ts = await world.token(k2, sub.cred);
       await lockPersons(m.id, sub.id);
-      const a = first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
+      const a =
+        first === 'confirmation' ? confirm(k1, t, occId) : send(world.sendPublication(body));
       await waiting(1);
-      const b = first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
+      const b =
+        first === 'confirmation' ? send(world.sendPublication(body)) : confirm(k1, t, occId);
       await waiting(2);
       await release();
       const [ra, rb] = await Promise.all([a, b]);
@@ -266,7 +281,10 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       }
       // After the publication the responsibility is the substitute's.
       expect(statusOf(await confirm(k2, ts, occId))).toBe(201);
-      expect((await confirmations(sub.id))[0]).toMatchObject({ segmentRole: 'COVERAGE', assignmentId: sub.masjid });
+      expect((await confirmations(sub.id))[0]).toMatchObject({
+        segmentRole: 'COVERAGE',
+        assignmentId: sub.masjid,
+      });
     }
   });
 
@@ -340,7 +358,9 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     const sessions = await prisma.timedSession.findMany({ where: { personId: m.id } });
     expect(sessions).toHaveLength(1);
     expect(sessions[0]?.status).toBe('CLOSED');
-    expect(Math.abs((sessions[0]?.startAt.getTime() ?? 0) - edt(date, '09:00'))).toBeLessThan(1_000);
+    expect(Math.abs((sessions[0]?.startAt.getTime() ?? 0) - edt(date, '09:00'))).toBeLessThan(
+      1_000,
+    );
     expect(await confirmations(m.id)).toHaveLength(2);
   });
 
@@ -352,7 +372,12 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       await lockPersons(m.id);
       const reset = () =>
         send(
-          world.call(owner)('post', `/attendance/identities/${m.id}/pin`, { reason: 'Reset' }, randomUUID()),
+          world.call(owner)(
+            'post',
+            `/attendance/identities/${m.id}/pin`,
+            { reason: 'Reset' },
+            randomUUID(),
+          ),
         );
       const a = first === 'reset' ? reset() : confirm(k1, t, occId);
       await waiting(1);
@@ -438,7 +463,11 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const [ra, rb] = await Promise.all([a, b]);
       if (first === 'transfer') {
         // After the transfer the only assignment is under the TIMED policy: no PRESENCE.
-        expect([statusOf(ra), statusOf(rb), codeOf(rb)]).toEqual([200, 403, 'ACTION_NOT_PERMITTED']);
+        expect([statusOf(ra), statusOf(rb), codeOf(rb)]).toEqual([
+          200,
+          403,
+          'ACTION_NOT_PERMITTED',
+        ]);
         expect(await events(m.id)).toBe(0);
       } else {
         expect([statusOf(ra), statusOf(rb)]).toEqual([201, 200]);
@@ -472,7 +501,10 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       expect((await confirmations(m.id)).map((c) => c.status)).toEqual(['FLAGGED']);
       if (first === 'detection') {
         expect(prompts).toHaveLength(1);
-        expect(late[0]?.details).toEqual({ timing: 'LATE', notConfirmedExceptionId: prompts[0]?.id });
+        expect(late[0]?.details).toEqual({
+          timing: 'LATE',
+          notConfirmedExceptionId: prompts[0]?.id,
+        });
       } else {
         expect(prompts).toEqual([]);
         expect(late[0]?.details).toEqual({ timing: 'LATE' });
@@ -508,7 +540,9 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     const other = await world.duty(m.masjid, date, '13:50', '14:10');
     await world.publish(world.masjid, date);
     expect(statusOf(await confirm(k1, await world.token(k1, m.cred), other.id))).toBe(201);
-    const [claimed] = await jobs.recompute.claim(50).then((rows) => rows.filter((r) => r.person_id === m.id));
+    const [claimed] = await jobs.recompute
+      .claim(50)
+      .then((rows) => rows.filter((r) => r.person_id === m.id));
     expect(claimed).toBeDefined();
     const t = await world.token(k1, m.cred);
     await lockPersons(m.id);
@@ -525,7 +559,9 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     // The confirmation advanced the generation after the processed one: still pending.
     expect(req.physicalGeneration).toBeGreaterThan(req.physicalProcessedGeneration);
     await jobs.recompute.run();
-    const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({ where: { id: req.id } });
+    const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
+      where: { id: req.id },
+    });
     expect(after.physicalProcessedGeneration).toBe(after.physicalGeneration);
     expect(after.processedAt).toBeNull();
   });
@@ -573,7 +609,15 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     expect(await exceptions(m.id, 'UNSCHEDULED_PRESENCE')).toHaveLength(2);
     expect(
       await prisma.auditEvent.count({
-        where: { action: 'attendance.event.captured', actorDeviceId: { in: [k1.deviceId, k2.deviceId] }, subjectId: { in: (await prisma.attendanceEvent.findMany({ where: { personId: m.id } })).map((e) => e.id) } },
+        where: {
+          action: 'attendance.event.captured',
+          actorDeviceId: { in: [k1.deviceId, k2.deviceId] },
+          subjectId: {
+            in: (await prisma.attendanceEvent.findMany({ where: { personId: m.id } })).map(
+              (e) => e.id,
+            ),
+          },
+        },
       }),
     ).toBe(2);
     // The interaction limit bounds one identification to three actions (KIOSK-SECURITY).

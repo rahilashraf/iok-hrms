@@ -176,7 +176,12 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
         (v) => attendanceIdentitySchema.parse(v),
       );
       const issued = must(
-        await call(o)('post', `/attendance/identities/${id}/pin`, { reason: 'Synthetic' }, randomUUID()),
+        await call(o)(
+          'post',
+          `/attendance/identities/${id}/pin`,
+          { reason: 'Synthetic' },
+          randomUUID(),
+        ),
         200,
         (v) => issuePinResponseSchema.parse(v),
       );
@@ -198,7 +203,11 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
     },
     /** The publication request (with its preview token), ready to send. */
     async publicationBody(programId: string, date: string) {
-      return withPreviewToken(t, await fresh(), ackUndeliverable({ programId, from: date, to: date }));
+      return withPreviewToken(
+        t,
+        await fresh(),
+        ackUndeliverable({ programId, from: date, to: date }),
+      );
     },
     sendPublication(body: Record<string, unknown>) {
       return call(owner)('post', '/schedules/publications', body, randomUUID());
