@@ -1393,7 +1393,19 @@ export class PublicationService {
         CROSS JOIN LATERAL (VALUES (c.holder_person_id), (c.substitute_person_id)) AS x(p)
         WHERE o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
-          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision))
+          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision)
+        -- Batch 4.4 (re-review R1): Persons with live presence confirmations of what may be
+        -- published, in the same ascending lock (the substitute of unchanged published coverage).
+        UNION
+        SELECT p.person_id FROM presence_confirmations p
+        JOIN shift_occurrences o ON o.id = p.occurrence_id
+        WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND o.program_id = ${programId}::uuid
+          AND o.local_date BETWEEN ${from}::date AND ${to}::date
+          AND (o.published_revision IS DISTINCT FROM o.revision
+               OR EXISTS (SELECT 1 FROM coverage_requirements q WHERE q.occurrence_id = o.id
+                          AND q.published_revision IS DISTINCT FROM q.revision)
+               OR EXISTS (SELECT 1 FROM coverage_assignments c WHERE c.occurrence_id = o.id
+                          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision))))
       ORDER BY id FOR UPDATE`;
     return new Set(rows.map((r) => r.id));
   }

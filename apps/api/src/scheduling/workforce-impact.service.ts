@@ -1053,7 +1053,11 @@ export class WorkforceImpactService {
     // Lock the duties (ascending); the exclusive access lock already excludes other writers.
     const ids = s.duties.map((d) => d.id);
     // Batch 4.4 (review F1): Persons with live presence confirmations of these duties first.
-    await lockPresencePersons(ctx.tx, { occurrenceIds: ids });
+    // (Re-review R3) including the coverage this assignment provides on other holders' duties.
+    await lockPresencePersons(ctx.tx, {
+      occurrenceIds: ids,
+      coverageIds: s.provided.map((c) => c.id),
+    });
     if (ids.length > 0) {
       await ctx.tx
         .$queryRaw`SELECT id FROM shift_occurrences WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;

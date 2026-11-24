@@ -1,5 +1,6 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { raiseException } from '../attendance/attendance-exceptions.js';
+import { AppException } from '../common/errors/app-exception.js';
 import { uuid7 } from '../scheduling/uuid7.js';
 import { presenceResponsibilities } from './presence-responsibilities.js';
 
@@ -82,7 +83,24 @@ export async function requestPresenceReconciliation(
     ORDER BY p.person_id, local_date`;
   if (rows.length === 0) return 0;
   const persons = [...new Set(rows.map((r) => r.person_id))].sort();
-  await tx.$queryRaw`SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR UPDATE`;
+  // Re-review R2: the callers locked these Persons before their duty locks. A Person whose
+  // confirmation appeared after that (a capture that committed in between) is locked here only if
+  // no other transaction holds it (NOWAIT): this transaction never waits for a Person while it
+  // holds duty rows, so no lock cycle can form; the publication is refused for a retry instead.
+  try {
+    await tx.$queryRaw`SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR UPDATE NOWAIT`;
+  } catch (error) {
+    const code =
+      (error as { meta?: { code?: unknown }; code?: unknown }).meta?.code ??
+      (error as { code?: unknown }).code;
+    if (code === '55P03' || String((error as Error).message).includes('could not obtain lock')) {
+      throw new AppException('CONFLICT', {
+        detail:
+          'Attendance was recorded for this schedule while it was being published. Please publish again.',
+      });
+    }
+    throw error;
+  }
   // One statement for every Person-day (review F5); each row is distinct, so each pending
   // request's generation advances exactly once.
   await tx.$executeRaw`
