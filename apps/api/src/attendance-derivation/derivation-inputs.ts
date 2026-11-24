@@ -157,6 +157,12 @@ export interface WindowInputs {
   readonly storedDayStates: ReadonlyMap<string, string>;
   readonly assignments: ReadonlyMap<string, AssignmentFact>;
   readonly policyFacts: PolicyFacts;
+  /** Existing assignment-day rows of the rebuilt dates, as `date|assignmentId`. */
+  readonly existingAssignmentDays: ReadonlySet<string>;
+  /** Owner dates with live scheduled confirmations (presence reconciliation needed). */
+  readonly confirmationDates: ReadonlySet<string>;
+  /** Owner dates with OPEN PRESENCE_NOT_CONFIRMED prompts (supersession check needed). */
+  readonly openPromptDates: ReadonlySet<string>;
 }
 
 const ms = (d: Date) => d.getTime();
@@ -191,12 +197,19 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       start_location: string | null;
       end_location: string | null;
       declared_assignment_id: string | null;
+      breaks: { id: string; s: string; e: string | null }[];
     }[]
   >`
     SELECT s.id, s.local_date, s.status::text AS status, s.start_at, s.end_at, s.start_event_id,
            s.end_event_id, s.session_rules_revision_id,
            ds.work_location_id AS start_location, de.work_location_id AS end_location,
-           es.declared_assignment_id
+           es.declared_assignment_id,
+           coalesce((SELECT json_agg(json_build_object(
+                       'id', b.id,
+                       's', to_char(b.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                       'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                     ORDER BY b.start_at, b.id)
+                     FROM session_breaks b WHERE b.session_id = s.id), '[]'::json) AS breaks
     FROM timed_sessions s
     JOIN attendance_events es ON es.id = s.start_event_id
     LEFT JOIN kiosk_devices ds ON ds.id = es.device_id
@@ -205,13 +218,6 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     WHERE s.person_id = ${personId}::uuid AND s.status <> 'VOID'
       AND s.local_date BETWEEN ${outerFrom}::date AND ${outerTo}::date
     ORDER BY s.start_at, s.id`;
-  const breakRows =
-    sessionRows.length === 0
-      ? []
-      : await tx.$queryRaw<{ id: string; session_id: string; start_at: Date; end_at: Date | null }[]>`
-          SELECT id, session_id, start_at, end_at FROM session_breaks
-          WHERE session_id = ANY(${sessionRows.map((s) => s.id)}::uuid[])
-          ORDER BY start_at, id`;
   const sessions: SessionFact[] = sessionRows.map((s) => ({
     id: s.id,
     ownerDate: fromDbDate(s.local_date),
@@ -221,9 +227,11 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     startEventId: s.start_event_id,
     endEventId: s.end_event_id,
     rulesRevisionId: s.session_rules_revision_id,
-    breaks: breakRows
-      .filter((b) => b.session_id === s.id)
-      .map((b) => ({ id: b.id, start: ms(b.start_at), end: b.end_at ? ms(b.end_at) : null })),
+    breaks: s.breaks.map((b) => ({
+      id: b.id,
+      start: Date.parse(b.s),
+      end: b.e === null ? null : Date.parse(b.e),
+    })),
     startLocationId: s.start_location,
     endLocationId: s.end_location,
     declaredAssignmentId: s.declared_assignment_id,
@@ -256,7 +264,11 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   // Published segments (ORIGINAL minus published releases, published CONFIRMED coverage, never
   // UNCOVERED, EXPLORING never releases, drafts and cancellations absent) of every date the
   // window's sessions or assignment-days can reach.
-  const derived = (await forPerson(tx, personId, outerFrom, outerTo)).filter(
+  const published = await forPerson(tx, personId, outerFrom, outerTo, {
+    overlaps: false,
+    coverSought: false,
+  });
+  const derived = published.filter(
     (s) => s.role !== 'UNCOVERED' && s.personId === personId && s.assignmentId !== null,
   );
   const segments: SegmentFact[] = derived.map((s) => {
@@ -356,18 +368,18 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
            valid_from, valid_to, approver_scope::text AS approver_scope, approved_at, revoked_at
     FROM overlap_authorizations WHERE person_id = ${personId}::uuid ORDER BY id`;
   const authIds = authRows.map((a) => a.id);
-  const authOcc =
+  const authItems =
     authIds.length === 0
       ? []
-      : await tx.$queryRaw<{ authorization_id: string; occurrence_id: string; s: Date; e: Date }[]>`
-          SELECT authorization_id, occurrence_id, approved_start_at AS s, approved_end_at AS e
-          FROM overlap_authorization_occurrences WHERE authorization_id = ANY(${authIds}::uuid[])`;
-  const authCov =
-    authIds.length === 0
-      ? []
-      : await tx.$queryRaw<{ authorization_id: string; coverage_id: string; s: Date; e: Date }[]>`
-          SELECT authorization_id, coverage_id, approved_start_at AS s, approved_end_at AS e
+      : await tx.$queryRaw<{ authorization_id: string; kind: string; item_id: string; s: Date; e: Date }[]>`
+          SELECT authorization_id, 'OCCURRENCE' AS kind, occurrence_id AS item_id,
+                 approved_start_at AS s, approved_end_at AS e
+          FROM overlap_authorization_occurrences WHERE authorization_id = ANY(${authIds}::uuid[])
+          UNION ALL
+          SELECT authorization_id, 'COVERAGE', coverage_id, approved_start_at, approved_end_at
           FROM overlap_authorization_coverages WHERE authorization_id = ANY(${authIds}::uuid[])`;
+  const authOcc = authItems.filter((x) => x.kind === 'OCCURRENCE');
+  const authCov = authItems.filter((x) => x.kind === 'COVERAGE');
   const authorizations: AuthorizationFact[] = authRows.map((a) => ({
     id: a.id,
     assignmentA: a.assignment_a_id,
@@ -383,12 +395,12 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     occurrences: new Map(
       authOcc
         .filter((x) => x.authorization_id === a.id)
-        .map((x) => [x.occurrence_id, { start: ms(x.s), end: ms(x.e) }]),
+        .map((x) => [x.item_id, { start: ms(x.s), end: ms(x.e) }]),
     ),
     coverages: new Map(
       authCov
         .filter((x) => x.authorization_id === a.id)
-        .map((x) => [x.coverage_id, { start: ms(x.s), end: ms(x.e) }]),
+        .map((x) => [x.item_id, { start: ms(x.s), end: ms(x.e) }]),
     ),
   }));
 
@@ -412,6 +424,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     personId,
     aggregateDates[0]!,
     aggregateDates[aggregateDates.length - 1]!,
+    { segments: published, facts: policyFacts },
   );
   const confirmationRows =
     presence.length === 0
@@ -476,10 +489,30 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     overlapStatus: r.overlap_status,
     overlapAuthorizationIds: [...r.overlap_authorization_ids].sort(),
   }));
-  const dayRows = await tx.$queryRaw<{ local_date: Date; state: string }[]>`
-    SELECT local_date, derivation_state::text AS state FROM attendance_days
-    WHERE person_id = ${personId}::uuid AND local_date BETWEEN ${outerFrom}::date AND ${outerTo}::date`;
-  const storedDayStates = new Map(dayRows.map((r) => [fromDbDate(r.local_date), r.state]));
+  // Stored day states, existing assignment-days and the presence work the owners need, in one
+  // statement.
+  const facts2 = await tx.$queryRaw<{ kind: string; local_date: Date; value: string | null }[]>`
+    SELECT 'DAY' AS kind, local_date, derivation_state::text AS value FROM attendance_days
+    WHERE person_id = ${personId}::uuid AND local_date BETWEEN ${outerFrom}::date AND ${outerTo}::date
+    UNION ALL
+    SELECT 'ASSIGNMENT_DAY', local_date, assignment_id::text FROM attendance_day_assignments
+    WHERE person_id = ${personId}::uuid
+      AND local_date BETWEEN ${aggregateDates[0]!}::date AND ${aggregateDates[aggregateDates.length - 1]!}::date
+    UNION ALL
+    SELECT DISTINCT 'CONFIRMATION', occurrence_local_date, NULL FROM presence_confirmations
+    WHERE person_id = ${personId}::uuid AND occurrence_local_date = ANY(${owners}::date[])
+      AND occurrence_id IS NOT NULL AND status IN ('CONFIRMED', 'FLAGGED')
+    UNION ALL
+    SELECT DISTINCT 'PROMPT', local_date, NULL FROM attendance_exceptions
+    WHERE person_id = ${personId}::uuid AND local_date = ANY(${owners}::date[])
+      AND type = 'PRESENCE_NOT_CONFIRMED' AND status = 'OPEN'`;
+  const of = (kind: string) => facts2.filter((r) => r.kind === kind);
+  const storedDayStates = new Map(of('DAY').map((r) => [fromDbDate(r.local_date), r.value!]));
+  const existingAssignmentDays = new Set(
+    of('ASSIGNMENT_DAY').map((r) => `${fromDbDate(r.local_date)}|${r.value}`),
+  );
+  const confirmationDates = new Set(of('CONFIRMATION').map((r) => fromDbDate(r.local_date)));
+  const openPromptDates = new Set(of('PROMPT').map((r) => fromDbDate(r.local_date)));
 
   return {
     personId,
@@ -499,5 +532,8 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     storedDayStates,
     assignments,
     policyFacts,
+    existingAssignmentDays,
+    confirmationDates,
+    openPromptDates,
   };
 }

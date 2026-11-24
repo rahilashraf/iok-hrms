@@ -1,11 +1,18 @@
 import { raiseException } from '../attendance/attendance-exceptions.js';
 import { reconcilePresence } from '../attendance-presence/presence-reconciliation.js';
-import { recomputePhysicalDay } from '../attendance-jobs/physical-day.js';
+import { PHYSICAL_VERSION, recomputePhysicalDay } from '../attendance-jobs/physical-day.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { uuid7 } from '../scheduling/uuid7.js';
-import { DERIVATION_VERSION, type RaisedException, type WindowResult, deriveWindow } from './derive.js';
+import {
+  type AllocationRow,
+  type AssignmentDayResult,
+  DERIVATION_VERSION,
+  type RaisedException,
+  type WindowResult,
+  deriveWindow,
+} from './derive.js';
 import { PRESENCE_FINGERPRINT_VERSION } from '../attendance-presence/presence-responsibilities.js';
-import { loadWindow } from './derivation-inputs.js';
+import { type SessionFact, loadWindow } from './derivation-inputs.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -124,6 +131,155 @@ async function supersedeCancelledPrompts(
   }
 }
 
+/** One statement for every allocation of an owner day (replaced as a set). */
+async function insertAllocations(
+  tx: Tx,
+  personId: string,
+  ownerDate: string,
+  rows: readonly AllocationRow[],
+  at: Date,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const col = <T>(f: (a: AllocationRow) => T) => rows.map(f);
+  await tx.$executeRaw`
+    INSERT INTO attendance_allocations (id, person_id, owner_date, local_date, session_id, role,
+      assignment_id, program_id, occurrence_id, occurrence_revision, coverage_assignment_id,
+      coverage_revision, release_requests, segment_start_at, segment_end_at, segment_fingerprint,
+      fingerprint_version, policy_revision_id, start_at, end_at, net_ms, paid_break_ms,
+      unpaid_break_ms, unclassified_break_ms, overlap_status, overlap_authorization_ids,
+      ambiguous, declared_assignment_id, derivation_version, created_at)
+    SELECT x.id, ${personId}::uuid, ${ownerDate}::date, x.local_date, x.session_id,
+      x.role::attendance_allocation_role, x.assignment_id, x.program_id, x.occurrence_id,
+      x.occurrence_revision, x.coverage_assignment_id, x.coverage_revision, x.release_requests::jsonb,
+      x.segment_start_at, x.segment_end_at, decode(x.fingerprint, 'hex'),
+      CASE WHEN x.fingerprint IS NULL THEN NULL ELSE ${PRESENCE_FINGERPRINT_VERSION}::smallint END,
+      x.policy_revision_id, x.start_at, x.end_at, x.net_ms, x.paid_break_ms, x.unpaid_break_ms,
+      x.unclassified_break_ms, x.overlap_status::attendance_overlap_status,
+      CASE WHEN x.auth_ids = '' THEN ARRAY[]::uuid[] ELSE string_to_array(x.auth_ids, ',')::uuid[] END,
+      x.ambiguous, x.declared_assignment_id, ${DERIVATION_VERSION}::smallint, ${at}::timestamptz
+    FROM unnest(
+      ${col(() => uuid7(at.getTime()))}::uuid[],
+      ${col((a) => a.localDate)}::date[],
+      ${col((a) => a.sessionId)}::uuid[],
+      ${col((a) => a.role)}::text[],
+      ${col((a) => a.segment?.assignmentId ?? null)}::uuid[],
+      ${col((a) => a.segment?.programId ?? null)}::uuid[],
+      ${col((a) => a.segment?.occurrenceId ?? null)}::uuid[],
+      ${col((a) => a.segment?.occurrenceRevision ?? null)}::int[],
+      ${col((a) => a.segment?.coverageAssignmentId ?? null)}::uuid[],
+      ${col((a) => a.segment?.coverageRevision ?? null)}::int[],
+      ${col((a) => JSON.stringify(a.segment ? a.segment.releaseRequests : []))}::text[],
+      ${col((a) => (a.segment ? new Date(a.segment.start) : null))}::timestamptz[],
+      ${col((a) => (a.segment ? new Date(a.segment.end) : null))}::timestamptz[],
+      ${col((a) => a.segment?.fingerprint.toString('hex') ?? null)}::text[],
+      ${col((a) => (a.segment && a.segment.resolution.ok ? a.segment.resolution.revisionId : null))}::uuid[],
+      ${col((a) => new Date(a.start))}::timestamptz[],
+      ${col((a) => new Date(a.end))}::timestamptz[],
+      ${col((a) => a.netMs)}::bigint[],
+      ${col((a) => a.paidBreakMs)}::bigint[],
+      ${col((a) => a.unpaidBreakMs)}::bigint[],
+      ${col((a) => a.unclassifiedBreakMs)}::bigint[],
+      ${col((a) => a.overlapStatus)}::text[],
+      ${col((a) => a.overlapAuthorizationIds.join(','))}::text[],
+      ${col((a) => a.ambiguous)}::boolean[],
+      ${col((a) => a.declaredAssignmentId)}::uuid[]
+    ) AS x(id, local_date, session_id, role, assignment_id, program_id, occurrence_id,
+           occurrence_revision, coverage_assignment_id, coverage_revision, release_requests,
+           segment_start_at, segment_end_at, fingerprint, policy_revision_id, start_at, end_at,
+           net_ms, paid_break_ms, unpaid_break_ms, unclassified_break_ms, overlap_status, auth_ids,
+           ambiguous, declared_assignment_id)`;
+}
+
+/** One statement for every assignment-day of the window (never deleted; upserted). */
+async function upsertAssignmentDays(
+  tx: Tx,
+  personId: string,
+  rows: readonly AssignmentDayResult[],
+  at: Date,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const v = (r: AssignmentDayResult, n: number) => (r.state === 'UNDERIVABLE' ? null : n);
+  await tx.$executeRaw`
+    INSERT INTO attendance_day_assignments (person_id, local_date, assignment_id, derivation_state,
+      derivation_version, derivation_hash, underivable_code, attributed_ms, attributed_scheduled_ms,
+      paid_break_ms, unpaid_break_ms, presence_expected_count, presence_confirmed_count,
+      presence_flagged_count, derived_at, created_at, updated_at)
+    SELECT ${personId}::uuid, x.local_date, x.assignment_id, x.state::attendance_day_derivation_state,
+      ${DERIVATION_VERSION}::smallint, decode(x.hash, 'hex'), x.code, x.attributed, x.scheduled,
+      x.paid, x.unpaid, x.expected, x.confirmed, x.flagged, ${at}::timestamptz, ${at}::timestamptz,
+      ${at}::timestamptz
+    FROM unnest(
+      ${rows.map((r) => r.date)}::date[],
+      ${rows.map((r) => r.assignmentId)}::uuid[],
+      ${rows.map((r) => r.state)}::text[],
+      ${rows.map((r) => r.hash?.toString('hex') ?? null)}::text[],
+      ${rows.map((r) => r.underivableCode)}::text[],
+      ${rows.map((r) => v(r, r.attributedMs))}::bigint[],
+      ${rows.map((r) => v(r, r.attributedScheduledMs))}::bigint[],
+      ${rows.map((r) => v(r, r.paidBreakMs))}::bigint[],
+      ${rows.map((r) => v(r, r.unpaidBreakMs))}::bigint[],
+      ${rows.map((r) => v(r, r.presenceExpected))}::int[],
+      ${rows.map((r) => v(r, r.presenceConfirmed))}::int[],
+      ${rows.map((r) => v(r, r.presenceFlagged))}::int[]
+    ) AS x(local_date, assignment_id, state, hash, code, attributed, scheduled, paid, unpaid,
+           expected, confirmed, flagged)
+    ON CONFLICT (person_id, local_date, assignment_id) DO UPDATE SET
+      derivation_state = EXCLUDED.derivation_state, derivation_version = EXCLUDED.derivation_version,
+      derivation_hash = EXCLUDED.derivation_hash, underivable_code = EXCLUDED.underivable_code,
+      attributed_ms = EXCLUDED.attributed_ms, attributed_scheduled_ms = EXCLUDED.attributed_scheduled_ms,
+      paid_break_ms = EXCLUDED.paid_break_ms, unpaid_break_ms = EXCLUDED.unpaid_break_ms,
+      presence_expected_count = EXCLUDED.presence_expected_count,
+      presence_confirmed_count = EXCLUDED.presence_confirmed_count,
+      presence_flagged_count = EXCLUDED.presence_flagged_count, derived_at = EXCLUDED.derived_at,
+      updated_at = EXCLUDED.updated_at`;
+}
+
+/** Q4 for segment classifications, every fully evaluated date in one statement. */
+async function supersedeStaleSegments(
+  tx: Tx,
+  personId: string,
+  dates: readonly string[],
+  keep: readonly string[],
+  hashes: ReadonlyMap<string, Buffer | null>,
+  now: Date,
+): Promise<void> {
+  if (dates.length === 0) return;
+  await tx.$executeRaw`
+    UPDATE attendance_exceptions x
+    SET status = 'SUPERSEDED', superseded_at = ${now}::timestamptz,
+        superseded_reason = 'CAUSE_NO_LONGER_DERIVED',
+        superseded_derivation_hash = decode(h.hash, 'hex'),
+        version = x.version + 1, updated_at = ${now}::timestamptz
+    FROM unnest(${[...dates]}::date[], ${dates.map((d) => hashes.get(d)?.toString('hex') ?? null)}::text[]) AS h(d, hash)
+    WHERE x.person_id = ${personId}::uuid AND x.derivation_owner_date = h.d AND x.status = 'OPEN'
+      AND x.type::text = ANY(${[...SEGMENT_TYPES]}::text[])
+      AND NOT (x.dedupe_key = ANY(${[...keep]}::text[]))`;
+}
+
+/**
+ * The 4.3B physical projection (physical version 1) of an owner date's sessions, computed from
+ * the rows the derivation already read under the Person lock: the same semantics as
+ * `recomputePhysicalDay` (sessions of the start date, VOID excluded; closed sessions' elapsed
+ * time floored to whole minutes of the total; breaks counted, closed breaks' elapsed time,
+ * unclassified; OPEN, UNRESOLVED and open-break flags).
+ */
+export function physicalProjection(sessions: readonly SessionFact[]) {
+  const closed = sessions.filter((x) => x.status === 'CLOSED' && x.end !== null);
+  const breaks = sessions.flatMap((x) => x.breaks);
+  return {
+    sessionCount: sessions.length,
+    closedSessionCount: closed.length,
+    physicalMinutes: Math.floor(closed.reduce((t, x) => t + (x.end! - x.start), 0) / 60_000),
+    breakCount: breaks.length,
+    breakMinutes: Math.floor(
+      breaks.filter((b) => b.end !== null).reduce((t, b) => t + (b.end! - b.start), 0) / 60_000,
+    ),
+    openSession: sessions.some((x) => x.status === 'OPEN'),
+    unresolvedSession: sessions.some((x) => x.status === 'UNRESOLVED'),
+    openBreak: breaks.some((b) => b.end === null),
+  };
+}
+
 type WindowResultSegments = readonly { readonly occurrenceId: string; readonly role: string }[];
 
 export interface StoredWindow {
@@ -157,64 +313,54 @@ export async function deriveAndStore(
       loaded.sessions.some((s) => s.ownerDate === d),
   );
   const inputs = { ...loaded, owners: materialized };
-  // The physical projection of each owner date (4.3B semantics, unchanged), written first.
-  for (const d of inputs.owners) await recomputePhysicalDay(tx, personId, d, at);
-  const existing = await tx.$queryRaw<{ local_date: Date; assignment_id: string }[]>`
-    SELECT local_date, assignment_id FROM attendance_day_assignments
-    WHERE person_id = ${personId}::uuid
-      AND local_date BETWEEN ${inputs.aggregateDates[0]!}::date
-                         AND ${inputs.aggregateDates[inputs.aggregateDates.length - 1]!}::date`;
-  const result = deriveWindow(
-    inputs,
-    new Set(existing.map((r) => `${r.local_date.toISOString().slice(0, 10)}|${r.assignment_id}`)),
-  );
+  const result = deriveWindow(inputs, loaded.existingAssignmentDays);
 
   for (const o of result.owners) {
+    // The physical projection (4.3B semantics, physical version 1) and the full derivation of
+    // the owner date, in one row write.
+    const physical = physicalProjection(inputs.sessions.filter((x) => x.ownerDate === o.date));
     await tx.$executeRaw`
       DELETE FROM attendance_allocations WHERE person_id = ${personId}::uuid AND owner_date = ${o.date}::date`;
-    if (o.state === 'UNDERIVABLE') {
-      await tx.$executeRaw`
-        UPDATE attendance_days SET derivation_state = 'UNDERIVABLE', derivation_version = ${DERIVATION_VERSION},
-          derivation_hash = NULL, derived_at = ${at}::timestamptz, underivable_code = ${o.underivableCode},
-          updated_at = ${at}::timestamptz
-        WHERE person_id = ${personId}::uuid AND local_date = ${o.date}::date`;
-      continue;
-    }
-    for (const a of o.allocations) {
-      const s = a.segment;
-      await tx.$executeRaw`
-        INSERT INTO attendance_allocations (id, person_id, owner_date, local_date, session_id, role,
-          assignment_id, program_id, occurrence_id, occurrence_revision, coverage_assignment_id,
-          coverage_revision, release_requests, segment_start_at, segment_end_at, segment_fingerprint,
-          fingerprint_version, policy_revision_id, start_at, end_at, net_ms, paid_break_ms,
-          unpaid_break_ms, unclassified_break_ms, overlap_status, overlap_authorization_ids,
-          ambiguous, declared_assignment_id, derivation_version, created_at)
-        VALUES (${uuid7(at.getTime())}::uuid, ${personId}::uuid, ${o.date}::date, ${a.localDate}::date,
-          ${a.sessionId}::uuid, ${a.role}::attendance_allocation_role,
-          ${s?.assignmentId ?? null}::uuid, ${s?.programId ?? null}::uuid, ${s?.occurrenceId ?? null}::uuid,
-          ${s?.occurrenceRevision ?? null}::int, ${s?.coverageAssignmentId ?? null}::uuid,
-          ${s?.coverageRevision ?? null}::int,
-          ${JSON.stringify(s ? s.releaseRequests : [])}::jsonb,
-          ${s ? new Date(s.start) : null}::timestamptz, ${s ? new Date(s.end) : null}::timestamptz,
-          ${s ? s.fingerprint : null}, ${s ? PRESENCE_FINGERPRINT_VERSION : null}::smallint,
-          ${s && s.resolution.ok ? s.resolution.revisionId : null}::uuid,
-          ${new Date(a.start)}::timestamptz, ${new Date(a.end)}::timestamptz, ${a.netMs}::bigint,
-          ${a.paidBreakMs}::bigint, ${a.unpaidBreakMs}::bigint, ${a.unclassifiedBreakMs}::bigint,
-          ${a.overlapStatus}::attendance_overlap_status, ${[...a.overlapAuthorizationIds]}::uuid[],
-          ${a.ambiguous}, ${a.declaredAssignmentId}::uuid, ${DERIVATION_VERSION}, ${at}::timestamptz)`;
-    }
+    const full = o.state !== 'UNDERIVABLE';
+    const n = (v: number) => (full ? v : null);
     await tx.$executeRaw`
-      UPDATE attendance_days SET derivation_state = ${o.state}::attendance_day_derivation_state,
-        derivation_version = ${DERIVATION_VERSION}, derivation_hash = ${o.hash},
-        derived_at = ${at}::timestamptz, underivable_code = NULL,
-        physical_ms = ${o.physicalMs}::bigint, net_unique_ms = ${o.netUniqueMs}::bigint,
-        unique_scheduled_ms = ${o.uniqueScheduledMs}::bigint, unscheduled_ms = ${o.unscheduledMs}::bigint,
-        ambiguous_ms = ${o.ambiguousMs}::bigint, break_paid_ms = ${o.breakPaidMs}::bigint,
-        break_unpaid_ms = ${o.breakUnpaidMs}::bigint, break_mixed_ms = ${o.breakMixedMs}::bigint,
-        break_unclassified_ms = ${o.breakUnclassifiedMs}::bigint,
-        presence_expected_count = ${o.presenceExpected}, presence_confirmed_count = ${o.presenceConfirmed},
-        presence_flagged_count = ${o.presenceFlagged}, updated_at = ${at}::timestamptz
-      WHERE person_id = ${personId}::uuid AND local_date = ${o.date}::date`;
+      INSERT INTO attendance_days (person_id, local_date, physical_version, derivation_state,
+        session_count, closed_session_count, physical_minutes, break_count, break_minutes,
+        open_session, unresolved_session, open_break, computed_at, created_at, updated_at,
+        derivation_version, derivation_hash, derived_at, underivable_code, physical_ms, net_unique_ms,
+        unique_scheduled_ms, unscheduled_ms, ambiguous_ms, break_paid_ms, break_unpaid_ms,
+        break_mixed_ms, break_unclassified_ms, presence_expected_count, presence_confirmed_count,
+        presence_flagged_count)
+      VALUES (${personId}::uuid, ${o.date}::date, ${PHYSICAL_VERSION}::smallint,
+        ${o.state}::attendance_day_derivation_state, ${physical.sessionCount},
+        ${physical.closedSessionCount}, ${physical.physicalMinutes}, ${physical.breakCount},
+        ${physical.breakMinutes}, ${physical.openSession}, ${physical.unresolvedSession},
+        ${physical.openBreak}, ${at}::timestamptz, ${at}::timestamptz, ${at}::timestamptz,
+        ${DERIVATION_VERSION}::smallint, ${o.hash}, ${at}::timestamptz, ${o.underivableCode},
+        ${n(o.physicalMs)}::bigint, ${n(o.netUniqueMs)}::bigint, ${n(o.uniqueScheduledMs)}::bigint,
+        ${n(o.unscheduledMs)}::bigint, ${n(o.ambiguousMs)}::bigint, ${n(o.breakPaidMs)}::bigint,
+        ${n(o.breakUnpaidMs)}::bigint, ${n(o.breakMixedMs)}::bigint,
+        ${n(o.breakUnclassifiedMs)}::bigint, ${n(o.presenceExpected)}::int,
+        ${n(o.presenceConfirmed)}::int, ${n(o.presenceFlagged)}::int)
+      ON CONFLICT (person_id, local_date) DO UPDATE SET
+        physical_version = EXCLUDED.physical_version, derivation_state = EXCLUDED.derivation_state,
+        session_count = EXCLUDED.session_count, closed_session_count = EXCLUDED.closed_session_count,
+        physical_minutes = EXCLUDED.physical_minutes, break_count = EXCLUDED.break_count,
+        break_minutes = EXCLUDED.break_minutes, open_session = EXCLUDED.open_session,
+        unresolved_session = EXCLUDED.unresolved_session, open_break = EXCLUDED.open_break,
+        computed_at = EXCLUDED.computed_at, updated_at = EXCLUDED.updated_at,
+        derivation_version = EXCLUDED.derivation_version, derivation_hash = EXCLUDED.derivation_hash,
+        derived_at = EXCLUDED.derived_at, underivable_code = EXCLUDED.underivable_code,
+        physical_ms = EXCLUDED.physical_ms, net_unique_ms = EXCLUDED.net_unique_ms,
+        unique_scheduled_ms = EXCLUDED.unique_scheduled_ms, unscheduled_ms = EXCLUDED.unscheduled_ms,
+        ambiguous_ms = EXCLUDED.ambiguous_ms, break_paid_ms = EXCLUDED.break_paid_ms,
+        break_unpaid_ms = EXCLUDED.break_unpaid_ms, break_mixed_ms = EXCLUDED.break_mixed_ms,
+        break_unclassified_ms = EXCLUDED.break_unclassified_ms,
+        presence_expected_count = EXCLUDED.presence_expected_count,
+        presence_confirmed_count = EXCLUDED.presence_confirmed_count,
+        presence_flagged_count = EXCLUDED.presence_flagged_count`;
+    if (!full) continue;
+    await insertAllocations(tx, personId, o.date, o.allocations, at);
     await raiseAll(tx, personId, o.exceptions, at);
     await supersedeStale(
       tx,
@@ -229,47 +375,25 @@ export async function deriveAndStore(
 
   const ownerHashes = new Map(result.owners.map((o) => [o.date, o.hash]));
   await raiseAll(tx, personId, result.segmentExceptions, at);
-  for (const d of result.segmentExceptionDates) {
-    await supersedeStale(
-      tx,
-      personId,
-      d,
-      SEGMENT_TYPES,
-      result.segmentExceptions.filter((e) => e.derivationOwnerDate === d).map((e) => e.dedupe),
-      ownerHashes.get(d) ?? null,
-      at,
-    );
-  }
+  await supersedeStaleSegments(
+    tx,
+    personId,
+    result.segmentExceptionDates,
+    result.segmentExceptions.map((e) => e.dedupe),
+    ownerHashes,
+    at,
+  );
 
-  for (const r of result.assignmentDays) {
-    const underivable = r.state === 'UNDERIVABLE';
-    const v = (n: number) => (underivable ? null : n);
-    await tx.$executeRaw`
-      INSERT INTO attendance_day_assignments (person_id, local_date, assignment_id, derivation_state,
-        derivation_version, derivation_hash, underivable_code, attributed_ms, attributed_scheduled_ms,
-        paid_break_ms, unpaid_break_ms, presence_expected_count, presence_confirmed_count,
-        presence_flagged_count, derived_at, created_at, updated_at)
-      VALUES (${personId}::uuid, ${r.date}::date, ${r.assignmentId}::uuid,
-        ${r.state}::attendance_day_derivation_state, ${DERIVATION_VERSION}, ${r.hash},
-        ${r.underivableCode}, ${v(r.attributedMs)}::bigint, ${v(r.attributedScheduledMs)}::bigint,
-        ${v(r.paidBreakMs)}::bigint, ${v(r.unpaidBreakMs)}::bigint, ${v(r.presenceExpected)}::int,
-        ${v(r.presenceConfirmed)}::int, ${v(r.presenceFlagged)}::int, ${at}::timestamptz,
-        ${at}::timestamptz, ${at}::timestamptz)
-      ON CONFLICT (person_id, local_date, assignment_id) DO UPDATE SET
-        derivation_state = EXCLUDED.derivation_state, derivation_version = EXCLUDED.derivation_version,
-        derivation_hash = EXCLUDED.derivation_hash, underivable_code = EXCLUDED.underivable_code,
-        attributed_ms = EXCLUDED.attributed_ms, attributed_scheduled_ms = EXCLUDED.attributed_scheduled_ms,
-        paid_break_ms = EXCLUDED.paid_break_ms, unpaid_break_ms = EXCLUDED.unpaid_break_ms,
-        presence_expected_count = EXCLUDED.presence_expected_count,
-        presence_confirmed_count = EXCLUDED.presence_confirmed_count,
-        presence_flagged_count = EXCLUDED.presence_flagged_count, derived_at = EXCLUDED.derived_at,
-        updated_at = EXCLUDED.updated_at`;
-  }
+  await upsertAssignmentDays(tx, personId, result.assignmentDays, at);
 
-  await supersedeCancelledPrompts(tx, personId, inputs.owners, inputs.segments, ownerHashes, at);
+  if (inputs.owners.some((d) => loaded.openPromptDates.has(d))) {
+    await supersedeCancelledPrompts(tx, personId, inputs.owners, inputs.segments, ownerHashes, at);
+  }
   // Batch 4.4 (4.4-Q1): live presence confirmations are compared with the current published
-  // state in the same transaction as the acknowledgement.
-  for (const d of inputs.owners) await reconcilePresence(tx, personId, d, at);
+  // state in the same transaction as the acknowledgement (only dates that have any).
+  for (const d of inputs.owners) {
+    if (loaded.confirmationDates.has(d)) await reconcilePresence(tx, personId, d, at);
+  }
   return { result, owners: inputs.owners };
 }
 

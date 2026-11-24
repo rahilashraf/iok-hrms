@@ -718,7 +718,10 @@ function fromStored(a: StoredAllocation): AggregateAllocation | null {
  * classifications of `center − 2 … center + 2` from the fresh owners and the stored allocations
  * of the outer owners (an allocation of a session reaches at most one date either side).
  */
-export function deriveWindow(inputs: WindowInputs, existingAssignmentDays: ReadonlySet<string>): WindowResult {
+export function deriveWindow(
+  inputs: WindowInputs,
+  existingAssignmentDays: ReadonlySet<string> = inputs.existingAssignmentDays,
+): WindowResult {
   const owners = inputs.owners.map((d) => deriveOwner(inputs, d));
   const ownerState = new Map<string, string>(inputs.storedDayStates);
   for (const o of owners) ownerState.set(o.date, o.state);

@@ -111,28 +111,22 @@ export class PhysicalRecomputeJob {
           pending.map((r) => r.local_date.toISOString().slice(0, 10)),
         );
         await hooks?.beforeAcknowledge?.();
-        // Consistency re-check before recording the result: the locked requests still carry the
-        // generations the derivation saw (nothing can advance them while the Person is held).
-        const ids = pending.map((r) => r.id);
-        const now = await tx.$queryRaw<{ id: string; generation: number; done: boolean }[]>`
-          SELECT id, physical_generation AS generation, processed_at IS NOT NULL AS done
-          FROM attendance_recompute_requests WHERE id = ANY(${ids}::uuid[])`;
-        for (const r of pending) {
-          const n = now.find((x) => x.id === r.id);
-          if (!n || n.done || n.generation !== r.generation) {
-            throw new Error('E_DERIVATION_INPUT_CHANGED');
-          }
-        }
-        await tx.$executeRaw`
-          UPDATE attendance_recompute_requests
-          SET physical_processed_at = CASE WHEN physical_processed_generation < physical_generation
-                                           THEN ${at}::timestamptz ELSE physical_processed_at END,
-              physical_attempts = CASE WHEN physical_processed_generation < physical_generation
-                                       THEN 0 ELSE physical_attempts END,
-              physical_processed_generation = physical_generation,
+        // Consistency re-check folded into the acknowledgement: each locked request is
+        // acknowledged only if it still carries the generation the derivation saw (nothing can
+        // advance it while the Person is held); any mismatch rolls the whole window back.
+        const acknowledged = await tx.$queryRaw<{ id: string }[]>`
+          UPDATE attendance_recompute_requests r
+          SET physical_processed_at = CASE WHEN r.physical_processed_generation < r.physical_generation
+                                           THEN ${at}::timestamptz ELSE r.physical_processed_at END,
+              physical_attempts = CASE WHEN r.physical_processed_generation < r.physical_generation
+                                       THEN 0 ELSE r.physical_attempts END,
+              physical_processed_generation = r.physical_generation,
               physical_next_attempt_at = NULL, physical_claimed_until = NULL,
               physical_last_error = NULL, processed_at = ${at}::timestamptz
-          WHERE id = ANY(${ids}::uuid[]) AND processed_at IS NULL`;
+          FROM unnest(${pending.map((x) => x.id)}::uuid[], ${pending.map((x) => x.generation)}::int[]) AS x(id, generation)
+          WHERE r.id = x.id AND r.physical_generation = x.generation AND r.processed_at IS NULL
+          RETURNING r.id`;
+        if (acknowledged.length !== pending.length) throw new Error('E_DERIVATION_INPUT_CHANGED');
         return true;
       },
       { maxWait: 10_000, timeout: 30_000 },

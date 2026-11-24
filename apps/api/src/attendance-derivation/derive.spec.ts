@@ -194,6 +194,9 @@ function inputs(over: Partial<WindowInputs> = {}): WindowInputs {
       [B, { id: B, startDate: '2027-01-01', endDate: null, status: 'ACTIVE' }],
     ]),
     policyFacts: facts(),
+    existingAssignmentDays: new Set(),
+    confirmationDates: new Set(),
+    openPromptDates: new Set(),
     ...over,
   };
 }

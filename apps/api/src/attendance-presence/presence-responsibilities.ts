@@ -4,6 +4,7 @@ import { KIOSK_PRESENCE_CHOICES_MAX } from '@iok/contracts';
 import { contextAt } from '../attendance/assignment-context.js';
 import {
   loadPolicyFacts,
+  type PolicyFacts,
   previousDate,
   resolveFromFacts,
 } from '../attendance/policy-resolution.js';
@@ -120,17 +121,28 @@ export async function presenceResponsibilities(
   personId: string,
   from: string,
   to: string,
+  /**
+   * Batch 4.5A (internal): segments and policy facts the caller already loaded in the same
+   * transaction (the derivation window), covering `[from, to]`; they are filtered to the range
+   * here. Omitted: loaded, as before. The result is identical either way.
+   */
+  preloaded?: { readonly segments: readonly DerivedSegment[]; readonly facts: PolicyFacts },
 ): Promise<PresenceResponsibility[]> {
-  const segments = (await forPerson(reader, personId, from, to)).filter(
+  const all = preloaded
+    ? preloaded.segments.filter((s) => s.localDate >= from && s.localDate <= to)
+    : await forPerson(reader, personId, from, to, { overlaps: false });
+  const segments = all.filter(
     (s): s is DerivedSegment & { assignmentId: string; role: 'ORIGINAL' | 'COVERAGE' } =>
       s.role !== 'UNCOVERED' && s.personId === personId && s.assignmentId !== null,
   );
   if (segments.length === 0) return [];
-  const facts = await loadPolicyFacts(reader, {
-    assignmentIds: [...new Set(segments.map((s) => s.assignmentId))],
-    from,
-    to,
-  });
+  const facts =
+    preloaded?.facts ??
+    (await loadPolicyFacts(reader, {
+      assignmentIds: [...new Set(segments.map((s) => s.assignmentId))],
+      from,
+      to,
+    }));
   type Eligible = {
     seg: (typeof segments)[number];
     revisionId: string;
