@@ -1101,6 +1101,37 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect((await exceptions(missed.id, 'PRESENCE_NOT_CONFIRMED'))[0]?.status).toBe('OPEN');
     });
 
+    it('JOINT: a co-holder’s confirmation never suppresses the other holder’s prompt', async () => {
+      const date = nextDay();
+      const [a, b] = [await member(), await member()];
+      await freshOwner();
+      await t.save(owner, {
+        programId: masjid,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:fajr',
+            localStartTime: '05:00',
+            localEndTime: '05:30',
+            holderMode: 'JOINT',
+            holders: [{ assignmentId: a.masjid }, { assignmentId: b.masjid }],
+          },
+        ],
+      });
+      await publish(masjid, date);
+      moveTo(at(date, '05:05'));
+      const occA = (await identify(a.cred)).presenceChoices[0]!.occurrenceId;
+      captured(await confirm(a, occA));
+      moveTo(at(date, '06:30'));
+      await detectAll();
+      expect(await exceptions(a.id, 'PRESENCE_NOT_CONFIRMED')).toEqual([]);
+      const prompts = await exceptions(b.id, 'PRESENCE_NOT_CONFIRMED');
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]?.occurrenceId).not.toBe(occA);
+    });
+
     it('a scheduler outage is caught up from the durable watermark; the activation boundary is respected', async () => {
       const date = nextDay();
       const imam = await member();
