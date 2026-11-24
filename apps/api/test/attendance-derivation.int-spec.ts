@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
+import type pg from 'pg';
 import type request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   type AttendancePolicyRules,
   attendanceIdentitySchema,
@@ -13,6 +14,10 @@ import {
   manualAttendanceEventResponseSchema,
 } from '@iok/contracts';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
+import {
+  PHYSICAL_CLAIM_LEASE_MS,
+  PhysicalRecomputeJob,
+} from '../src/attendance-jobs/physical-recompute.job.js';
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -22,6 +27,7 @@ import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { ackUndeliverable } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
+import { connect } from './support/schedule-sql.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays } from './support/work.js';
@@ -55,6 +61,7 @@ describe('full attendance derivation (PostgreSQL)', () => {
     masjid: '',
   };
   let k: TestKiosk;
+  let holder: pg.Client;
   const START = '2027-06-01';
   const d = (n: number) => addDays(START, n);
   const MIN = 60_000;
@@ -359,9 +366,15 @@ describe('full attendance derivation (PostgreSQL)', () => {
     expect(res.status).toBe(200);
     k = new TestKiosk(app, created.device.id, key, 1);
     k.tick = () => clock.advance(1);
+    holder = await connect(scratch.url);
   }, 300_000);
 
+  afterEach(async () => {
+    await holder?.query('ROLLBACK');
+  });
+
   afterAll(async () => {
+    await holder?.end();
     if (prisma) {
       const violations = await prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
       expect(violations).toEqual([]);
@@ -952,6 +965,168 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect((await assignmentDay(m.id, date, m.a.school!)).derivationState).toBe('PROVISIONAL');
       // Late start / early departure are not judged while a session of the duty is open.
       expect(await exceptions(m.id, 'EARLY_DEPARTURE')).toEqual([]);
+    });
+  });
+
+  // =============================================================================================
+  describe('races (deterministic barriers; the Person row is the single serialization point)', () => {
+    async function waiting(n = 1): Promise<void> {
+      for (let i = 0; i < 400; i++) {
+        await holder.query('SELECT pg_stat_clear_snapshot()');
+        const r = await holder.query<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
+        );
+        if (Number(r.rows[0]?.n) >= n) return;
+        await new Promise((r2) => setTimeout(r2, 25));
+      }
+      throw new Error(`expected ${n} waiting transaction(s)`);
+    }
+    const lockPerson = async (personId: string) => {
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM persons WHERE id = $1 FOR UPDATE', [personId]);
+    };
+    const pendingItems = async (personId: string) =>
+      (
+        await prisma.attendanceRecomputeRequest.findMany({
+          where: { personId, processedAt: null },
+          orderBy: { localDate: 'asc' },
+        })
+      ).map((r) => ({ id: r.id, person_id: personId, local_date: r.localDate }));
+    const invariants = () => prisma.$queryRaw<unknown[]>`SELECT * FROM attendance_invariant_violations`;
+
+    it('two workers on neighbouring windows of one overnight session are serialized: each allocation written once, every request acknowledged', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      const next = addDays(date, 1);
+      nextDay();
+      await duty(m.a.school!, date, '22:00', '23:59');
+      await duty(m.a.school!, next, '01:00', '06:00');
+      await publish(programs.school, date, next);
+      await session(m.id, at(date, '22:00'), at(next, '06:00'));
+      const items = await pendingItems(m.id);
+      expect(items.map((x) => x.local_date.toISOString().slice(0, 10))).toEqual([date, next]);
+      const a = new PhysicalRecomputeJob(prisma, clock, 50);
+      const b = new PhysicalRecomputeJob(prisma, clock, 50);
+      await lockPerson(m.id);
+      const x = a.processOne(items[0]!);
+      await waiting(1);
+      const y = b.processOne(items[1]!);
+      await waiting(2);
+      await holder.query('COMMIT');
+      const results = [await x, await y];
+      // The first window (date ± 1) acknowledged both requests; the second found nothing left.
+      expect(results).toEqual([true, false]);
+      expect(await pendingItems(m.id)).toEqual([]);
+      const allocs = await allocations(m.id);
+      expect(allocs.filter((r) => r.role !== 'UNSCHEDULED')).toHaveLength(2);
+      expect(ms((await assignmentDay(m.id, next, m.a.school!)).attributedMs)).toBe(5 * H);
+      expect(await invariants()).toEqual([]);
+    });
+
+    it('break evidence races the derivation, both orders: the derived day never hides the break', async () => {
+      for (const first of ['EVIDENCE', 'CONSUMER'] as const) {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '09:00', '17:00');
+        await publish(programs.school, date);
+        moveTo(at(date, '13:00'));
+        await manual(m.id, 'CLOCK_IN', at(date, '09:00'));
+        const [item] = await pendingItems(m.id);
+        await lockPerson(m.id);
+        const evidence = () => manual(m.id, 'BREAK_START', at(date, '12:00'));
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'EVIDENCE' ? evidence() : consumer();
+        await waiting(1);
+        const y = first === 'EVIDENCE' ? consumer() : evidence();
+        await waiting(2);
+        await holder.query('COMMIT');
+        await Promise.all([x, y]);
+        const pending = await pendingItems(m.id);
+        // Consumer first: the break opened a new pending request (never lost); evidence first: the
+        // consumer saw the break.
+        expect(pending.length).toBe(first === 'CONSUMER' ? 1 : 0);
+        await drain();
+        const dayR = await dayRow(m.id, date);
+        expect([dayR.derivationState, dayR.openBreak, dayR.breakCount]).toEqual(['PROVISIONAL', true, 1]);
+        expect(await pendingItems(m.id)).toEqual([]);
+      }
+    });
+
+    it('an overlap revocation races the derivation, both orders: serialized on the Person, no deadlock; the derivation reflects exactly what committed before it', async () => {
+      for (const first of ['REVOKE', 'CONSUMER'] as const) {
+        const { m, date, auth } = await schoolHifdh();
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        const [item] = await pendingItems(m.id);
+        await freshOwner();
+        const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id: auth } });
+        await lockPerson(m.id);
+        // Started now (a supertest request is only sent once awaited).
+        const revoke = async (): Promise<request.Response> =>
+          await call(owner)('post', `/schedules/overlap-authorizations/${auth}/revoke`, {
+            version: row.version,
+            reason: 'Synthetic revocation',
+          });
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'REVOKE' ? revoke() : consumer();
+        await waiting(1);
+        const y = first === 'REVOKE' ? consumer() : revoke();
+        await waiting(2);
+        await holder.query('COMMIT');
+        const [rx, ry] = await Promise.all([x, y]);
+        const revoked = first === 'REVOKE' ? rx : ry;
+        expect((revoked as request.Response).status).toBe(200);
+        const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+        // The API stamps the revocation with database time (before the 2027 test instants): once
+        // it committed first, the whole overlap is UNAUTHORIZED; a derivation that ran first saw
+        // it authorized (its later recompute trigger is Batch 4.5B).
+        expect(h.map((a) => a.overlapStatus)).toEqual([first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED']);
+      }
+    });
+
+    it('a publication races the derivation of the same Person, both orders: serialized, both succeed', async () => {
+      for (const first of ['PUBLISH', 'CONSUMER'] as const) {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '09:00', '12:00');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '09:00'), at(date, '12:00'));
+        const later = nextDay();
+        await duty(m.a.school!, later, '09:00', '12:00');
+        const [item] = await pendingItems(m.id);
+        await freshOwner();
+        const body = await withPreviewToken(t, owner, ackUndeliverable({ programId: programs.school, from: later, to: later }));
+        await lockPerson(m.id);
+        const pub = async (): Promise<request.Response> =>
+          await call(owner)('post', '/schedules/publications', body, randomUUID());
+        const consumer = () => jobs.recompute.processOne(item!);
+        const x = first === 'PUBLISH' ? pub() : consumer();
+        await waiting(1);
+        const y = first === 'PUBLISH' ? consumer() : pub();
+        await waiting(2);
+        await holder.query('COMMIT');
+        const [rx, ry] = await Promise.all([x, y]);
+        expect(((first === 'PUBLISH' ? rx : ry) as request.Response).status).toBe(201);
+        expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+      }
+    });
+
+    it('a worker that claimed and stopped: the lease expires and another worker derives the day', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      const a = new PhysicalRecomputeJob(prisma, clock, 50);
+      const b = new PhysicalRecomputeJob(prisma, clock, 50);
+      const [mine] = await pendingItems(m.id);
+      expect((await a.claim(1000)).some((c) => c.id === mine!.id)).toBe(true);
+      expect((await b.claim(1000)).some((c) => c.id === mine!.id)).toBe(false);
+      clock.advance(PHYSICAL_CLAIM_LEASE_MS + 1);
+      const claimed = (await b.claim(1000)).filter((c) => c.person_id === m.id);
+      expect(claimed.map((c) => c.id)).toEqual([mine!.id]);
+      expect(await b.processOne(claimed[0]!)).toBe(true);
+      expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+      // The stopped worker resumes later: nothing is left for it to acknowledge.
+      expect(await a.processOne(mine!)).toBe(false);
     });
   });
 });

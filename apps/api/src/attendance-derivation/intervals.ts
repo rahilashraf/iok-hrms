@@ -109,7 +109,7 @@ export function boundaries(items: readonly Interval[], extra: readonly number[] 
  * that changes only at those boundaries is constant.
  */
 export function cut(i: Interval, points: readonly number[]): Interval[] {
-  const inner = points.filter((p) => p > i.start && p < i.end);
+  const inner = [...new Set(points.filter((p) => p > i.start && p < i.end))].sort((a, b) => a - b);
   const edges = [i.start, ...inner, i.end];
   const out: Interval[] = [];
   for (let k = 0; k + 1 < edges.length; k++) out.push({ start: edges[k]!, end: edges[k + 1]! });
