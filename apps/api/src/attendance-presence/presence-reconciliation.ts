@@ -20,14 +20,21 @@ export async function lockPresencePersons(
     readonly occurrenceIds: readonly string[];
     readonly requirementIds?: readonly string[];
     readonly coverageIds?: readonly string[];
+    /**
+     * Batch 4.5B-1 (Q1, Q2): further Persons the caller will touch (successor holders, coverage
+     * targets, substitutes), locked in the same ascending statement, so the caller never waits
+     * for a Person after its duty and coverage locks.
+     */
+    readonly personIds?: readonly string[];
   },
 ): Promise<string[]> {
   const occ = [...input.occurrenceIds];
   const req = [...(input.requirementIds ?? [])];
   const cov = [...(input.coverageIds ?? [])];
-  if (occ.length === 0 && req.length === 0 && cov.length === 0) return [];
+  const extra = [...new Set(input.personIds ?? [])];
+  if (occ.length === 0 && req.length === 0 && cov.length === 0 && extra.length === 0) return [];
   const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM persons WHERE id IN (
+    SELECT id FROM persons WHERE id = ANY(${extra}::uuid[]) OR id IN (
       SELECT p.person_id FROM presence_confirmations p
       WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND p.occurrence_id IN (
         SELECT unnest(${occ}::uuid[])

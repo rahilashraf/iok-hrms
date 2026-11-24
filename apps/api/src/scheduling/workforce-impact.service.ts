@@ -53,6 +53,7 @@ import {
 } from './coverage-substitute.js';
 import { CoverageService } from './coverage.service.js';
 import { writePublication } from './publication-writer.js';
+import { lockLatePersonsNowait, personsOfAssignments } from '../attendance/person-locks.js';
 import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { cancelDutyCoverage, mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
@@ -1054,9 +1055,16 @@ export class WorkforceImpactService {
     const ids = s.duties.map((d) => d.id);
     // Batch 4.4 (review F1): Persons with live presence confirmations of these duties first.
     // (Re-review R3) including the coverage this assignment provides on other holders' duties.
+    // Batch 4.5B-1 (Q1, Q2): together with every other Person this resolution touches — the
+    // REASSIGN and REASSIGN_COVERAGE targets, the substitutes that may receive successors, the
+    // holders of the covered duties — in one ascending statement BEFORE any duty or coverage
+    // lock. Those Persons used to be locked only later (the REASSIGN_COVERAGE target and the
+    // successor holders), while this transaction held the duties: a substitute confirming one
+    // of them held its Person and waited for the duty, and the two transactions deadlocked.
     await lockPresencePersons(ctx.tx, {
       occurrenceIds: ids,
       coverageIds: s.provided.map((c) => c.id),
+      personIds: await WorkforceImpactService.resolutionPersons(ctx.tx, s, r),
     });
     if (ids.length > 0) {
       await ctx.tx
@@ -1359,6 +1367,36 @@ export class WorkforceImpactService {
    * a proposed one, otherwise DRAFT); a replacement of CONFIRMED coverage is confirmed in this
    * publication only when nothing would block or warn and the actor may publish it (P34B-9).
    */
+  /**
+   * Batch 4.5B-1 (Q1, Q2): every Person, other than the subject, that `apply` may lock, publish
+   * duties or coverage for, or move work to: REASSIGN targets (uncovered, slot and partly
+   * covered duties), the REASSIGN_COVERAGE target, the substitutes of the affected duties'
+   * confirmed coverage (ATTRIBUTE_TO_SUBSTITUTE successors) and the holders of the duties the
+   * changed assignment covers. Read before any lock: an assignment's Person never changes.
+   */
+  private static async resolutionPersons(
+    tx: Tx,
+    s: ImpactState,
+    r: ScheduleResolution,
+  ): Promise<string[]> {
+    const assignments = new Set<string>();
+    for (const a of [r.uncovered, r.slotDuties, r.partlyCovered?.uncovered]) {
+      if (a?.action === 'REASSIGN') assignments.add(a.toAssignmentId);
+    }
+    if (r.providedCoverage?.action === 'REASSIGN_COVERAGE') {
+      assignments.add(r.providedCoverage.toAssignmentId);
+    }
+    for (const c of s.provided) assignments.add(c.holder_assignment_id);
+    for (const d of s.duties) assignments.add(d.assignment_id);
+    return [
+      ...new Set([
+        ...(await personsOfAssignments(tx, assignments)),
+        ...s.confirmed.map((c) => c.substitute_person_id),
+        ...s.provided.map((c) => c.substitute_person_id),
+      ]),
+    ];
+  }
+
   private async applyProvided(
     ctx: ImpactContext,
     s: ImpactState,
@@ -1404,7 +1442,9 @@ export class WorkforceImpactService {
       const target = r.providedCoverage.toAssignmentId;
       const sub = (await substituteFacts(ctx.tx, [target])).get(target);
       if (!sub) throw new AccessRefusal('NOT_FOUND', 'No assignment with this ID.');
-      await ctx.tx.$queryRaw`SELECT id FROM persons WHERE id = ${sub.personId}::uuid FOR UPDATE`;
+      // Batch 4.5B-1 (Q2): the target was locked by `apply` before any duty or coverage row;
+      // this transaction already holds it, so the NOWAIT backstop is granted at once.
+      await lockLatePersonsNowait(ctx.tx, [sub.personId]);
       const toConfirm: string[] = [];
       for (const c of s.provided) {
         if (c.status !== 'PROPOSED' && c.status !== 'DRAFT' && c.status !== 'CONFIRMED') {
@@ -1677,10 +1717,16 @@ export class WorkforceImpactService {
     for (const id of candidates) if (!ok.has(id)) hold(id, 'NO_PUBLISH_PERMISSION');
     const allowed = candidates.filter((id) => ok.has(id));
     if (allowed.length === 0) return { allowed: [], held };
-    await ctx.tx.$queryRaw`
-      SELECT id FROM persons WHERE id IN (
-        SELECT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[]))
-      ORDER BY id FOR UPDATE`;
+    // Batch 4.5B-1 (Q2): the successors' Persons were locked before any duty or coverage row
+    // (`apply`, `executeMove`); held here, they are granted at once. A Person discovered only
+    // now is never waited for while the duties are held: the request is refused for a retry.
+    await lockLatePersonsNowait(
+      ctx.tx,
+      (
+        await ctx.tx.$queryRaw<{ person_id: string }[]>`
+          SELECT DISTINCT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[])`
+      ).map((r) => r.person_id),
+    );
     const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed, {
       includeCoverage: true,
     });
