@@ -53,6 +53,8 @@ export const ATTENDANCE_JOB_NAMES = [
   'MISSING_CLOCK_OUT_DETECTION',
   'PHYSICAL_RECOMPUTE',
   'SHORT_LIVED_CLEANUP',
+  /** Batch 4.4 (4.4-Q5). */
+  'PRESENCE_NOT_CONFIRMED_DETECTION',
 ] as const;
 
 const nullableInstant = z.iso.datetime({ offset: true }).nullable();

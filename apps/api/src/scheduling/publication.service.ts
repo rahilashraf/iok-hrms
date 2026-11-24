@@ -69,6 +69,7 @@ import {
 } from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
+import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, SchedulingService } from './scheduling.service.js';
 import { daysBetween } from './wall-time.js';
@@ -880,6 +881,22 @@ export class PublicationService {
       .filter((r) => r.subject_type === 'OCCURRENCE')
       .map((r) => r.id)
       .sort();
+    // Batch 4.4 (review F1): Persons with live presence confirmations of what is published here
+    // (for example the substitute of unchanged published coverage) are locked now, with the other
+    // Persons and before slots and duties, so the publication hook never locks a Person late.
+    await PublicationService.lockPersonIds(
+      tx,
+      (
+        await lockPresencePersons(tx, {
+          occurrenceIds: dutyIds,
+          requirementIds: rows
+            .filter((r) => r.subject_type === 'COVERAGE_REQUIREMENT')
+            .map((r) => r.id),
+          coverageIds: rows.filter((r) => r.subject_type === 'COVERAGE').map((r) => r.id),
+        })
+      ).filter((p) => !locked.has(p)),
+      locked,
+    );
     if (slotIds.length > 0) {
       await tx.$queryRaw`SELECT id FROM responsibility_slots WHERE id = ANY(${slotIds}::uuid[]) ORDER BY id FOR UPDATE`;
     }
@@ -1376,7 +1393,19 @@ export class PublicationService {
         CROSS JOIN LATERAL (VALUES (c.holder_person_id), (c.substitute_person_id)) AS x(p)
         WHERE o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
-          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision))
+          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision)
+        -- Batch 4.4 (re-review R1): Persons with live presence confirmations of what may be
+        -- published, in the same ascending lock (the substitute of unchanged published coverage).
+        UNION
+        SELECT p.person_id FROM presence_confirmations p
+        JOIN shift_occurrences o ON o.id = p.occurrence_id
+        WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND o.program_id = ${programId}::uuid
+          AND o.local_date BETWEEN ${from}::date AND ${to}::date
+          AND (o.published_revision IS DISTINCT FROM o.revision
+               OR EXISTS (SELECT 1 FROM coverage_requirements q WHERE q.occurrence_id = o.id
+                          AND q.published_revision IS DISTINCT FROM q.revision)
+               OR EXISTS (SELECT 1 FROM coverage_assignments c WHERE c.occurrence_id = o.id
+                          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision))))
       ORDER BY id FOR UPDATE`;
     return new Set(rows.map((r) => r.id));
   }

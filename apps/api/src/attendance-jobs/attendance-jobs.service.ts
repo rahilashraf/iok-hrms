@@ -16,6 +16,7 @@ import { JOB_LEADER_LOCK, JobLeader } from './job-leader.js';
 import { type AttendanceJobName, type JobOutcome, JobRuns, errorCode } from './job-runs.js';
 import { MissingClockOutJob } from './missing-clock-out.job.js';
 import { PhysicalRecomputeJob } from './physical-recompute.job.js';
+import { PresenceNotConfirmedJob } from './presence-not-confirmed.job.js';
 
 /** Waiting for a running tick at shutdown is bounded. */
 const SHUTDOWN_WAIT_MS = 30_000;
@@ -25,8 +26,9 @@ const SHUTDOWN_WAIT_MS = 30_000;
  *
  * Every `ATTENDANCE_JOBS_INTERVAL_MS` (15 minutes by default) each API instance tries to become
  * the leader ({@link JobLeader}: a session-level advisory lock on a dedicated connection). Only
- * the leader runs, in order: missing clock-out detection, the physical recompute consumer and the
- * short-lived-data cleanup. Ticks never overlap (the next one is scheduled after the current one
+ * the leader runs, in order: missing clock-out detection, missing presence-confirmation detection
+ * (Batch 4.4), the physical recompute consumer (which also reconciles presence confirmations with
+ * later publications, 4.4-Q1) and the short-lived-data cleanup. Ticks never overlap (the next one is scheduled after the current one
  * ends), every job works in bounded batches of short per-item transactions, and a failure is
  * recorded (aggregate status, non-sensitive codes) and logged without stopping the API or the
  * other jobs. Disabled by default under NODE_ENV=test.
@@ -40,6 +42,7 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
   readonly detection: MissingClockOutJob;
   readonly recompute: PhysicalRecomputeJob;
   readonly cleanup: CleanupJob;
+  readonly presenceDetection: PresenceNotConfirmedJob;
   private timer: NodeJS.Timeout | null = null;
   private current: Promise<void> | null = null;
   private stopped = false;
@@ -56,6 +59,7 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
     this.detection = new MissingClockOutJob(prisma, clock, audit, batch);
     this.recompute = new PhysicalRecomputeJob(prisma, clock, batch);
     this.cleanup = new CleanupJob(prisma, clock, batch);
+    this.presenceDetection = new PresenceNotConfirmedJob(prisma, clock);
   }
 
   onApplicationBootstrap(): void {
@@ -100,12 +104,17 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
     return this.leader.isLeader();
   }
 
-  /** Run the three jobs once, recording each (also used directly by the tests). */
+  /** Run every job once, recording each (also used directly by the tests). */
   async runAll(
     proceed: () => boolean = () => true,
   ): Promise<Record<AttendanceJobName, JobOutcome | null>> {
     const MISSING_CLOCK_OUT_DETECTION = proceed()
       ? await this.runJob('MISSING_CLOCK_OUT_DETECTION', (onItem) => this.detection.run(onItem))
+      : null;
+    const PRESENCE_NOT_CONFIRMED_DETECTION = proceed()
+      ? await this.runJob('PRESENCE_NOT_CONFIRMED_DETECTION', (onItem) =>
+          this.presenceDetection.run(onItem),
+        )
       : null;
     const PHYSICAL_RECOMPUTE = proceed()
       ? await this.runJob('PHYSICAL_RECOMPUTE', (onItem) => this.recompute.run(onItem))
@@ -113,7 +122,12 @@ export class AttendanceJobsService implements OnApplicationBootstrap, OnApplicat
     const SHORT_LIVED_CLEANUP = proceed()
       ? await this.runJob('SHORT_LIVED_CLEANUP', () => this.cleanup.run())
       : null;
-    return { MISSING_CLOCK_OUT_DETECTION, PHYSICAL_RECOMPUTE, SHORT_LIVED_CLEANUP };
+    return {
+      MISSING_CLOCK_OUT_DETECTION,
+      PRESENCE_NOT_CONFIRMED_DETECTION,
+      PHYSICAL_RECOMPUTE,
+      SHORT_LIVED_CLEANUP,
+    };
   }
 
   async runJob(

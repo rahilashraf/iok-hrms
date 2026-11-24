@@ -70,6 +70,8 @@ A position or program change (`PATCH /assignments/:id`) captures one authoritati
 
 ## 4. Schedule changes after capture (P4-D20: option B approved)
 
+**Batch 4.4 (implemented, 4.4-Q1):** for presence confirmations only, `writePublication` (the single writer used by publication, discard, workforce-impact resolutions and Move Future Duties) inserts or advances the recompute request of each Person-day with a live confirmation of anything it publishes; the 4.3B consumer reconciles the confirmation's stored expectation (fingerprint version 1) with the new published state and raises `SCHEDULE_CHANGED_AFTER_CAPTURE`. The internal `ExpectedWorkSegment` gains `coverageRevision` and `releaseRequests` (4.4-Q2); the HTTP contract is unchanged. The preview warning `ATTENDANCE_EVIDENCE_AFFECTED`, timed recomputation and approval invalidation remain Batch 4.5.
+
 Phase 3 §14.1 says Phase 4 "will add, not change: an occurrence lock once evidence exists". The options:
 
 | Option                                      | Behaviour                                                                                                                                                                                                                                                           | Trade-off                                                                                                                                                          |

@@ -32,6 +32,15 @@ export interface DerivedSegment extends ExpectedWorkSegment {
    * only when both sides are visible). Phase 4 ignores it.
    */
   readonly overlapSides: readonly OverlapSide[];
+  /**
+   * Internal (Batch 4.4, 4.4-Q2): the published revisions the segment was derived from, so a
+   * presence confirmation can record its exact expectation. COVERAGE: the coverage's published
+   * revision; ORIGINAL: null. `releaseRequests`: for ORIGINAL (and UNCOVERED), the published
+   * RELEASED requests of the occurrence (id and published revision); empty for COVERAGE. Not part
+   * of the public HTTP contract.
+   */
+  readonly coverageRevision: number | null;
+  readonly releaseRequests: readonly { readonly id: string; readonly revision: number }[];
 }
 
 export interface OverlapSide {
@@ -130,6 +139,8 @@ export async function forPerson(
         overlapAuthorizationIds: [],
         accessAssignmentId: d.assignment_id,
         overlapSides: [],
+        coverageRevision: null,
+        releaseRequests: p.releasedRequests,
       });
     }
     for (const i of p.uncovered) {
@@ -145,6 +156,8 @@ export async function forPerson(
         overlapAuthorizationIds: [],
         accessAssignmentId: d.assignment_id,
         overlapSides: [],
+        coverageRevision: null,
+        releaseRequests: p.releasedRequests,
       });
     }
   }
@@ -164,6 +177,8 @@ export async function forPerson(
       overlapAuthorizationIds: [],
       accessAssignmentId: c.substitute_assignment_id,
       overlapSides: [],
+      coverageRevision: s.revision,
+      releaseRequests: [],
     });
   }
   // §14.1: the authorizations that make an overlap of this segment legitimate (3.3 classifier on
@@ -216,6 +231,12 @@ export async function forPerson(
 
 /** The public shape (drops the internal access fields). */
 export function publicSegment(s: DerivedSegment): ExpectedWorkSegment {
-  const { accessAssignmentId: _hidden, overlapSides: _sides, ...rest } = s;
+  const {
+    accessAssignmentId: _hidden,
+    overlapSides: _sides,
+    coverageRevision: _coverageRevision,
+    releaseRequests: _releaseRequests,
+    ...rest
+  } = s;
   return rest;
 }

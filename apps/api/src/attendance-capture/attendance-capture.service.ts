@@ -7,6 +7,7 @@ import {
   type KioskCaptureRequest,
   type KioskCaptureResponse,
   kioskCaptureResponseSchema,
+  type KioskPresenceResult,
 } from '@iok/contracts';
 import { AuditService } from '../audit/audit.service.js';
 import { Clock } from '../common/clock.js';
@@ -33,7 +34,13 @@ import { KioskIdentifyService } from '../kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { uuid7 } from '../scheduling/uuid7.js';
 import { requestRecompute } from '../attendance/recompute-requests.js';
-import { raiseException } from '../attendance/attendance-exceptions.js';
+import { raiseException, type RaisedExceptionType } from '../attendance/attendance-exceptions.js';
+import {
+  liveConfirmations,
+  PRESENCE_FINGERPRINT_VERSION,
+  presenceResponsibility,
+  withinWindow,
+} from '../attendance-presence/presence-responsibilities.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -42,13 +49,9 @@ const CAPTURE_IDEMPOTENCY_LOCK_CLASS = 7_411;
 /** P4-D24: kiosk request keys are replayable for 24 hours. */
 const REQUEST_KEY_TTL_MS = 24 * 3_600_000;
 
-type EventType = 'CLOCK_IN' | 'CLOCK_OUT' | 'BREAK_START' | 'BREAK_END' | 'SESSION_ABANDONED';
-type ExceptionType =
-  | 'MISSING_CLOCK_IN'
-  | 'MISSING_CLOCK_OUT'
-  | 'BREAK_END_MISSING'
-  | 'LONG_SESSION'
-  | 'NETWORK_UNEXPECTED';
+type EventType =
+  'CLOCK_IN' | 'CLOCK_OUT' | 'BREAK_START' | 'BREAK_END' | 'SESSION_ABANDONED' | 'PRESENCE_CONFIRM';
+type ExceptionType = RaisedExceptionType;
 
 /** Default severities (ARCHITECTURE §8, P4-D16). */
 
@@ -59,6 +62,7 @@ const MESSAGES: Record<KioskCaptureAction, string> = {
   BREAK_END: 'Break ended.',
   RECORD_ORPHAN_CLOCK_OUT: 'Clock-out recorded for review.',
   START_NEW_AFTER_STALE: 'Clocked in. Your earlier session was recorded for review.',
+  PRESENCE_CONFIRM: 'Confirmed.',
 };
 
 /** The device-permitted category each action needs (KIOSK-SECURITY §2.1). */
@@ -69,6 +73,7 @@ const CATEGORY: Record<KioskCaptureAction, KioskAction> = {
   START_NEW_AFTER_STALE: 'CLOCK',
   BREAK_START: 'BREAK',
   BREAK_END: 'BREAK',
+  PRESENCE_CONFIRM: 'PRESENCE',
 };
 
 interface CaptureContext {
@@ -81,7 +86,11 @@ interface CaptureContext {
   readonly body: KioskCaptureRequest;
   readonly requestHash: Buffer;
   readonly revisionIds: readonly string[];
+  /** Batch 4.4: the PRESENCE policy revisions in force (unscheduled presence, 4.4-Q6). */
+  readonly presenceRevisionIds: readonly string[];
   readonly dates: Set<string>;
+  /** Batch 4.4: the recorded presence confirmation, reported in the response. */
+  presence?: KioskPresenceResult;
   /** Set once the first event of this request has checked the Person's evidence order. */
   ordered: boolean;
   /** Session rules read before the Person lock for the date then current (shorter lock hold). */
@@ -126,6 +135,13 @@ function notPermitted(): AppException {
 }
 
 const iso = (d: Date) => d.toISOString();
+/** Batch 4.4: no current kiosk eligibility is consulted for a scheduled presence confirmation. */
+const NO_KIOSK_ELIGIBILITY = Object.freeze({
+  eligible: false,
+  policyActions: [] as KioskAction[],
+  revisionIds: [] as string[],
+  presenceRevisionIds: [] as string[],
+});
 const dateOf = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
@@ -178,6 +194,8 @@ export class AttendanceCaptureService {
     }
     const scope = `device:${ctx.deviceId}`;
     // The request as signed: route, every body field and the interaction token's identity.
+    // Batch 4.4: a presence confirmation also binds its occurrence (or null, unscheduled); the
+    // fingerprint of every other action is unchanged, so earlier stored keys still replay.
     const requestHash = sha256(
       JSON.stringify([
         KIOSK_ROUTES.actions,
@@ -186,6 +204,7 @@ export class AttendanceCaptureService {
         body.clientTime ?? null,
         body.declaredAssignmentId ?? null,
         tokenHash.toString('hex'),
+        ...(body.action === 'PRESENCE_CONFIRM' ? [body.occurrenceId ?? null] : []),
       ]),
     );
     try {
@@ -281,8 +300,18 @@ export class AttendanceCaptureService {
           if (!device.permittedActions.includes(CATEGORY[body.action])) throw notPermitted();
 
           const today = localDate(now, tz);
-          const snapshot = await loadAttendanceState(tx, personId, now, today, { lock: true });
-          const eligibility = await kioskEligibility(tx, personId, now, tz);
+          // Batch 4.4: a presence confirmation never touches (or locks) a timed session or break.
+          const presenceOnly = body.action === 'PRESENCE_CONFIRM';
+          const snapshot = await loadAttendanceState(tx, personId, now, today, {
+            lock: !presenceOnly,
+          });
+          // Batch 4.4: a scheduled presence confirmation is authorized by the occurrence's own
+          // historical policy (re-derived below), not by today's kiosk eligibility, so that read
+          // is skipped under the Person lock (CONCURRENCY §6 lock-hold budget).
+          const scheduledPresence = presenceOnly && (body.occurrenceId ?? null) !== null;
+          const eligibility = scheduledPresence
+            ? NO_KIOSK_ELIGIBILITY
+            : await kioskEligibility(tx, personId, now, tz);
           await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null, {
             // Review L5: closing an open session is never blocked by an assignment that ended.
             closing: body.action === 'CLOCK_OUT' || body.action === 'BREAK_END',
@@ -297,6 +326,7 @@ export class AttendanceCaptureService {
             body,
             requestHash,
             revisionIds: eligibility.revisionIds,
+            presenceRevisionIds: eligibility.presenceRevisionIds,
             dates: new Set<string>(),
             ordered: false,
             prefetched,
@@ -309,7 +339,10 @@ export class AttendanceCaptureService {
           await requestRecompute(tx, { personId, dates: c.dates, eventId, now });
           await this.identify.consumeInteractionAction(tx, interaction);
 
-          const after = await loadAttendanceState(tx, personId, now, today, { lock: false });
+          // A presence confirmation never changes timed state: the state read above is current.
+          const after = presenceOnly
+            ? snapshot
+            : await loadAttendanceState(tx, personId, now, today, { lock: false });
           const response: KioskCaptureResponse = {
             result: 'RECORDED',
             action: body.action,
@@ -317,6 +350,7 @@ export class AttendanceCaptureService {
             recordedAt: iso(now),
             state: after.state,
             message: MESSAGES[body.action],
+            ...(c.presence ? { presence: c.presence } : {}),
           };
           await tx.$executeRaw`
             INSERT INTO attendance_request_keys (scope, key, device_id, request_hash, response_status,
@@ -329,7 +363,16 @@ export class AttendanceCaptureService {
               action: 'attendance.event.captured',
               actor: { type: 'DEVICE', deviceId: ctx.deviceId },
               subject: { type: 'attendance_event', id: eventId },
-              details: { captureAction: body.action, networkUnexpected: ctx.networkUnexpected },
+              details: {
+                captureAction: body.action,
+                networkUnexpected: ctx.networkUnexpected,
+                ...(c.presence
+                  ? {
+                      presenceStatus: c.presence.status,
+                      presenceScheduled: c.presence.occurrenceId !== null,
+                    }
+                  : {}),
+              },
             },
             tx,
           );
@@ -390,6 +433,8 @@ export class AttendanceCaptureService {
   ): Promise<string> {
     const { session, openBreak, state } = snapshot;
     switch (c.body.action) {
+      case 'PRESENCE_CONFIRM':
+        return this.confirmPresence(c, state, allows);
       case 'CLOCK_IN': {
         if (session) {
           throw refused('ALREADY_CLOCKED_IN', 'You are already clocked in.', state);
@@ -619,10 +664,133 @@ export class AttendanceCaptureService {
     });
   }
 
+  /**
+   * Batch 4.4: PRESENCE_CONFIRM (ARCHITECTURE §6; 4.4-Q1..Q7). Under the Person lock, after the
+   * interaction token was validated; independent of timed attendance (no session or break is
+   * read for update, changed or created, and no duration is recorded).
+   *
+   * - **Scheduled** (`occurrenceId`): the occurrence must be the Person's own eligible published
+   *   PRESENCE responsibility, re-derived now from published state (holder minus published
+   *   releases, or the substitute's published confirmed coverage) and resolved under the
+   *   assignment's historical policy; otherwise `409 OCCURRENCE_NOT_ELIGIBLE`, without saying
+   *   why. A live confirmation gives `409 ALREADY_CONFIRMED` and nothing is written. Inside the
+   *   window CONFIRMED; outside FLAGGED with `PRESENCE_OUTSIDE_WINDOW` (P4-D11: never refused).
+   * - **Unscheduled** (`occurrenceId: null`): needs a current PRESENCE policy allowing the kiosk
+   *   action; FLAGGED with `UNSCHEDULED_PRESENCE`, no occurrence or assignment attribution.
+   */
+  private async confirmPresence(
+    c: CaptureContext,
+    state: KioskAttendanceState,
+    allows: (a: KioskAction) => boolean,
+  ): Promise<string> {
+    const occurrenceId = c.body.occurrenceId ?? null;
+    if (occurrenceId === null) {
+      if (!allows('PRESENCE') || c.presenceRevisionIds.length === 0) throw notPermitted();
+      const eventId = await this.insertEvent(c, 'PRESENCE_CONFIRM', {
+        primary: true,
+        policyRevisionIds: c.presenceRevisionIds,
+      });
+      const confirmationId = uuid7(c.now.getTime());
+      await c.tx.$executeRaw`
+        INSERT INTO presence_confirmations (id, person_id, event_id, confirmed_at, policy_revision_ids,
+          status, flag_reason, created_at, updated_at)
+        VALUES (${confirmationId}::uuid, ${c.personId}::uuid, ${eventId}::uuid, ${c.now}::timestamptz,
+                ${[...c.presenceRevisionIds]}::uuid[], 'FLAGGED', 'UNSCHEDULED',
+                ${c.now}::timestamptz, ${c.now}::timestamptz)`;
+      await this.raise(c, 'UNSCHEDULED_PRESENCE', {
+        localDate: c.today,
+        eventId,
+        confirmationId,
+        dedupe: `UNSCHEDULED_PRESENCE:${confirmationId}`,
+        details: {},
+      });
+      await this.flagNetwork(c, eventId);
+      c.presence = { occurrenceId: null, status: 'FLAGGED', withinWindow: null };
+      return eventId;
+    }
+
+    const r = await presenceResponsibility(c.tx, c.personId, occurrenceId);
+    if (!r) {
+      throw new AppException('OCCURRENCE_NOT_ELIGIBLE', {
+        detail: 'This responsibility is not available for you to confirm.',
+        schedule: { attendanceState: state },
+      });
+    }
+    const existing = (await liveConfirmations(c.tx, c.personId, [occurrenceId])).get(occurrenceId);
+    if (existing) {
+      throw new AppException('ALREADY_CONFIRMED', {
+        detail: 'You have already confirmed this responsibility.',
+        schedule: {
+          attendanceState: state,
+          presenceConfirmedAt: existing.confirmedAt.toISOString(),
+        },
+      });
+    }
+    const within = withinWindow(r, c.now);
+    const eventId = await this.insertEvent(c, 'PRESENCE_CONFIRM', {
+      primary: true,
+      occurrenceId,
+      occurrenceRevision: r.occurrenceRevision,
+      policyRevisionIds: [r.policyRevisionId],
+    });
+    const confirmationId = uuid7(c.now.getTime());
+    await c.tx.$executeRaw`
+      INSERT INTO presence_confirmations (id, person_id, event_id, confirmed_at, occurrence_id,
+        occurrence_revision, occurrence_local_date, assignment_id, segment_role,
+        coverage_assignment_id, coverage_revision, segment_start_at, segment_end_at,
+        segment_context, segment_fingerprint, fingerprint_version, window_opens_at,
+        window_closes_at, within_window, owner_program_id, policy_revision_id, status, flag_reason,
+        created_at, updated_at)
+      VALUES (${confirmationId}::uuid, ${c.personId}::uuid, ${eventId}::uuid, ${c.now}::timestamptz,
+              ${occurrenceId}::uuid, ${r.occurrenceRevision}::int, ${r.localDate}::date,
+              ${r.assignmentId}::uuid, ${r.role}::presence_segment_role,
+              ${r.coverageAssignmentId}::uuid, ${r.coverageRevision}::int,
+              ${r.anchorStart}::timestamptz, ${r.anchorEnd}::timestamptz,
+              ${JSON.stringify(r.context)}::jsonb, ${r.fingerprint}, ${PRESENCE_FINGERPRINT_VERSION}::smallint,
+              ${r.windowOpensAt}::timestamptz, ${r.windowClosesAt}::timestamptz, ${within},
+              ${r.ownerProgramId}::uuid, ${r.policyRevisionId}::uuid,
+              ${within ? 'CONFIRMED' : 'FLAGGED'}::presence_confirmation_status,
+              ${within ? null : 'OUTSIDE_WINDOW'}::presence_flag_reason,
+              ${c.now}::timestamptz, ${c.now}::timestamptz)`;
+    if (!within) {
+      // A late confirmation keeps any PRESENCE_NOT_CONFIRMED prompt OPEN (4.4-Q5) and records it.
+      const prompt = await c.tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM attendance_exceptions
+        WHERE person_id = ${c.personId}::uuid AND occurrence_id = ${occurrenceId}::uuid
+          AND type = 'PRESENCE_NOT_CONFIRMED' AND status = 'OPEN'
+        ORDER BY created_at, id LIMIT 1`;
+      await this.raise(c, 'PRESENCE_OUTSIDE_WINDOW', {
+        localDate: r.localDate,
+        eventId,
+        confirmationId,
+        occurrenceId,
+        ownerProgramId: r.ownerProgramId,
+        dedupe: `PRESENCE_OUTSIDE_WINDOW:${confirmationId}`,
+        details: {
+          timing: c.now.getTime() < r.windowOpensAt.getTime() ? 'EARLY' : 'LATE',
+          ...(prompt[0] ? { notConfirmedExceptionId: prompt[0].id } : {}),
+        },
+      });
+    }
+    await this.flagNetwork(c, eventId);
+    // The confirmation is an input of the occurrence's day as well as of the capture day.
+    c.dates.add(r.localDate);
+    c.presence = { occurrenceId, status: within ? 'CONFIRMED' : 'FLAGGED', withinWindow: within };
+    return eventId;
+  }
+
   private async insertEvent(
     c: CaptureContext,
     type: EventType,
-    options: { readonly primary: boolean; readonly sessionRulesRevisionId?: string },
+    options: {
+      readonly primary: boolean;
+      readonly sessionRulesRevisionId?: string;
+      /** Batch 4.4 (PRESENCE_CONFIRM): the confirmed occurrence and its published revision. */
+      readonly occurrenceId?: string;
+      readonly occurrenceRevision?: number;
+      /** Batch 4.4: the policy revisions this evidence was captured under (default: kiosk). */
+      readonly policyRevisionIds?: readonly string[];
+    },
   ): Promise<string> {
     const id = uuid7(c.now.getTime());
     // Review M1: evidence is strictly ordered per Person. The first event of a request is written
@@ -632,14 +800,17 @@ export class AttendanceCaptureService {
     const inserted = await c.tx.$executeRaw`
       INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
         client_reported_at, local_date, device_id, idempotency_scope, idempotency_key, request_hash,
-        declared_assignment_id, session_rules_revision_id, policy_revision_ids)
+        declared_assignment_id, session_rules_revision_id, policy_revision_ids, occurrence_id,
+        occurrence_revision)
       SELECT ${id}::uuid, ${c.personId}::uuid, ${type}::attendance_event_type, 'KIOSK',
               ${c.now}::timestamptz, ${c.now}::timestamptz,
               ${c.body.clientTime ? new Date(c.body.clientTime) : null}::timestamptz,
               ${c.today}::date, ${c.ctx.deviceId}::uuid, ${`device:${c.ctx.deviceId}`},
               ${c.body.idempotencyKey}::uuid, ${c.requestHash},
               ${options.primary ? (c.body.declaredAssignmentId ?? null) : null}::uuid,
-              ${options.sessionRulesRevisionId ?? null}::uuid, ${[...c.revisionIds]}::uuid[]
+              ${options.sessionRulesRevisionId ?? null}::uuid,
+              ${[...(options.policyRevisionIds ?? c.revisionIds)]}::uuid[],
+              ${options.occurrenceId ?? null}::uuid, ${options.occurrenceRevision ?? null}::int
       WHERE ${c.ordered} OR NOT EXISTS (
         SELECT 1 FROM attendance_events e
         WHERE e.person_id = ${c.personId}::uuid AND e.occurred_at >= ${c.now}::timestamptz)`;
@@ -679,6 +850,9 @@ export class AttendanceCaptureService {
       readonly eventId?: string;
       readonly sessionId?: string;
       readonly breakId?: string;
+      readonly occurrenceId?: string;
+      readonly confirmationId?: string;
+      readonly ownerProgramId?: string | null;
     },
   ): Promise<void> {
     await raiseException(c.tx, { ...input, personId: c.personId, type, now: c.now });

@@ -18,6 +18,7 @@ import { type DeviceContext, KioskDeviceAuth } from './kiosk-device-auth.js';
 import { type AttendanceSnapshot, loadAttendanceState } from './attendance-state.js';
 import { kioskDisplayName, kioskEligibility } from './kiosk-eligibility.js';
 import { recordSecurityEvent } from './kiosk-security-events.js';
+import { presenceChoices as presenceChoicesFor } from '../attendance-presence/presence-responsibilities.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -243,6 +244,11 @@ export class KioskIdentifyService {
           await this.fail(tx, ctx, now, pepper, hmac, personId, 'INELIGIBLE');
           return { kind: 'failed' as const };
         }
+        // Batch 4.4 (4.4-Q3): the Person's own presence choices, only when PRESENCE is offered
+        // (published state; today and yesterday; nothing about anyone else).
+        const presenceChoices = actions.includes('PRESENCE')
+          ? await presenceChoicesFor(tx, personId, now, today)
+          : [];
         const token = randomSecret();
         const expiresAt = new Date(now.getTime() + KIOSK_INTERACTION_TTL_MS);
         // One interaction per kiosk: a new identification ends the previous one on this device.
@@ -267,6 +273,7 @@ export class KioskIdentifyService {
             }),
             state: snapshot.state,
             actions,
+            presenceChoices,
           },
         };
       },

@@ -15,12 +15,18 @@ export interface KioskEligibility {
    * reproducibility (sorted, distinct).
    */
   readonly revisionIds: readonly string[];
+  /**
+   * Batch 4.4 (4.4-Q6): the subset that are PRESENCE policies allowing the PRESENCE kiosk action,
+   * recorded on unscheduled presence evidence (no single revision applies).
+   */
+  readonly presenceRevisionIds: readonly string[];
 }
 
 const NOT_ELIGIBLE: KioskEligibility = Object.freeze({
   eligible: false,
   policyActions: [],
   revisionIds: [],
+  presenceRevisionIds: [],
 });
 
 /**
@@ -73,6 +79,7 @@ export async function kioskEligibility(
   });
   const actions = new Set<KioskAction>();
   const revisions = new Set<string>();
+  const presence = new Set<string>();
   let eligible = false;
   for (const { id } of rows) {
     const outcome = resolveFromFacts(facts, id, today, now);
@@ -82,9 +89,17 @@ export async function kioskEligibility(
     eligible = true;
     revisions.add(outcome.resolution.revisionId);
     for (const a of rules.kioskActions) actions.add(a);
+    if (mode === 'PRESENCE' && rules.presence && rules.kioskActions.includes('PRESENCE')) {
+      presence.add(outcome.resolution.revisionId);
+    }
   }
   if (!eligible) return NOT_ELIGIBLE;
-  return { eligible: true, policyActions: [...actions].sort(), revisionIds: [...revisions].sort() };
+  return {
+    eligible: true,
+    policyActions: [...actions].sort(),
+    revisionIds: [...revisions].sort(),
+    presenceRevisionIds: [...presence].sort(),
+  };
 }
 
 /**

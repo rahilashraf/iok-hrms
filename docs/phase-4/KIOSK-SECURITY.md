@@ -166,7 +166,7 @@ The kiosk shows only:
 
 - the identity confirmation (§4.7);
 - that Person's current attendance state and permitted actions;
-- for PRESENCE, the eligible occurrences (label, slot, time).
+- for PRESENCE, the eligible occurrences (label, slot, time). **Batch 4.4:** only the identified Person's own published PRESENCE responsibilities of today and yesterday whose window has opened, unconfirmed; slot series and congregation keys, never another Person, program name or reason; a refusal of a requested occurrence is the same `409 OCCURRENCE_NOT_ELIGIBLE` whatever the cause.
 
 It **never** shows:
 

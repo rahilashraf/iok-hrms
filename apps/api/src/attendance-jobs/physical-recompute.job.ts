@@ -2,6 +2,7 @@ import type { Clock } from '../common/clock.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { type JobOutcome, errorCode } from './job-runs.js';
 import { recomputePhysicalDay } from './physical-day.js';
+import { reconcilePresence } from '../attendance-presence/presence-reconciliation.js';
 
 /** How long a claimed request is reserved for its worker before another may reclaim it. */
 export const PHYSICAL_CLAIM_LEASE_MS = 5 * 60_000;
@@ -91,12 +92,11 @@ export class PhysicalRecomputeJob {
           return false;
         }
         const at = this.clock.now();
-        await recomputePhysicalDay(
-          tx,
-          item.person_id,
-          item.local_date.toISOString().slice(0, 10),
-          at,
-        );
+        const date = item.local_date.toISOString().slice(0, 10);
+        await recomputePhysicalDay(tx, item.person_id, date, at);
+        // Batch 4.4 (4.4-Q1): live presence confirmations of the day are compared with the current
+        // published state in the same transaction as the acknowledgement (restart-safe).
+        await reconcilePresence(tx, item.person_id, date, at);
         await tx.$executeRaw`
           UPDATE attendance_recompute_requests
           SET physical_processed_generation = ${r.generation}, physical_processed_at = ${at}::timestamptz,

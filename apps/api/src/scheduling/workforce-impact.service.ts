@@ -53,6 +53,7 @@ import {
 } from './coverage-substitute.js';
 import { CoverageService } from './coverage.service.js';
 import { writePublication } from './publication-writer.js';
+import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { cancelDutyCoverage, mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
 import { uuid7 } from './uuid7.js';
@@ -1051,6 +1052,12 @@ export class WorkforceImpactService {
     const transfer = s.changes.find((c) => c.change === 'TRANSFER');
     // Lock the duties (ascending); the exclusive access lock already excludes other writers.
     const ids = s.duties.map((d) => d.id);
+    // Batch 4.4 (review F1): Persons with live presence confirmations of these duties first.
+    // (Re-review R3) including the coverage this assignment provides on other holders' duties.
+    await lockPresencePersons(ctx.tx, {
+      occurrenceIds: ids,
+      coverageIds: s.provided.map((c) => c.id),
+    });
     if (ids.length > 0) {
       await ctx.tx
         .$queryRaw`SELECT id FROM shift_occurrences WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
@@ -2137,6 +2144,17 @@ export class WorkforceImpactService {
     const cutoff = fromDate > ctx.today ? addDays(fromDate, -1) : ctx.today;
     const toStart = fromDbDate(a.to.start_date);
     const toEnd = a.to.end_date ? fromDbDate(a.to.end_date) : null;
+    // Batch 4.4 (review F1): Persons with live presence confirmations of the duties that may
+    // move are locked before the duties.
+    await lockPresencePersons(tx, {
+      occurrenceIds: (
+        await tx.$queryRaw<{ id: string }[]>`
+          SELECT o.id FROM shift_occurrences o
+          WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
+            AND o.local_date >= ${fromDate}::date
+            AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
+      ).map((r) => r.id),
+    });
     const duties = await tx.$queryRaw<
       (DutyRow & { label: string | null; end_day_offset: number })[]
     >`
