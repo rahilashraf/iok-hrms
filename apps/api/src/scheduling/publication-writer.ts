@@ -12,6 +12,7 @@ import {
 import { assessCoverageItems, coverageSnapshot } from './coverage-substitute.js';
 import { enforcementActive, evaluateDuties, snapshotOf } from './eligibility.js';
 import { uuid7 } from './uuid7.js';
+import { requestPresenceReconciliation } from '../attendance-presence/presence-reconciliation.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -346,9 +347,19 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
   }
   // After the items: the database checks that each notice's subject was published here.
   for (const channel of NOTIFICATION_CHANNELS) await channel.deliver(tx, id, notices);
+  const publishedAt = published[0]?.published_at ?? new Date();
+  // Batch 4.4 (4.4-Q1): Person-days with live presence confirmations of anything published here
+  // get a durable recompute request; reconciliation runs after commit (never in this transaction).
+  await requestPresenceReconciliation(tx, {
+    occurrenceIds,
+    requirementIds,
+    coverageIds,
+    publicationId: id,
+    at: publishedAt,
+  });
   return {
     id,
-    publishedAt: published[0]?.published_at ?? new Date(),
+    publishedAt,
     eligibilityEnforcement: active ? 'ACTIVE' : 'NOT_ACTIVE',
     items,
     notices,

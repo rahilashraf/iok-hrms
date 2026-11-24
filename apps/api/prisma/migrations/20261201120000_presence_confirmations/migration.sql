@@ -385,6 +385,10 @@ CREATE TRIGGER "attendance_job_watermarks_no_delete" BEFORE DELETE ON "attendanc
 CREATE TRIGGER "attendance_job_watermarks_no_truncate" BEFORE TRUNCATE ON "attendance_job_watermarks"
   FOR EACH STATEMENT EXECUTE FUNCTION "attendance_no_delete"();
 
+-- Detection candidates are published live duties by start instant (bounded chunks, 4.4-Q5).
+CREATE INDEX "shift_occurrences_published_start_idx" ON "shift_occurrences"("published_start_at")
+  WHERE "published_live";
+
 -- Activation (4.4-Q5): responsibilities that started before this migration are never reported.
 INSERT INTO "attendance_job_watermarks" ("job", "activated_at", "watermark", "updated_at")
 VALUES ('PRESENCE_NOT_CONFIRMED_DETECTION', date_trunc('milliseconds', now()),

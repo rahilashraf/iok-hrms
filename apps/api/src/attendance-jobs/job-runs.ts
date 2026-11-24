@@ -1,7 +1,10 @@
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 export type AttendanceJobName =
-  'MISSING_CLOCK_OUT_DETECTION' | 'PHYSICAL_RECOMPUTE' | 'SHORT_LIVED_CLEANUP';
+  | 'MISSING_CLOCK_OUT_DETECTION'
+  | 'PHYSICAL_RECOMPUTE'
+  | 'SHORT_LIVED_CLEANUP'
+  | 'PRESENCE_NOT_CONFIRMED_DETECTION';
 
 export interface JobOutcome {
   readonly processed: number;
