@@ -620,7 +620,8 @@ model Program {
 
   contextHistory AssignmentContextHistory[]
 
-  attendanceExceptions AttendanceException[]
+  attendanceExceptions  AttendanceException[]
+  presenceConfirmations AttendancePresenceConfirmation[]
 
   @@index([status], map: "programs_status_idx")
   @@map("programs")
@@ -838,12 +839,13 @@ model Person {
   kioskAuthAttempts      KioskAuthAttempt[]
   kioskSecurityEvents    KioskSecurityEvent[]
 
-  attendanceEvents     AttendanceEvent[]
-  timedSessions        TimedSession[]
-  sessionBreaks        SessionBreak[]
-  attendanceExceptions AttendanceException[]
-  recomputeRequests    AttendanceRecomputeRequest[]
-  attendanceDays       AttendanceDay[]
+  attendanceEvents      AttendanceEvent[]
+  timedSessions         TimedSession[]
+  sessionBreaks         SessionBreak[]
+  attendanceExceptions  AttendanceException[]
+  recomputeRequests     AttendanceRecomputeRequest[]
+  attendanceDays        AttendanceDay[]
+  presenceConfirmations AttendancePresenceConfirmation[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -1089,6 +1091,7 @@ model Assignment {
   contextHistory AssignmentContextHistory[]
 
   declaredAttendanceEvents AttendanceEvent[]
+  presenceConfirmations    AttendancePresenceConfirmation[]
 
   @@unique([id, personId], map: "assignments_id_person_key")
   @@index([personId, status, endDate], map: "assignments_person_idx")
@@ -1691,8 +1694,9 @@ model ShiftOccurrence {
   coverageSuccessors    CoverageAssignment[]             @relation("CoverageSuccessor")
   notifications         Notification[]
 
-  attendanceEvents     AttendanceEvent[]
-  attendanceExceptions AttendanceException[]
+  attendanceEvents      AttendanceEvent[]
+  attendanceExceptions  AttendanceException[]
+  presenceConfirmations AttendancePresenceConfirmation[]
 
   @@index([programId, localDate], map: "shift_occurrences_program_date_idx")
   @@index([personId, localDate], map: "shift_occurrences_person_date_idx")
@@ -2208,6 +2212,8 @@ model CoverageAssignment {
   revisions             CoverageAssignmentRevision[]
   overlapAuthorizations OverlapAuthorizationCoverage[]
 
+  presenceConfirmations AttendancePresenceConfirmation[]
+
   @@index([requirementId], map: "coverage_assignments_requirement_idx")
   @@index([occurrenceId], map: "coverage_assignments_occurrence_idx")
   @@index([substituteAssignmentId, startAt], map: "coverage_assignments_substitute_idx")
@@ -2392,8 +2398,9 @@ model AttendancePolicyRevision {
   policy    AttendancePolicy @relation(fields: [policyId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_revisions_policy_id_fkey")
   createdBy User             @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policy_revisions_created_by_id_fkey")
 
-  sessionRuleEvents   AttendanceEvent[] @relation("AttendanceEventSessionRules")
-  sessionRuleSessions TimedSession[]    @relation("TimedSessionRules")
+  sessionRuleEvents     AttendanceEvent[]                @relation("AttendanceEventSessionRules")
+  presenceConfirmations AttendancePresenceConfirmation[]
+  sessionRuleSessions   TimedSession[]                   @relation("TimedSessionRules")
 
   @@unique([policyId, revision], map: "attendance_policy_revisions_number_key")
   @@map("attendance_policy_revisions")
@@ -2838,12 +2845,13 @@ model AttendanceEvent {
   supersededBy         AttendanceEvent[]         @relation("AttendanceEventChain")
   sessionRulesRevision AttendancePolicyRevision? @relation("AttendanceEventSessionRules", fields: [sessionRulesRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_events_session_rules_revision_id_fkey")
 
-  startedSessions    TimedSession[]        @relation("TimedSessionStart")
-  endedSessions      TimedSession[]        @relation("TimedSessionEnd")
-  unresolvedSessions TimedSession[]        @relation("TimedSessionUnresolved")
-  startedBreaks      SessionBreak[]        @relation("SessionBreakStart")
-  endedBreaks        SessionBreak[]        @relation("SessionBreakEnd")
-  exceptions         AttendanceException[]
+  startedSessions      TimedSession[]                  @relation("TimedSessionStart")
+  endedSessions        TimedSession[]                  @relation("TimedSessionEnd")
+  unresolvedSessions   TimedSession[]                  @relation("TimedSessionUnresolved")
+  startedBreaks        SessionBreak[]                  @relation("SessionBreakStart")
+  endedBreaks          SessionBreak[]                  @relation("SessionBreakEnd")
+  exceptions           AttendanceException[]
+  presenceConfirmation AttendancePresenceConfirmation?
 
   @@index([personId, occurredAt], map: "attendance_events_person_idx")
   @@index([localDate, personId], map: "attendance_events_date_idx")
@@ -2924,6 +2932,8 @@ model AttendanceException {
   sessionId        String?                     @map("session_id") @db.Uuid
   breakId          String?                     @map("break_id") @db.Uuid
   occurrenceId     String?                     @map("occurrence_id") @db.Uuid
+  /// Batch 4.4: the presence confirmation subject.
+  confirmationId   String?                     @map("confirmation_id") @db.Uuid
   dedupeKey        String                      @map("dedupe_key") @db.VarChar(200)
   details          Json                        @default("{}")
   resolvedById     String?                     @map("resolved_by_id") @db.Uuid
@@ -2933,13 +2943,14 @@ model AttendanceException {
   createdAt        DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime                    @default(now()) @map("updated_at") @db.Timestamptz(3)
 
-  person       Person           @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_person_id_fkey")
-  ownerProgram Program?         @relation(fields: [ownerProgramId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_owner_program_id_fkey")
-  event        AttendanceEvent? @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_event_id_fkey")
-  session      TimedSession?    @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_session_id_fkey")
-  break        SessionBreak?    @relation(fields: [breakId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_break_id_fkey")
-  occurrence   ShiftOccurrence? @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_occurrence_id_fkey")
-  resolvedBy   User?            @relation("AttendanceExceptionResolver", fields: [resolvedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_resolved_by_id_fkey")
+  person       Person                          @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_person_id_fkey")
+  ownerProgram Program?                        @relation(fields: [ownerProgramId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_owner_program_id_fkey")
+  event        AttendanceEvent?                @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_event_id_fkey")
+  session      TimedSession?                   @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_session_id_fkey")
+  break        SessionBreak?                   @relation(fields: [breakId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_break_id_fkey")
+  occurrence   ShiftOccurrence?                @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_occurrence_id_fkey")
+  confirmation AttendancePresenceConfirmation? @relation(fields: [confirmationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_confirmation_id_fkey")
+  resolvedBy   User?                           @relation("AttendanceExceptionResolver", fields: [resolvedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_exceptions_resolved_by_id_fkey")
 
   @@index([personId, localDate], map: "attendance_exceptions_person_idx")
   @@index([ownerProgramId, status, localDate], map: "attendance_exceptions_owner_idx")
@@ -3020,6 +3031,83 @@ model AttendanceJobRun {
   updatedAt           DateTime  @default(now()) @map("updated_at") @db.Timestamptz(3)
 
   @@map("attendance_job_runs")
+}
+
+/// Batch 4.4 (4.4-Q5): durable detection progress and its activation boundary. No Person data.
+model AttendanceJobWatermark {
+  job         String   @id @db.VarChar(40)
+  activatedAt DateTime @map("activated_at") @db.Timestamptz(3)
+  watermark   DateTime @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  @@map("attendance_job_watermarks")
+}
+
+enum PresenceSegmentRole {
+  ORIGINAL
+  COVERAGE
+
+  @@map("presence_segment_role")
+}
+
+enum PresenceConfirmationStatus {
+  CONFIRMED
+  FLAGGED
+  REJECTED
+  SUPERSEDED
+
+  @@map("presence_confirmation_status")
+}
+
+enum PresenceFlagReason {
+  OUTSIDE_WINDOW
+  UNSCHEDULED
+
+  @@map("presence_flag_reason")
+}
+
+/// Batch 4.4: one Person's confirmation of one published responsibility occurrence (or an
+/// unscheduled, flagged presence). Never a timed session; never duration (ARCHITECTURE §6).
+model AttendancePresenceConfirmation {
+  id                   String                     @id @db.Uuid
+  personId             String                     @map("person_id") @db.Uuid
+  eventId              String                     @unique(map: "presence_confirmations_event_key") @map("event_id") @db.Uuid
+  confirmedAt          DateTime                   @map("confirmed_at") @db.Timestamptz(3)
+  occurrenceId         String?                    @map("occurrence_id") @db.Uuid
+  occurrenceRevision   Int?                       @map("occurrence_revision")
+  occurrenceLocalDate  DateTime?                  @map("occurrence_local_date") @db.Date
+  assignmentId         String?                    @map("assignment_id") @db.Uuid
+  segmentRole          PresenceSegmentRole?       @map("segment_role")
+  coverageAssignmentId String?                    @map("coverage_assignment_id") @db.Uuid
+  coverageRevision     Int?                       @map("coverage_revision")
+  segmentStartAt       DateTime?                  @map("segment_start_at") @db.Timestamptz(3)
+  segmentEndAt         DateTime?                  @map("segment_end_at") @db.Timestamptz(3)
+  segmentContext       Json?                      @map("segment_context")
+  segmentFingerprint   Bytes?                     @map("segment_fingerprint")
+  fingerprintVersion   Int?                       @map("fingerprint_version") @db.SmallInt
+  windowOpensAt        DateTime?                  @map("window_opens_at") @db.Timestamptz(3)
+  windowClosesAt       DateTime?                  @map("window_closes_at") @db.Timestamptz(3)
+  withinWindow         Boolean?                   @map("within_window")
+  ownerProgramId       String?                    @map("owner_program_id") @db.Uuid
+  policyRevisionId     String?                    @map("policy_revision_id") @db.Uuid
+  policyRevisionIds    String[]                   @default([]) @map("policy_revision_ids") @db.Uuid
+  status               PresenceConfirmationStatus
+  flagReason           PresenceFlagReason?        @map("flag_reason")
+  version              Int                        @default(1)
+  createdAt            DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime                   @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person             Person                    @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_person_id_fkey")
+  event              AttendanceEvent           @relation(fields: [eventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_event_id_fkey")
+  occurrence         ShiftOccurrence?          @relation(fields: [occurrenceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_occurrence_id_fkey")
+  assignment         Assignment?               @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_assignment_id_fkey")
+  coverageAssignment CoverageAssignment?       @relation(fields: [coverageAssignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_coverage_assignment_id_fkey")
+  ownerProgram       Program?                  @relation(fields: [ownerProgramId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_owner_program_id_fkey")
+  policyRevision     AttendancePolicyRevision? @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "presence_confirmations_policy_revision_id_fkey")
+  exceptions         AttendanceException[]
+
+  @@index([personId, occurrenceLocalDate], map: "presence_confirmations_person_idx")
+  @@map("presence_confirmations")
 }
 
 /// Device-scoped kiosk idempotency (24 hours; successful responses only; 4.3-Q2).
