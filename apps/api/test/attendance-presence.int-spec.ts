@@ -21,7 +21,7 @@ import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
-import { ackUndeliverable } from './support/notifications.js';
+import { ackAttendance } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
@@ -241,7 +241,7 @@ describe('responsibility check-ins (PostgreSQL)', () => {
     const body = await withPreviewToken(
       t,
       owner,
-      ackUndeliverable({ programId, from: date, to: date }),
+      ackAttendance({ programId, from: date, to: date }),
     );
     const res = await call(owner)('post', '/schedules/publications', body, randomUUID());
     expect({ status: res.status, body: res.text.slice(0, 900) }).toMatchObject({ status: 201 });

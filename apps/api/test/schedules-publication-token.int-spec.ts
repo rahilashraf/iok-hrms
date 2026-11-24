@@ -153,8 +153,9 @@ describe('publication preview token (G7, PostgreSQL)', () => {
     const a = await duty(w.holderAssignment, date);
     const b = await duty(w.subAssignment, date, '13:00', '14:00');
     const p = await preview(admin, w.program, date, date);
-    // Opaque: a fixed prefix and 43 base64url characters; no id, date or count inside.
-    expect(p.previewToken).toMatch(/^pp1\.[A-Za-z0-9_-]{43}$/);
+    // Opaque: a fixed prefix and two 43-character base64url MACs (Batch 4.5B-1, W2); no id,
+    // date or count inside.
+    expect(p.previewToken).toMatch(/^pp2\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/);
     for (const leak of [w.program, a.id, b.id, date, w.holder]) {
       expect(p.previewToken).not.toContain(leak);
       expect(p.previewToken).not.toContain(Buffer.from(leak).toString('base64url').slice(0, 8));

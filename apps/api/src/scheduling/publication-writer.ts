@@ -12,7 +12,11 @@ import {
 import { assessCoverageItems, coverageSnapshot } from './coverage-substitute.js';
 import { enforcementActive, evaluateDuties, snapshotOf } from './eligibility.js';
 import { uuid7 } from './uuid7.js';
-import { requestPresenceReconciliation } from '../attendance-presence/presence-reconciliation.js';
+import {
+  publishedFacts,
+  requestPublicationRederivation,
+  touchedOccurrences,
+} from '../attendance/schedule-evidence.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -58,6 +62,8 @@ export interface WrittenPublication {
   readonly notices: DeliverableNotice[];
   /** Batch 3.5 (R5.2): recipients without a usable account, and why. */
   readonly undeliverable: ReadonlyMap<string, UndeliverableReason>;
+  /** Batch 4.5B-1 (Q9): distinct attendance Person-days requested for recomputation. */
+  readonly attendanceDaysRequested: number;
 }
 
 /**
@@ -85,6 +91,15 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
   const slotIds = [...w.slotIds];
   const occurrenceIds = [...w.occurrenceIds];
   const items: PublishedItem[] = [];
+  // Batch 4.5B-1: the material published facts of everything this publication touches, before
+  // it writes (the generalized attendance hook below compares them with the facts after).
+  const touched = await touchedOccurrences(tx, {
+    occurrenceIds,
+    requirementIds: w.requirementIds ?? [],
+    coverageIds: w.coverageIds ?? [],
+    slotIds,
+  });
+  const before = await publishedFacts(tx, touched);
 
   if (slotIds.length > 0) {
     const rows = await tx.$queryRaw<
@@ -348,18 +363,19 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
   // After the items: the database checks that each notice's subject was published here.
   for (const channel of NOTIFICATION_CHANNELS) await channel.deliver(tx, id, notices);
   const publishedAt = published[0]?.published_at ?? new Date();
-  // Batch 4.4 (4.4-Q1): Person-days with live presence confirmations of anything published here
-  // get a durable recompute request; reconciliation runs after commit (never in this transaction).
-  // A discard restores the published values (P35-4): nothing a Person must do changes, so there
-  // is nothing to reconcile, and the discard path takes no Person locks before its duty lock.
-  if (w.kind !== 'DISCARD')
-    await requestPresenceReconciliation(tx, {
-      occurrenceIds,
-      requirementIds,
-      coverageIds,
-      publicationId: id,
-      at: publishedAt,
-    });
+  // Batch 4.4 (4.4-Q1) and 4.5B-1 (P4-D20 B, Q8): durable recompute requests, written in this
+  // transaction; the derivation runs after commit (never here). Person-days with live presence
+  // confirmations of anything published (not for a discard: it restores the published values,
+  // P35-4), and the evidence-or-projection-bearing Person-days of every occurrence whose
+  // material published facts changed. A discard, or a cosmetic republication, changes none.
+  const attendanceDaysRequested = await requestPublicationRederivation(tx, {
+    before,
+    after: await publishedFacts(tx, touched),
+    touched,
+    presence: w.kind !== 'DISCARD',
+    publicationId: id,
+    at: publishedAt,
+  });
   return {
     id,
     publishedAt,
@@ -367,5 +383,6 @@ export async function writePublication(tx: Tx, w: PublicationWrite): Promise<Wri
     items,
     notices,
     undeliverable,
+    attendanceDaysRequested,
   };
 }

@@ -962,6 +962,16 @@ export const PUBLICATION_WARNING_CODES = [
    * block: acknowledging it publishes (the in-app notice waits for them).
    */
   'UNDELIVERABLE_RECIPIENTS',
+  /**
+   * Batch 4.5B-1 (P4-D20 option B, OPEN-DECISIONS §0j Q6–Q8): a material change (times,
+   * holder, cancellation, release or coverage; never a label alone) to a duty that already has
+   * attendance evidence (a timed session overlapping it, or a presence confirmation of it). The
+   * evidence is preserved and the affected attendance days are recomputed after publication.
+   * Subjects are occurrence ids only, never Persons or attendance details. Manual publication
+   * only; evidence appearing between preview and publication refuses it with this warning
+   * (`409 WARNINGS_UNACKNOWLEDGED`).
+   */
+  'ATTENDANCE_EVIDENCE_AFFECTED',
 ] as const;
 export const publicationWarningCodeSchema = z.enum(PUBLICATION_WARNING_CODES);
 
@@ -1039,9 +1049,18 @@ export type PublicationPreviewQuery = z.infer<typeof publicationPreviewQuerySche
  * reveals nothing; the server recomputes it under the publication locks and refuses a
  * publication whose current state differs (`409 PUBLICATION_PREVIEW_STALE`).
  */
+/**
+ * Batch 3.6 (G7) preview token; Batch 4.5B-1 (Q6, W2) version `pp2`: two HMACs, the first over
+ * the whole reviewed state (it alone authorizes publication), the second over the same state
+ * without the `ATTENDANCE_EVIDENCE_AFFECTED` warning (it only classifies a refusal). `pp1` tokens
+ * are still accepted as input, and never match (`PUBLICATION_PREVIEW_STALE`).
+ */
 export const publicationPreviewTokenSchema = z
   .string()
-  .regex(/^pp1\.[A-Za-z0-9_-]{43}$/, 'is not a publication preview token');
+  .regex(
+    /^(pp1\.[A-Za-z0-9_-]{43}|pp2\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43})$/,
+    'is not a publication preview token',
+  );
 
 export const publicationPreviewSchema = z
   .object({
@@ -1327,6 +1346,13 @@ export const scheduleImpactPreviewSchema = z
         partlyCovered: z.number().int().min(0),
         fullyCovered: z.number().int().min(0),
         providedCoverage: z.number().int().min(0),
+        /**
+         * Batch 4.5B-1 (AT61, OPEN-DECISIONS §0j Q9): informational. The distinct
+         * evidence-or-projection-bearing attendance Person-days the change would send for
+         * recomputation (never assignment-days separately, never Person identities). Not an
+         * acknowledgement gate and not part of the impact token.
+         */
+        attendanceDaysAffected: z.number().int().min(0),
       })
       .strict(),
     /** R4.2 categories (H2, H3 and S1 since Batch 3.4B). */
@@ -1494,6 +1520,11 @@ export const moveFutureDutiesPreviewSchema = z
     undeliverable: undeliverableSchema,
     /** Acknowledgements the move will need (`acknowledgeWarnings`). */
     acknowledgementsRequired: z.array(z.enum(['UNDELIVERABLE_RECIPIENTS'])),
+    /**
+     * Batch 4.5B-1 (AT61, Q9): informational. The distinct evidence-or-projection-bearing
+     * attendance Person-days the move would send for recomputation. Not part of the token.
+     */
+    attendanceDaysAffected: z.number().int().min(0),
     previewToken: movePreviewTokenSchema.nullable(),
   })
   .strict();

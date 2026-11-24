@@ -269,12 +269,14 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
         acknowledgeWarnings: ['UNDELIVERABLE_RECIPIENTS'],
       }).success,
     ).toBe(true);
-    // Batch 3.6 (G7): the preview token is required and has one exact shape.
+    // Batch 3.6 (G7): the preview token is required and has an exact shape (Batch 4.5B-1: the
+    // two-MAC `pp2` form; `pp1` is still well-formed input and simply never matches).
     for (const token of [
       undefined,
       '',
       'pp1.short',
       `pp2.${'A'.repeat(43)}`,
+      `pp2.${'A'.repeat(43)}.${'A'.repeat(42)}`,
       `pp1.${'A'.repeat(42)}+`,
     ]) {
       expect(
@@ -359,6 +361,8 @@ describe('publication and workforce impact contracts (Batch 3.2)', () => {
       'POSITION_DIFFERENT',
       // Batch 3.5 (R5.2).
       'UNDELIVERABLE_RECIPIENTS',
+      // Batch 4.5B-1 (P4-D20 B, Q8).
+      'ATTENDANCE_EVIDENCE_AFFECTED',
     ]);
   });
 

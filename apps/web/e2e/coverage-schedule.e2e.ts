@@ -646,7 +646,7 @@ test('23–24: the awaiting queue never lists one’s own changes; publishing st
   await expect(page.getByText(/^Published \d+ change/).first()).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(JSON.parse(requests[0] ?? '{}')).toMatchObject({
-    previewToken: expect.stringMatching(/^pp1\./),
+    previewToken: expect.stringMatching(/^pp2\./),
   });
   expect(school).toBeTruthy();
 });

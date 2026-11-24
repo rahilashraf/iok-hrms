@@ -54,6 +54,14 @@ import {
 import { CoverageService } from './coverage.service.js';
 import { writePublication } from './publication-writer.js';
 import { lockLatePersonsNowait, personsOfAssignments } from '../attendance/person-locks.js';
+import {
+  assignmentChangeRanges,
+  epbDaysOfSpans,
+  occurrencePersons,
+  personEpbDays,
+  publishedFacts,
+  spansOf,
+} from '../attendance/schedule-evidence.js';
 import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { cancelDutyCoverage, mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
@@ -209,6 +217,8 @@ interface MoveOutcome {
   enforcement: boolean;
   undeliverable: ReadonlyMap<string, UndeliverableReason>;
   publicationId: string | null;
+  /** Batch 4.5B-1 (Q9): attendance Person-days the move's publication requests. */
+  attendanceDays: number;
 }
 
 /** The impact of a set of changes, computed under the caller's locks (or unlocked, preview). */
@@ -1393,8 +1403,60 @@ export class WorkforceImpactService {
         ...(await personsOfAssignments(tx, assignments)),
         ...s.confirmed.map((c) => c.substitute_person_id),
         ...s.provided.map((c) => c.substitute_person_id),
+        // The holders and every substitute of the affected and covered duties: the attendance
+        // hook re-derives their days when the published facts change (superset, Q1).
+        ...(await occurrencePersons(tx, [
+          ...s.duties.map((d) => d.id),
+          ...s.provided.map((c) => c.occurrence_id),
+        ])),
       ]),
     ];
+  }
+
+  /**
+   * Batch 4.5B-1 (AT61, Q9): informational. The distinct evidence-or-projection-bearing
+   * Person-days that resolving this change would send for recomputation: the changed
+   * assignment's own days (its date or context change), and those of every holder and
+   * substitute of the affected and covered duties as published now. Counted, never listed;
+   * outside the impact token; read without locks (a preview).
+   */
+  private static async attendanceDaysAffected(
+    reader: Pick<Tx, '$queryRaw'>,
+    change: ImpactChange,
+    s: ImpactState,
+  ): Promise<number> {
+    const a = (
+      await reader.$queryRaw<
+        { person_id: string; start_date: Date; end_date: Date | null; status: string }[]
+      >`SELECT person_id, start_date, end_date, status::text AS status FROM assignments
+        WHERE id = ${change.assignmentId}::uuid`
+    )[0];
+    if (!a) return 0;
+    const before = {
+      start: fromDbDate(a.start_date),
+      end: a.end_date ? fromDbDate(a.end_date) : null,
+      status: a.status,
+    };
+    const date = change.date ?? before.start;
+    const ranges =
+      change.change === 'END'
+        ? assignmentChangeRanges(before, { ...before, end: date })
+        : change.change === 'START_LATER'
+          ? assignmentChangeRanges(before, { ...before, start: date })
+          : change.change === 'CANCEL'
+            ? assignmentChangeRanges(before, { ...before, status: 'CANCELLED' })
+            : assignmentChangeRanges(before, before, date);
+    const occurrences = [
+      ...new Set([...s.duties.map((d) => d.id), ...s.provided.map((c) => c.occurrence_id)]),
+    ];
+    const days = [
+      ...(await personEpbDays(reader, a.person_id, ranges)),
+      ...(await epbDaysOfSpans(
+        reader,
+        spansOf(occurrences, await publishedFacts(reader, occurrences)),
+      )),
+    ];
+    return new Set(days.map((d) => `${d.personId}|${d.date}`)).size;
   }
 
   private async applyProvided(
@@ -2049,6 +2111,9 @@ export class WorkforceImpactService {
           : 0,
         fullyCovered: detailed ? s.duties.filter((d) => s.categories.get(d.id) === 'H3').length : 0,
         providedCoverage: detailed ? s.provided.length : 0,
+        attendanceDaysAffected: detailed
+          ? await WorkforceImpactService.attendanceDaysAffected(this.prisma, change, s)
+          : 0,
       },
       categories: {
         H1: detailed ? s.duties.filter(inCategory('H1')).map(duty) : [],
@@ -2191,15 +2256,19 @@ export class WorkforceImpactService {
     const toStart = fromDbDate(a.to.start_date);
     const toEnd = a.to.end_date ? fromDbDate(a.to.end_date) : null;
     // Batch 4.4 (review F1): Persons with live presence confirmations of the duties that may
-    // move are locked before the duties.
+    // move are locked before the duties. Batch 4.5B-1 (Q1, Q2): with every holder and
+    // substitute of those duties (the moving Person; coverage is a blocker, P34B-8, so normally
+    // nobody else), so no Person is ever locked after the duties.
+    const movable = (
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT o.id FROM shift_occurrences o
+        WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
+          AND o.local_date >= ${fromDate}::date
+          AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
+    ).map((r) => r.id);
     await lockPresencePersons(tx, {
-      occurrenceIds: (
-        await tx.$queryRaw<{ id: string }[]>`
-          SELECT o.id FROM shift_occurrences o
-          WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
-            AND o.local_date >= ${fromDate}::date
-            AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
-      ).map((r) => r.id),
+      occurrenceIds: movable,
+      personIds: await occurrencePersons(tx, movable),
     });
     const duties = await tx.$queryRaw<
       (DutyRow & { label: string | null; end_day_offset: number })[]
@@ -2260,6 +2329,7 @@ export class WorkforceImpactService {
       enforcement: await enforcementActive(tx),
       undeliverable: new Map(),
       publicationId: null,
+      attendanceDays: 0,
     };
     if (blockers.length > 0) return outcome;
 
@@ -2331,6 +2401,7 @@ export class WorkforceImpactService {
       });
       outcome.publicationId = written.id;
       outcome.undeliverable = written.undeliverable;
+      outcome.attendanceDays = written.attendanceDaysRequested;
     }
     // The successors' findings on the destination (shown even before activation, like the
     // publication preview), reported against the duty that is moved.
@@ -2608,6 +2679,7 @@ export class WorkforceImpactService {
       eligibility: o.findings,
       undeliverable,
       acknowledgementsRequired: undeliverable.count > 0 ? ['UNDELIVERABLE_RECIPIENTS'] : [],
+      attendanceDaysAffected: o.attendanceDays,
       previewToken: canMove ? this.moveToken(auth, o) : null,
     };
   }

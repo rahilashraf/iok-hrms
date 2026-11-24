@@ -25,7 +25,7 @@ import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
-import { ackUndeliverable } from './support/notifications.js';
+import { ackAttendance } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
 import { connect } from './support/schedule-sql.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -233,7 +233,7 @@ describe('full attendance derivation (PostgreSQL)', () => {
   }
   async function publish(programId: string, date: string, to = date) {
     await freshOwner();
-    const body = await withPreviewToken(t, owner, ackUndeliverable({ programId, from: date, to }));
+    const body = await withPreviewToken(t, owner, ackAttendance({ programId, from: date, to }));
     ok(await call(owner)('post', '/schedules/publications', body, randomUUID()), 201, (v) => v);
   }
   async function authorize(m: Member, a: string, b: string): Promise<string> {
@@ -1277,7 +1277,7 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const body = await withPreviewToken(
           t,
           owner,
-          ackUndeliverable({ programId: programs.school, from: later, to: later }),
+          ackAttendance({ programId: programs.school, from: later, to: later }),
         );
         await lockPerson(m.id);
         const pub = async (): Promise<request.Response> =>

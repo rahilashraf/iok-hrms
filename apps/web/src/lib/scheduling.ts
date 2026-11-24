@@ -330,6 +330,10 @@ export const WARNING_LABEL: Record<PublicationWarning['code'], { title: string; 
     title: 'Some people cannot see the notice',
     help: 'They have no usable account. The in-app notice waits for them; tell them another way.',
   },
+  ATTENDANCE_EVIDENCE_AFFECTED: {
+    title: 'Attendance already recorded',
+    help: 'Attendance was already recorded for this duty. It is kept, and the affected attendance days are recalculated after publishing.',
+  },
 };
 
 /** Warnings whose acknowledgement needs `eligibilityAcknowledgementReason` (R3.2, P34A-16). */

@@ -2009,7 +2009,13 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
           .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
           .toLowerCase()
           .split('_');
-      const bad = [...keys].filter((k) => words(k).some((x) => forbidden.test(x)));
+      // Batch 4.5B-1 (OPEN-DECISIONS §0j Q9, approved): the impact preview's informational
+      // count of attendance Person-days a change would recompute. A count of days only: no
+      // attendance record, hours, rates, amounts or identities cross into Phase 3 responses.
+      const approved = new Set(['attendanceDaysAffected']);
+      const bad = [...keys].filter(
+        (k) => !approved.has(k) && words(k).some((x) => forbidden.test(x)),
+      );
       expect(bad).toEqual([]);
     });
   });

@@ -99,6 +99,19 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     prisma.attendanceException.findMany({ where: { personId, type: type as never } });
   const events = (personId: string) => prisma.attendanceEvent.count({ where: { personId } });
 
+  /**
+   * Batch 4.5B-1 (AT60, OPEN-DECISIONS §0j Q6/Q8, approved change): a confirmation recorded
+   * after the publisher's preview is new attendance evidence the preview did not show, so the
+   * publication is refused with 409 WARNINGS_UNACKNOWLEDGED naming the duty, nothing published;
+   * the publisher reviews again and publishes. (Before 4.5B-1 the publication went through.)
+   */
+  async function refusedForNewEvidence(r: request.Response, occId: string): Promise<void> {
+    expect([statusOf(r), codeOf(r)]).toEqual([409, 'WARNINGS_UNACKNOWLEDGED']);
+    expect((r.body as { publicationWarnings?: unknown }).publicationWarnings).toEqual([
+      { code: 'ATTENDANCE_EVIDENCE_AFFECTED', subjectIds: [occId] },
+    ]);
+  }
+
   /** A published responsibility of a fresh member, the clock inside its window. */
   async function scheduled(
     from = '13:15',
@@ -203,7 +216,13 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       await waiting(2);
       await release();
       const [r1, r2] = await Promise.all([firstReq, second]);
-      expect([statusOf(r1), statusOf(r2)]).toEqual([201, 201]);
+      if (first === 'confirmation') {
+        expect(statusOf(r1)).toBe(201);
+        await refusedForNewEvidence(r2, occId);
+        await world.publish(world.masjid, date);
+      } else {
+        expect([statusOf(r1), statusOf(r2)]).toEqual([201, 201]);
+      }
       const [c] = await confirmations(m.id);
       const occ = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occId } });
       await jobs.recompute.run();
@@ -237,9 +256,13 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       await waiting(2);
       await release();
       const [ra, rb] = await Promise.all([a, b]);
+      if (first === 'confirmation') {
+        expect(statusOf(ra)).toBe(201);
+        await refusedForNewEvidence(rb, occId);
+        await world.publish(world.masjid, date);
+      }
       await jobs.recompute.run();
       if (first === 'confirmation') {
-        expect([statusOf(ra), statusOf(rb)]).toEqual([201, 201]);
         expect(await confirmations(m.id)).toHaveLength(1);
         expect(await exceptions(m.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toHaveLength(1);
       } else {
@@ -270,9 +293,13 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       await waiting(2);
       await release();
       const [ra, rb] = await Promise.all([a, b]);
+      if (first === 'confirmation') {
+        expect(statusOf(ra)).toBe(201);
+        await refusedForNewEvidence(rb, occId);
+        await world.publish(world.masjid, date);
+      }
       await jobs.recompute.run();
       if (first === 'confirmation') {
-        expect([statusOf(ra), statusOf(rb)]).toEqual([201, 201]);
         expect((await confirmations(m.id))[0]?.segmentRole).toBe('ORIGINAL');
         expect(await exceptions(m.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toHaveLength(1);
       } else {

@@ -1,7 +1,5 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { raiseException } from '../attendance/attendance-exceptions.js';
-import { AppException } from '../common/errors/app-exception.js';
-import { uuid7 } from '../scheduling/uuid7.js';
 import { presenceResponsibilities } from './presence-responsibilities.js';
 
 type Tx = Prisma.TransactionClient;
@@ -44,84 +42,12 @@ export async function lockPresencePersons(
   return rows.map((r) => r.id);
 }
 
-/**
- * Batch 4.4, Owner decision 4.4-Q1 (option A, narrowly scoped): the minimum Phase 3 publication
- * integration for live presence confirmations.
- *
- * Called by `writePublication` — the single writer of published duty, release-request and
- * coverage state, used by every publication and workforce-impact entry point — inside the
- * publication transaction, after the published state was written. For every Person-day with a
- * live (CONFIRMED or FLAGGED) scheduled confirmation of an occurrence the publication touched
- * (the duty itself, or a release request or coverage of it), it inserts or advances the durable
- * recompute request (reason PUBLICATION). The confirmation itself is never changed.
- *
- * Lock order (review F1): every caller has already locked these Persons with
- * {@link lockPresencePersons} before its slot and duty locks; they are locked again here only as
- * a no-op safety net, so a request row is never written without its Person lock (the 4.3B
- * producer order).
- *
- * Nothing else of Batch 4.5 is done here: no timed or allocation recomputation, no preview
- * warning, no approval invalidation. Returns the number of Person-days requested.
+/*
+ * Batch 4.4's presence-only publication hook (`requestPresenceReconciliation`) was consolidated
+ * in Batch 4.5B-1 into the generalized hook `requestPublicationRederivation`
+ * (attendance/schedule-evidence.ts): one statement, one pending request per Person-day, the same
+ * presence semantics (4.4-Q1) and the same NOWAIT safety net.
  */
-export async function requestPresenceReconciliation(
-  tx: Tx,
-  input: {
-    readonly occurrenceIds: readonly string[];
-    readonly requirementIds: readonly string[];
-    readonly coverageIds: readonly string[];
-    readonly publicationId: string;
-    readonly at: Date;
-  },
-): Promise<number> {
-  if (
-    input.occurrenceIds.length === 0 &&
-    input.requirementIds.length === 0 &&
-    input.coverageIds.length === 0
-  ) {
-    return 0;
-  }
-  const rows = await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
-    SELECT DISTINCT p.person_id, p.occurrence_local_date AS local_date
-    FROM presence_confirmations p
-    WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND p.occurrence_id IN (
-      SELECT unnest(${[...input.occurrenceIds]}::uuid[])
-      UNION SELECT occurrence_id FROM coverage_requirements WHERE id = ANY(${[...input.requirementIds]}::uuid[])
-      UNION SELECT occurrence_id FROM coverage_assignments WHERE id = ANY(${[...input.coverageIds]}::uuid[]))
-    ORDER BY p.person_id, local_date`;
-  if (rows.length === 0) return 0;
-  const persons = [...new Set(rows.map((r) => r.person_id))].sort();
-  // Re-review R2: the callers locked these Persons before their duty locks. A Person whose
-  // confirmation appeared after that (a capture that committed in between) is locked here only if
-  // no other transaction holds it (NOWAIT): this transaction never waits for a Person while it
-  // holds duty rows, so no lock cycle can form; the publication is refused for a retry instead.
-  try {
-    await tx.$queryRaw`SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR UPDATE NOWAIT`;
-  } catch (error) {
-    const code =
-      (error as { meta?: { code?: unknown }; code?: unknown }).meta?.code ??
-      (error as { code?: unknown }).code;
-    if (code === '55P03' || String((error as Error).message).includes('could not obtain lock')) {
-      throw new AppException('CONFLICT', {
-        detail:
-          'Attendance was recorded for this schedule while it was being published. Please publish again.',
-      });
-    }
-    throw error;
-  }
-  // One statement for every Person-day (review F5); each row is distinct, so each pending
-  // request's generation advances exactly once.
-  await tx.$executeRaw`
-    INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, source_ref, created_at)
-    SELECT x.id, x.person_id, x.local_date, 'PUBLICATION', ${input.publicationId}::uuid, ${input.at}::timestamptz
-    FROM unnest(${rows.map(() => uuid7(input.at.getTime()))}::uuid[],
-                ${rows.map((r) => r.person_id)}::uuid[],
-                ${rows.map((r) => r.local_date.toISOString().slice(0, 10))}::date[])
-      AS x(id, person_id, local_date)
-    ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO UPDATE
-      SET physical_generation = attendance_recompute_requests.physical_generation + 1,
-          physical_next_attempt_at = NULL`;
-  return rows.length;
-}
 
 /**
  * Batch 4.4 (4.4-Q1, Q2): reconcile a Person-day's live scheduled confirmations with the current

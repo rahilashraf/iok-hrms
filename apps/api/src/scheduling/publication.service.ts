@@ -70,6 +70,13 @@ import {
 import { publicationOverlapCheck } from './overlap-detection.js';
 import { writePublication } from './publication-writer.js';
 import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
+import {
+  materiallyChanged,
+  occurrencesWithEvidence,
+  publishedFacts,
+  spansOf,
+  workingFacts,
+} from '../attendance/schedule-evidence.js';
 import { type ScheduleAccess, scheduleAccess, scheduleVisibleSql } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors, SchedulingService } from './scheduling.service.js';
 import { daysBetween } from './wall-time.js';
@@ -666,6 +673,9 @@ export class PublicationService {
     const coverageGate = await PublicationService.coverageGate(reader, all, allDuties, active);
     blocking.push(...coverageGate.problems);
     PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+    // Batch 4.5B-1 (P4-D20 B, Q8): material changes to duties with attendance evidence.
+    const attendance = await PublicationService.attendanceWarning(reader, all);
+    if (attendance) warnings.push(attendance);
     // Batch 3.5 (R5.2): who would not see the in-app notice (warning, not a block).
     const undeliverable = await this.undeliverableView(
       reader,
@@ -703,15 +713,62 @@ export class PublicationService {
     scope: { programId: string; from: string; to: string },
     reviewed: ReviewedState,
   ): string {
-    const payload = canonicalJson({
-      v: 1,
-      user: auth.user.id,
-      programId: scope.programId,
-      from: scope.from,
-      to: scope.to,
-      reviewed,
-    });
-    return `pp1.${createHmac('sha256', this.tokenKey).update(payload).digest('base64url')}`;
+    const mac = (state: ReviewedState) =>
+      createHmac('sha256', this.tokenKey)
+        .update(
+          canonicalJson({
+            v: 1,
+            user: auth.user.id,
+            programId: scope.programId,
+            from: scope.from,
+            to: scope.to,
+            reviewed: state,
+          }),
+        )
+        .digest('base64url');
+    // Batch 4.5B-1 (Q6, W2): `pp2.<whole state>.<state without the attendance warning>`. Only the
+    // whole-state MAC (the full token) authorizes a publication; the second only classifies a
+    // mismatch caused solely by new attendance evidence (WARNINGS_UNACKNOWLEDGED, never a pass).
+    const base = {
+      ...reviewed,
+      warnings: reviewed.warnings.filter((w) => w.code !== 'ATTENDANCE_EVIDENCE_AFFECTED'),
+    };
+    return `pp2.${mac(reviewed)}.${mac(base)}`;
+  }
+
+  /**
+   * Batch 4.5B-1 (P4-D20 option B; OPEN-DECISIONS §0j Q6–Q8): `ATTENDANCE_EVIDENCE_AFFECTED`.
+   * Its subjects are the touched occurrences whose material published facts this publication
+   * would change (times, liveness, holder, location, slot management, releases, confirmed
+   * coverage; never a label or revision alone) and that already have attendance evidence for
+   * an old or new holder or substitute. Occurrence ids only: no Person, time or name.
+   */
+  private static async attendanceWarning(
+    reader: Reader,
+    rows: readonly PendingRow[],
+  ): Promise<PublicationWarning | null> {
+    const occurrenceIds = [
+      ...new Set(
+        rows.flatMap((m) =>
+          m.subject_type === 'OCCURRENCE'
+            ? [m.id]
+            : m.subject_type !== 'SLOT' && m.parent_occurrence_id
+              ? [m.parent_occurrence_id]
+              : [],
+        ),
+      ),
+    ].sort();
+    if (occurrenceIds.length === 0) return null;
+    const before = await publishedFacts(reader, occurrenceIds);
+    const after = await workingFacts(reader, occurrenceIds);
+    const changed = materiallyChanged(before, after);
+    if (changed.length === 0) return null;
+    const subjectIds = await occurrencesWithEvidence(
+      reader,
+      changed,
+      spansOf(changed, before, after),
+    );
+    return subjectIds.length > 0 ? { code: 'ATTENDANCE_EVIDENCE_AFFECTED', subjectIds } : null;
   }
 
   /**
@@ -928,6 +985,30 @@ export class PublicationService {
     const reviewed = await this.assess(tx, auth, grants, rows, callerPersonId, now, today);
     const current = this.previewToken(auth, input, reviewed);
     if (!PublicationService.sameToken(current, input.previewToken)) {
+      // Batch 4.5B-1 (Q6, W2): when everything the publisher reviewed is unchanged except the
+      // ATTENDANCE_EVIDENCE_AFFECTED subjects (attendance evidence was recorded meanwhile), the
+      // acknowledgement is no longer sufficient: 409 WARNINGS_UNACKNOWLEDGED with the warning as
+      // it stands now. Every other difference stays PUBLICATION_PREVIEW_STALE. Neither publishes.
+      const evidence = reviewed.warnings.find((w) => w.code === 'ATTENDANCE_EVIDENCE_AFFECTED');
+      if (
+        evidence &&
+        PublicationService.sameToken(
+          current.split('.')[2] ?? '',
+          input.previewToken.split('.')[2] ?? '',
+        ) &&
+        input.previewToken.startsWith('pp2.')
+      ) {
+        throw new AccessRefusal(
+          'WARNINGS_UNACKNOWLEDGED',
+          'Attendance was recorded for a duty in this publication after the preview. Nothing was published; review the preview again and acknowledge the warning.',
+          {
+            action: 'schedule.publication.attendance_evidence_unacknowledged',
+            subject: { type: 'program', id: input.programId },
+            details: { from: input.from, to: input.to, count: evidence.subjectIds.length },
+          },
+          { schedule: { publicationWarnings: [evidence] } },
+        );
+      }
       throw new AccessRefusal(
         'PUBLICATION_PREVIEW_STALE',
         'The pending changes, problems or warnings are no longer those of the preview you reviewed. Nothing was published; review the preview again.',
@@ -1063,6 +1144,10 @@ export class PublicationService {
     }
     warnings.push(...eligibility.warnings);
     PublicationService.mergeWarnings(warnings, coverageGate.warnings);
+    // Batch 4.5B-1 (Q8): recomputed under the Person locks (every holder and substitute of a
+    // touched duty is held, so no evidence of theirs can appear before this commits).
+    const attendanceWarned = await PublicationService.attendanceWarning(tx, members);
+    if (attendanceWarned) warnings.push(attendanceWarned);
     // Batch 3.5 (R5.2, P35-10): recipients without a usable account, re-derived here under the
     // locks (a stale preview cannot bypass it) and checked again on the written items below.
     const plannedUndeliverable = await this.undeliverableView(
@@ -1402,6 +1487,25 @@ export class PublicationService {
         WHERE p.status IN ('CONFIRMED', 'FLAGGED') AND o.program_id = ${programId}::uuid
           AND o.local_date BETWEEN ${from}::date AND ${to}::date
           AND (o.published_revision IS DISTINCT FROM o.revision
+               OR EXISTS (SELECT 1 FROM coverage_requirements q WHERE q.occurrence_id = o.id
+                          AND q.published_revision IS DISTINCT FROM q.revision)
+               OR EXISTS (SELECT 1 FROM coverage_assignments c WHERE c.occurrence_id = o.id
+                          AND (c.status = 'DRAFT' OR c.published_revision IS DISTINCT FROM c.revision)))
+        -- Batch 4.5B-1 (Q1, superset): every holder and substitute of a touched occurrence,
+        -- whether or not attendance evidence exists yet (the substitute of unchanged published
+        -- coverage of a re-timed duty, the published holder of a duty whose coverage changes), so
+        -- the attendance hook never locks a Person late and the evidence it reads cannot change.
+        UNION
+        SELECT p FROM shift_occurrences o
+        CROSS JOIN LATERAL (
+          SELECT o.person_id
+          UNION SELECT c.substitute_person_id FROM coverage_assignments c WHERE c.occurrence_id = o.id
+        ) AS x(p)
+        WHERE o.program_id = ${programId}::uuid
+          AND o.local_date BETWEEN ${from}::date AND ${to}::date
+          AND (o.published_revision IS DISTINCT FROM o.revision
+               OR EXISTS (SELECT 1 FROM responsibility_slots s WHERE s.id = o.slot_id
+                          AND s.published_revision IS DISTINCT FROM s.revision)
                OR EXISTS (SELECT 1 FROM coverage_requirements q WHERE q.occurrence_id = o.id
                           AND q.published_revision IS DISTINCT FROM q.revision)
                OR EXISTS (SELECT 1 FROM coverage_assignments c WHERE c.occurrence_id = o.id
