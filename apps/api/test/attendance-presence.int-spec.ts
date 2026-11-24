@@ -479,10 +479,17 @@ describe('responsibility check-ins (PostgreSQL)', () => {
           personId_localDate: { personId: imam.id, localDate: new Date(`${date}T00:00:00Z`) },
         },
       });
+      // Batch 4.5A: fully derived; a confirmation adds no time; the counts are separate (Q10).
       expect(dayRow).toMatchObject({
-        derivationState: 'PHYSICAL_ONLY',
+        derivationState: 'FULL',
         physicalMinutes: 0,
         sessionCount: 0,
+        physicalMs: 0n,
+        netUniqueMs: 0n,
+        uniqueScheduledMs: 0n,
+        presenceExpectedCount: 1,
+        presenceConfirmedCount: 1,
+        presenceFlaggedCount: 0,
       });
       expect(await exceptions(imam.id)).toEqual([]);
       const audit = await prisma.auditEvent.findFirst({

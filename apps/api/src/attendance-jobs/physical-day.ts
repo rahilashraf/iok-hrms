@@ -94,6 +94,13 @@ export async function recomputePhysicalDay(
       physical_minutes = EXCLUDED.physical_minutes, break_count = EXCLUDED.break_count,
       break_minutes = EXCLUDED.break_minutes, open_session = EXCLUDED.open_session,
       unresolved_session = EXCLUDED.unresolved_session, open_break = EXCLUDED.open_break,
-      computed_at = EXCLUDED.computed_at, updated_at = EXCLUDED.updated_at`;
+      computed_at = EXCLUDED.computed_at, updated_at = EXCLUDED.updated_at,
+      -- Batch 4.5A: a new physical projection invalidates any earlier full derivation of the day
+      -- until the full derivation (in the same transaction, or after a retry) replaces it.
+      derivation_version = NULL, derivation_hash = NULL, derived_at = NULL, underivable_code = NULL,
+      physical_ms = NULL, net_unique_ms = NULL, unique_scheduled_ms = NULL, unscheduled_ms = NULL,
+      ambiguous_ms = NULL, break_paid_ms = NULL, break_unpaid_ms = NULL, break_mixed_ms = NULL,
+      break_unclassified_ms = NULL, presence_expected_count = NULL, presence_confirmed_count = NULL,
+      presence_flagged_count = NULL`;
   return day;
 }

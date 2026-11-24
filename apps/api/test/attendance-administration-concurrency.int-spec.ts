@@ -441,25 +441,44 @@ describe('attendance administration and jobs concurrency (PostgreSQL)', () => {
       await waiting(2);
       await holder.query('COMMIT');
       await Promise.all([x, y]);
-      const req = await request(p.id);
+      const reqs = await prisma.attendanceRecomputeRequest.findMany({
+        where: { personId: p.id },
+        orderBy: { createdAt: 'asc' },
+      });
       const dayRow = await prisma.attendanceDay.findFirstOrThrow({ where: { personId: p.id } });
       if (first === 'CAPTURE') {
-        // The consumer ran after the clock-out: it processed the newest generation.
-        expect(req.physicalProcessedGeneration).toBe(req.physicalGeneration);
-        expect(dayRow).toMatchObject({ closedSessionCount: 1, openSession: false });
+        // The consumer ran after the clock-out: it derived and acknowledged the newest generation
+        // (Batch 4.5A: the full acknowledgement only with the newest physical generation).
+        expect(reqs).toHaveLength(1);
+        expect(reqs[0]!.physicalProcessedGeneration).toBe(reqs[0]!.physicalGeneration);
+        expect(reqs[0]!.processedAt).not.toBeNull();
+        expect(dayRow).toMatchObject({
+          closedSessionCount: 1,
+          openSession: false,
+          derivationState: 'FULL',
+        });
       } else {
-        // The clock-out arrived during processing: its generation stays pending.
-        expect(req.physicalGeneration).toBeGreaterThan(req.physicalProcessedGeneration);
-        expect(dayRow).toMatchObject({ closedSessionCount: 0, openSession: true });
-        expect(await jobs.recompute.processOne(item)).toBe(true);
+        // The clock-out arrived during processing: the consumer acknowledged only what it saw
+        // (the OPEN session: PROVISIONAL); the clock-out opened a NEW pending request, which is
+        // never hidden behind the acknowledged one.
+        expect(reqs).toHaveLength(2);
+        expect(reqs[0]!.processedAt).not.toBeNull();
+        expect(reqs[1]!).toMatchObject({ processedAt: null, physicalProcessedGeneration: 0 });
+        expect(dayRow).toMatchObject({
+          closedSessionCount: 0,
+          openSession: true,
+          derivationState: 'PROVISIONAL',
+        });
+        const next = { id: reqs[1]!.id, person_id: p.id, local_date: reqs[1]!.localDate };
+        expect(await jobs.recompute.processOne(next)).toBe(true);
         expect(
           await prisma.attendanceDay.findFirstOrThrow({ where: { personId: p.id } }),
         ).toMatchObject({
           closedSessionCount: 1,
           openSession: false,
+          derivationState: 'FULL',
         });
       }
-      expect(req.processedAt).toBeNull();
     }
   });
 
@@ -490,8 +509,9 @@ describe('attendance administration and jobs concurrency (PostgreSQL)', () => {
     await waiting(2);
     await holder.query('COMMIT');
     expect([await x, await y]).toEqual([true, false]);
-    const after = await request(p.id);
+    const after = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({ where: { id: req.id } });
     expect(after.physicalProcessedGeneration).toBe(after.physicalGeneration);
+    expect(after.processedAt).not.toBeNull();
   });
 
   it('10. cleanup never waits for, nor deletes, a token in use or unexpired', async () => {

@@ -271,6 +271,13 @@ CREATE TABLE "attendance_day_assignments" (
         AND "presence_confirmed_count" >= 0 AND "presence_flagged_count" >= 0
         AND "presence_confirmed_count" + "presence_flagged_count" <= "presence_expected_count"
       ) OR (
+        -- A full derivation failed transiently after this row was derived (physical-only fallback):
+        -- no value may stand until a valid derivation replaces it.
+        "derivation_state" = 'PHYSICAL_ONLY' AND "derivation_hash" IS NULL AND "underivable_code" IS NULL
+        AND num_nulls("attributed_ms", "attributed_scheduled_ms", "paid_break_ms",
+                      "unpaid_break_ms", "presence_expected_count", "presence_confirmed_count",
+                      "presence_flagged_count") = 7
+      ) OR (
         "derivation_state" = 'UNDERIVABLE' AND "derivation_hash" IS NULL
         AND "underivable_code" ~ '^[A-Z0-9_]{1,64}$'
         AND num_nulls("attributed_ms", "attributed_scheduled_ms", "paid_break_ms",

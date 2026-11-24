@@ -881,7 +881,8 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       const first = await day(id, date);
       expect(first).toMatchObject({
         physicalVersion: 1,
-        derivationState: 'PHYSICAL_ONLY',
+        // Batch 4.5A: an OPEN session prevents finality (Q11).
+        derivationState: 'PROVISIONAL',
         sessionCount: 2,
         closedSessionCount: 1,
         physicalMinutes: 180, // 3 h 0.5 min elapsed, breaks not subtracted, floored
@@ -894,10 +895,11 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
         where: { personId: id },
       });
-      expect(req.processedAt).toBeNull(); // reserved for full derivation (Batch 4.5)
+      // Batch 4.5A: fully derived, together with the newest physical generation.
+      expect(req.processedAt).not.toBeNull();
       expect(req.physicalProcessedGeneration).toBe(req.physicalGeneration);
-      // New evidence advances the generation; the next run recomputes; the result is identical
-      // when recomputed again from the same evidence.
+      // New evidence opens a new pending request; the next run recomputes; the result is
+      // identical when recomputed again from the same evidence.
       recorded(
         await manual(owner, {
           personId: id,
@@ -907,7 +909,7 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         }),
       );
       const bumped = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
-        where: { personId: id },
+        where: { personId: id, processedAt: null },
       });
       expect(bumped.physicalGeneration).toBeGreaterThan(bumped.physicalProcessedGeneration);
       await drain();
@@ -918,10 +920,18 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         physicalMinutes: 240,
         openSession: false,
       });
-      const again = await prisma.$transaction(async (tx) => {
-        const { recomputePhysicalDay } = await import('../src/attendance-jobs/physical-day.js');
-        return recomputePhysicalDay(tx, id, date, clock.now());
-      });
+      // Recomputed again from the same evidence (rolled back: outside the consumer the physical
+      // writer alone would withdraw the day's full derivation, Batch 4.5A).
+      let again: unknown;
+      await prisma
+        .$transaction(async (tx) => {
+          const { recomputePhysicalDay } = await import('../src/attendance-jobs/physical-day.js');
+          again = await recomputePhysicalDay(tx, id, date, clock.now());
+          throw new Error('rollback');
+        })
+        .catch((e: Error) => {
+          if (e.message !== 'rollback') throw e;
+        });
       expect(again).toMatchObject({ physicalMinutes: 240, breakMinutes: 30, sessionCount: 2 });
     });
 
@@ -972,8 +982,11 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       let req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
         where: { personId: id },
       });
+      // Batch 4.5A: the physical-only fallback acknowledged the physical generation; the full
+      // derivation was not acknowledged and is retried after the backoff.
       expect(req).toMatchObject({
-        physicalProcessedGeneration: 0,
+        physicalProcessedGeneration: 1,
+        processedAt: null,
         physicalAttempts: 1,
         physicalLastError: 'E_P2034',
         physicalClaimedUntil: null,
@@ -981,7 +994,7 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect(req.physicalNextAttemptAt!.getTime()).toBeGreaterThan(clock.now().getTime());
       await jobs.recompute.run(); // not due yet
       req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: id } });
-      expect(req.physicalProcessedGeneration).toBe(0);
+      expect(req.processedAt).toBeNull();
       clock.advance(2 * MIN);
       // A worker that claimed it and stopped: the lease blocks others until it expires.
       const claimed = await jobs.recompute.claim(1000);
@@ -992,15 +1005,41 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({ where: { personId: id } });
       expect(req).toMatchObject({
         physicalProcessedGeneration: 1,
-        physicalAttempts: 0,
+        physicalAttempts: 1, // only an advancing physical generation resets the counter
         physicalLastError: null,
-        processedAt: null,
       });
+      expect(req.processedAt).not.toBeNull();
     });
 
     it('guards the request row: no decrease, no rewrite of the subject, processed_at untouched', async () => {
-      const req = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
-        where: { physicalProcessedGeneration: { gt: 0 } },
+      // Batch 4.5A: a fully derived request is final; the generation rules apply to a pending
+      // one (this one is given a physical acknowledgement without a full one).
+      const done = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
+        where: { processedAt: { not: null } },
+      });
+      await expect(
+        prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_attempts = physical_attempts + 1 WHERE id = ${done.id}::uuid`,
+      ).rejects.toThrow(/processed recompute request never changes/);
+      const pid = await person([programs.school]);
+      recorded(
+        await manual(owner, {
+          personId: pid,
+          type: 'CLOCK_IN',
+          occurredAt: isoAt(clock.now().getTime() - HOUR),
+          reason: 'Synthetic reason',
+        }),
+      );
+      const pendingReq = await prisma.attendanceRecomputeRequest.findFirstOrThrow({
+        where: { personId: pid, processedAt: null },
+      });
+      await prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_processed_generation = physical_generation, physical_processed_at = ${clock.now()}::timestamptz WHERE id = ${pendingReq.id}::uuid`;
+      // processed_at only with the newest physical generation.
+      await prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_generation = physical_generation + 1 WHERE id = ${pendingReq.id}::uuid`;
+      await expect(
+        prisma.$executeRaw`UPDATE attendance_recompute_requests SET processed_at = ${clock.now()}::timestamptz WHERE id = ${pendingReq.id}::uuid`,
+      ).rejects.toThrow(/newest physical generation/);
+      const req = await prisma.attendanceRecomputeRequest.findUniqueOrThrow({
+        where: { id: pendingReq.id },
       });
       await expect(
         prisma.$executeRaw`UPDATE attendance_recompute_requests SET physical_generation = 0 WHERE id = ${req.id}::uuid`,
