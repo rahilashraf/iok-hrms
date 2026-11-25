@@ -66,7 +66,21 @@ The fix (`b1d6cd5`):
 
 ### 1.1 Run B (`b1d6cd5`, final)
 
-(Recorded from the run-B summary when it completes.)
+| #   | Check                           | Result | Detail                                            |
+| --- | ------------------------------- | ------ | ------------------------------------------------- |
+| 01  | `pnpm format:check`             | Pass   |                                                   |
+| 02  | `pnpm lint`                     | Pass   |                                                   |
+| 03  | `pnpm typecheck`                | Pass   |                                                   |
+| 04  | `pnpm test` (unit)              | Pass   | api 593, web 137, contracts 164                   |
+| 05  | `prisma validate`               | Pass   |                                                   |
+| 06  | Fresh test and E2E databases    | Pass   |                                                   |
+| 07  | `prisma migrate deploy` (fresh) | Pass   |                                                   |
+| 07c | Migration repeatability         | Pass   | "No pending migrations"                           |
+| 08  | `pnpm db:drift`                 | Pass   | no difference                                     |
+| 09  | `prisma migrate status`         | Pass   |                                                   |
+| 10  | `pnpm test:integration`         | Pass   | **1,518 passed, 0 failed, 0 skipped** (122 files) |
+| 11  | `pnpm build`                    | Pass   |                                                   |
+| 14  | Secret scan (gitleaks)          | Pass   | 483 commits, no leaks                             |
 
 ### 1.2 Earlier failed, interrupted and repeated runs (all recorded)
 
