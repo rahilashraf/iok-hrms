@@ -1700,10 +1700,12 @@ describe('full attendance derivation (PostgreSQL)', () => {
       expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
         [date, 'PUBLICATION'],
       ]);
-      // Historical published state: a later contrary draft does not change the published value.
+      await drain();
+      // Historical published state: a later contrary draft (with evidence on the day) changes
+      // neither the published value nor the watermark, and enqueues nothing.
       await t.save(owner, body('PROGRAM'));
       expect(await probe()).toEqual(after);
-      await drain();
+      expect(await pendingOf(m.id)).toEqual([]);
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {
