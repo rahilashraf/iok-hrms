@@ -1,6 +1,6 @@
 # Phase 4, Batch 4.5B-1 — Local Verification
 
-**Final executable commit:** `b1d6cd59de19ae8d3481699e942917e4f93b86fb` (later commits change documentation only).
+**Final executable commit:** `ab093e89326c97caff3b06dfd13fb0bdfe20f7f3` (the M3 correction, §1.0; later commits change documentation only). Before M3 it was `b1d6cd5` (runs A and B below).
 **Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
 **Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
 
@@ -64,7 +64,32 @@ The fix (`b1d6cd5`):
 | 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
 | 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
 
-### 1.1 Run B (`b1d6cd5`, final)
+### 1.0 Run C: the M3 correction (`ab093e8`, final)
+
+The M3 change (`9904d56`, test `ab093e8`) touches `derivation-inputs.ts` (the derivation's slot-management source and its watermark) and the derivation acceptance spec. Run C covered every stage it can affect.
+
+| #       | Check                                                     | Result                      | Detail                                                                                                                                                                                                                                                       |
+| ------- | --------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 01–03   | format, lint, typecheck                                   | Pass                        |                                                                                                                                                                                                                                                              |
+| 04      | Unit                                                      | Pass                        | api 593, web 137, contracts 164                                                                                                                                                                                                                              |
+| 05–09   | validate, fresh databases, deploy + repeat, drift, status | Pass                        | no migration change                                                                                                                                                                                                                                          |
+| 10      | Integration, first run                                    | **1 failed / 1,519 passed** | `move-future-duties` case 2: the audit detail's random successor UUID was masked by the free-text phone-number redaction (`…-552151280693` → `[REDACTED]`). This is the carried-forward **audit UUID redaction** residual; it is random and unrelated to M3. |
+| 10      | Integration, re-run (fresh database, same commit)         | **Pass**                    | **1,520 passed, 0 failed, 0 skipped** (122 files)                                                                                                                                                                                                            |
+| 11      | Build                                                     | Pass                        |                                                                                                                                                                                                                                                              |
+| 12, 12b | Browser E2E, twice                                        | Pass                        | 159 / 159, 159 / 159                                                                                                                                                                                                                                         |
+| 14      | gitleaks                                                  | Pass                        | 486 commits, no leaks                                                                                                                                                                                                                                        |
+| 19      | Jobs performance (4.3B)                                   | Pass                        | physical recompute 65/s; capture while jobs run p95 25 ms                                                                                                                                                                                                    |
+| 20      | Presence performance (4.4)                                | Pass                        | consumer 53/s; lock hold p95 12.8 ms                                                                                                                                                                                                                         |
+| 21      | Derivation performance                                    | Pass                        | full derivation 54/s; backlog 55/s; capture while deriving p95 24.9 ms                                                                                                                                                                                       |
+
+**Not re-run in run C** (unaffected: no Phase 3, dependency or migration change):
+
+- the scheduling perf smoke, S31, kiosk and capture performance: run A on `f20a942`;
+- the audits and the backup rehearsal: run A on `f20a942`.
+
+**M3 mutation testing:** M3a (the derivation reads the working slot management) and M3b (the watermark hashes the working management and version) were both **killed** by the M3 integration tests. Before that, each substitution was also observed failing directly.
+
+### 1.1 Run B (`b1d6cd5`, final before M3)
 
 | #   | Check                           | Result | Detail                                            |
 | --- | ------------------------------- | ------ | ------------------------------------------------- |
@@ -172,7 +197,7 @@ Each mutant was applied to the source and run against the unit spec, then (if th
 | B22 | Policy producer ignores pending requests             | **Equivalent**              |
 | B23 | Consumer without the policy fence (N1)               | Killed (I)                  |
 
-**Result: 21 of 23 killed, 2 equivalent.**
+**Result: 21 of 23 killed, 2 equivalent; plus M3a and M3b killed (§1.0) — 23 of 25 killed overall.**
 
 - **B19:** under the 4.5A materialization, every confirmed Person-day already has an assignment-day row, which the evidence-or-projection selection requests. The 4.4 presence path is kept as required (4.4-Q1).
 - **B22:** made redundant by the N1 fence (B23 killed). It stays as defence in depth with its pending-date index.

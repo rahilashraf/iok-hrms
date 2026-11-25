@@ -294,6 +294,7 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
 - **Q9 — Affected-day count: approved.** `attendanceDaysAffected` = distinct evidence-or-projection-bearing Person-days; no assignment-days; excluded from the preview tokens; no identities; started-duty protections unchanged.
 - **Q10, Q12, Q13, Q15, Q16 — approved for 4.5B-2 only** (FULL/CLIPPED reads; clipped exceptions; stored values with `recomputePending`; current-coverage age protection; day-detail p95 300 ms). **Q11 — Completed day: approved** (FULL, nothing pending, before the organization's local today; governs the 4.5B-2 aggregate).
 - **Q14 — Hash version 1 residual: approved temporarily.** `IOK-ATT-DERIV-1` unchanged; residual N-B1 recorded; a hash-version change needs separate review.
+- **M3 (review finding, decided 2026-11-25) — option A approved.** Attendance derivation uses the PUBLISHED responsibility-slot management value, never the working or draft value; corrected within the 4.5B-1 Draft PR (BATCH-4.5B1-SECURITY-REVIEW §6). The Phase 3 counterpart (PB8) and the unpublished-slot case (PB9) are open for Owner decision.
 
 ## 1. Decisions
 
