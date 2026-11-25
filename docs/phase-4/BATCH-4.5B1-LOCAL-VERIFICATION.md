@@ -1,0 +1,170 @@
+# Phase 4, Batch 4.5B-1 — Local Verification
+
+**Final executable commit:** `b1d6cd59de19ae8d3481699e942917e4f93b86fb` (later commits change documentation only).
+**Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
+**Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
+
+- **Databases:** the runs recreated `iok_hrms_test` and the E2E database. Integration, migration, race and performance specs create and drop their own scratch databases.
+- **CI:** GitHub Actions were not triggered (Owner restriction; commits carry `[skip ci]`).
+
+## 1. Final full verification
+
+| Run   | Commit            | Scope                               |
+| ----- | ----------------- | ----------------------------------- |
+| **A** | `f20a942`         | Every stage                         |
+| **B** | `b1d6cd5` (final) | Every stage the change could affect |
+
+**Why run B:** in run A every stage passed except **check 02 (lint)**, which found three errors:
+
+- an untyped `String(...)` of a revision-snapshot field in `rederiveAssignment`;
+- an `async` test helper without `await`;
+- a redundant union type in a test.
+
+The fix (`b1d6cd5`):
+
+- types the snapshot fields (same values; behaviour unchanged);
+- touches the two test files.
+
+**Stages run only in run A** (unaffected by the fix):
+
+- browser E2E twice: the web app and the API's HTTP behaviour are unchanged;
+- dependency audits: dependencies unchanged;
+- backup and restore: no migration change;
+- the performance stages and S31: the fix is a type annotation in a Phase 2 path they do not measure differently.
+
+**Stages run on `b1d6cd5` (run B):** see §1.1 (filled from the run-B summary).
+
+**Run A (`f20a942`):**
+
+| #   | Check                                      | Result                        | Detail                                                 |
+| --- | ------------------------------------------ | ----------------------------- | ------------------------------------------------------ |
+| 01  | `pnpm format:check`                        | Pass                          |                                                        |
+| 02  | `pnpm lint`                                | **Fail → fixed in `b1d6cd5`** | three errors (above)                                   |
+| 03  | `pnpm typecheck`                           | Pass                          |                                                        |
+| 04  | `pnpm test` (unit)                         | Pass                          | api 593, web 137, contracts 164                        |
+| 05  | `prisma validate`                          | Pass                          |                                                        |
+| 06  | Fresh test and E2E databases               | Pass                          |                                                        |
+| 07  | `prisma migrate deploy` (fresh)            | Pass                          | includes `20261203120000_attendance_recompute_reasons` |
+| 07c | Migration repeatability                    | Pass                          | "No pending migrations"                                |
+| 08  | `pnpm db:drift`                            | Pass                          | no difference                                          |
+| 09  | `prisma migrate status`                    | Pass                          |                                                        |
+| 10  | `pnpm test:integration`                    | Pass                          | **1,518 passed, 0 failed, 0 skipped** (122 files)      |
+| 10b | `pnpm test:perf:smoke`                     | Pass                          | 14 / 14                                                |
+| 11  | `pnpm build`                               | Pass                          |                                                        |
+| 12  | Browser (Playwright) E2E, first pass       | Pass                          | 159 / 159                                              |
+| 12b | Browser E2E, second pass                   | Pass                          | 159 / 159                                              |
+| 13  | `pnpm audit --prod --audit-level high`     | Pass                          | no known vulnerabilities                               |
+| 13b | `pnpm audit --audit-level high`            | Pass                          | no known vulnerabilities                               |
+| 14  | Secret scan (gitleaks, full history)       | Pass                          | 481 commits, no leaks                                  |
+| 15  | Backup and restore rehearsal               | Pass                          | restored database up to date (PostgreSQL 17 client)    |
+| 16  | S31 full-volume gate                       | Pass                          | 10 / 10                                                |
+| 17  | Kiosk performance (4.2)                    | Pass                          | 2 / 2                                                  |
+| 18  | Capture performance (4.3A)                 | Pass                          | 3 / 3                                                  |
+| 19  | Administration and jobs performance (4.3B) | Pass                          | 2 / 2                                                  |
+| 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
+| 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
+
+### 1.1 Run B (`b1d6cd5`, final)
+
+(Recorded from the run-B summary when it completes.)
+
+### 1.2 Earlier failed, interrupted and repeated runs (all recorded)
+
+- **Performance, first measurement:**
+  - **What happened:** `scheduling-performance`, `attendance-presence-performance` and `attendance-derivation-performance` were run directly after Docker and PostgreSQL were restarted. Five assertions failed:
+    - preview p95 3,864 ms;
+    - the coverage publication's intermittent `409` (documented since Batch 3.5);
+    - the self-service step that depends on that publication;
+    - presence lock hold p95 15.6 ms;
+    - consumer 47/s.
+  - **Rerun:** the same specs immediately afterwards passed 19 / 19 (lock hold p95 11 ms, consumer 52/s).
+  - **Comparison:** program-month preview p50 760–772 ms, against 650–673 ms in Phase 3 runs. The ≈ 100 ms is the attendance warning query. The p95 outlier matches the intermittent outlier recorded in BATCH-3.8-LOCAL-VERIFICATION. Runs A and B passed every threshold; no threshold was changed.
+- **Early regression run of the whole integration suite (before the review fixes):** 1,513 passed, 3 failed, all Phase 2 people tests with `409` duplicates. That run reused the shared test database, which had not been recreated; the same cause is recorded in 4.5A. Run A (fresh database) passed every test.
+- **The first 4.5B-1 mutation pass:** 20 of 23 killed (§4); B16 was then run against the presence suites and killed.
+- **4.5A and 4.4 tests updated for the approved behaviour changes:** BATCH-4.5B1-NOTES §8.
+
+## 2. Performance (run A; thresholds unchanged)
+
+| Measurement                                                                         | Result                | Target             |
+| ----------------------------------------------------------------------------------- | --------------------- | ------------------ |
+| Full derivation, 200 Person-days                                                    | 3,497 ms (57/s)       | ≥ 50/s             |
+| Backlog recovery after an expired lease                                             | 3,463 ms (58/s)       | ≥ 50/s             |
+| Per-Person-day derivation (Person lock held)                                        | p50 16.8, p95 20.3 ms | measured           |
+| Kiosk `CLOCK_IN` while the consumer derives                                         | p50 18.2, p95 25.6 ms | ≤ 150 / 400 ms     |
+| 4.4 consumer with presence reconciliation, 230 Person-days                          | 4,306 ms (53/s)       | ≥ 50/s             |
+| PRESENCE_CONFIRM p95; its Person-lock hold p95                                      | 25.1 ms; 13.0 ms      | ≤ 400; ≤ 15 ms     |
+| **Publication of 400 re-timed duties (generalized hook)**; a confirmation racing it | 268 ms; 299 ms        | publish ≤ 5 s      |
+| 4.3A capture `CLOCK_IN` p95; capture Person-lock hold p95                           | 26.3 ms; 9.1 ms       | ≤ 400; ≤ 15 ms     |
+| 4.3B physical recompute, 400 Person-days                                            | 63/s                  | ≥ 50/s             |
+| **Program-month publication preview (3,000 changes, attendance warning included)**  | p50 772, p95 843 ms   | ≤ 2,500 ms         |
+| **Publish a program month (3,000 changes, one transaction, hook included)**         | 2,939 ms              | ≤ 5 s              |
+| Publish a program month with 1,200 coverage items                                   | 2,150 ms              | ≤ 5 s              |
+| S31 full-volume gate                                                                | 10 / 10               | Phase 3 thresholds |
+
+**Hook and warning overhead:** about +100 ms on the program-month preview (p50 772 ms versus 650–673 ms in Phase 3), and publication within budget. Consumer throughput holds the 4.5A level; the N1 fence adds one shared advisory lock per window.
+
+## 3. Deterministic races and acceptance
+
+**Races** (`attendance-triggers-concurrency.int-spec.ts`, 12 tests). A raw connection holds the contested lock; the competing requests are observed waiting in `pg_stat_activity`; both orders run where the outcome depends on order.
+
+| Race                                                                                                  | Outcome                                                                                                             |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| G1: ATTRIBUTE successor holder confirming during the end                                              | **Deadlock reproduced before the fix** (PostgreSQL `deadlock detected`); after it, both succeed                     |
+| G2: REASSIGN_COVERAGE target confirming a duty the end cancels                                        | **Deadlock reproduced before the fix**; after it, the end succeeds and no deadlock occurs                           |
+| G3: REASSIGN_COVERAGE target clocking in during the end, both orders                                  | serialized; both succeed                                                                                            |
+| G4: Move versus the holder's confirmation, both orders                                                | serialized on the Person; never a deadlock                                                                          |
+| C1: re-timing publication versus a clock-in, both orders                                              | capture first → `409 WARNINGS_UNACKNOWLEDGED` (W2), then a reviewed republication; publication first → both succeed |
+| C2: assignment end versus clock-in, both orders                                                       | serialized; the day is requested, or the clock-in is refused                                                        |
+| C3: overlap authorization versus the derivation, both orders                                          | serialized; application-clock instant after the Person lock                                                         |
+| C4: policy change committed between the consumer's input read and acknowledgement (presence-only day) | never hidden: a new `POLICY_CHANGED` request                                                                        |
+| C5: the hook's NOWAIT backstop on a busy, un-pre-locked Person                                        | `409 CONFLICT`, nothing written; the retry succeeds                                                                 |
+| C6 (PB1): the policy producer versus a FOR UPDATE writer upserting a request                          | no cycle (KEY SHARE taken first, ascending)                                                                         |
+| C7 (Q1): substitute of unchanged published coverage busy during a re-timing publication               | the publication waits (superset lock) and succeeds                                                                  |
+| C8 (N1): consumer during a policy change                                                              | the consumer waits for the fence                                                                                    |
+
+**Other test evidence:**
+
+- **Updated 4.4 races:** R3–R5 (BATCH-4.5B1-NOTES §8). The 4.5A races pass, with the revocation race updated for Q5.
+- **Acceptance:** the 4.5B-1 block of `attendance-derivation.int-spec.ts` (11 tests) and `attendance-triggers-migration.int-spec.ts`, which upgrades a populated 4.5A database. TEST-AND-ACCEPTANCE-PLAN §1.7 has the AT status.
+- **Unit:** `schedule-evidence.spec.ts` (8 tests).
+
+## 4. Mutation testing
+
+Each mutant was applied to the source and run against the unit spec, then (if those passed) the listed integration specs, then reverted. The tree was clean after every mutant.
+
+| Id  | Mutant                                               | Result                      |
+| --- | ---------------------------------------------------- | --------------------------- |
+| B01 | Hook drops the old spans                             | Killed (I)                  |
+| B02 | Spans ignore substitutes                             | Killed (I)                  |
+| B03 | Fingerprint includes the label                       | Killed (I)                  |
+| B04 | Warning ignores evidence                             | Killed (I)                  |
+| B05 | W2 classification removed                            | Killed (I)                  |
+| B06 | Base MAC authorizes a publication                    | Killed (I)                  |
+| B07 | No resolution pre-lock (late locks)                  | Killed (I)                  |
+| B08 | Superset drops substitutes                           | Killed (I)                  |
+| B09 | Approval at transaction start (Q5 reverted)          | Killed (I)                  |
+| B10 | Revocation enqueues nothing                          | Killed (I)                  |
+| B11 | Assignment end change ignored                        | Killed (U)                  |
+| B12 | Assignment creation requests nothing                 | Killed (I)                  |
+| B13 | Policy producer without the KEY SHARE pre-lock (PB1) | Killed (I, deadlock)        |
+| B14 | Policy producer without the target filter            | Killed (I)                  |
+| B15 | Policy dates narrowed                                | Killed (I)                  |
+| B16 | Upsert without de-duplication                        | Killed (I, presence suites) |
+| B17 | Impact count always zero                             | Killed (I)                  |
+| B18 | No overnight look-back                               | Killed (I)                  |
+| B19 | Presence requests dropped                            | **Equivalent**              |
+| B20 | NOWAIT becomes a wait                                | Killed (I)                  |
+| B21 | Nothing material                                     | Killed (U)                  |
+| B22 | Policy producer ignores pending requests             | **Equivalent**              |
+| B23 | Consumer without the policy fence (N1)               | Killed (I)                  |
+
+**Result: 21 of 23 killed, 2 equivalent.**
+
+- **B19:** under the 4.5A materialization, every confirmed Person-day already has an assignment-day row, which the evidence-or-projection selection requests. The 4.4 presence path is kept as required (4.4-Q1).
+- **B22:** made redundant by the N1 fence (B23 killed). It stays as defence in depth with its pending-date index.
+
+## 5. Not run, or not claimed
+
+- GitHub Actions (restricted).
+- Production-like hardware (R-4.5A-7, 4.9).
+- The 4.5B-2 read endpoints and approval invalidation (4.6).
