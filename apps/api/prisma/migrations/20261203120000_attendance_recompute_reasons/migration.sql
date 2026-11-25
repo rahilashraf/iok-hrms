@@ -8,3 +8,8 @@
 
 ALTER TYPE "attendance_recompute_reason" ADD VALUE 'OVERLAP_AUTHORIZED';
 ALTER TYPE "attendance_recompute_reason" ADD VALUE 'POLICY_CHANGED';
+
+-- Review M1/N1: the narrow policy producer selects pending requests by date (on or after the
+-- policy's first day − 2); without this partial index that would scan the whole pending queue.
+CREATE INDEX "attendance_recompute_requests_pending_date_idx"
+  ON "attendance_recompute_requests"("local_date") WHERE "processed_at" IS NULL;

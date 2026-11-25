@@ -166,6 +166,7 @@ All approved; the test changes follow the decisions and weaken no unchanged rule
 - **PB1** (resolved): the P1 implicit-key-share ordering (§6).
 - **PB2** (open): application/database clock skew. Overlap instants and evidence now share the application clock; request `created_at` from a publication is still the database transaction start, and the queue lease uses the application clock (existing residuals).
 - **PB4** (open, **Owner decision**, review M3): slot management is read from the working slot by the derivation but from the published slot revision by the fingerprint. A working-only change enqueues nothing. Options and recommendation: BATCH-4.5B1-SECURITY-REVIEW §1.
+- **PB7** (open): a policy write under load may time out (retryable 409), and consumers pause briefly during it (the N1 policy-change fence, advisory class 7430: consumer SHARED before its Person lock, policy producer EXCLUSIVE before its candidate read).
 - **PB5** (open): a slot-only management change enqueues requests but raises no warning (review L4).
 - **PB6** (open): the warning reveals to a publisher that a holder or substitute has overlapping evidence, in any program (Q8: occurrence ids only); revisit with the 4.5B-2 privacy rules.
 - **PB3** (open): `ATTENDANCE_EVIDENCE_AFFECTED` is evaluated for manual publication only (Q7). An impact or Move change to a duty with evidence is recomputed but not warned; only unstarted duties move, so the evidence is early confirmations or an open early session.

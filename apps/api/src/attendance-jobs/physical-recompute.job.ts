@@ -1,3 +1,4 @@
+import { POLICY_FENCE_CLASS } from '../attendance/schedule-evidence.js';
 import type { Clock } from '../common/clock.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { type JobOutcome, errorCode } from './job-runs.js';
@@ -86,6 +87,8 @@ export class PhysicalRecomputeJob {
   async processOne(item: Claimed, hooks?: ProcessHooks): Promise<boolean> {
     return this.prisma.$transaction(
       async (tx) => {
+        // Batch 4.5B-1 (re-review N1): the policy-change fence, shared, before the Person.
+        await tx.$queryRaw`SELECT 1 AS fenced FROM pg_advisory_xact_lock_shared(${POLICY_FENCE_CLASS}::int, 1)`;
         await tx.$queryRaw`SELECT id FROM persons WHERE id = ${item.person_id}::uuid FOR NO KEY UPDATE`;
         const date = item.local_date.toISOString().slice(0, 10);
         const from = previousDate(date);

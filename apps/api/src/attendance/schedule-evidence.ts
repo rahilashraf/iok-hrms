@@ -469,7 +469,7 @@ export async function requestPersonRederivation(
  * pending requests on those dates (early presence confirmations not derived yet, and days a
  * consumer is deriving right now). They are found from the dated
  * rows (indexed by local date, so the selection is bounded by how few dated rows exist on or
- * after a future date, never an organization scan), kept when the Person has an assignment the
+ * after a future date, and the pending queue by date; never an organization scan), kept when the Person has an assignment the
  * changed target can resolve through (currently or in its context history; ORGANIZATION: all),
  * and requested in the policy transaction.
  *
@@ -483,6 +483,17 @@ export async function requestPersonRederivation(
  * nothing written, retried); the rows are written in one sorted statement; and a failure rolls
  * back the policy change and its requests together. Returns the number of Person-days.
  */
+/**
+ * Batch 4.5B-1 (re-review N1): the policy-change fence, an advisory transaction lock class.
+ * The full-derivation consumer takes it SHARED before its Person lock; a policy producer takes
+ * it EXCLUSIVE before reading its candidates. So no window is ever derived and acknowledged
+ * with a policy that is about to change: either the consumer finished before the producer read
+ * (its rows are then candidates), or it starts after the producer committed (and reads the new
+ * policy). The consumer takes nothing else first, and a producer holding it waits only for
+ * consumers that already hold it and never wait for the producer: no cycle.
+ */
+export const POLICY_FENCE_CLASS = 7430;
+
 export async function requestPolicyRederivation(
   tx: Tx,
   input: {
@@ -493,6 +504,7 @@ export async function requestPolicyRederivation(
   },
 ): Promise<number> {
   if (input.targets.length === 0) return 0;
+  await tx.$queryRaw`SELECT 1 AS fenced FROM pg_advisory_xact_lock(${POLICY_FENCE_CLASS}::int, 1)`;
   const rows = await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
     WITH t AS (
       SELECT * FROM unnest(${input.targets.map((x) => x.level)}::text[],

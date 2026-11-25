@@ -18,7 +18,7 @@ The decisions are in OPEN-DECISIONS §0j and the design in BATCH-4.5B1-NOTES.
 
 1. First review: no Critical or High findings; 3 Medium, 5 Low, Info notes.
 2. Fixes in commit `937d622`.
-3. Focused re-review of the fixes (§2).
+3. Focused re-review of the fixes, which found N1 (Medium), fixed and covered by test C8 (§4).
 
 ## 1. Findings and resolutions
 
@@ -40,10 +40,6 @@ The decisions are in OPEN-DECISIONS §0j and the design in BATCH-4.5B1-NOTES.
 - **Privacy:** the warning tells a publisher that a holder or substitute of the duty has overlapping evidence, possibly captured for another program. Approved by Q8 (occurrence ids only); recorded as residual PB6.
 - **Move preview:** it runs the hook inside its rolled-back dry run, so it may return the NOWAIT `409` and briefly locks request rows. Acceptable.
 - **`attendanceDaysAffected`:** it over-approximates (every holder and substitute day of the affected duties). Informational and outside the token.
-
-## 2. Re-review of the fixes
-
-See §4. The re-review result is recorded there when it completes.
 
 ## 3. Verified as correct (first review)
 
@@ -75,7 +71,20 @@ See §4. The re-review result is recorded there when it completes.
 
 ## 4. Re-review result
 
-(Recorded after the focused re-review of `937d622`.)
+The focused re-review of `937d622` **verified M1, M2, L1, L2 and L3** and confirmed M3 (not fixed; escalated as PB4). It confirmed:
+
+- the PostgreSQL behaviour M1 relies on: under READ COMMITTED, the upsert waits on the consumer's row lock and then inserts a new pending row because the processed row leaves the partial index;
+- the PB1 ordering;
+- that no new lock cycle was introduced.
+
+**New findings and resolutions:**
+
+| Id  | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                       | Resolution                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| N1  | Medium   | A day outside the policy producer's candidate snapshot could still be derived and acknowledged under the old policy, in this order: the candidates are read; a new capture commits; a consumer derives with the old policy; the policy commits; the consumer acknowledges. The consumer's watermark is read before its store, not at commit. M1's wait made the window wider. | **Fixed** with a policy-change fence: an advisory transaction lock class 7430. The consumer takes it SHARED before its Person lock; the policy producer takes it EXCLUSIVE before reading candidates. A window is therefore derived either wholly before the producer reads (its rows are candidates) or after it commits (the new policy is read). **No cycle:** the consumer takes nothing before the fence, and a producer holding it waits only for consumers that already hold it, which never wait for the producer. **Test:** C8 (a consumer waits while a policy write holds the fence). **Mutant:** B23. |
+| N1a | Low      | The pending-request branch scanned the whole pending queue (no date-leading index).                                                                                                                                                                                                                                                                                           | **Fixed.** Partial index `(local_date) WHERE processed_at IS NULL` (migration `20261203120000`); docstring corrected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| N2  | Low      | A policy write waiting on Persons holds the shared access lock, the target lock and KEY SHARE locks; under heavy load it may time out (P2028 → retryable 409). Consumers also pause briefly during a policy write (the fence).                                                                                                                                                | **Accepted**, recorded as residual PB7 (policy writes are rare and administrative).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| N3  | Info     | An upsert resets the backoff of a failing pending request (existing producer behaviour), now somewhat more often.                                                                                                                                                                                                                                                             | Accepted (existing behaviour).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## 5. Residuals (new)
 

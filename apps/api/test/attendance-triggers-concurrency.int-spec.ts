@@ -716,4 +716,63 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
     expect(statusOf(await pub)).toBe(201);
     await jobs.recompute.run();
   });
+  it('C8 (re-review N1): while a policy change reads its candidates and commits, no consumer derives a window — the fence', async () => {
+    const date = nextDay();
+    const p = await world.member({ office: true });
+    const q = await world.member({ office: true });
+    moveTo(edt(date, '21:00'));
+    expect(statusOf(await send(k1.capture(await world.token(k1, p.cred), 'CLOCK_IN', {})))).toBe(
+      201,
+    );
+    await jobs.recompute.run();
+    expect(statusOf(await send(k1.capture(await world.token(k1, q.cred), 'CLOCK_IN', {})))).toBe(
+      201,
+    );
+    const [item] = await pendingOf(q.id);
+    const owner = await world.owner();
+    const tomorrow = addDays(date, 1);
+    const pid = world.must(
+      await world.call(owner)(
+        'post',
+        '/attendance/policies',
+        {
+          name: `Fence ${randomUUID().slice(0, 6)}`,
+          reason: 'Synthetic test policy',
+          revision: { mode: 'PRESENCE', rules: PRESENCE_RULES, effectiveFrom: tomorrow },
+        },
+        randomUUID(),
+      ),
+      201,
+      (v) => v as { id: string },
+    ).id;
+    // A FOR UPDATE holder of P makes the policy transaction wait (KEY SHARE) while it holds the
+    // fence; the consumer of Q's day must then wait for the fence too.
+    await lockPersons(p.id);
+    const binding = send(
+      world.call(owner)(
+        'post',
+        '/attendance/policy-bindings',
+        {
+          policyId: pid,
+          level: 'ASSIGNMENT',
+          targetId: p.office,
+          effectiveFrom: tomorrow,
+          reason: 'Synthetic',
+        },
+        randomUUID(),
+      ),
+    );
+    await waiting(1);
+    const consumer = jobs.recompute.processOne({
+      id: item!.id,
+      person_id: q.id,
+      local_date: item!.localDate,
+    });
+    await waiting(2);
+    await release();
+    expect(statusOf(await binding)).toBe(201);
+    expect(await consumer).toBe(true);
+    expect((await pendingOf(p.id)).map((r) => r.reason)).toEqual(['POLICY_CHANGED']);
+    await jobs.recompute.run();
+  });
 });
