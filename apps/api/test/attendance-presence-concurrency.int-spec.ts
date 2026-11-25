@@ -105,7 +105,7 @@ describe('responsibility check-in races (PostgreSQL)', () => {
    * publication is refused with 409 WARNINGS_UNACKNOWLEDGED naming the duty, nothing published;
    * the publisher reviews again and publishes. (Before 4.5B-1 the publication went through.)
    */
-  async function refusedForNewEvidence(r: request.Response, occId: string): Promise<void> {
+  function refusedForNewEvidence(r: request.Response, occId: string): void {
     expect([statusOf(r), codeOf(r)]).toEqual([409, 'WARNINGS_UNACKNOWLEDGED']);
     expect((r.body as { publicationWarnings?: unknown }).publicationWarnings).toEqual([
       { code: 'ATTENDANCE_EVIDENCE_AFFECTED', subjectIds: [occId] },
@@ -218,7 +218,7 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const [r1, r2] = await Promise.all([firstReq, second]);
       if (first === 'confirmation') {
         expect(statusOf(r1)).toBe(201);
-        await refusedForNewEvidence(r2, occId);
+        refusedForNewEvidence(r2, occId);
         await world.publish(world.masjid, date);
       } else {
         expect([statusOf(r1), statusOf(r2)]).toEqual([201, 201]);
@@ -258,7 +258,7 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const [ra, rb] = await Promise.all([a, b]);
       if (first === 'confirmation') {
         expect(statusOf(ra)).toBe(201);
-        await refusedForNewEvidence(rb, occId);
+        refusedForNewEvidence(rb, occId);
         await world.publish(world.masjid, date);
       }
       await jobs.recompute.run();
@@ -295,7 +295,7 @@ describe('responsibility check-in races (PostgreSQL)', () => {
       const [ra, rb] = await Promise.all([a, b]);
       if (first === 'confirmation') {
         expect(statusOf(ra)).toBe(201);
-        await refusedForNewEvidence(rb, occId);
+        refusedForNewEvidence(rb, occId);
         await world.publish(world.masjid, date);
       }
       await jobs.recompute.run();

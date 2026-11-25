@@ -1912,10 +1912,12 @@ export class WorkService {
       // unscheduled time, ambiguity).
       ranges = [{ from: a.startDate, to: a.endDate }];
     } else {
+      // A revision snapshot (written by reviseAssignment): ISO dates or null, and the status.
+      const snapshot = prior as { startDate: string; endDate: string | null; status: string };
       const before = {
-        start: String(prior.startDate),
-        end: prior.endDate === null || prior.endDate === undefined ? null : String(prior.endDate),
-        status: String(prior.status),
+        start: snapshot.startDate,
+        end: snapshot.endDate ?? null,
+        status: snapshot.status,
       };
       const contextChanged = prior.programId !== a.program.id || prior.positionId !== a.position.id;
       const contextFrom = contextChanged

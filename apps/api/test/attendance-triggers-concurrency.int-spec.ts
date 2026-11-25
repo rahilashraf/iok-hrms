@@ -70,7 +70,7 @@ describe('attendance trigger lock-order races (PostgreSQL)', () => {
     new Promise((resolve, reject) => {
       t.then(resolve, reject);
     });
-  let debugPending: Promise<request.Response | unknown>[] = [];
+  let debugPending: Promise<unknown>[] = [];
   async function waiting(n = 1): Promise<void> {
     for (let i = 0; i < 400; i++) {
       await holder.query('SELECT pg_stat_clear_snapshot()');
