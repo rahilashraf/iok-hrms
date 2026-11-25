@@ -19,6 +19,7 @@ import {
   PhysicalRecomputeJob,
 } from '../src/attendance-jobs/physical-recompute.job.js';
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
+import { inputWatermark, loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
@@ -1572,6 +1573,137 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const after = (await pendingOf(m.id)).map((r) => [dateOf(r), r.reason]);
       expect(after).toContainEqual([date, 'ASSIGNMENT_CHANGED']);
       expect(new Set(after.map((x) => x[1]))).toEqual(new Set(['ASSIGNMENT_CHANGED']));
+    });
+
+    it('M3 (Owner option A): the derivation uses the PUBLISHED slot management — a draft, a reverted draft and a later publication', async () => {
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      // A published, PROGRAM-managed School slot held by the member and an overlapping Hifdh
+      // duty; the overlap is authorized at PROGRAM scope (valid only for program-managed slots).
+      const cell = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:dhuhr',
+            localStartTime: '09:00',
+            localEndTime: '10:00',
+            holders: [{ assignmentId: m.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell('PROGRAM'));
+      await duty(m.a.hifdh!, date, '09:30', '10:00');
+      const [lo, hi] = [m.a.school!, m.a.hifdh!].sort();
+      const program = (id: string) => (id === m.a.school ? programs.school : programs.hifdh);
+      await prisma.$executeRaw`
+        INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
+          program_a_id, program_b_id, kind, compatibility_statement, reason, approver_scope,
+          approved_by_id, approved_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${lo}::uuid, ${hi}::uuid,
+                ${program(lo!)}::uuid, ${program(hi!)}::uuid, 'STANDING',
+                'Synthetic: compatible duties.', 'Synthetic program-scope approval', 'PROGRAM',
+                ${owner.user.id}::uuid, ${new Date(at(date, '00:00') - 86_400_000)}::timestamptz)`;
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: { programId: programs.school, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      expect(slot.management).toBe('PROGRAM');
+      // Before the slot starts, a DRAFT reclassifies it as organization-managed (never
+      // published). Saving a draft enqueues nothing.
+      await t.save(owner, cell('ORGANIZATION'));
+      const draft = await prisma.responsibilitySlot.findUniqueOrThrow({ where: { id: slot.id } });
+      expect([draft.management, draft.publishedRevision === draft.revision]).toEqual([
+        'ORGANIZATION',
+        false,
+      ]);
+      expect(await prisma.attendanceRecomputeRequest.count({ where: { personId: m.id } })).toBe(0);
+      // The duties happen while the draft is pending.
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      await drain();
+      // Published state only: the slot is PROGRAM-managed for attendance, so the program-scope
+      // authorization holds. (The working value would make the overlap UNAUTHORIZED.)
+      const hifdh = () =>
+        allocations(m.id).then((rows) => rows.filter((a) => a.assignmentId === m.a.hifdh));
+      expect((await hifdh()).map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
+      const derived = (await dayRow(m.id, date)).derivationHash;
+      // Re-deriving while the draft is still pending reproduces the same result and hash.
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${date}::date, 'RECALCULATION', now())`;
+      await drain();
+      expect((await hifdh()).map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
+      expect((await dayRow(m.id, date)).derivationHash).toEqual(derived);
+      // The published revision is what counts: its recorded management is still PROGRAM.
+      const published = await prisma.responsibilitySlotRevision.findUniqueOrThrow({
+        where: { slotId_revision: { slotId: slot.id, revision: draft.publishedRevision! } },
+      });
+      expect(published.management).toBe('PROGRAM');
+    });
+
+    it('M3 (Owner option A): published slot state through draft, publication and a later contrary draft — inputs, watermark and the publication request', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const body = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:asr',
+            localStartTime: '15:00',
+            localEndTime: '16:00',
+            holders: [{ assignmentId: m.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, body('PROGRAM'));
+      await publish(programs.school, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${date}T00:00:00Z`),
+          seriesKey: 'salah:asr',
+        },
+      });
+      const probe = () =>
+        prisma.$transaction(async (tx) => ({
+          org: (await loadWindow(tx, m.id, date)).orgManagedSlots.has(slot.id),
+          watermark: await inputWatermark(tx, m.id, date),
+        }));
+      const published = await probe();
+      expect(published.org).toBe(false);
+      // A draft reclassification changes neither the inputs nor the watermark.
+      await t.save(owner, body('ORGANIZATION'));
+      expect(await probe()).toEqual(published);
+      // Reverting the draft (the draft is discarded by saving the published value back).
+      await t.save(owner, body('PROGRAM'));
+      expect(await probe()).toEqual(published);
+      // Publishing the reclassification changes both, and enqueues the evidence-bearing day:
+      // an early clock-in (open session) overlaps the slot duty.
+      await t.save(owner, body('ORGANIZATION'));
+      moveTo(at(date, '14:50'));
+      await clockIn(m);
+      await drain();
+      await publish(programs.school, date);
+      const after = await probe();
+      expect(after.org).toBe(true);
+      expect(after.watermark).not.toEqual(published.watermark);
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'PUBLICATION'],
+      ]);
+      // Historical published state: a later contrary draft does not change the published value.
+      await t.save(owner, body('PROGRAM'));
+      expect(await probe()).toEqual(after);
+      await drain();
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {

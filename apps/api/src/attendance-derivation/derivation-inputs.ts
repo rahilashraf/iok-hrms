@@ -219,7 +219,9 @@ export async function inputWatermark(tx: Tx, personId: string, center: string): 
          FROM coverage_assignments c WHERE c.occurrence_id IN (SELECT id FROM occ)),
       (SELECT string_agg(concat_ws(',', q.id, q.published_revision, q.version), ';' ORDER BY q.id)
          FROM coverage_requirements q WHERE q.occurrence_id IN (SELECT id FROM occ)),
-      (SELECT string_agg(concat_ws(',', r.id, r.management, r.version), ';' ORDER BY r.id)
+      -- Batch 4.5B-1 (M3, Owner option A): the slot's PUBLISHED revision only; a draft or a
+      -- discarded draft changes neither this watermark nor the derivation.
+      (SELECT string_agg(concat_ws(',', r.id, r.published_revision), ';' ORDER BY r.id)
          FROM responsibility_slots r WHERE r.id IN (SELECT o.slot_id FROM shift_occurrences o WHERE o.id IN (SELECT id FROM occ))),
       (SELECT string_agg(concat_ws(',', a.id, a.version), ';' ORDER BY a.id)
          FROM overlap_authorizations a WHERE a.person_id = ${personId}::uuid),
@@ -423,9 +425,15 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const slotRows =
     slotIds.length === 0
       ? []
-      : await tx.$queryRaw<{ id: string }[]>`
-          SELECT id FROM responsibility_slots
-          WHERE id = ANY(${slotIds}::uuid[]) AND management = 'ORGANIZATION'`;
+      : // Batch 4.5B-1 (M3, Owner option A): the management of the slot's PUBLISHED revision
+        // (published state only, like every other schedule input; P4-D14). A draft change, a
+        // timetable save or a discarded draft never changes a derivation; a slot without a
+        // published revision is not organization-managed for attendance.
+        await tx.$queryRaw<{ id: string }[]>`
+          SELECT s.id FROM responsibility_slots s
+          JOIN responsibility_slot_revisions r
+            ON r.slot_id = s.id AND r.revision = s.published_revision
+          WHERE s.id = ANY(${slotIds}::uuid[]) AND r.management = 'ORGANIZATION'`;
 
   // Overlap authorizations of ANY status: the as-of classification (Q2) uses their approval and
   // revocation instants, never the live status.
