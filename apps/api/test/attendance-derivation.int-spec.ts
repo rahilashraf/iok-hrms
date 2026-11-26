@@ -2085,10 +2085,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const aDuty = await schoolDuty(a.slot.id);
       expect([await safeguarding(aDuty), await mayResolve(a.m)]).toEqual(['PROGRAM', true]);
       await t.save(owner, a.cell('ORGANIZATION'));
-      // (W) every assertion below passes with working-only reads only if the result is wrong:
-      // the protected-substitute check is not satisfied by the unpublished promotion…
+      // The protected-substitute check is not satisfied by the unpublished promotion (W: a
+      // working-only read would admit a protected substitute here)…
       expect(await safeguarding(aDuty)).toBe('PROGRAM');
-      // …and the program manager may neither arrange cover nor resolve the impact.
+      // …and the program manager may neither arrange cover nor resolve the impact (also true
+      // with working-only reads; the demotion case B below is the one those reads would fail).
       expect(await mayResolve(a.m)).toBe(false);
       expect(await askCover(aDuty)).toBe(403);
       // Published (with an organization-wide approval, PB10): organization-managed in every state.
@@ -2158,6 +2159,33 @@ describe('full attendance derivation (PostgreSQL)', () => {
         },
       });
       expect(draftSlot.publishedRevision).toBeNull();
+      // An organization-managed never-published draft admits a protected substitute (its
+      // working management is its only one); the same slot once it has a published duty is
+      // covered by case C (fail closed).
+      const e = await member(['school']);
+      await t.save(owner, {
+        programId: programs.school,
+        from: cDate,
+        to: cDate,
+        cells: [
+          {
+            localDate: cDate,
+            seriesKey: 'salah:maghrib',
+            localStartTime: '17:00',
+            localEndTime: '17:30',
+            holders: [{ assignmentId: e.a.school }],
+            management: 'ORGANIZATION',
+          },
+        ],
+      });
+      const orgDraft = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${cDate}T00:00:00Z`),
+          seriesKey: 'salah:maghrib',
+        },
+      });
+      expect(await safeguarding(await schoolDuty(orgDraft.id))).toBe('ORGANIZATION');
       expect(
         (
           await prisma.$queryRaw<{ v: boolean }[]>`
@@ -2294,7 +2322,8 @@ describe('full attendance derivation (PostgreSQL)', () => {
       );
       // … but publishes only the School program: the replacement of coverage of a slot still
       // published ORGANIZATION is not confirmed by them (it stays a draft for an organization-wide
-      // publisher). (W: working-only reads would confirm it.)
+      // publisher). (W: with working-only reads the replacement is CONFIRMED here — mutant N8,
+      // which is the positive control that nothing else holds it back.)
       const replacement = await prisma.coverageAssignment.findFirstOrThrow({
         where: { requirementId: q.id, substituteAssignmentId: target.a.school! },
       });
