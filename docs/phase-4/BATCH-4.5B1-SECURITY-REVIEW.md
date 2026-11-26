@@ -162,3 +162,42 @@ No migration; the hash format and `DERIVATION_VERSION` are unchanged.
 | ----- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
 | PB8-8 | Low      | When two already-published duties of two changed slots overlap and only one slot's change withdraws the approval, both slots are reported. | Recorded (blocking is correct; the attribution is broader). |
 | PB8-9 | Info     | The CANCELLED-revision test leaves its synthetic slot corrupted (each test uses a fresh member and date).                                  | Recorded.                                                   |
+
+## 8. PB10 and PB11 (Owner decisions 2026-11-26)
+
+**PB10:** option A. The publication block stays. A test now asserts that the refusal is transactional (`422 PUBLICATION_BLOCKED`, the slot's published revision and its publication items unchanged) and non-sensitive (only the publisher's own slot is named; neither the overlapping duty nor the Person appears in the response).
+
+**PB11 change:**
+
+- `c647b3a`: implementation, tests and PB10 assertions;
+- `9996223`: test hardening (`99962234c440674a74d4c459e05435ea2d00a474`, the final executable commit).
+
+**Inventory and disposition:**
+
+| Read                                                                | Authorization context          | New rule                                                                       |
+| ------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------ |
+| `coverage-substitute.ts` `dutyFactsMany` → `PROTECTED_PERSON_SLOT`  | safeguarding (R-M3)            | organization-managed in working AND valid published (`slotAdmitsProtectedSql`) |
+| `coverage-substitute.ts` substitute overlap pre-check               | overlap authorization (PB8)    | working OR published ORGANIZATION; inconsistent fails closed                   |
+| `coverage.service.ts` `loadDuty` → `withDuty`, candidates           | coverage management permission | working OR published ORGANIZATION; inconsistent fails closed                   |
+| `workforce-impact.service.ts` duty `slot_management` → `canResolve` | impact management permission   | same                                                                           |
+| `workforce-impact.service.ts` provided-coverage covered duties      | impact management permission   | same                                                                           |
+| `workforce-impact.service.ts` REASSIGN_COVERAGE confirm `org_slot`  | coverage publish permission    | same                                                                           |
+
+"Inconsistent" means a missing or CANCELLED published revision on a slot that is not a never-published DRAFT without published duties.
+
+**Independent re-review of `c647b3a`: no Critical, High or Medium findings; the change meets the PB11 requirements.** The reviewer verified:
+
+- consistent published slots behave exactly as before;
+- NULL handling and slot-less duties are correct;
+- the draft exception is safe: `status = 'DRAFT'` ⇔ no published revision (CHECK), a duty's slot cannot change (trigger), and only organization managers set ORGANIZATION;
+- no locks were added and the lock order is unchanged;
+- the subqueries use the `shift_occurrences(slot_id)` and revision primary-key indexes.
+
+| Id     | Severity | Finding                                                                                                                                                                  | Disposition                                                                                                               |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| PB11-1 | Low      | Overlap approval (`overlap.service.ts`, outside the PB11 list) does not fail closed for an inconsistent slot; the approval grants nothing (the classifier fails closed). | Recorded: **PB13**.                                                                                                       |
+| PB11-2 | Low      | A program-scope publisher may publish an organization-drafted demotion; the pending count and history visibility read working management (existing design).              | Recorded: **PB14**.                                                                                                       |
+| PB11-3 | Low      | Test A's promotion assertions for cover and impact also pass with working-only reads; only the safeguarding assertion catches it there.                                  | **Fixed** (comments corrected; the demotion case B and the REASSIGN test are the discriminating ones, mutants N1–N3, N8). |
+| PB11-4 | Low      | The REASSIGN test has no explicit positive control.                                                                                                                      | Addressed: mutant N8 (working-only read) makes the replacement CONFIRMED in the same test, which is the control.          |
+| PB11-5 | Low      | The protected-substitute draft branch was untested.                                                                                                                      | **Fixed**: an organization-managed never-published draft admits a protected substitute; mutant N9 killed.                 |
+| PB11-6 | Info     | `DutyFacts.slotManagement` now means "admits a protected substitute"; test C leaves a synthetic corrupt slot (fresh dates per test).                                     | Recorded.                                                                                                                 |
