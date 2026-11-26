@@ -13,7 +13,7 @@ import {
   findingsOf,
   snapshotOf,
 } from './eligibility.js';
-import { slotNeedsOrganizationSql } from './slot-management.js';
+import { slotAdmitsProtectedSql, slotNeedsOrganizationSql } from './slot-management.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
@@ -52,6 +52,12 @@ export interface DutyFacts {
   readonly positionId: string;
   readonly localDate: Date;
   readonly holderEngagementKind: string;
+  /**
+   * Batch 4.5B-1 (PB11): for the safeguarding check only. `ORGANIZATION` when the duty's slot is
+   * organization-managed in every applicable state (working and valid published), `PROGRAM` for
+   * any other slot (including an unpublished promotion or demotion, or an inconsistent slot),
+   * `null` for a duty without a slot.
+   */
   readonly slotManagement: string | null;
 }
 
@@ -138,11 +144,15 @@ export async function dutyFactsMany(
     }[]
   >`
     SELECT o.id, o.person_id, o.program_id, o.position_id, o.local_date,
-           e.kind::text AS holder_engagement_kind, s.management::text AS slot_management
+           e.kind::text AS holder_engagement_kind,
+           -- Batch 4.5B-1 (PB11): ORGANIZATION only when the slot admits a protected substitute
+           -- in every applicable state (working AND valid published); PROGRAM otherwise.
+           CASE WHEN o.slot_id IS NULL THEN NULL
+                WHEN ${slotAdmitsProtectedSql(Prisma.raw('o.slot_id'))} THEN 'ORGANIZATION'
+                ELSE 'PROGRAM' END AS slot_management
     FROM shift_occurrences o
     JOIN assignments a ON a.id = o.assignment_id
     JOIN engagements e ON e.id = a.engagement_id
-    LEFT JOIN responsibility_slots s ON s.id = o.slot_id
     WHERE o.id = ANY(${[...new Set(occurrenceIds)]}::uuid[])`;
   return new Map(
     rows.map((r) => [
@@ -364,8 +374,8 @@ export async function substituteConflicts(
             OR (a.assignment_b_id = ${q.assignmentId}::uuid AND a.assignment_a_id = ${r.assignment_id}::uuid
                 AND a.program_b_id = ${q.programId}::uuid AND a.program_a_id = ${r.program_id}::uuid))
           AND (a.approver_scope = 'ORGANIZATION' OR NOT (
-                ${slotNeedsOrganizationSql(Prisma.sql`${q.slotId}::uuid`)}
-                OR ${slotNeedsOrganizationSql(Prisma.sql`${r.slot_id}::uuid`)}))
+                ${slotNeedsOrganizationSql(Prisma.sql`${q.slotId}::uuid`, { failClosed: true })}
+                OR ${slotNeedsOrganizationSql(Prisma.sql`${r.slot_id}::uuid`, { failClosed: true })}))
           AND CASE a.kind
                 WHEN 'STANDING' THEN a.valid_from IS NULL
                   OR (${q.localDate}::date >= a.valid_from AND ${r.local_date}::date >= a.valid_from)

@@ -28,14 +28,16 @@ import {
   overlapPairs,
   publicationOverlapCheck,
 } from '../src/scheduling/overlap-detection.js';
+import { dutyFacts } from '../src/scheduling/coverage-substitute.js';
 import { slotNeedsOrganizationSql } from '../src/scheduling/slot-management.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith, grantRole } from './support/access.js';
+import { type Actor, actorWith, actorWithPermissions, grantRole } from './support/access.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
-import { ackAttendance } from './support/notifications.js';
+import { ackAttendance, UNDELIVERABLE } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
 import { connect } from './support/schedule-sql.js';
+import { assignmentVersion } from './support/schedules.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
@@ -1857,6 +1859,17 @@ describe('full attendance derivation (PostgreSQL)', () => {
         where: { id: w.slot.id },
       });
       expect(unchanged.publishedRevision).toBe(w.slot.publishedRevision);
+      // PB10 (Owner option A): the refusal is transactional and non-sensitive — it names only
+      // the publisher's own slot (never the overlapping duty, its program or its Person), and
+      // nothing was published or recorded.
+      expect((refused.body as { publicationProblems?: unknown }).publicationProblems).toEqual([
+        slotProblem,
+      ]);
+      expect(refused.text).not.toContain(w.hifdhDuty);
+      expect(refused.text).not.toContain(w.m.id);
+      expect(await prisma.schedulePublicationItem.count({ where: { subjectId: w.slot.id } })).toBe(
+        1,
+      );
       // Discarding the draft (saving the published value back) clears the problem.
       await t.save(owner, w.cell('PROGRAM'));
       expect(await previewBlocking(programs.school, w.date)).not.toContainEqual(slotProblem);
@@ -2015,6 +2028,277 @@ describe('full attendance derivation (PostgreSQL)', () => {
           .filter((x) => x.slotId === w.slot.id)
           .map((x) => (x.resolution.ok ? 'ok' : x.resolution.code)),
       ).toEqual(['SLOT_PUBLICATION_INCONSISTENT']);
+    });
+
+    it('PB11: coverage and workforce-impact management need organization authority when the working OR the published management is ORGANIZATION; a protected substitute needs both; an inconsistent slot fails closed', async () => {
+      const role = await customRole(
+        app,
+        'PB11 program manager',
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(
+        app,
+        'Synthetic PB11 Manager',
+        role,
+        'PROGRAM',
+        programs.school,
+      );
+      const schoolDuty = async (slotId: string) =>
+        (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId } })).id;
+      /** What the protected-substitute check sees for the duty (ORGANIZATION admits one). */
+      const safeguarding = async (dutyId: string) =>
+        (await dutyFacts(prisma, dutyId))!.slotManagement;
+      /** The program manager asks for cover (the coverage management permission). */
+      const askCover = async (dutyId: string) =>
+        (
+          await call(manager)(
+            'post',
+            `/schedules/occurrences/${dutyId}/coverage-requirements`,
+            { reasonCategory: 'UNAVAILABLE' },
+            randomUUID(),
+          )
+        ).status;
+      /**
+       * The program manager ends the holder's School assignment: the 409 SCHEDULE_IMPACT carries
+       * a resolution token only when they may resolve it (the workforce-impact permission).
+       */
+      const mayResolve = async (m: Member) => {
+        const res = await call(manager)('post', `/assignments/${m.a.school}/end`, {
+          endReasonCategory: 'COMPLETED',
+          reason: 'Synthetic end',
+          version: await assignmentVersion(app, m.a.school!),
+          endDate: d(0),
+        });
+        expect([res.status, (res.body as { code?: string }).code]).toEqual([
+          409,
+          'SCHEDULE_IMPACT',
+        ]);
+        return (
+          typeof (res.body as { scheduleImpact?: { impactToken?: unknown } }).scheduleImpact
+            ?.impactToken === 'string'
+        );
+      };
+
+      // A. Promotion: published PROGRAM, then a draft ORGANIZATION.
+      const a = await pb8World('PROGRAM', 'PROGRAM');
+      const aDuty = await schoolDuty(a.slot.id);
+      expect([await safeguarding(aDuty), await mayResolve(a.m)]).toEqual(['PROGRAM', true]);
+      await t.save(owner, a.cell('ORGANIZATION'));
+      // (W) every assertion below passes with working-only reads only if the result is wrong:
+      // the protected-substitute check is not satisfied by the unpublished promotion…
+      expect(await safeguarding(aDuty)).toBe('PROGRAM');
+      // …and the program manager may neither arrange cover nor resolve the impact.
+      expect(await mayResolve(a.m)).toBe(false);
+      expect(await askCover(aDuty)).toBe(403);
+      // Published (with an organization-wide approval, PB10): organization-managed in every state.
+      await pb8Revoke(a.authId);
+      await pb8Authorize(a.m, a.date, 'ORGANIZATION');
+      await publish(programs.school, a.date);
+      expect(await safeguarding(aDuty)).toBe('ORGANIZATION');
+      expect(await askCover(aDuty)).toBe(403);
+
+      // B. Demotion: published ORGANIZATION, then a draft PROGRAM.
+      const b = await pb8World('ORGANIZATION', 'PROGRAM');
+      const bDuty = await schoolDuty(b.slot.id);
+      expect(await safeguarding(bDuty)).toBe('ORGANIZATION');
+      await t.save(owner, b.cell('PROGRAM'));
+      // The unpublished demotion admits no protected substitute and keeps the organization
+      // requirement for management (W: working-only would allow the program manager).
+      expect(await safeguarding(bDuty)).toBe('PROGRAM');
+      expect(await mayResolve(b.m)).toBe(false); // (W)
+      expect(await askCover(bDuty)).toBe(403); // (W)
+      // Published: program-managed in every state; the program manager may act.
+      await publish(programs.school, b.date);
+      expect(await mayResolve(b.m)).toBe(true);
+      expect(await askCover(bDuty)).toBe(201);
+
+      // C. Inconsistent published state (synthetic, guards suspended in this scratch database):
+      // the slot loses its published revision while its duty stays published.
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+        await tx.$executeRaw`
+          UPDATE responsibility_slots SET status = 'DRAFT', published_revision = NULL
+          WHERE id = ${b.slot.id}::uuid`;
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+      });
+      const needs = async (failClosed: boolean) =>
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${b.slot.id}::uuid`, { failClosed })} AS v`
+        )[0]!.v;
+      expect([await needs(false), await needs(true)]).toEqual([false, true]);
+      expect(await mayResolve(b.m)).toBe(false);
+      expect(await safeguarding(bDuty)).toBe('PROGRAM');
+
+      // D. A never-published DRAFT slot without published duties is consistent: its working
+      // management governs (a program-managed draft needs no organization authority).
+      const c = await member(['school']);
+      const cDate = nextDay();
+      await t.save(owner, {
+        programId: programs.school,
+        from: cDate,
+        to: cDate,
+        cells: [
+          {
+            localDate: cDate,
+            seriesKey: 'salah:asr',
+            localStartTime: '15:00',
+            localEndTime: '16:00',
+            holders: [{ assignmentId: c.a.school }],
+            management: 'PROGRAM',
+          },
+        ],
+      });
+      const draftSlot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${cDate}T00:00:00Z`),
+          seriesKey: 'salah:asr',
+        },
+      });
+      expect(draftSlot.publishedRevision).toBeNull();
+      expect(
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${draftSlot.id}::uuid`, { failClosed: true })} AS v`
+        )[0]!.v,
+      ).toBe(false);
+    });
+
+    it('PB11: coverage of an organization-managed slot duty — an unpublished demotion neither lets a program manager resolve the substitute’s impact nor lets a REASSIGN_COVERAGE replacement be confirmed by a program-scope publisher', async () => {
+      const holder = await member(['school']);
+      const sub = await member(['school']);
+      const target = await member(['school']);
+      const date = nextDay();
+      const cell = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:fajr',
+            localStartTime: '06:00',
+            localEndTime: '07:00',
+            holders: [{ assignmentId: holder.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell('ORGANIZATION'));
+      await publish(programs.school, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${date}T00:00:00Z`),
+          seriesKey: 'salah:fajr',
+        },
+      });
+      const dutyId = (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId: slot.id } }))
+        .id;
+      const q = ok(
+        await call(owner)(
+          'post',
+          `/schedules/occurrences/${dutyId}/coverage-requirements`,
+          { reasonCategory: 'TRAINING', releaseState: 'RELEASED' },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { id: string },
+      );
+      ok(
+        await call(owner)(
+          'post',
+          `/schedules/coverage-requirements/${q.id}/assignments`,
+          {
+            substituteAssignmentId: sub.a.school,
+            localStartTime: '06:00',
+            localEndTime: '07:00',
+            payArrangement: 'SEPARATELY_PAID',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+      await publish(programs.school, date);
+      // The coverage is published and confirmed; the demotion is only a draft.
+      await t.save(owner, cell('PROGRAM'));
+
+      const managerRole = await customRole(
+        app,
+        'PB11 program manager',
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(
+        app,
+        'Synthetic PB11 Manager',
+        managerRole,
+        'PROGRAM',
+        programs.school,
+      );
+      // An organization-wide manager who may publish only the School program.
+      const hybrid = await actorWithPermissions(
+        app,
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        'Synthetic PB11 Hybrid',
+      );
+      const publishRole = await customRole(
+        app,
+        'PB11 publisher',
+        ['schedules.read', 'schedules.publish'],
+        ['PROGRAM'],
+      );
+      await grantRole(app, hybrid.user.id, { id: publishRole }, 'PROGRAM', {
+        scopeId: programs.school,
+      });
+      const endSub = async (actor: Actor, extra: Record<string, unknown> = {}) =>
+        call(actor)(
+          'post',
+          `/assignments/${sub.a.school}/end`,
+          {
+            endReasonCategory: 'COMPLETED',
+            reason: 'Synthetic end',
+            version: await assignmentVersion(app, sub.a.school!),
+            endDate: d(0),
+            ...extra,
+          },
+          randomUUID(),
+        );
+      const tokenOf = (res: request.Response) =>
+        (res.body as { scheduleImpact?: { impactToken?: unknown } }).scheduleImpact?.impactToken;
+
+      // The program manager covers the substitute's coverage of the slot duty (S1): refused while
+      // the slot is published ORGANIZATION, whatever the draft says. (W)
+      const managed = await endSub(manager);
+      expect([managed.status, typeof tokenOf(managed)]).toEqual([409, 'undefined']);
+
+      // The hybrid may resolve it (organization-wide management) …
+      const first = await endSub(hybrid);
+      expect(first.status).toBe(409);
+      const token = tokenOf(first);
+      expect(typeof token).toBe('string');
+      ok(
+        await endSub(hybrid, {
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: token,
+            providedCoverage: { action: 'REASSIGN_COVERAGE', toAssignmentId: target.a.school },
+          },
+        }),
+        200,
+        (v) => v,
+      );
+      // … but publishes only the School program: the replacement of coverage of a slot still
+      // published ORGANIZATION is not confirmed by them (it stays a draft for an organization-wide
+      // publisher). (W: working-only reads would confirm it.)
+      const replacement = await prisma.coverageAssignment.findFirstOrThrow({
+        where: { requirementId: q.id, substituteAssignmentId: target.a.school! },
+      });
+      expect(replacement.status).toBe('DRAFT');
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {

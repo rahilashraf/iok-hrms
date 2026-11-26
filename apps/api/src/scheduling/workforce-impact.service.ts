@@ -398,10 +398,15 @@ export class WorkforceImpactService {
       const rows = await reader.$queryRaw<Omit<DutyRow, 'dates'>[]>`
         SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
                o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
-               o.published_start_at, o.published_end_at, s.management::text AS slot_management,
+               o.published_start_at, o.published_end_at,
+               -- Batch 4.5B-1 (PB11): ORGANIZATION when the working OR the published management
+               -- is (an inconsistent published state fails closed).
+               CASE WHEN o.slot_id IS NULL THEN NULL
+                    WHEN ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })}
+                    THEN 'ORGANIZATION' ELSE 'PROGRAM' END AS slot_management,
                o.status::text AS status, o.revision, o.published_revision, o.published_live,
                o.version
-        FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+        FROM shift_occurrences o
         WHERE o.assignment_id = ${c.assignmentId}::uuid
           AND (o.status <> 'CANCELLED' OR o.published_live) AND ${cut}
         ORDER BY o.id`;
@@ -681,10 +686,10 @@ export class WorkforceImpactService {
     if (covered.length > 0) {
       const n = await reader.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
-        LEFT JOIN responsibility_slots sl ON sl.id = o.slot_id
         WHERE o.id = ANY(${covered}::uuid[])
           AND ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')}
-          AND (sl.id IS NULL OR sl.management = 'PROGRAM' OR ${acc.manage.org && acc.workforceRead.org})`;
+          AND (o.slot_id IS NULL OR ${acc.manage.org && acc.workforceRead.org}
+               OR NOT ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })})`;
       if (Number(n[0]?.n ?? 0n) !== covered.length) return false;
     }
     const subs = [
@@ -1559,7 +1564,8 @@ export class WorkforceImpactService {
           { id: string; program_id: string; org_slot: boolean }[]
         >`
           SELECT c.id, c.program_id,
-                 (o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}) AS org_slot
+                 (o.slot_id IS NOT NULL
+                  AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })}) AS org_slot
           FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
           WHERE c.id = ANY(${toConfirm}::uuid[])`;
         const allowed = progs
