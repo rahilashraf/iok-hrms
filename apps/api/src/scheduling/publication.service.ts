@@ -227,7 +227,14 @@ export class PublicationService {
     }
   }
 
-  /** SQL: the caller may publish the duty `o` of assignment `a` (frozen program, minors). */
+  /**
+   * SQL: the caller may publish the duty `o` of assignment `a` (frozen program, minors).
+   *
+   * Batch 4.5B-1 (PB8): the slot's WORKING management (`s.management`) is its post-publication
+   * management here. Units are keyed by slot (`planUnits`), so a duty or coverage is published
+   * only with its slot's pending change, if any; a slot without one has its working management
+   * equal to its published revision's. The slot row's own `publishable` reads the same value.
+   */
   private static publishableDutySql(pa: PublishAccess, today: string): Prisma.Sql {
     if (!reaches(pa.publish)) return Prisma.sql`FALSE`;
     const sameProgram = pa.publish.org ? Prisma.sql`TRUE` : Prisma.sql`o.program_id = a.program_id`;
@@ -639,11 +646,14 @@ export class PublicationService {
     const confirmingCoverage = all
       .filter((m) => m.subject_type === 'COVERAGE' && m.status === 'DRAFT')
       .map((m) => m.id);
+    // Batch 4.5B-1 (PB8): against the post-publication slot management (the published slots'
+    // working management; every other slot's published one).
+    const allSlots = all.filter((m) => m.subject_type === 'SLOT').map((m) => m.id);
     const overlap = await publicationOverlapCheck(
       reader,
       [...allDuties, ...allCoverage],
       [...allDuties, ...confirmingCoverage],
-      { includeCoverage: true },
+      { includeCoverage: true, slots: allSlots },
     );
     for (const id of overlap.unauthorized) {
       blocking.push({
@@ -651,6 +661,9 @@ export class PublicationService {
         subjectType: allCoverage.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
         subjectId: id,
       });
+    }
+    for (const id of overlap.unauthorizedSlots) {
+      blocking.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'SLOT', subjectId: id });
     }
     const warnings = publicationWarnings(all, now);
     if (overlap.differentLocations.length > 0) {
@@ -1085,11 +1098,30 @@ export class PublicationService {
     // only under a valid authorization, re-evaluated here under the Person locks (which also
     // serialize approval and revocation). The other side is never disclosed. Batch 3.4B: the
     // substitutes' coverage takes part as their busy time (I7, Q3).
+    // Batch 4.5B-1 (PB8): the slots published here bring their working management into force,
+    // so their already published duties and coverage are checked as well. Their Persons are in
+    // the superset lock (every holder and substitute of a pending slot's duties); a Person not
+    // locked is refused for a retry like the M1 backstop above, never locked late (R1).
+    if (slots.length > 0) {
+      const slotPersons = await tx.$queryRaw<{ p: string }[]>`
+        SELECT DISTINCT x.p FROM shift_occurrences o
+        CROSS JOIN LATERAL (
+          SELECT o.person_id
+          UNION SELECT c.substitute_person_id FROM coverage_assignments c WHERE c.occurrence_id = o.id
+        ) AS x(p)
+        WHERE o.slot_id = ANY(${slots}::uuid[])`;
+      if (slotPersons.some((r) => !locked.has(r.p))) {
+        throw new AccessRefusal(
+          'CONFLICT',
+          'The schedule changed while publishing. Nothing was published; publish again.',
+        );
+      }
+    }
     const overlap = await publicationOverlapCheck(
       tx,
       [...duties, ...coverageIds],
       [...duties, ...confirming],
-      { includeCoverage: true },
+      { includeCoverage: true, slots },
     );
     for (const id of overlap.unauthorized) {
       problems.push({
@@ -1097,6 +1129,9 @@ export class PublicationService {
         subjectType: coverageIds.includes(id) ? 'COVERAGE' : 'OCCURRENCE',
         subjectId: id,
       });
+    }
+    for (const id of overlap.unauthorizedSlots) {
+      problems.push({ code: 'OVERLAP_UNAUTHORIZED', subjectType: 'SLOT', subjectId: id });
     }
     // Batch 3.4A (R3, S35): once enforcement is active, every live duty's holder must meet the
     // BLOCKING (and unclassified) requirements on the duty's dates; no override. Evaluated here

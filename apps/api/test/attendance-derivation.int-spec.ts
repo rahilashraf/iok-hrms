@@ -21,14 +21,22 @@ import {
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
 import { inputWatermark, loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
 import { ManualClock } from '../src/common/clock.js';
+import { Prisma } from '../src/generated/prisma/client.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import {
+  type OverlapState,
+  overlapPairs,
+  publicationOverlapCheck,
+} from '../src/scheduling/overlap-detection.js';
+import { slotNeedsOrganizationSql } from '../src/scheduling/slot-management.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { ackAttendance } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
 import { connect } from './support/schedule-sql.js';
+import { customRole, scopedActor } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays } from './support/work.js';
@@ -1706,6 +1714,279 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await t.save(owner, body('PROGRAM'));
       expect(await probe()).toEqual(after);
       expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    // ---------------------------------------------------------------------------------------
+    // PB8 / PB9 (Owner-approved corrections): Phase 3 reads a slot's management in the state it
+    // checks — PUBLISHED: the published revision's; POST_PUBLICATION: the working management of
+    // the slots the operation publishes, the published one of the others; WORKING: the draft.
+    // Each assertion marked (W) fails if the check reads the WORKING management instead.
+    // ---------------------------------------------------------------------------------------
+    /**
+     * A published School slot (`management`) held by a new member at 09:00–10:00, an
+     * overlapping published Hifdh duty 09:30–10:00, and a STANDING authorization at `scope`.
+     */
+    async function pb8World(
+      management: 'PROGRAM' | 'ORGANIZATION',
+      scope: 'PROGRAM' | 'ORGANIZATION',
+    ) {
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      const cell = (value: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:dhuhr',
+            localStartTime: '09:00',
+            localEndTime: '10:00',
+            holders: [{ assignmentId: m.a.school }],
+            management: value,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell(management));
+      await duty(m.a.hifdh!, date, '09:30', '10:00');
+      // Published under an organization-wide approval (valid for either management), which is
+      // then replaced by the approval at `scope` (one ACTIVE STANDING approval per pair).
+      const setup = await pb8Authorize(m, date, 'ORGANIZATION');
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      await pb8Revoke(setup);
+      const authId = await pb8Authorize(m, date, scope);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: { programId: programs.school, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      const hifdhDuty = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { assignmentId: m.a.hifdh!, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      expect([slot.management, slot.publishedRevision]).toEqual([management, slot.revision]);
+      return { m, date, cell, slot, hifdhDuty: hifdhDuty.id, authId };
+    }
+    async function pb8Authorize(
+      m: Member,
+      date: string,
+      scope: 'PROGRAM' | 'ORGANIZATION',
+    ): Promise<string> {
+      const [lo, hi] = [m.a.school!, m.a.hifdh!].sort();
+      const program = (id: string) => (id === m.a.school ? programs.school : programs.hifdh);
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
+          program_a_id, program_b_id, kind, compatibility_statement, reason, approver_scope,
+          approved_by_id, approved_at)
+        VALUES (${id}::uuid, ${m.id}::uuid, ${lo}::uuid, ${hi}::uuid,
+                ${program(lo!)}::uuid, ${program(hi!)}::uuid, 'STANDING',
+                'Synthetic: compatible duties.', 'Synthetic approval',
+                ${scope}, ${owner.user.id}::uuid,
+                ${new Date(at(date, '00:00') - 86_400_000)}::timestamptz)`;
+      return id;
+    }
+    const pb8Revoke = (id: string) => prisma.$executeRaw`
+      UPDATE overlap_authorizations SET status = 'REVOKED', revoked_at = now(),
+        revoked_by_id = ${owner.user.id}::uuid, revoke_reason = 'Synthetic', version = version + 1
+      WHERE id = ${id}::uuid`;
+    /** The authorization applied to each of the member's overlaps in `state`. */
+    const classify = async (m: Member, state: OverlapState) =>
+      (await overlapPairs(prisma, state, { personIds: [m.id] })).map((r) => r.authorization_id);
+    const needsOrg = async (slotId: string, requirePublished = false) =>
+      (
+        await prisma.$queryRaw<{ v: boolean }[]>`
+          SELECT ${slotNeedsOrganizationSql(Prisma.sql`${slotId}::uuid`, { requirePublished })} AS v`
+      )[0]!.v;
+    async function previewBlocking(programId: string, date: string) {
+      await freshOwner();
+      const q = new URLSearchParams({ programId, from: date, to: date });
+      return ok(
+        await call(owner)('get', `/schedules/publications/preview?${q.toString()}`),
+        200,
+        (v) =>
+          (v as { blocking: { code: string; subjectType: string; subjectId: string }[] }).blocking,
+      );
+    }
+    async function publishResponse(programId: string, date: string) {
+      await freshOwner();
+      const body = await withPreviewToken(
+        t,
+        owner,
+        ackAttendance({ programId, from: date, to: date }),
+      );
+      return call(owner)('post', '/schedules/publications', body, randomUUID());
+    }
+
+    it('PB8: a draft-only promotion never changes PUBLISHED or POST_PUBLICATION authorization; its publication is checked against the post-publication management; discarding it restores the preview', async () => {
+      const w = await pb8World('PROGRAM', 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // A DRAFT reclassification (never published).
+      await t.save(owner, w.cell('ORGANIZATION'));
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]); // (W)
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([
+        w.authId,
+      ]); // (W): the slot is not published by this operation
+      // The draft view shows what publishing the draft would do.
+      expect(await classify(w.m, { kind: 'WORKING' })).toEqual([null]);
+      expect(
+        await classify(w.m, { kind: 'POST_PUBLICATION', ids: [], slots: [w.slot.id] }),
+      ).toEqual([null]);
+      // Publishing the Hifdh duty alone (its own program) is checked against the slot's
+      // PUBLISHED management: still authorized. (W)
+      expect(
+        await publicationOverlapCheck(prisma, [w.hifdhDuty], [w.hifdhDuty], {
+          includeCoverage: true,
+        }),
+      ).toEqual({ unauthorized: [], differentLocations: [], unauthorizedSlots: [] });
+      // Organization-level restrictions outside a publication take the stricter of the two.
+      expect(await needsOrg(w.slot.id)).toBe(true);
+      // Publishing the slot would withdraw the program-scope authorization from its published
+      // duty: the slot (never the other side) is reported, and nothing is published.
+      const slotProblem = {
+        code: 'OVERLAP_UNAUTHORIZED',
+        subjectType: 'SLOT',
+        subjectId: w.slot.id,
+      };
+      expect(await previewBlocking(programs.school, w.date)).toContainEqual(slotProblem);
+      const refused = await publishResponse(programs.school, w.date);
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        422,
+        'PUBLICATION_BLOCKED',
+      ]);
+      const unchanged = await prisma.responsibilitySlot.findUniqueOrThrow({
+        where: { id: w.slot.id },
+      });
+      expect(unchanged.publishedRevision).toBe(w.slot.publishedRevision);
+      // Discarding the draft (saving the published value back) clears the problem.
+      await t.save(owner, w.cell('PROGRAM'));
+      expect(await previewBlocking(programs.school, w.date)).not.toContainEqual(slotProblem);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // With an organization-wide approval the promotion publishes, and from then on only that
+      // approval applies.
+      await t.save(owner, w.cell('ORGANIZATION'));
+      await pb8Revoke(w.authId);
+      const orgAuth = await pb8Authorize(w.m, w.date, 'ORGANIZATION');
+      expect(await previewBlocking(programs.school, w.date)).not.toContainEqual(slotProblem);
+      ok(await publishResponse(programs.school, w.date), 201, (v) => v);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([orgAuth]);
+      // A program-scope approval no longer applies to the now organization-managed slot.
+      await pb8Revoke(orgAuth);
+      await pb8Authorize(w.m, w.date, 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+    });
+
+    it('PB8: conflicting classifications — an unpublished demotion of an organization-managed slot authorizes nothing until it is published', async () => {
+      const w = await pb8World('ORGANIZATION', 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      await t.save(owner, w.cell('PROGRAM'));
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]); // (W)
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([null]); // (W)
+      expect(
+        await publicationOverlapCheck(prisma, [w.hifdhDuty], [w.hifdhDuty], {
+          includeCoverage: true,
+        }),
+      ).toMatchObject({ unauthorized: [w.hifdhDuty] }); // (W)
+      expect(await classify(w.m, { kind: 'WORKING' })).toEqual([w.authId]);
+      expect(
+        await classify(w.m, { kind: 'POST_PUBLICATION', ids: [], slots: [w.slot.id] }),
+      ).toEqual([w.authId]);
+      // Approving or publishing outside a publication still needs organization authority
+      // (the published management is ORGANIZATION). (W)
+      expect(await needsOrg(w.slot.id)).toBe(true);
+      // Through the API: an approver of both programs (program scope only) cannot approve a
+      // one-time overlap of the slot's duty while only the demotion draft says PROGRAM. (W)
+      const role = await customRole(
+        app,
+        'PB8 approver',
+        ['schedules.read', 'schedules.manage', 'schedules.approve_overlap', 'workforce.read'],
+        ['PROGRAM'],
+      );
+      const approver = await scopedActor(
+        app,
+        'Synthetic PB8 Approver',
+        role,
+        'PROGRAM',
+        programs.school,
+      );
+      await grantRole(app, approver.user.id, { id: role }, 'PROGRAM', { scopeId: programs.hifdh });
+      const schoolDuty = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { slotId: w.slot.id, assignmentId: w.m.a.school! },
+      });
+      const oneTime = await call(approver)('post', '/schedules/overlap-authorizations', {
+        personId: w.m.id,
+        assignmentAId: w.m.a.school,
+        assignmentBId: w.m.a.hifdh,
+        kind: 'ONE_TIME',
+        occurrenceIds: [schoolDuty.id, w.hifdhDuty],
+        compatibilityStatement: 'Synthetic: compatible duties.',
+        reason: 'Synthetic one-time approval',
+      });
+      expect([oneTime.status, (oneTime.body as { code?: string }).code]).toEqual([
+        403,
+        'FORBIDDEN',
+      ]);
+      // An overlap that is unauthorized before AND after the publication is not caused by the
+      // management change: without any approval, the slot is not reported.
+      await pb8Revoke(w.authId);
+      expect(
+        (await previewBlocking(programs.school, w.date)).filter((p) => p.subjectType === 'SLOT'),
+      ).toEqual([]);
+      const authId = await pb8Authorize(w.m, w.date, 'PROGRAM');
+      // Publishing the demotion authorizes the overlap; the slot is not reported.
+      expect(
+        (await previewBlocking(programs.school, w.date)).filter((p) => p.subjectType === 'SLOT'),
+      ).toEqual([]);
+      ok(await publishResponse(programs.school, w.date), 201, (v) => v);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([authId]);
+      expect(await needsOrg(w.slot.id)).toBe(false);
+    });
+
+    it('PB9: a published duty whose slot has no valid published revision receives no authorization, fails closed for organization checks and makes its day UNDERIVABLE', async () => {
+      // Organization-wide approval, which would apply under either management.
+      const w = await pb8World('PROGRAM', 'ORGANIZATION');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      expect([await needsOrg(w.slot.id), await needsOrg(w.slot.id, true)]).toEqual([false, false]);
+      // Synthetic corruption (bypassing the guards, test database only): the slot loses its
+      // published revision while its duty stays published.
+      const corrupt = async (status: string, published: number | null) =>
+        prisma.$transaction(async (tx) => {
+          // The scratch database of this suite only; the table's own guards are suspended for
+          // this one statement inside the transaction.
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+          await tx.$executeRaw`
+            UPDATE responsibility_slots SET status = ${status}::occurrence_status,
+              published_revision = ${published}::int WHERE id = ${w.slot.id}::uuid`;
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+        });
+      await corrupt('DRAFT', null);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([null]);
+      expect([await needsOrg(w.slot.id), await needsOrg(w.slot.id, true)]).toEqual([false, true]);
+      const inputs = await prisma.$transaction((tx) => loadWindow(tx, w.m.id, w.date));
+      expect(inputs.orgManagedSlots.has(w.slot.id)).toBe(false);
+      expect(
+        inputs.segments
+          .filter((x) => x.slotId === w.slot.id)
+          .map((x) => (x.resolution.ok ? 'ok' : x.resolution.code)),
+      ).toEqual(['SLOT_PUBLICATION_INCONSISTENT']);
+      await session(w.m.id, at(w.date, '09:00'), at(w.date, '10:00'));
+      await drain();
+      const day = await dayRow(w.m.id, w.date);
+      expect([day.derivationState, day.underivableCode, day.derivationHash]).toEqual([
+        'UNDERIVABLE',
+        'SLOT_PUBLICATION_INCONSISTENT',
+        null,
+      ]);
+      expect(await allocations(w.m.id)).toEqual([]);
+      // Restoring the published revision restores the derivation (nothing sticky).
+      await corrupt('PUBLISHED', w.slot.publishedRevision);
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${w.m.id}::uuid, ${w.date}::date, 'RECALCULATION', now())
+        ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO NOTHING`;
+      await drain();
+      expect((await dayRow(w.m.id, w.date)).derivationState).toBe('FULL');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {

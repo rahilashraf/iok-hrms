@@ -45,6 +45,7 @@ import {
   scheduleWorkingSql,
 } from './scheduling-access.js';
 import { databaseCause } from './scheduling.service.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 import { daysBetween } from './wall-time.js';
 import { uuid7 } from './uuid7.js';
 import { requestPersonRederivation } from '../attendance/schedule-evidence.js';
@@ -749,9 +750,10 @@ export class OverlapService {
           >`
             SELECT c.id, c.substitute_assignment_id AS assignment_id,
                    c.substitute_person_id AS person_id, c.holder_person_id,
-                   c.status::text AS status, c.start_at, s.management::text AS management
+                   c.status::text AS status, c.start_at,
+                   CASE WHEN o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}
+                        THEN 'ORGANIZATION' END AS management
             FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
-            LEFT JOIN responsibility_slots s ON s.id = o.slot_id
             WHERE c.id = ANY(${covIds}::uuid[]) ORDER BY c.id FOR SHARE OF c`;
     const invalidCoverage = (message: string) =>
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
@@ -795,8 +797,9 @@ export class OverlapService {
       }[]
     >`
       SELECT o.id, o.assignment_id, o.status::text AS status, o.start_at,
-             s.management::text AS management
-      FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+             CASE WHEN o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}
+                  THEN 'ORGANIZATION' END AS management
+      FROM shift_occurrences o
       WHERE o.id = ANY(${ids}::uuid[]) ORDER BY o.id FOR SHARE OF o`;
     const invalid = (message: string) =>
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
@@ -816,6 +819,10 @@ export class OverlapService {
     ) {
       throw invalid('name at least one duty or coverage of each assignment');
     }
+    // Batch 4.5B-1 (PB8): `management` is ORGANIZATION when the slot's working OR published
+    // management is (an approval must satisfy the classifier both before and after a pending
+    // management change is published; neither an unpublished promotion nor an unpublished
+    // demotion loosens the organization-level restriction).
     if ([...rows, ...covRows].some((r) => r.management === 'ORGANIZATION') && !approve.org) {
       throw new AccessRefusal(
         'FORBIDDEN',

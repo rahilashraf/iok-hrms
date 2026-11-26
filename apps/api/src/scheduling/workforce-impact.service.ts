@@ -44,6 +44,7 @@ import {
   findingsOf,
 } from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 import { type Interval, localTimeOf, subtract } from './coverage-intervals.js';
 import {
   assessCoverageItems,
@@ -1551,13 +1552,15 @@ export class WorkforceImpactService {
         ] as const);
         const pub = cov['schedules.publish'];
         // Review L1: as for successors, an organization-managed slot duty needs an
-        // organization-wide publisher.
+        // organization-wide publisher. Batch 4.5B-1 (PB8): organization-managed in its working
+        // OR published management (no slot is published here; neither an unpublished promotion
+        // nor an unpublished demotion loosens the restriction).
         const progs = await ctx.tx.$queryRaw<
           { id: string; program_id: string; org_slot: boolean }[]
         >`
-          SELECT c.id, c.program_id, coalesce(s.management = 'ORGANIZATION', false) AS org_slot
+          SELECT c.id, c.program_id,
+                 (o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}) AS org_slot
           FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
-          LEFT JOIN responsibility_slots s ON s.id = o.slot_id
           WHERE c.id = ANY(${toConfirm}::uuid[])`;
         const allowed = progs
           .filter(
@@ -1767,14 +1770,19 @@ export class WorkforceImpactService {
       'schedules.publish',
     ] as const);
     const publish = cov['schedules.publish'];
+    // Batch 4.5B-1 (PB8, PB9): a successor is published without its slot, so its slot's published
+    // management stays in force; an organization-managed working OR published management needs
+    // an organization-wide publisher, and so does a slot without a valid published revision
+    // (the original was published, so its slot must be: fail closed).
     const rows =
       !publish.org && publish.programs.length === 0
         ? []
         : await ctx.tx.$queryRaw<{ id: string }[]>`
-      SELECT o.id FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      SELECT o.id FROM shift_occurrences o
       WHERE o.id = ANY(${candidates}::uuid[])
         AND (${publish.org} OR o.program_id = ANY(${[...publish.programs]}::uuid[]))
-        AND (o.slot_id IS NULL OR s.management = 'PROGRAM' OR ${publish.org})`;
+        AND (o.slot_id IS NULL OR ${publish.org}
+             OR NOT ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { requirePublished: true })})`;
     const ok = new Set(rows.map((r) => r.id));
     for (const id of candidates) if (!ok.has(id)) hold(id, 'NO_PUBLISH_PERMISSION');
     const allowed = candidates.filter((id) => ok.has(id));

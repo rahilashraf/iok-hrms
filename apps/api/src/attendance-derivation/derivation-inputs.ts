@@ -340,7 +340,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const derived = published.filter(
     (s) => s.role !== 'UNCOVERED' && s.personId === personId && s.assignmentId !== null,
   );
-  const segments: SegmentFact[] = derived.map((s) => {
+  const rawSegments: SegmentFact[] = derived.map((s) => {
     const role = s.role as 'ORIGINAL' | 'COVERAGE';
     const assignmentId = s.assignmentId as string;
     const startAt = new Date(s.startAt).toISOString();
@@ -409,7 +409,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     };
   });
 
-  const occurrenceIds = [...new Set(segments.map((s) => s.occurrenceId))];
+  const occurrenceIds = [...new Set(rawSegments.map((s) => s.occurrenceId))];
   const occurrenceRows =
     occurrenceIds.length === 0
       ? []
@@ -420,20 +420,31 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     occurrenceRows.map((r) => [r.id, { start: ms(r.s), end: ms(r.e) }]),
   );
   const slotIds = [
-    ...new Set(segments.map((s) => s.slotId).filter((x): x is string => x !== null)),
+    ...new Set(rawSegments.map((s) => s.slotId).filter((x): x is string => x !== null)),
   ];
   const slotRows =
     slotIds.length === 0
       ? []
       : // Batch 4.5B-1 (M3, Owner option A): the management of the slot's PUBLISHED revision
         // (published state only, like every other schedule input; P4-D14). A draft change, a
-        // timetable save or a discarded draft never changes a derivation; a slot without a
-        // published revision is not organization-managed for attendance.
-        await tx.$queryRaw<{ id: string }[]>`
-          SELECT s.id FROM responsibility_slots s
-          JOIN responsibility_slot_revisions r
+        // timetable save or a discarded draft never changes a derivation.
+        await tx.$queryRaw<{ id: string; management: string | null }[]>`
+          SELECT s.id,
+                 CASE WHEN r.status <> 'CANCELLED' THEN r.management::text END AS management
+          FROM responsibility_slots s
+          LEFT JOIN responsibility_slot_revisions r
             ON r.slot_id = s.id AND r.revision = s.published_revision
-          WHERE s.id = ANY(${slotIds}::uuid[]) AND r.management = 'ORGANIZATION'`;
+          WHERE s.id = ANY(${slotIds}::uuid[])`;
+  // PB9 (fail closed): a published duty whose slot has no valid published revision (none, or a
+  // CANCELLED one; or the slot row is missing) has no known management, so neither program- nor
+  // organization-managed authorization is assumed: its segments are unresolved and their days
+  // UNDERIVABLE (SLOT_PUBLICATION_INCONSISTENT), never a fabricated result.
+  const slotManagement = new Map(slotRows.map((r) => [r.id, r.management]));
+  const segments: SegmentFact[] = rawSegments.map((s) =>
+    s.slotId !== null && (slotManagement.get(s.slotId) ?? null) === null
+      ? { ...s, resolution: { ok: false, code: 'SLOT_PUBLICATION_INCONSISTENT' } }
+      : s,
+  );
 
   // Overlap authorizations of ANY status: the as-of classification (Q2) uses their approval and
   // revocation instants, never the live status.
@@ -615,7 +626,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     sessions,
     segments,
     authorizations,
-    orgManagedSlots: new Set(slotRows.map((r) => r.id)),
+    orgManagedSlots: new Set(
+      slotRows.filter((r) => r.management === 'ORGANIZATION').map((r) => r.id),
+    ),
     occurrenceIntervals,
     sessionRules,
     presence,

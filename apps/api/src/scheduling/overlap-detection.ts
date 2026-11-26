@@ -1,4 +1,5 @@
 import { Prisma } from '../generated/prisma/client.js';
+import { slotManagementSql, type SlotManagementView } from './slot-management.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
@@ -21,11 +22,31 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
  *   - ONE_TIME: both duties named, each current interval within its approved interval;
  *   - a duty of an organization-managed slot needs an organization-scope approval.
  *   Otherwise `UNAUTHORIZED`.
+ * - **Slot management (Batch 4.5B-1 PB8, PB9)** is read in the same state as the duties:
+ *   `WORKING` the working management; `PUBLISHED` the published slot revision's;
+ *   `POST_PUBLICATION` the working management of the slots in `slots` (published by the same
+ *   operation) and the published one of every other slot. An unpublished management draft never
+ *   changes `PUBLISHED` or `POST_PUBLICATION` authorization. A duty whose slot has no valid
+ *   published revision (none, or CANCELLED) has no known management there, and no
+ *   authorization applies to its overlaps (fail closed).
  */
 export type OverlapState =
   | { kind: 'WORKING' }
   | { kind: 'PUBLISHED' }
-  | { kind: 'POST_PUBLICATION'; ids: readonly string[] };
+  | {
+      kind: 'POST_PUBLICATION';
+      ids: readonly string[];
+      /** Slots the same operation publishes (their working management becomes published). */
+      slots?: readonly string[];
+    };
+
+/** The slot management each overlap state reads (PB8). */
+function managementView(state: OverlapState): SlotManagementView {
+  if (state.kind === 'POST_PUBLICATION') {
+    return { kind: 'POST_PUBLICATION', slots: state.slots ?? [] };
+  }
+  return { kind: state.kind };
+}
 
 export interface OverlapRow {
   person_id: string;
@@ -168,6 +189,13 @@ export async function overlapPairs(
   if (onlyIds !== null) {
     pairWindow.push(Prisma.sql`(x.id = ANY(${onlyIds}::uuid[]) OR y.id = ANY(${onlyIds}::uuid[]))`);
   }
+  // PB8/PB9: a side's slot permits the authorization when it is program-managed, or
+  // organization-managed and the approval is organization-wide, in the state compared. An
+  // unknown management (NULL) permits none.
+  const view = managementView(state);
+  const slotPermits = (slot: Prisma.Sql) => Prisma.sql`(${slot} IS NULL
+    OR ${slotManagementSql(slot, view)} IN ('PROGRAM',
+         CASE WHEN a.approver_scope = 'ORGANIZATION' THEN 'ORGANIZATION' END))`;
   const items = filter.includeCoverage
     ? Prisma.sql`${stateSql(state, persons, win)}
       UNION ALL ${coverageStateSql(state, personsOf(Prisma.raw('c.substitute_person_id')), win)}`
@@ -193,9 +221,7 @@ export async function overlapPairs(
        WHERE a.status = 'ACTIVE' AND a.person_id = p.person_id
          AND a.assignment_a_id = p.x_assignment AND a.assignment_b_id = p.y_assignment
          AND a.program_a_id = p.x_program AND a.program_b_id = p.y_program
-         AND (a.approver_scope = 'ORGANIZATION' OR NOT EXISTS (
-               SELECT 1 FROM responsibility_slots s
-               WHERE s.id IN (p.x_slot, p.y_slot) AND s.management = 'ORGANIZATION'))
+         AND ${slotPermits(Prisma.raw('p.x_slot'))} AND ${slotPermits(Prisma.raw('p.y_slot'))}
          AND CASE a.kind
                WHEN 'STANDING' THEN a.valid_from IS NULL
                  OR (p.x_date >= a.valid_from AND p.y_date >= a.valid_from)
@@ -234,6 +260,12 @@ export interface PublicationOverlapCheck {
   readonly unauthorized: string[];
   /** Subject duties in an authorized overlap at two different known work locations. */
   readonly differentLocations: string[];
+  /**
+   * PB8: slots published by the operation whose management change leaves one of their already
+   * published duties (or its published coverage) in an unauthorized overlap. The duty is not
+   * named (it is not part of the publication); the slot is.
+   */
+  readonly unauthorizedSlots: string[];
 }
 
 /**
@@ -241,16 +273,49 @@ export interface PublicationOverlapCheck {
  * publishing `publishing` (the post-publication state), reporting only `subjects` (the
  * caller's own in-set duties; the other side is never disclosed). Callers hold the Person
  * locks of the subjects, which also serialize authorization approval and revocation.
+ *
+ * Batch 4.5B-1 (PB8): `slots` are the responsibility slots the same operation publishes. Their
+ * working management is the post-publication one, so their already published duties and
+ * published coverage (not otherwise subjects) are checked too: publishing a management change
+ * may withdraw a program-scope authorization from them. Callers hold those Persons' locks as
+ * well (the publication's superset lock covers every holder and substitute of a pending slot's
+ * duties).
  */
 export async function publicationOverlapCheck(
   reader: Reader,
   publishing: readonly string[],
   subjects: readonly string[],
-  options: { readonly includeCoverage?: boolean } = {},
+  options: { readonly includeCoverage?: boolean; readonly slots?: readonly string[] } = {},
 ): Promise<PublicationOverlapCheck> {
-  if (subjects.length === 0) return { unauthorized: [], differentLocations: [] };
+  const slots = [...new Set(options.slots ?? [])].sort();
+  // PB8: the published duties (and published coverage, when compared) of the published slots
+  // whose management changes with this publication (working differs from published).
+  const bySlot = new Map<string, string>();
+  if (slots.length > 0) {
+    const changing = Prisma.sql`(SELECT ms.id FROM responsibility_slots ms
+      WHERE ms.id = ANY(${slots}::uuid[])
+        AND ms.management::text IS DISTINCT FROM
+            ${slotManagementSql(Prisma.raw('ms.id'), { kind: 'PUBLISHED' })})`;
+    const extra = options.includeCoverage
+      ? await reader.$queryRaw<{ id: string; slot_id: string }[]>`
+          SELECT o.id, o.slot_id FROM shift_occurrences o
+          WHERE o.slot_id IN ${changing} AND o.published_live
+          UNION ALL
+          SELECT c.id, o.slot_id FROM coverage_assignments c
+          JOIN shift_occurrences o ON o.id = c.occurrence_id
+          WHERE o.slot_id IN ${changing} AND c.published_status = 'CONFIRMED'`
+      : await reader.$queryRaw<{ id: string; slot_id: string }[]>`
+          SELECT o.id, o.slot_id FROM shift_occurrences o
+          WHERE o.slot_id IN ${changing} AND o.published_live`;
+    const named = new Set(subjects);
+    for (const r of extra) if (!named.has(r.id)) bySlot.set(r.id, r.slot_id);
+  }
+  const extras = [...bySlot.keys()].sort();
+  const all = [...subjects, ...extras];
+  if (all.length === 0) return { unauthorized: [], differentLocations: [], unauthorizedSlots: [] };
   // Lossless window: every pair includes a subject, so both sides intersect the span of the
-  // subjects' working intervals (the subjects are published at their working values).
+  // subjects' intervals (the subjects are published at their working values; the slots'
+  // already published duties and coverage keep their published ones).
   const span = options.includeCoverage
     ? await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
         SELECT min(f) AS f, max(t) AS t FROM (
@@ -258,22 +323,54 @@ export async function publicationOverlapCheck(
           WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'
           UNION ALL
           SELECT start_at, end_at FROM coverage_assignments
-          WHERE id = ANY(${[...subjects]}::uuid[]) AND status IN ('DRAFT', 'CONFIRMED')) x`
+          WHERE id = ANY(${[...subjects]}::uuid[]) AND status IN ('DRAFT', 'CONFIRMED')
+          UNION ALL
+          SELECT published_start_at, published_end_at FROM shift_occurrences
+          WHERE id = ANY(${extras}::uuid[]) AND published_live
+          UNION ALL
+          SELECT start_at, end_at FROM coverage_assignments
+          WHERE id = ANY(${extras}::uuid[]) AND published_status = 'CONFIRMED') x`
     : await reader.$queryRaw<{ f: Date | null; t: Date | null }[]>`
-        SELECT min(start_at) AS f, max(end_at) AS t FROM shift_occurrences
-        WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'`;
+        SELECT min(f) AS f, max(t) AS t FROM (
+          SELECT start_at AS f, end_at AS t FROM shift_occurrences
+          WHERE id = ANY(${[...subjects]}::uuid[]) AND status <> 'CANCELLED'
+          UNION ALL
+          SELECT published_start_at, published_end_at FROM shift_occurrences
+          WHERE id = ANY(${extras}::uuid[]) AND published_live) x`;
   const from = span[0]?.f ?? null;
   const to = span[0]?.t ?? null;
-  if (from === null || to === null) return { unauthorized: [], differentLocations: [] };
+  if (from === null || to === null) {
+    return { unauthorized: [], differentLocations: [], unauthorizedSlots: [] };
+  }
   const rows = await overlapPairs(
     reader,
-    { kind: 'POST_PUBLICATION', ids: publishing },
-    { onlyIds: subjects, from, to, includeCoverage: options.includeCoverage === true },
+    { kind: 'POST_PUBLICATION', ids: publishing, slots },
+    { onlyIds: all, from, to, includeCoverage: options.includeCoverage === true },
   );
+  // PB8: a slot is reported only for an overlap of its already published duty or coverage
+  // that is authorized now (PUBLISHED) and would not be after the publication: the management
+  // change withdraws the authorization. An overlap unauthorized already is not caused by it.
+  const authorizedNow = new Set<string>();
+  if (extras.length > 0) {
+    for (const r of await overlapPairs(
+      reader,
+      { kind: 'PUBLISHED' },
+      { onlyIds: extras, from, to, includeCoverage: options.includeCoverage === true },
+    )) {
+      if (r.authorization_id !== null) authorizedNow.add(`${r.x_id}|${r.y_id}`);
+    }
+  }
   const wanted = new Set(subjects);
   const unauthorized = new Set<string>();
   const remote = new Set<string>();
+  const slotProblems = new Set<string>();
   for (const r of rows) {
+    if (r.authorization_id === null && authorizedNow.has(`${r.x_id}|${r.y_id}`)) {
+      for (const id of [r.x_id, r.y_id]) {
+        const slot = bySlot.get(id);
+        if (slot !== undefined) slotProblems.add(slot);
+      }
+    }
     const target =
       r.authorization_id === null ? unauthorized : differentLocations(r) ? remote : null;
     if (target === null) continue;
@@ -283,5 +380,6 @@ export async function publicationOverlapCheck(
   return {
     unauthorized: [...unauthorized].sort(),
     differentLocations: [...remote].filter((id) => !unauthorized.has(id)).sort(),
+    unauthorizedSlots: [...slotProblems].sort(),
   };
 }

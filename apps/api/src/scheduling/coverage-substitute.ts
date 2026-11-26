@@ -5,7 +5,7 @@ import type {
   EligibilityFinding,
 } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import {
   type DutyEvaluation,
   type EligibilitySnapshot,
@@ -13,6 +13,7 @@ import {
   findingsOf,
   snapshotOf,
 } from './eligibility.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
@@ -351,6 +352,9 @@ export async function substituteConflicts(
       sameAssignment = true;
       continue;
     }
+    // Batch 4.5B-1 (PB8): a program-scope authorization counts only when neither slot is
+    // organization-managed in its working OR published management (this check precedes the
+    // publication, which re-checks against the post-publication state).
     const auth = await reader.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM overlap_authorizations a
@@ -359,9 +363,9 @@ export async function substituteConflicts(
                 AND a.program_a_id = ${q.programId}::uuid AND a.program_b_id = ${r.program_id}::uuid)
             OR (a.assignment_b_id = ${q.assignmentId}::uuid AND a.assignment_a_id = ${r.assignment_id}::uuid
                 AND a.program_b_id = ${q.programId}::uuid AND a.program_a_id = ${r.program_id}::uuid))
-          AND (a.approver_scope = 'ORGANIZATION' OR NOT EXISTS (
-                SELECT 1 FROM responsibility_slots s
-                WHERE s.id IN (${q.slotId}::uuid, ${r.slot_id}::uuid) AND s.management = 'ORGANIZATION'))
+          AND (a.approver_scope = 'ORGANIZATION' OR NOT (
+                ${slotNeedsOrganizationSql(Prisma.sql`${q.slotId}::uuid`)}
+                OR ${slotNeedsOrganizationSql(Prisma.sql`${r.slot_id}::uuid`)}))
           AND CASE a.kind
                 WHEN 'STANDING' THEN a.valid_from IS NULL
                   OR (${q.localDate}::date >= a.valid_from AND ${r.local_date}::date >= a.valid_from)
