@@ -1987,6 +1987,34 @@ describe('full attendance derivation (PostgreSQL)', () => {
       await drain();
       expect((await dayRow(w.m.id, w.date)).derivationState).toBe('FULL');
       expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // A CANCELLED published revision under a live published duty is not valid either.
+      const next = w.slot.revision + 1;
+      await prisma.$executeRaw`
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason, actor_user_id, correlation_id)
+        SELECT slot_id, ${next}::int, program_id, series_key, congregation_key, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               work_location_id, holder_mode, management, 'CANCELLED', change_reason,
+               actor_user_id, correlation_id
+        FROM responsibility_slot_revisions
+        WHERE slot_id = ${w.slot.id}::uuid AND revision = ${w.slot.revision}::int`;
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+        await tx.$executeRaw`
+          UPDATE responsibility_slots SET revision = ${next}::int, published_revision = ${next}::int
+          WHERE id = ${w.slot.id}::uuid`;
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+      });
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      expect(await needsOrg(w.slot.id, true)).toBe(true);
+      const cancelled = await prisma.$transaction((tx) => loadWindow(tx, w.m.id, w.date));
+      expect(
+        cancelled.segments
+          .filter((x) => x.slotId === w.slot.id)
+          .map((x) => (x.resolution.ok ? 'ok' : x.resolution.code)),
+      ).toEqual(['SLOT_PUBLICATION_INCONSISTENT']);
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {

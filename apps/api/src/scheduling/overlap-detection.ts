@@ -348,16 +348,18 @@ export async function publicationOverlapCheck(
     { onlyIds: all, from, to, includeCoverage: options.includeCoverage === true },
   );
   // PB8: a slot is reported only for an overlap of its already published duty or coverage
-  // that is authorized now (PUBLISHED) and would not be after the publication: the management
-  // change withdraws the authorization. An overlap unauthorized already is not caused by it.
-  const authorizedNow = new Set<string>();
+  // that the same publication WITHOUT the slots' management change would leave authorized and
+  // that is unauthorized with it: the management change withdraws the authorization. An overlap
+  // unauthorized for another reason (no approval, a subject's new interval) is not attributed to
+  // the slot (review L3).
+  const authorizedWithout = new Set<string>();
   if (extras.length > 0) {
     for (const r of await overlapPairs(
       reader,
-      { kind: 'PUBLISHED' },
+      { kind: 'POST_PUBLICATION', ids: publishing, slots: [] },
       { onlyIds: extras, from, to, includeCoverage: options.includeCoverage === true },
     )) {
-      if (r.authorization_id !== null) authorizedNow.add(`${r.x_id}|${r.y_id}`);
+      if (r.authorization_id !== null) authorizedWithout.add(`${r.x_id}|${r.y_id}`);
     }
   }
   const wanted = new Set(subjects);
@@ -365,7 +367,7 @@ export async function publicationOverlapCheck(
   const remote = new Set<string>();
   const slotProblems = new Set<string>();
   for (const r of rows) {
-    if (r.authorization_id === null && authorizedNow.has(`${r.x_id}|${r.y_id}`)) {
+    if (r.authorization_id === null && authorizedWithout.has(`${r.x_id}|${r.y_id}`)) {
       for (const id of [r.x_id, r.y_id]) {
         const slot = bySlot.get(id);
         if (slot !== undefined) slotProblems.add(slot);
