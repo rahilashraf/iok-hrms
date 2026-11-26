@@ -126,3 +126,34 @@ No migration; the hash format and `DERIVATION_VERSION` are unchanged.
 | PB8 | Medium   | Phase 3 overlap-authorization predicates and publish-permission checks still read the working slot management, so with an unpublished management draft, Phase 3 and attendance can disagree about an overlap's authorization (attendance fails safe). | **Owner decision** (Phase 3 follow-up). Recommendation: the post-publication value in Phase 3 overlap checks. |
 | PB9 | Low      | A published duty in a slot without a published revision would be program-managed for attendance; unreachable through the API.                                                                                                                         | **Owner decision**: an invariant-view check or fail closed.                                                   |
 | —   | Info     | The safeguarding reclassification of a minor's future slot affects attendance only once published (consistent with option A).                                                                                                                         | Recorded.                                                                                                     |
+
+## 7. PB8 and PB9 corrections (Owner decisions 2026-11-26)
+
+**Change:** `d9f5c67` (implementation and tests), `f588c88` (review L3 and a test for a CANCELLED revision). See BATCH-4.5B1-NOTES §10 (PB8, PB9) for the design.
+
+**Inventory of slot-management reads** (`apps/api/src/scheduling`):
+
+| Read                                                                                     | State                                     | Disposition                                        |
+| ---------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------- |
+| `overlap-detection.ts` classifier (overlap list, revocation, publication, expected work) | per state                                 | **Changed** (state-aware; unknown permits nothing) |
+| `publicationOverlapCheck`                                                                | POST_PUBLICATION                          | **Changed** (`slots`; SLOT problem)                |
+| `overlap.service.ts` overlap approval                                                    | outside publication                       | **Changed** (working OR published ORGANIZATION)    |
+| `coverage-substitute.ts` substitute overlap pre-check                                    | outside publication                       | **Changed** (same)                                 |
+| `workforce-impact.service.ts` coverage confirm, successor publish                        | outside publication (slot not published)  | **Changed** (same; successor fails closed for PB9) |
+| `publication.service.ts` `publishableDutySql`, slot `publishable`                        | post-publication (= working, by unit)     | Unchanged, documented                              |
+| `coverage-substitute.ts` `PROTECTED_PERSON_SLOT`; coverage/impact manage permission      | edit/safeguarding, not overlap or publish | Unchanged: **PB11** (Owner decision)               |
+| timetable, scheduling, change-reason and visibility reads                                | working (editing)                         | Unchanged (correct for editing)                    |
+
+**Independent review of `d9f5c67`: no Critical or High findings; the state model, lock order, token stability and hash format were verified.**
+
+| Id    | Severity | Finding                                                                                                                                                                           | Disposition                                                                                       |
+| ----- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| PB8-1 | Medium   | Policy: a slot-only promotion (including a safeguarding reclassification) that withdraws a program-scope authorization is now blocked until an organization-wide approval exists. | **Escalated: PB10** (Owner decision). Kept fail closed meanwhile.                                 |
+| PB8-2 | Medium   | Working-management reads remain in the substitutes' `PROTECTED_PERSON_SLOT` check and the coverage/impact manage-permission checks.                                               | **Escalated: PB11** (outside PB8's approved scope; not changed).                                  |
+| PB8-3 | Low      | A SLOT problem could be misattributed when a co-published subject's new interval breaks the overlap's approval.                                                                   | **Fixed** (`f588c88`): the baseline is the same publication without the management change.        |
+| PB8-4 | Low      | The SLOT problem's extras are not filtered by visibility (no other duty or Person is named).                                                                                      | Recorded: **PB12**.                                                                               |
+| PB8-5 | Low      | Two correlated scalar subqueries per candidate authorization (indexed point lookups).                                                                                             | Accepted; the performance stages pass (LOCAL-VERIFICATION §1.0a).                                 |
+| PB8-6 | Low      | Test gaps: CANCELLED revision, published coverage as an extra, the lock backstop, the successor publish, the substitute and confirm paths.                                        | CANCELLED revision **added**; the others are recorded (the shared SQL helper is tested directly). |
+| PB8-7 | Info     | `SLOT_PUBLICATION_INCONSISTENT` is a free-text code (no contract label exists for UNDERIVABLE codes).                                                                             | Recorded.                                                                                         |
+
+**Re-review of `f588c88`:** see LOCAL-VERIFICATION §1.0a.
