@@ -1,6 +1,6 @@
 # Phase 4, Batch 4.5B-1 — Local Verification
 
-**Final executable commit:** `ab093e89326c97caff3b06dfd13fb0bdfe20f7f3` (the M3 correction, §1.0; later commits change documentation only). Before M3 it was `b1d6cd5` (runs A and B below).
+**Final executable commit:** `f588c88fb056f1eaeec33b00a8e555fdf5b5b72e` (the PB8/PB9 corrections, §1.0a; later commits change documentation only). Before PB8/PB9 it was `ab093e8` (the M3 correction, run C, §1.0); before M3, `b1d6cd5` (runs A and B).
 **Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
 **Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
 
@@ -63,6 +63,33 @@ The fix (`b1d6cd5`):
 | 19  | Administration and jobs performance (4.3B) | Pass                          | 2 / 2                                                  |
 | 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
 | 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
+
+### 1.0a Run D: the PB8 and PB9 corrections (`f588c88`, final)
+
+The change (`d9f5c67`, review fix `f588c88`) touches Phase 3 scheduling (`overlap-detection.ts`, new `slot-management.ts`, `publication.service.ts`, `overlap.service.ts`, `coverage-substitute.ts`, `workforce-impact.service.ts`), the derivation input loader (`derivation-inputs.ts`) and the derivation acceptance spec. It has no migration, contract, dependency or web change. Run D covered every stage it can affect. Node 24.22.1, PostgreSQL 17.
+
+| #       | Check                                               | Result                      | Detail                                                                                                                                                                                                                                                     |
+| ------- | --------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 01–04   | `pnpm verify`: format, lint, typecheck, unit, build | Pass                        | unit: api 593, web 137, contracts 164                                                                                                                                                                                                                      |
+| 10      | Integration, first run (reused `iok_hrms_test`)     | **3 failed / 1,520 passed** | `people.int-spec` (2) and `people-concurrency.int-spec` (1): duplicate-person matches against synthetic people left in the reused database by earlier local runs (409 instead of 201). Unrelated to the change; earlier runs always recreate the database. |
+| 10      | Integration, re-run (recreated database)            | **Pass**                    | **1,523 passed, 0 failed** (122 files; three new PB8/PB9 tests)                                                                                                                                                                                            |
+| —       | Affected suites (before the full run)               | Pass                        | overlaps (+ concurrency), publication (+ concurrency, token), impact, coverage, timetable slot management, derivation, triggers concurrency and migration: 189 / 189                                                                                       |
+| 12, 12b | Browser E2E, twice                                  | Pass                        | 159 / 159, 159 / 159                                                                                                                                                                                                                                       |
+| 14      | gitleaks                                            | Pass                        | 490 commits, no leaks                                                                                                                                                                                                                                      |
+| 13      | Scheduling performance smoke                        | Pass                        | 14 / 14                                                                                                                                                                                                                                                    |
+| 16      | S31 full-volume gate                                | Pass                        | 10 / 10                                                                                                                                                                                                                                                    |
+| 21      | Derivation performance                              | Pass                        | 2 / 2                                                                                                                                                                                                                                                      |
+
+**Not re-run in run D** (unaffected: no migration, dependency, kiosk, capture, presence-job or web change):
+
+- 05–09 (migration validate, fresh deploy and repeat, drift, status): run C, `ab093e8`;
+- the 4.5B-1 recompute migration upgrade spec ran inside integration (pass);
+- kiosk (17), capture (18), jobs (19) and presence (20) performance: run C or run A;
+- the audits and the backup rehearsal: run A on `f20a942`.
+
+**PB8/PB9 mutation testing (13 mutants, all killed by the PB8/PB9 tests):** the classifier reading WORKING in every state; POST_PUBLICATION ignoring the published slots; PUBLISHED reading the working management; an unknown management permitting authorization; the preview, and separately the publication, omitting the slots; the SLOT attribution ignoring its baseline (re-run after `f588c88`); the governing check ignoring the published, and separately the working, ORGANIZATION; `requirePublished` not failing closed; the overlap approval reading the working management; the derivation's PB9 fail-closed removed; the derivation treating a missing or CANCELLED revision as known. Each test marked (W) fails if the check reads the working management.
+
+**Reviews:** the independent review of `d9f5c67` and the re-review of `f588c88` found no Critical or High findings (SECURITY-REVIEW §7). The re-review's remaining Low point is recorded as PB8-8 there.
 
 ### 1.0 Run C: the M3 correction (`ab093e8`, final)
 

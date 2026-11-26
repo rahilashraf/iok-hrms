@@ -156,4 +156,9 @@ No migration; the hash format and `DERIVATION_VERSION` are unchanged.
 | PB8-6 | Low      | Test gaps: CANCELLED revision, published coverage as an extra, the lock backstop, the successor publish, the substitute and confirm paths.                                        | CANCELLED revision **added**; the others are recorded (the shared SQL helper is tested directly). |
 | PB8-7 | Info     | `SLOT_PUBLICATION_INCONSISTENT` is a free-text code (no contract label exists for UNDERIVABLE codes).                                                                             | Recorded.                                                                                         |
 
-**Re-review of `f588c88`:** see LOCAL-VERIFICATION §1.0a.
+**Re-review of `f588c88`: no Critical, High or Medium findings.** The baseline (the same POST_PUBLICATION state with `slots: []`) sees identical rows and intervals, so a SLOT problem can only come from the management change. It cannot hide a real withdrawal. The pair key is consistent, and there is no new lock, token or disclosure. The trigger-disabling fixture is transactional and confined to the suite's scratch database.
+
+| Id    | Severity | Finding                                                                                                                                    | Disposition                                                 |
+| ----- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| PB8-8 | Low      | When two already-published duties of two changed slots overlap and only one slot's change withdraws the approval, both slots are reported. | Recorded (blocking is correct; the attribution is broader). |
+| PB8-9 | Info     | The CANCELLED-revision test leaves its synthetic slot corrupted (each test uses a fresh member and date).                                  | Recorded.                                                   |
