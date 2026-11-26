@@ -1,6 +1,6 @@
 # Phase 4, Batch 4.5B-1 — Local Verification
 
-**Final executable commit:** `99962234c440674a74d4c459e05435ea2d00a474` (PB11 and its test hardening, §1.0b; later commits change documentation only). Earlier executable commits: `f588c88` (PB8/PB9, run D, §1.0a), `ab093e8` (M3, run C, §1.0), `b1d6cd5` (runs A and B).
+**Final executable commit:** `99962234c440674a74d4c459e05435ea2d00a474` (PB11 and its test hardening, §1.0b; later commits change documentation only; the PB15 gate re-measurement is in §1.0c). Earlier executable commits: `f588c88` (PB8/PB9, run D, §1.0a), `ab093e8` (M3, run C, §1.0), `b1d6cd5` (runs A and B).
 **Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
 **Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
 
@@ -63,6 +63,63 @@ The fix (`b1d6cd5`):
 | 19  | Administration and jobs performance (4.3B) | Pass                          | 2 / 2                                                  |
 | 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
 | 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
+
+### 1.0c PB15: controlled derivation throughput re-measurement (2026-11-27)
+
+**Owner authorization:** a read-only performance investigation. No application code, threshold, fixture or benchmark condition was changed.
+
+**Environment, verified before the runs:**
+
+- **VM:** freshly rebooted (uptime 0 min, load 0.06), 4 vCPUs, 16 GB RAM, no cgroup CPU limit visible, root disk 45% used.
+- **Software:** Node 24.22.1, PostgreSQL 17.11 (Docker `iok-pg17`, no container CPU or memory limits).
+- **PostgreSQL settings:** `shared_buffers` 128 MB, `work_mem` 4 MB, `jit` on, `fsync` on, `synchronous_commit` on, `deadlock_timeout` 100 ms (the test-only setting, 3.4A Option A), `max_connections` 100.
+- **Database state:** 21 databases (1.9 GB in total), including two leftover scale-test scratch databases from earlier interrupted runs (923 MB and 677 MB, idle). They were left in place, not dropped.
+- **Code:** working tree clean at PR head `06201ab`; documentation only since the final executable commit `9996223`. The perf spec, perf config, `attendance-derivation/` and `attendance-jobs/` are byte-identical between `f588c88` and `9996223`.
+- **No other processes:** no verification, mutation, browser or database-reset process was running.
+
+**Method:**
+
+- The canonical spec `test/attendance-derivation-performance.perf-spec.ts` (`vitest.perf.config.ts`), normal workload: 200 Person-days, its own scratch database per invocation.
+- One warm-up, then five measured runs, then an interleaved same-environment comparison. For the comparison, `f588c88`'s `apps/api/src` was checked out temporarily and restored afterwards (tree clean).
+- **Every invocation is listed** below. Throughput is in Person-days/s; p50 and p95 are per-Person-day derivation, in ms.
+
+| Time (UTC) | Sources   | Invocation                        | 1-min load | Full   | Backlog | p50  | p95  | Kiosk p95 (ms) | Result       |
+| ---------- | --------- | --------------------------------- | ---------- | ------ | ------- | ---- | ---- | -------------- | ------------ |
+| 21:55:55   | `9996223` | warm-up                           | 0.06       | 57     | 56      | 16.7 | 20.5 | 25.2           | 2 passed     |
+| 21:56:34   | `9996223` | 1                                 | 0.61       | 56     | 55      | 17.0 | 22.9 | 40.6           | 2 passed     |
+| 21:57:14   | `9996223` | 2                                 | 0.88       | 57     | 53      | 16.9 | 22.1 | 24.8           | 2 passed     |
+| 21:57:58   | `9996223` | 3                                 | 1.11       | 55     | 57      | 17.2 | 22.6 | 33.6           | 2 passed     |
+| 21:58:37   | `9996223` | 4                                 | 1.02       | 56     | 55      | 17.0 | 22.8 | 29.1           | 2 passed     |
+| 21:59:16   | `9996223` | 5                                 | 1.30       | 57     | 57      | 16.7 | 22.9 | 31.7           | 2 passed     |
+| 22:00:02   | `f588c88` | 1 (first after the source switch) | 1.08       | **46** | **50**  | 21.5 | 32.0 | —              | **2 failed** |
+| 22:00:44   | `f588c88` | 2                                 | 1.09       | 57     | 56      | 16.9 | 21.6 | 25.9           | 2 passed     |
+| 22:01:23   | `f588c88` | 3                                 | 1.14       | 57     | 57      | 17.0 | 22.5 | 29.1           | 2 passed     |
+| 22:02:01   | `9996223` | repeat 1                          | 1.07       | 54     | 59      | 16.8 | 22.7 | 25.0           | 2 passed     |
+| 22:02:40   | `9996223` | repeat 2                          | 1.29       | 55     | 57      | 17.3 | 24.2 | 26.9           | 2 passed     |
+| 22:03:19   | `9996223` | repeat 3                          | 1.20       | 56     | 55      | 16.8 | 22.5 | 29.7           | 2 passed     |
+
+(The 50/s backlog figure in the failed `f588c88` run fails the assertion at 49.9…/s; values are rounded.)
+
+**Earlier failed measurements, carried here unchanged** (runs E, F and the repeats, a long-running container after S31 had built and dropped a ~1 GB database):
+
+| Measurement                                 | Full     | Backlog  | p50 (ms) |
+| ------------------------------------------- | -------- | -------- | -------- |
+| Run E, `c647b3a`                            | 49       | 46       | 19.9     |
+| Standalone repeats ×3, `c647b3a`            | 49/49/45 | 48/52/50 | —        |
+| A/B ×3 in that container, `f588c88` sources | 48/47/47 | 50/51/47 | —        |
+| Run F, `9996223`                            | 49       | 50       | 19.7     |
+
+**Conclusion:** the gate **passes** on the final executable commit `9996223` under controlled conditions: **9 of 9 invocations**, full 54–57/s and backlog 53–59/s, against the unchanged ≥ 50/s threshold.
+
+What the measurements show:
+
+- The same code measured below 50/s only in the degraded container, where per-Person-day p50 was about 20 ms against about 17 ms here.
+- The one quiet-environment failure was a different commit with identical derivation code, on the first invocation after its sources were swapped in.
+- This does not _prove_ an environmental cause. It is consistent with one: the derivation code is identical across all of these runs, and per-run cost tracked container state rather than commit.
+
+**Bottleneck note (no optimization made):** throughput is roughly 1 / (per-Person-day p50 + overhead). A shift from 17 to 20 ms per Person-day, from CPU or I/O contention, is enough to cross 50/s. The headroom is about 8–14%.
+
+**Recommendation:** treat PB15 as passing for merge-readiness review. Keep the low headroom as an observation, and re-measure the gate in the release environment.
 
 ### 1.0b Runs E and F: PB11 (`c647b3a`, then the test-only `9996223`, final)
 

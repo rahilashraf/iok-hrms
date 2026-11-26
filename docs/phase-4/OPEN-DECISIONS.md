@@ -305,6 +305,18 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
   - **Coverage and workforce-impact management permissions** (`coverage.service.ts` `loadDuty`; `workforce-impact.service.ts` duty and covered-duty checks, REASSIGN_COVERAGE confirm) need organization authority when the working OR the published management is ORGANIZATION. An inconsistent published state (a missing or CANCELLED published revision) fails closed.
   - **The protected-substitute check** (`coverage-substitute.ts`) is independent and stricter: a protected Person may substitute only on a slot that is organization-managed in every applicable state.
   - **Design reading, recorded for the Owner:** a never-published DRAFT slot with no published duty has no published state, so its working management governs. It is not treated as "missing". Failing closed there would stop program managers from managing their own draft slots. A slot's duties cannot move to another slot (database trigger), so the exception cannot be used for a published duty.
+- **Never-published slots (decided 2026-11-27) — approved with restrictions.**
+  - **The rule:** a slot that has never been published and has no published duties may use its working management for draft-stage management permissions. A missing, cancelled or inconsistent published revision of a slot with published responsibilities continues to fail closed. The exception must not be broadened.
+  - **Where it applies today (`9996223`)**, against each restriction:
+    - **Published-duty authorization:** not weakened. Any ever-published duty of the slot disables the exception, and the overlap classifier never uses it (an unknown published management permits nothing).
+    - **Coverage confirmation and workforce-impact permissions:** not weakened in practice. These operate on published duties and coverage, which disable the exception. On draft duties of a never-published slot they are draft-stage management permissions.
+    - **Overlap authorization:** not weakened (the classifier and the publication gate do not use it). Overlap approval keeps its pre-PB11 rule (PB13).
+    - **First-publication validation:** not weakened. The publication gate evaluates the post-publication state (POST_PUBLICATION: working for the slots published), independent of the exception.
+  - **For Owner attention: protected-Person safeguarding.** `slotAdmitsProtectedSql` (`coverage-substitute.ts`) also applies the exception. A never-published slot whose working (and only) management is ORGANIZATION admits a protected substitute; a never-published PROGRAM draft never does. This matches the pre-PB11 behaviour and the slot's post-publication classification, but the decision scopes the exception to management permissions.
+    - Not changed: application code changes are not authorized in this pass.
+    - Options: (a) keep it (the slot is organization-managed in every state that exists); (b) exclude the exception from the protected check, so a protected substitute needs a published ORGANIZATION revision. Option (b) is a small code change needing separate authorization.
+- **PB13 and PB14 (decided 2026-11-27):** accepted temporarily as documented Low residuals for private development. Not resolved.
+- **PB15 (2026-11-27):** merge is not authorized while the canonical derivation throughput gate (≥ 50 Person-days/s, unchanged) is failing. A controlled read-only investigation was authorized; results are in BATCH-4.5B1-LOCAL-VERIFICATION §1.0c.
 
 ## 1. Decisions
 
