@@ -1,6 +1,6 @@
 # Phase 4, Batch 4.5B-1 — Local Verification
 
-**Final executable commit:** `f588c88fb056f1eaeec33b00a8e555fdf5b5b72e` (the PB8/PB9 corrections, §1.0a; later commits change documentation only). Before PB8/PB9 it was `ab093e8` (the M3 correction, run C, §1.0); before M3, `b1d6cd5` (runs A and B).
+**Final executable commit:** `99962234c440674a74d4c459e05435ea2d00a474` (PB11 and its test hardening, §1.0b; later commits change documentation only). Earlier executable commits: `f588c88` (PB8/PB9, run D, §1.0a), `ab093e8` (M3, run C, §1.0), `b1d6cd5` (runs A and B).
 **Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
 **Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
 
@@ -63,6 +63,43 @@ The fix (`b1d6cd5`):
 | 19  | Administration and jobs performance (4.3B) | Pass                          | 2 / 2                                                  |
 | 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
 | 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
+
+### 1.0b Runs E and F: PB11 (`c647b3a`, then the test-only `9996223`, final)
+
+PB11 (`c647b3a`) touches `slot-management.ts`, `coverage-substitute.ts`, `coverage.service.ts`, `workforce-impact.service.ts` and the derivation acceptance spec. `9996223` changes only that spec. There is no migration, contract, dependency, web or derivation change. Node 24.22.1, PostgreSQL 17, recreated `iok_hrms_test` for each run.
+
+| #       | Check                                                | Run E (`c647b3a`)                                           | Run F (`9996223`, final)                  |
+| ------- | ---------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------- |
+| 01–04   | `pnpm verify` (format, lint, typecheck, unit, build) | Pass (api 593, web 137, contracts 164)                      | Pass (same counts)                        |
+| 10      | Integration (fresh database)                         | **1,525 passed, 0 failed**                                  | **1,525 passed, 0 failed**                |
+| 12, 12b | Browser E2E, twice                                   | 159 / 159, 159 / 159                                        | retained from run E (no source change)    |
+| 13      | Scheduling performance smoke                         | 14 / 14                                                     | retained from run E                       |
+| 16      | S31 full-volume gate                                 | 10 / 10 (G7 publish p95 1,455 ms; impact resolution 174 ms) | retained from run E                       |
+| 14      | gitleaks                                             | no leaks                                                    | retained from run E                       |
+| 21      | Derivation performance (≥ 50 Person-days/s)          | **FAIL**: full 49/s, backlog 46/s                           | **FAIL**: full 49/s (backlog 50/s passed) |
+
+**Derivation performance (residual PB15):**
+
+- The derivation code is identical to `f588c88`, where run D passed 2/2 (PB11 changes only scheduling files).
+- Three standalone repeats on `c647b3a` measured full 45–49/s and backlog 48–52/s.
+- An **A/B in the same container with the `f588c88` sources** measured full 47–48/s and backlog 47–51/s. That commit is now below the threshold too, so the drop is environmental (container load after S31 built and dropped a 1 GB database), not a regression.
+- The threshold is **unchanged** and the stage is recorded as **failed**. It needs re-measurement on a quiet machine before merge.
+
+**Concurrency:** the deterministic race suites (G1–G4, C1–C8, overlaps, publication and timetable concurrency) ran inside both integration runs and passed with zero deadlocks. PB11 adds no locks.
+
+**PB11 mutation testing: 9 of 9 killed.**
+
+- Coverage permission (N1), the impact duty permission (N2), the covered-duty permission (N3), the protected check (N4) and the REASSIGN_COVERAGE confirm (N8), each reading the working management only.
+- The inconsistent state not failing closed (N5).
+- The protected check admitting an unpublished promotion (N6).
+- The never-published-draft exception removed, from the management rule (N7) and from the protected rule (N9).
+- N3 and N8 first **survived**. A coverage and REASSIGN_COVERAGE test was added, and they are now killed.
+
+**Not re-run in runs E and F** (unaffected):
+
+- migration validate, deploy and drift: run C;
+- kiosk, capture, jobs and presence performance: runs C/A;
+- audits and the backup rehearsal: run A.
 
 ### 1.0a Run D: the PB8 and PB9 corrections (`f588c88`, final)
 
