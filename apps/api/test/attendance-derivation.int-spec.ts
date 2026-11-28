@@ -2159,9 +2159,9 @@ describe('full attendance derivation (PostgreSQL)', () => {
         },
       });
       expect(draftSlot.publishedRevision).toBeNull();
-      // An organization-managed never-published draft admits a protected substitute (its
-      // working management is its only one); the same slot once it has a published duty is
-      // covered by case C (fail closed).
+      // Owner option B (2026-11-28): the never-published-draft exception is for management
+      // permissions only. An organization-managed never-published draft does NOT admit a
+      // protected substitute, although its management permission follows its working value.
       const e = await member(['school']);
       await t.save(owner, {
         programId: programs.school,
@@ -2185,7 +2185,13 @@ describe('full attendance derivation (PostgreSQL)', () => {
           seriesKey: 'salah:maghrib',
         },
       });
-      expect(await safeguarding(await schoolDuty(orgDraft.id))).toBe('ORGANIZATION');
+      expect(await safeguarding(await schoolDuty(orgDraft.id))).toBe('PROGRAM');
+      expect(
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${orgDraft.id}::uuid`, { failClosed: true })} AS v`
+        )[0]!.v,
+      ).toBe(true);
       expect(
         (
           await prisma.$queryRaw<{ v: boolean }[]>`
@@ -2328,6 +2334,144 @@ describe('full attendance derivation (PostgreSQL)', () => {
         where: { requirementId: q.id, substituteAssignmentId: target.a.school! },
       });
       expect(replacement.status).toBe('DRAFT');
+    });
+
+    it('PB11 (Owner option B): a protected substitute is admitted only on a slot with a valid published ORGANIZATION revision — positive control, never-published drafts, a PROGRAM slot and invalid published revisions', async () => {
+      await freshOwner();
+      // Volunteers, so the minor's volunteer engagement raises no other refusal.
+      const volunteer = async (category: 'KNOWN_ADULT' | 'KNOWN_MINOR') => {
+        const id = await t.person(owner, category);
+        const eng = await t.engagement(owner, id, { kind: 'VOLUNTEER', startDate: d(-60) });
+        const a = await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs.school,
+          startDate: d(-60),
+        });
+        return { id, assignment: a.id };
+      };
+      const holder = await volunteer('KNOWN_ADULT');
+      const minor = await volunteer('KNOWN_MINOR');
+      const date = nextDay();
+      const saveSlot = async (
+        series: string,
+        from: string,
+        to: string,
+        management: 'PROGRAM' | 'ORGANIZATION',
+      ) => {
+        await t.save(owner, {
+          programId: programs.school,
+          from: date,
+          to: date,
+          cells: [
+            {
+              localDate: date,
+              seriesKey: series,
+              localStartTime: from,
+              localEndTime: to,
+              holders: [{ assignmentId: holder.assignment }],
+              management,
+            },
+          ],
+        });
+        const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+          where: {
+            programId: programs.school,
+            localDate: new Date(`${date}T00:00:00Z`),
+            seriesKey: series,
+          },
+        });
+        const duty = (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId: slot.id } }))
+          .id;
+        return { slot, duty };
+      };
+      const admits = async (dutyId: string) =>
+        (await dutyFacts(prisma, dutyId))!.slotManagement === 'ORGANIZATION';
+      /** The owner (organization scope, read_minors) names the minor as the substitute. */
+      const coverWithMinor = async (dutyId: string, from: string, to: string) => {
+        const q = ok(
+          await call(owner)(
+            'post',
+            `/schedules/occurrences/${dutyId}/coverage-requirements`,
+            { reasonCategory: 'TRAINING', releaseState: 'RELEASED' },
+            randomUUID(),
+          ),
+          201,
+          (v) => v as { id: string },
+        );
+        return call(owner)(
+          'post',
+          `/schedules/coverage-requirements/${q.id}/assignments`,
+          {
+            substituteAssignmentId: minor.assignment,
+            localStartTime: from,
+            localEndTime: to,
+            payArrangement: 'UNPAID_VOLUNTEER',
+          },
+          randomUUID(),
+        );
+      };
+      const refusalsOf = (res: request.Response) =>
+        (res.body as { coverageRefusals?: string[] }).coverageRefusals ?? [];
+
+      // Never-published drafts admit no protected substitute, ORGANIZATION or PROGRAM. (Mutant:
+      // restoring the draft exception makes the ORGANIZATION draft admit one.)
+      const orgDraft = await saveSlot('salah:fajr', '06:00', '07:00', 'ORGANIZATION');
+      const programDraft = await saveSlot('salah:dhuhr', '13:00', '14:00', 'PROGRAM');
+      expect([orgDraft.slot.publishedRevision, programDraft.slot.publishedRevision]).toEqual([
+        null,
+        null,
+      ]);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      expect(await admits(programDraft.duty)).toBe(false);
+
+      // Positive control: once published ORGANIZATION, the otherwise eligible minor is admitted
+      // through the coverage API.
+      await publish(programs.school, date);
+      expect(await admits(orgDraft.duty)).toBe(true);
+      const admitted = await coverWithMinor(orgDraft.duty, '06:00', '07:00');
+      expect(admitted.status).toBe(201);
+      // A published PROGRAM slot refuses the same minor (PROTECTED_PERSON_SLOT).
+      expect(await admits(programDraft.duty)).toBe(false);
+      const refused = await coverWithMinor(programDraft.duty, '13:00', '14:00');
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        422,
+        'NOT_ELIGIBLE',
+      ]);
+      expect(refusalsOf(refused)).toContain('PROTECTED_PERSON_SLOT');
+
+      // Invalid published revisions of the ORGANIZATION slot admit none (synthetic corruption in
+      // this suite's scratch database): missing, then CANCELLED.
+      const published = (
+        await prisma.responsibilitySlot.findUniqueOrThrow({ where: { id: orgDraft.slot.id } })
+      ).publishedRevision!;
+      const setSlot = (status: string, rev: number | null, current: number) =>
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+          await tx.$executeRaw`
+            UPDATE responsibility_slots SET status = ${status}::occurrence_status,
+              published_revision = ${rev}::int, revision = ${current}::int
+            WHERE id = ${orgDraft.slot.id}::uuid`;
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+        });
+      await setSlot('DRAFT', null, published);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      const cancelled = published + 1;
+      await prisma.$executeRaw`
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason, actor_user_id, correlation_id)
+        SELECT slot_id, ${cancelled}::int, program_id, series_key, congregation_key, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               work_location_id, holder_mode, management, 'CANCELLED', change_reason,
+               actor_user_id, correlation_id
+        FROM responsibility_slot_revisions
+        WHERE slot_id = ${orgDraft.slot.id}::uuid AND revision = ${published}::int`;
+      await setSlot('PUBLISHED', cancelled, cancelled);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      // Restored: admitted again (the check is not sticky).
+      await setSlot('PUBLISHED', published, cancelled);
+      expect(await admits(orgDraft.duty)).toBe(true);
     });
 
     it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {

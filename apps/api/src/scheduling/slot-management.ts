@@ -81,22 +81,19 @@ export function slotNeedsOrganizationSql(
 }
 
 /**
- * Batch 4.5B-1 (PB11, R-M3): an age-protected Person may be a substitute only on a duty of a slot
- * that is organization-managed in EVERY applicable state: the working management AND the valid
- * published one (a never-published DRAFT slot without published duties has only the working
- * one). Stricter than, and independent of, the management permission
- * ({@link slotNeedsOrganizationSql}): neither an unpublished promotion nor an unpublished demotion
- * admits a protected substitute, and an inconsistent slot admits none.
+ * Batch 4.5B-1 (PB11, R-M3; Owner decision 2026-11-28, option B): an age-protected Person may
+ * be a substitute only on a duty of a slot with a VALID PUBLISHED ORGANIZATION-managed revision
+ * whose working management is ORGANIZATION too. A never-published slot (even an
+ * organization-managed draft), a missing, CANCELLED or inconsistent published revision, an
+ * unpublished promotion and an unpublished demotion all admit none. The never-published-draft
+ * exception of the management permission ({@link slotNeedsOrganizationSql}) never applies here.
  *
  * SQL boolean: the slot `slot` (not NULL) admits a protected substitute.
  */
 export function slotAdmitsProtectedSql(slot: Prisma.Sql): Prisma.Sql {
   return Prisma.sql`EXISTS (SELECT 1 FROM responsibility_slots ws
-    LEFT JOIN responsibility_slot_revisions wr
+    JOIN responsibility_slot_revisions wr
       ON wr.slot_id = ws.id AND wr.revision = ws.published_revision
     WHERE ws.id = ${slot} AND ws.management = 'ORGANIZATION'
-      AND ((wr.management = 'ORGANIZATION' AND wr.status <> 'CANCELLED')
-           OR (ws.status = 'DRAFT' AND ws.published_revision IS NULL
-               AND NOT EXISTS (SELECT 1 FROM shift_occurrences wo
-                               WHERE wo.slot_id = ws.id AND wo.published_revision IS NOT NULL))))`;
+      AND wr.management = 'ORGANIZATION' AND wr.status <> 'CANCELLED')`;
 }

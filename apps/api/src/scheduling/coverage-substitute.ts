@@ -53,9 +53,10 @@ export interface DutyFacts {
   readonly localDate: Date;
   readonly holderEngagementKind: string;
   /**
-   * Batch 4.5B-1 (PB11): for the safeguarding check only. `ORGANIZATION` when the duty's slot is
-   * organization-managed in every applicable state (working and valid published), `PROGRAM` for
-   * any other slot (including an unpublished promotion or demotion, or an inconsistent slot),
+   * Batch 4.5B-1 (PB11, Owner option B): for the safeguarding check only. `ORGANIZATION` when the
+   * duty's slot admits a protected substitute (a valid published ORGANIZATION revision and an
+   * ORGANIZATION working management), `PROGRAM` for any other slot (never published, a missing,
+   * CANCELLED or inconsistent published revision, or an unpublished promotion or demotion),
    * `null` for a duty without a slot.
    */
   readonly slotManagement: string | null;
@@ -145,8 +146,8 @@ export async function dutyFactsMany(
   >`
     SELECT o.id, o.person_id, o.program_id, o.position_id, o.local_date,
            e.kind::text AS holder_engagement_kind,
-           -- Batch 4.5B-1 (PB11): ORGANIZATION only when the slot admits a protected substitute
-           -- in every applicable state (working AND valid published); PROGRAM otherwise.
+           -- Batch 4.5B-1 (PB11, Owner option B): ORGANIZATION only when the slot admits a protected
+           -- substitute (valid published ORGANIZATION revision, working ORGANIZATION).
            CASE WHEN o.slot_id IS NULL THEN NULL
                 WHEN ${slotAdmitsProtectedSql(Prisma.raw('o.slot_id'))} THEN 'ORGANIZATION'
                 ELSE 'PROGRAM' END AS slot_management
