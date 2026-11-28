@@ -15,7 +15,7 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { type Actor, actorWith } from './access.js';
 import { signIn } from './identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './kiosk.js';
-import { ackUndeliverable } from './notifications.js';
+import { ackAttendance } from './notifications.js';
 import { withPreviewToken } from './publication.js';
 import { timetableClient } from './timetable.js';
 import { addDays } from './work.js';
@@ -203,11 +203,7 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
     },
     /** The publication request (with its preview token), ready to send. */
     async publicationBody(programId: string, date: string) {
-      return withPreviewToken(
-        t,
-        await fresh(),
-        ackUndeliverable({ programId, from: date, to: date }),
-      );
+      return withPreviewToken(t, await fresh(), ackAttendance({ programId, from: date, to: date }));
     },
     sendPublication(body: Record<string, unknown>) {
       return call(owner)('post', '/schedules/publications', body, randomUUID());

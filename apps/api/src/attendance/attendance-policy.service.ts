@@ -1,3 +1,4 @@
+import { requestPolicyRederivation } from './schedule-evidence.js';
 import { Injectable } from '@nestjs/common';
 import {
   type AttendanceBindingLevel,
@@ -445,6 +446,19 @@ export class AttendancePolicyService {
             input.reason,
             now,
           );
+          // Batch 4.5B-1 (Q3 P1, Q6): every target this policy is bound to on or after the
+          // revision's first day.
+          await requestPolicyRederivation(tx, {
+            effectiveFrom: input.effectiveFrom,
+            targets: (
+              await tx.$queryRaw<{ level: string; target_id: string }[]>`
+                SELECT level::text AS level, target_id FROM attendance_policy_bindings
+                WHERE policy_id = ${policyId}::uuid
+                  AND (effective_to IS NULL OR effective_to >= ${input.effectiveFrom}::date)`
+            ).map((b) => ({ level: b.level, targetId: b.target_id })),
+            sourceRef: policyId,
+            at: now,
+          });
           await tx.$executeRaw`
             UPDATE attendance_policies
             SET version = version + 1, updated_at = ${now}::timestamptz,
@@ -538,6 +552,13 @@ export class AttendancePolicyService {
             supersedesId: null,
             reason: input.reason,
           });
+          // Batch 4.5B-1 (Q3 P1, Q6): the bound target, from the binding's first day.
+          await requestPolicyRederivation(tx, {
+            effectiveFrom: input.effectiveFrom,
+            targets: [{ level, targetId }],
+            sourceRef: id,
+            at: this.clock.now(),
+          });
           await this.audit.record(
             {
               action: 'attendance.policy_binding.created',
@@ -616,6 +637,13 @@ export class AttendancePolicyService {
         effectiveFrom: input.effectiveFrom,
         supersedesId: id,
         reason: input.reason,
+      });
+      // Batch 4.5B-1 (Q3 P1, Q6): the bound target, from the replacement's first day.
+      await requestPolicyRederivation(tx, {
+        effectiveFrom: input.effectiveFrom,
+        targets: [{ level: current.level, targetId: current.target_id }],
+        sourceRef: successor,
+        at: this.clock.now(),
       });
       await this.audit.record(
         {
@@ -997,6 +1025,16 @@ export function mapPolicyDatabaseError(error: unknown): unknown {
   if (error instanceof AppException) return error;
   const cause = databaseCause(error);
   const message = cause.message ?? '';
+  // Batch 4.5B-1 (review L1): the policy producer's KEY SHARE locks can meet a publication's
+  // later Person batch (40P01) or outlast the transaction limit (P2028): retryable, nothing
+  // written.
+  const prismaCode = (error as { code?: unknown }).code;
+  if (cause.code === '40P01' || prismaCode === 'P2028') {
+    return new AppException('CONFLICT', {
+      detail:
+        'Attendance was being updated for the affected people. Nothing was changed; try again.',
+    });
+  }
   if (cause.code === '23P01' && message.includes('attendance_policy_bindings')) {
     return new AppException('POLICY_BINDING_CONFLICT', {
       detail: 'Another binding for this target covers those dates.',

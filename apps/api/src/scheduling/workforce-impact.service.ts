@@ -44,6 +44,7 @@ import {
   findingsOf,
 } from './eligibility.js';
 import { publicationOverlapCheck } from './overlap-detection.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 import { type Interval, localTimeOf, subtract } from './coverage-intervals.js';
 import {
   assessCoverageItems,
@@ -53,6 +54,15 @@ import {
 } from './coverage-substitute.js';
 import { CoverageService } from './coverage.service.js';
 import { writePublication } from './publication-writer.js';
+import { lockLatePersonsNowait, personsOfAssignments } from '../attendance/person-locks.js';
+import {
+  assignmentChangeRanges,
+  epbDaysOfSpans,
+  occurrencePersons,
+  personEpbDays,
+  publishedFacts,
+  spansOf,
+} from '../attendance/schedule-evidence.js';
 import { lockPresencePersons } from '../attendance-presence/presence-reconciliation.js';
 import { scheduleAccess, scheduleVisibleSql, scheduleWorkingSql } from './scheduling-access.js';
 import { cancelDutyCoverage, mapScheduleDatabaseErrors, timeFromDb } from './scheduling.service.js';
@@ -208,6 +218,8 @@ interface MoveOutcome {
   enforcement: boolean;
   undeliverable: ReadonlyMap<string, UndeliverableReason>;
   publicationId: string | null;
+  /** Batch 4.5B-1 (Q9): attendance Person-days the move's publication requests. */
+  attendanceDays: number;
 }
 
 /** The impact of a set of changes, computed under the caller's locks (or unlocked, preview). */
@@ -386,10 +398,15 @@ export class WorkforceImpactService {
       const rows = await reader.$queryRaw<Omit<DutyRow, 'dates'>[]>`
         SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.slot_id, o.template_id,
                o.local_date, o.local_start_time, o.local_end_time, o.start_at, o.end_at,
-               o.published_start_at, o.published_end_at, s.management::text AS slot_management,
+               o.published_start_at, o.published_end_at,
+               -- Batch 4.5B-1 (PB11): ORGANIZATION when the working OR the published management
+               -- is (an inconsistent published state fails closed).
+               CASE WHEN o.slot_id IS NULL THEN NULL
+                    WHEN ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })}
+                    THEN 'ORGANIZATION' ELSE 'PROGRAM' END AS slot_management,
                o.status::text AS status, o.revision, o.published_revision, o.published_live,
                o.version
-        FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+        FROM shift_occurrences o
         WHERE o.assignment_id = ${c.assignmentId}::uuid
           AND (o.status <> 'CANCELLED' OR o.published_live) AND ${cut}
         ORDER BY o.id`;
@@ -669,10 +686,10 @@ export class WorkforceImpactService {
     if (covered.length > 0) {
       const n = await reader.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM shift_occurrences o JOIN assignments a ON a.id = o.assignment_id
-        LEFT JOIN responsibility_slots sl ON sl.id = o.slot_id
         WHERE o.id = ANY(${covered}::uuid[])
           AND ${scheduleWorkingSql(acc, 'a', today, 'o.program_id')}
-          AND (sl.id IS NULL OR sl.management = 'PROGRAM' OR ${acc.manage.org && acc.workforceRead.org})`;
+          AND (o.slot_id IS NULL OR ${acc.manage.org && acc.workforceRead.org}
+               OR NOT ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })})`;
       if (Number(n[0]?.n ?? 0n) !== covered.length) return false;
     }
     const subs = [
@@ -1054,9 +1071,16 @@ export class WorkforceImpactService {
     const ids = s.duties.map((d) => d.id);
     // Batch 4.4 (review F1): Persons with live presence confirmations of these duties first.
     // (Re-review R3) including the coverage this assignment provides on other holders' duties.
+    // Batch 4.5B-1 (Q1, Q2): together with every other Person this resolution touches — the
+    // REASSIGN and REASSIGN_COVERAGE targets, the substitutes that may receive successors, the
+    // holders of the covered duties — in one ascending statement BEFORE any duty or coverage
+    // lock. Those Persons used to be locked only later (the REASSIGN_COVERAGE target and the
+    // successor holders), while this transaction held the duties: a substitute confirming one
+    // of them held its Person and waited for the duty, and the two transactions deadlocked.
     await lockPresencePersons(ctx.tx, {
       occurrenceIds: ids,
       coverageIds: s.provided.map((c) => c.id),
+      personIds: await WorkforceImpactService.resolutionPersons(ctx.tx, s, r),
     });
     if (ids.length > 0) {
       await ctx.tx
@@ -1359,6 +1383,88 @@ export class WorkforceImpactService {
    * a proposed one, otherwise DRAFT); a replacement of CONFIRMED coverage is confirmed in this
    * publication only when nothing would block or warn and the actor may publish it (P34B-9).
    */
+  /**
+   * Batch 4.5B-1 (Q1, Q2): every Person, other than the subject, that `apply` may lock, publish
+   * duties or coverage for, or move work to: REASSIGN targets (uncovered, slot and partly
+   * covered duties), the REASSIGN_COVERAGE target, the substitutes of the affected duties'
+   * confirmed coverage (ATTRIBUTE_TO_SUBSTITUTE successors) and the holders of the duties the
+   * changed assignment covers. Read before any lock: an assignment's Person never changes.
+   */
+  private static async resolutionPersons(
+    tx: Tx,
+    s: ImpactState,
+    r: ScheduleResolution,
+  ): Promise<string[]> {
+    const assignments = new Set<string>();
+    for (const a of [r.uncovered, r.slotDuties, r.partlyCovered?.uncovered]) {
+      if (a?.action === 'REASSIGN') assignments.add(a.toAssignmentId);
+    }
+    if (r.providedCoverage?.action === 'REASSIGN_COVERAGE') {
+      assignments.add(r.providedCoverage.toAssignmentId);
+    }
+    for (const c of s.provided) assignments.add(c.holder_assignment_id);
+    for (const d of s.duties) assignments.add(d.assignment_id);
+    return [
+      ...new Set([
+        ...(await personsOfAssignments(tx, assignments)),
+        ...s.confirmed.map((c) => c.substitute_person_id),
+        ...s.provided.map((c) => c.substitute_person_id),
+        // The holders and every substitute of the affected and covered duties: the attendance
+        // hook re-derives their days when the published facts change (superset, Q1).
+        ...(await occurrencePersons(tx, [
+          ...s.duties.map((d) => d.id),
+          ...s.provided.map((c) => c.occurrence_id),
+        ])),
+      ]),
+    ];
+  }
+
+  /**
+   * Batch 4.5B-1 (AT61, Q9): informational. The distinct evidence-or-projection-bearing
+   * Person-days that resolving this change would send for recomputation: the changed
+   * assignment's own days (its date or context change), and those of every holder and
+   * substitute of the affected and covered duties as published now. Counted, never listed;
+   * outside the impact token; read without locks (a preview).
+   */
+  private static async attendanceDaysAffected(
+    reader: Pick<Tx, '$queryRaw'>,
+    change: ImpactChange,
+    s: ImpactState,
+  ): Promise<number> {
+    const a = (
+      await reader.$queryRaw<
+        { person_id: string; start_date: Date; end_date: Date | null; status: string }[]
+      >`SELECT person_id, start_date, end_date, status::text AS status FROM assignments
+        WHERE id = ${change.assignmentId}::uuid`
+    )[0];
+    if (!a) return 0;
+    const before = {
+      start: fromDbDate(a.start_date),
+      end: a.end_date ? fromDbDate(a.end_date) : null,
+      status: a.status,
+    };
+    const date = change.date ?? before.start;
+    const ranges =
+      change.change === 'END'
+        ? assignmentChangeRanges(before, { ...before, end: date })
+        : change.change === 'START_LATER'
+          ? assignmentChangeRanges(before, { ...before, start: date })
+          : change.change === 'CANCEL'
+            ? assignmentChangeRanges(before, { ...before, status: 'CANCELLED' })
+            : assignmentChangeRanges(before, before, date);
+    const occurrences = [
+      ...new Set([...s.duties.map((d) => d.id), ...s.provided.map((c) => c.occurrence_id)]),
+    ];
+    const days = [
+      ...(await personEpbDays(reader, a.person_id, ranges)),
+      ...(await epbDaysOfSpans(
+        reader,
+        spansOf(occurrences, await publishedFacts(reader, occurrences)),
+      )),
+    ];
+    return new Set(days.map((d) => `${d.personId}|${d.date}`)).size;
+  }
+
   private async applyProvided(
     ctx: ImpactContext,
     s: ImpactState,
@@ -1404,7 +1510,9 @@ export class WorkforceImpactService {
       const target = r.providedCoverage.toAssignmentId;
       const sub = (await substituteFacts(ctx.tx, [target])).get(target);
       if (!sub) throw new AccessRefusal('NOT_FOUND', 'No assignment with this ID.');
-      await ctx.tx.$queryRaw`SELECT id FROM persons WHERE id = ${sub.personId}::uuid FOR UPDATE`;
+      // Batch 4.5B-1 (Q2): the target was locked by `apply` before any duty or coverage row;
+      // this transaction already holds it, so the NOWAIT backstop is granted at once.
+      await lockLatePersonsNowait(ctx.tx, [sub.personId]);
       const toConfirm: string[] = [];
       for (const c of s.provided) {
         if (c.status !== 'PROPOSED' && c.status !== 'DRAFT' && c.status !== 'CONFIRMED') {
@@ -1449,13 +1557,16 @@ export class WorkforceImpactService {
         ] as const);
         const pub = cov['schedules.publish'];
         // Review L1: as for successors, an organization-managed slot duty needs an
-        // organization-wide publisher.
+        // organization-wide publisher. Batch 4.5B-1 (PB8): organization-managed in its working
+        // OR published management (no slot is published here; neither an unpublished promotion
+        // nor an unpublished demotion loosens the restriction).
         const progs = await ctx.tx.$queryRaw<
           { id: string; program_id: string; org_slot: boolean }[]
         >`
-          SELECT c.id, c.program_id, coalesce(s.management = 'ORGANIZATION', false) AS org_slot
+          SELECT c.id, c.program_id,
+                 (o.slot_id IS NOT NULL
+                  AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })}) AS org_slot
           FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
-          LEFT JOIN responsibility_slots s ON s.id = o.slot_id
           WHERE c.id = ANY(${toConfirm}::uuid[])`;
         const allowed = progs
           .filter(
@@ -1665,22 +1776,33 @@ export class WorkforceImpactService {
       'schedules.publish',
     ] as const);
     const publish = cov['schedules.publish'];
+    // Batch 4.5B-1 (PB8, PB9): a successor is published without its slot, so its slot's published
+    // management stays in force; an organization-managed working OR published management needs
+    // an organization-wide publisher, and so does a slot without a valid published revision
+    // (the original was published, so its slot must be: fail closed).
     const rows =
       !publish.org && publish.programs.length === 0
         ? []
         : await ctx.tx.$queryRaw<{ id: string }[]>`
-      SELECT o.id FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      SELECT o.id FROM shift_occurrences o
       WHERE o.id = ANY(${candidates}::uuid[])
         AND (${publish.org} OR o.program_id = ANY(${[...publish.programs]}::uuid[]))
-        AND (o.slot_id IS NULL OR s.management = 'PROGRAM' OR ${publish.org})`;
+        AND (o.slot_id IS NULL OR ${publish.org}
+             OR NOT ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { requirePublished: true })})`;
     const ok = new Set(rows.map((r) => r.id));
     for (const id of candidates) if (!ok.has(id)) hold(id, 'NO_PUBLISH_PERMISSION');
     const allowed = candidates.filter((id) => ok.has(id));
     if (allowed.length === 0) return { allowed: [], held };
-    await ctx.tx.$queryRaw`
-      SELECT id FROM persons WHERE id IN (
-        SELECT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[]))
-      ORDER BY id FOR UPDATE`;
+    // Batch 4.5B-1 (Q2): the successors' Persons were locked before any duty or coverage row
+    // (`apply`, `executeMove`); held here, they are granted at once. A Person discovered only
+    // now is never waited for while the duties are held: the request is refused for a retry.
+    await lockLatePersonsNowait(
+      ctx.tx,
+      (
+        await ctx.tx.$queryRaw<{ person_id: string }[]>`
+          SELECT DISTINCT person_id FROM shift_occurrences WHERE id = ANY(${allowed}::uuid[])`
+      ).map((r) => r.person_id),
+    );
     const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed, {
       includeCoverage: true,
     });
@@ -2003,6 +2125,9 @@ export class WorkforceImpactService {
           : 0,
         fullyCovered: detailed ? s.duties.filter((d) => s.categories.get(d.id) === 'H3').length : 0,
         providedCoverage: detailed ? s.provided.length : 0,
+        attendanceDaysAffected: detailed
+          ? await WorkforceImpactService.attendanceDaysAffected(this.prisma, change, s)
+          : 0,
       },
       categories: {
         H1: detailed ? s.duties.filter(inCategory('H1')).map(duty) : [],
@@ -2145,15 +2270,19 @@ export class WorkforceImpactService {
     const toStart = fromDbDate(a.to.start_date);
     const toEnd = a.to.end_date ? fromDbDate(a.to.end_date) : null;
     // Batch 4.4 (review F1): Persons with live presence confirmations of the duties that may
-    // move are locked before the duties.
+    // move are locked before the duties. Batch 4.5B-1 (Q1, Q2): with every holder and
+    // substitute of those duties (the moving Person; coverage is a blocker, P34B-8, so normally
+    // nobody else), so no Person is ever locked after the duties.
+    const movable = (
+      await tx.$queryRaw<{ id: string }[]>`
+        SELECT o.id FROM shift_occurrences o
+        WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
+          AND o.local_date >= ${fromDate}::date
+          AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
+    ).map((r) => r.id);
     await lockPresencePersons(tx, {
-      occurrenceIds: (
-        await tx.$queryRaw<{ id: string }[]>`
-          SELECT o.id FROM shift_occurrences o
-          WHERE o.assignment_id = ${a.from.id}::uuid AND o.status <> 'CANCELLED'
-            AND o.local_date >= ${fromDate}::date
-            AND least(o.start_at, coalesce(o.published_start_at, o.start_at)) > ${now}::timestamptz`
-      ).map((r) => r.id),
+      occurrenceIds: movable,
+      personIds: await occurrencePersons(tx, movable),
     });
     const duties = await tx.$queryRaw<
       (DutyRow & { label: string | null; end_day_offset: number })[]
@@ -2214,6 +2343,7 @@ export class WorkforceImpactService {
       enforcement: await enforcementActive(tx),
       undeliverable: new Map(),
       publicationId: null,
+      attendanceDays: 0,
     };
     if (blockers.length > 0) return outcome;
 
@@ -2285,6 +2415,7 @@ export class WorkforceImpactService {
       });
       outcome.publicationId = written.id;
       outcome.undeliverable = written.undeliverable;
+      outcome.attendanceDays = written.attendanceDaysRequested;
     }
     // The successors' findings on the destination (shown even before activation, like the
     // publication preview), reported against the duty that is moved.
@@ -2562,6 +2693,7 @@ export class WorkforceImpactService {
       eligibility: o.findings,
       undeliverable,
       acknowledgementsRequired: undeliverable.count > 0 ? ['UNDELIVERABLE_RECIPIENTS'] : [],
+      attendanceDaysAffected: o.attendanceDays,
       previewToken: canMove ? this.moveToken(auth, o) : null,
     };
   }

@@ -5,7 +5,7 @@ import type {
   EligibilityFinding,
 } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import {
   type DutyEvaluation,
   type EligibilitySnapshot,
@@ -13,6 +13,7 @@ import {
   findingsOf,
   snapshotOf,
 } from './eligibility.js';
+import { slotAdmitsProtectedSql, slotNeedsOrganizationSql } from './slot-management.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 
@@ -51,6 +52,13 @@ export interface DutyFacts {
   readonly positionId: string;
   readonly localDate: Date;
   readonly holderEngagementKind: string;
+  /**
+   * Batch 4.5B-1 (PB11, Owner option B): for the safeguarding check only. `ORGANIZATION` when the
+   * duty's slot admits a protected substitute (a valid published ORGANIZATION revision and an
+   * ORGANIZATION working management), `PROGRAM` for any other slot (never published, a missing,
+   * CANCELLED or inconsistent published revision, or an unpublished promotion or demotion),
+   * `null` for a duty without a slot.
+   */
   readonly slotManagement: string | null;
 }
 
@@ -137,11 +145,15 @@ export async function dutyFactsMany(
     }[]
   >`
     SELECT o.id, o.person_id, o.program_id, o.position_id, o.local_date,
-           e.kind::text AS holder_engagement_kind, s.management::text AS slot_management
+           e.kind::text AS holder_engagement_kind,
+           -- Batch 4.5B-1 (PB11, Owner option B): ORGANIZATION only when the slot admits a protected
+           -- substitute (valid published ORGANIZATION revision, working ORGANIZATION).
+           CASE WHEN o.slot_id IS NULL THEN NULL
+                WHEN ${slotAdmitsProtectedSql(Prisma.raw('o.slot_id'))} THEN 'ORGANIZATION'
+                ELSE 'PROGRAM' END AS slot_management
     FROM shift_occurrences o
     JOIN assignments a ON a.id = o.assignment_id
     JOIN engagements e ON e.id = a.engagement_id
-    LEFT JOIN responsibility_slots s ON s.id = o.slot_id
     WHERE o.id = ANY(${[...new Set(occurrenceIds)]}::uuid[])`;
   return new Map(
     rows.map((r) => [
@@ -351,6 +363,9 @@ export async function substituteConflicts(
       sameAssignment = true;
       continue;
     }
+    // Batch 4.5B-1 (PB8): a program-scope authorization counts only when neither slot is
+    // organization-managed in its working OR published management (this check precedes the
+    // publication, which re-checks against the post-publication state).
     const auth = await reader.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM overlap_authorizations a
@@ -359,9 +374,9 @@ export async function substituteConflicts(
                 AND a.program_a_id = ${q.programId}::uuid AND a.program_b_id = ${r.program_id}::uuid)
             OR (a.assignment_b_id = ${q.assignmentId}::uuid AND a.assignment_a_id = ${r.assignment_id}::uuid
                 AND a.program_b_id = ${q.programId}::uuid AND a.program_a_id = ${r.program_id}::uuid))
-          AND (a.approver_scope = 'ORGANIZATION' OR NOT EXISTS (
-                SELECT 1 FROM responsibility_slots s
-                WHERE s.id IN (${q.slotId}::uuid, ${r.slot_id}::uuid) AND s.management = 'ORGANIZATION'))
+          AND (a.approver_scope = 'ORGANIZATION' OR NOT (
+                ${slotNeedsOrganizationSql(Prisma.sql`${q.slotId}::uuid`, { failClosed: true })}
+                OR ${slotNeedsOrganizationSql(Prisma.sql`${r.slot_id}::uuid`, { failClosed: true })}))
           AND CASE a.kind
                 WHEN 'STANDING' THEN a.valid_from IS NULL
                   OR (${q.localDate}::date >= a.valid_from AND ${r.local_date}::date >= a.valid_from)

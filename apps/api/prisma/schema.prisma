@@ -2807,6 +2807,8 @@ enum AttendanceRecomputeReason {
   OVERLAP_REVOKED
   ASSIGNMENT_CHANGED
   RECALCULATION
+  OVERLAP_AUTHORIZED
+  POLICY_CHANGED
 
   @@map("attendance_recompute_reason")
 }

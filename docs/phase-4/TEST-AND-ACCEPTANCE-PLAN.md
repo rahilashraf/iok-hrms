@@ -236,6 +236,21 @@ Backend evidence: `attendance-derivation.int-spec.ts` (I, C), `attendance-deriva
 | AT85                   | Deferred           | —                                                                                                                                         | 4.6 (Q3)                                                                  |
 | AT60, AT61, AT75, AT80 | Not in 4.5A        | —                                                                                                                                         | 4.5B (AT75 approval part 4.6)                                             |
 
+### 1.7 Batch 4.5B-1 acceptance status (OPEN-DECISIONS §0j)
+
+I = integration, C = concurrency barrier, U = unit. Not claimed: the API read parts (4.5B-2), approval invalidation and `409 ATTENDANCE_RECOMPUTE_PENDING` (4.6), AT85 (4.6), any browser-level attendance UI.
+
+| AT                      | Status after 4.5B-1             | Evidence                                                                                                                                                                                                                                                 |
+| ----------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AT31                    | Partial (trigger complete)      | An end moved back over processed evidence and a backdated assignment request the evidence day; re-derived (I). Mid-day transfer read view: 4.5B-2                                                                                                        |
+| AT60                    | Complete (4.5B-1 part)          | Material re-time, cancellation and coverage-only change warn with occurrence subjects; no acknowledgement → 409; acknowledged (also twice) → published, requested, re-derived; cosmetic and discard: nothing (I); W2 (I, C1). Approval invalidation: 4.6 |
+| AT61                    | Complete                        | `attendanceDaysAffected` in the impact and Move previews; no identities; started-duty protections unchanged (I)                                                                                                                                          |
+| AT74                    | Complete (trigger part)         | Creation and revocation enqueue the instant's day; application-clock instants after the Person lock; never retroactive (I, C3, the 4.5A race)                                                                                                            |
+| AT75                    | Partial                         | Coverage-only change: warned, both holder and substitute requested, the hash changes after re-derivation (I). Approval part: 4.6                                                                                                                         |
+| AT76                    | Partial (Phase 3 path complete) | Requests written by the publication transaction remain pending until drained (I, C5). `409 ATTENDANCE_RECOMPUTE_PENDING`: 4.6                                                                                                                            |
+| AT80                    | Complete (re-measured)          | Capture during a publication of 400 re-timed duties within targets (performance, BATCH-4.5B1-LOCAL-VERIFICATION)                                                                                                                                         |
+| AT21, AT21b, AT30, AT82 | Unchanged by 4.5B-1             | Their API read parts are 4.5B-2                                                                                                                                                                                                                          |
+
 ## 2. Deterministic concurrency tests
 
 Every race in CONCURRENCY §4 is a barrier test.

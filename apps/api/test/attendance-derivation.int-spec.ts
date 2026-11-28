@@ -19,15 +19,26 @@ import {
   PhysicalRecomputeJob,
 } from '../src/attendance-jobs/physical-recompute.job.js';
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
+import { inputWatermark, loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
 import { ManualClock } from '../src/common/clock.js';
+import { Prisma } from '../src/generated/prisma/client.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import {
+  type OverlapState,
+  overlapPairs,
+  publicationOverlapCheck,
+} from '../src/scheduling/overlap-detection.js';
+import { dutyFacts } from '../src/scheduling/coverage-substitute.js';
+import { slotNeedsOrganizationSql } from '../src/scheduling/slot-management.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
+import { type Actor, actorWith, actorWithPermissions, grantRole } from './support/access.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
-import { ackUndeliverable } from './support/notifications.js';
+import { ackAttendance, UNDELIVERABLE } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
 import { connect } from './support/schedule-sql.js';
+import { assignmentVersion } from './support/schedules.js';
+import { customRole, scopedActor } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays } from './support/work.js';
@@ -233,7 +244,7 @@ describe('full attendance derivation (PostgreSQL)', () => {
   }
   async function publish(programId: string, date: string, to = date) {
     await freshOwner();
-    const body = await withPreviewToken(t, owner, ackUndeliverable({ programId, from: date, to }));
+    const body = await withPreviewToken(t, owner, ackAttendance({ programId, from: date, to }));
     ok(await call(owner)('post', '/schedules/publications', body, randomUUID()), 201, (v) => v);
   }
   async function authorize(m: Member, a: string, b: string): Promise<string> {
@@ -1141,6 +1152,1388 @@ describe('full attendance derivation (PostgreSQL)', () => {
   });
 
   // =============================================================================================
+  // Batch 4.5B-1 (OPEN-DECISIONS §0j): durable recompute triggers, the attendance-evidence
+  // publication warning (P4-D20 option B, W2) and the informational impact counts.
+  // =============================================================================================
+  describe('Batch 4.5B-1: recompute triggers, publication warning and impact counts', () => {
+    const requestsOf = (personId: string) =>
+      prisma.attendanceRecomputeRequest.findMany({
+        where: { personId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    const pendingOf = async (personId: string) =>
+      (await requestsOf(personId)).filter((r) => r.processedAt === null);
+    const dateOf = (r: { localDate: Date }) => r.localDate.toISOString().slice(0, 10);
+    async function clockIn(m: Member) {
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who.interactionToken, 'CLOCK_IN')).status).toBe(201);
+    }
+    async function clockOut(m: Member) {
+      const who = ok(await k.identify(m.cred!.number, m.cred!.pin), 200, (v) =>
+        kioskIdentifyResponseSchema.parse(v),
+      );
+      expect((await k.capture(who.interactionToken, 'CLOCK_OUT')).status).toBe(201);
+    }
+    async function edit(occurrenceId: string, body: Record<string, unknown>) {
+      await freshOwner();
+      const occ = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occurrenceId } });
+      ok(
+        await call(owner)('patch', `/schedules/occurrences/${occurrenceId}`, {
+          version: occ.version,
+          reason: 'Synthetic change',
+          ...body,
+        }),
+        200,
+        (v) => v,
+      );
+    }
+    async function previewOf(programId: string, date: string) {
+      await freshOwner();
+      return ok(
+        await call(owner)(
+          'get',
+          `/schedules/publications/preview?programId=${programId}&from=${date}&to=${date}`,
+        ),
+        200,
+        (v) =>
+          v as {
+            previewToken: string;
+            warnings: { code: string; subjectIds: string[] }[];
+          },
+      );
+    }
+    const attendanceWarning = (p: { warnings: { code: string; subjectIds: string[] }[] }) =>
+      p.warnings.find((w) => w.code === 'ATTENDANCE_EVIDENCE_AFFECTED') ?? null;
+    async function sendPublication(
+      programId: string,
+      date: string,
+      token: string,
+      acknowledge: string[],
+    ) {
+      await freshOwner();
+      return call(owner)(
+        'post',
+        '/schedules/publications',
+        { programId, from: date, to: date, previewToken: token, acknowledgeWarnings: acknowledge },
+        randomUUID(),
+      );
+    }
+    const UND = 'UNDELIVERABLE_RECIPIENTS';
+    const EVID = 'ATTENDANCE_EVIDENCE_AFFECTED';
+    /** A school member clocked in early (08:50) for a 09:00–12:00 duty: open, unstarted duty. */
+    async function arrivedEarly() {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      await drain();
+      return { m, date, occ };
+    }
+
+    it('AT60: a material re-time of a duty with evidence needs the acknowledgement; afterwards the processed day is re-derived', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      // The day was processed (PROVISIONAL: the session is open); nothing is pending.
+      expect(await pendingOf(m.id)).toEqual([]);
+      await edit(occ.id, { localStartTime: '09:30', localEndTime: '12:00' });
+      const p = await previewOf(programs.school, date);
+      // Subjects are occurrence ids only (no Person, time or name).
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      const refused = await sendPublication(programs.school, date, p.previewToken, [UND]);
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        409,
+        'WARNINGS_UNACKNOWLEDGED',
+      ]);
+      // Nothing was published or requested.
+      expect(await pendingOf(m.id)).toEqual([]);
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID, EVID])).status,
+      ).toBe(201);
+      // The durable request, written by the publication (the evidence is preserved).
+      const pending = await pendingOf(m.id);
+      expect(pending.map((r) => [dateOf(r), r.reason])).toEqual([[date, 'PUBLICATION']]);
+      moveTo(at(date, '12:00'));
+      await clockOut(m);
+      await drain();
+      const school = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.school);
+      expect(school.map((a) => [a.startAt.getTime(), a.endAt.getTime()])).toEqual([
+        [at(date, '09:30'), at(date, '12:00')],
+      ]);
+      expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+    });
+
+    it('a cosmetic label change raises no warning and enqueues nothing; the hash is unchanged', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      await edit(occ.id, { label: 'Synthetic relabelled duty' });
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toBeNull();
+      expect((await sendPublication(programs.school, date, p.previewToken, [UND])).status).toBe(
+        201,
+      );
+      expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    it('a cancellation with evidence warns; after publication the time becomes unscheduled', async () => {
+      const { m, date, occ } = await arrivedEarly();
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${occ.id}/cancel`, {
+          version: (await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } }))
+            .version,
+          reasonCategory: 'SCHEDULE_CHANGE',
+          reason: 'Synthetic cancellation',
+        }),
+        200,
+        (v) => v,
+      );
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toEqual([date]);
+      moveTo(at(date, '10:00'));
+      await clockOut(m);
+      await drain();
+      expect((await allocations(m.id)).map((a) => a.role)).toEqual(['UNSCHEDULED']);
+    });
+
+    it('a coverage-only change (AT75) warns and re-derives both the holder and the substitute', async () => {
+      const m = await member(['school'], { pin: true });
+      const sub = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      await clockIn(sub);
+      await drain();
+      const before = (await dayRow(m.id, date)).derivationHash;
+      await freshOwner();
+      const req = coverageRequirementSchema.parse(
+        ok(
+          await call(owner)('post', `/schedules/occurrences/${occ.id}/coverage-requirements`, {
+            reasonCategory: 'ILLNESS',
+            releaseState: 'RELEASED',
+            localStartTime: '10:00',
+            localEndTime: '12:00',
+          }),
+          201,
+          (v) => v,
+        ),
+      );
+      ok(
+        await call(owner)('post', `/schedules/coverage-requirements/${req.id}/assignments`, {
+          substituteAssignmentId: sub.a.school,
+          localStartTime: '10:00',
+          localEndTime: '12:00',
+          payArrangement: 'SEPARATELY_PAID',
+        }),
+        201,
+        (v) => coverageAssignmentSchema.parse(v),
+      );
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, date, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toEqual([date]);
+      expect((await pendingOf(sub.id)).map(dateOf)).toEqual([date]);
+      moveTo(at(date, '12:00'));
+      await clockOut(m);
+      await clockOut(sub);
+      await drain();
+      expect((await dayRow(m.id, date)).derivationHash).not.toEqual(before);
+      const subAlloc = (await allocations(sub.id)).filter((a) => a.role === 'COVERAGE');
+      expect(subAlloc.map((a) => [a.startAt.getTime(), a.endAt.getTime()])).toEqual([
+        [at(date, '10:00'), at(date, '12:00')],
+      ]);
+    });
+
+    it('W2: evidence recorded after the preview gives WARNINGS_UNACKNOWLEDGED; another change after it stays PUBLICATION_PREVIEW_STALE', async () => {
+      // New evidence only.
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const occ = await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      await edit(occ.id, { localStartTime: '09:15', localEndTime: '12:00' });
+      const p = await previewOf(programs.school, date);
+      expect(attendanceWarning(p)).toBeNull();
+      moveTo(at(date, '08:50'));
+      await clockIn(m);
+      const r = await sendPublication(programs.school, date, p.previewToken, [UND, EVID]);
+      expect([r.status, (r.body as { code?: string }).code]).toEqual([
+        409,
+        'WARNINGS_UNACKNOWLEDGED',
+      ]);
+      expect((r.body as { publicationWarnings?: unknown }).publicationWarnings).toEqual([
+        { code: EVID, subjectIds: [occ.id] },
+      ]);
+      // An unrelated change after the preview (another duty edited): stale, as before.
+      const other = await duty(m.a.school!, date, '13:00', '14:00');
+      const p2 = await previewOf(programs.school, date);
+      await edit(other.id, { localStartTime: '13:30', localEndTime: '14:00' });
+      const r2 = await sendPublication(programs.school, date, p2.previewToken, [UND, EVID]);
+      expect([r2.status, (r2.body as { code?: string }).code]).toEqual([
+        409,
+        'PUBLICATION_PREVIEW_STALE',
+      ]);
+      // Neither published anything.
+      const occRow = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      expect(occRow.publishedRevision).not.toBe(occRow.revision);
+    });
+
+    it('a discard of a pending change enqueues nothing (no material published change)', async () => {
+      const { m, occ } = await arrivedEarly();
+      await edit(occ.id, { localStartTime: '09:30', localEndTime: '12:00' });
+      await freshOwner();
+      const row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+      ok(
+        await call(owner)('post', `/schedules/occurrences/${occ.id}/discard-change`, {
+          version: row.version,
+        }),
+        200,
+        (v) => v,
+      );
+      expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    it('an overnight session: re-timing the next-day duty requests the owner date (the day before)', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const next = addDays(date, 1);
+      nextDay();
+      const occ = await duty(m.a.school!, next, '01:00', '03:00');
+      await publish(programs.school, next);
+      // An open overnight session (owned by `date`) running into the next-day duty.
+      moveTo(at(date, '22:00'));
+      await clockIn(m);
+      await drain();
+      moveTo(at(next, '00:40'));
+      await edit(occ.id, { localStartTime: '00:50', localEndTime: '03:00' });
+      const p = await previewOf(programs.school, next);
+      expect(attendanceWarning(p)).toEqual({ code: EVID, subjectIds: [occ.id] });
+      expect(
+        (await sendPublication(programs.school, next, p.previewToken, [UND, EVID])).status,
+      ).toBe(201);
+      expect((await pendingOf(m.id)).map(dateOf)).toContain(date);
+    });
+
+    it('AT61: the impact preview counts affected attendance days (no identities); Move counts too', async () => {
+      const m = await member(['school', 'hifdh'], { pin: true });
+      const date = nextDay();
+      await duty(m.a.school!, date, '09:00', '12:00');
+      await publish(programs.school, date);
+      await session(m.id, at(date, '09:00'), at(date, '12:00'));
+      // A date far from every derived window (no evidence or projection on it).
+      nextDay();
+      nextDay();
+      nextDay();
+      const later = nextDay();
+      await duty(m.a.school!, later, '09:00', '12:00');
+      await publish(programs.school, later);
+      await drain();
+      await freshOwner();
+      const preview = ok(
+        await call(owner)(
+          'get',
+          `/assignments/${m.a.school}/schedule-impact?change=END&date=${addDays(date, -1)}`,
+        ),
+        200,
+        (v) => v as { counts: { attendanceDaysAffected: number } },
+      );
+      // The evidence day (and its derived neighbours) would be recomputed; no Person ids.
+      expect(preview.counts.attendanceDaysAffected).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(preview.counts)).not.toContain(m.id);
+      const mp = ok(
+        await call(owner)(
+          'get',
+          `/schedules/assignments/${m.a.school}/move-future-duties/preview?toAssignmentId=${m.a.hifdh}&fromDate=${later}`,
+        ),
+        200,
+        (v) => v as { attendanceDaysAffected: number },
+      );
+      expect(mp.attendanceDaysAffected).toBe(0);
+    });
+
+    it('AT74/Q5: an approval takes effect at the application clock after the Person lock, never retroactively; the creation and revocation enqueue the day', async () => {
+      const m = await member(['school', 'hifdh'], { pin: true });
+      const date = nextDay();
+      // A first authorization lets the overlap be published; it is revoked at 10:00.
+      const first = await authorize(m, m.a.school!, m.a.hifdh!);
+      await duty(m.a.school!, date, '08:30', '15:30');
+      await duty(m.a.hifdh!, date, '11:00', '13:00');
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      moveTo(at(date, '08:30'));
+      await clockIn(m);
+      await drain();
+      moveTo(at(date, '10:00'));
+      await freshOwner();
+      const firstRow = await prisma.overlapAuthorization.findUniqueOrThrow({
+        where: { id: first },
+      });
+      ok(
+        await call(owner)('post', `/schedules/overlap-authorizations/${first}/revoke`, {
+          version: firstRow.version,
+          reason: 'Synthetic revocation',
+        }),
+        200,
+        (v) => v,
+      );
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'OVERLAP_REVOKED',
+      ]);
+      await drain();
+      // Approved again at 12:00 while the session is open: 11:00–12:00 stays UNAUTHORIZED.
+      moveTo(at(date, '12:00'));
+      const id = await authorize(m, m.a.school!, m.a.hifdh!);
+      const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id } });
+      expect(row.approvedAt.getTime()).toBeGreaterThanOrEqual(at(date, '12:00'));
+      expect(row.approvedAt.getTime()).toBeLessThan(at(date, '12:01'));
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'OVERLAP_AUTHORIZED',
+      ]);
+      moveTo(at(date, '15:30'));
+      await clockOut(m);
+      await drain();
+      const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h.map((a) => [a.startAt.getTime(), a.overlapStatus])).toEqual([
+        [at(date, '11:00'), 'UNAUTHORIZED'],
+        [row.approvedAt.getTime(), 'AUTHORIZED'],
+      ]);
+      // A later revocation (after the session) changes nothing earlier (Q2).
+      moveTo(at(date, '16:00'));
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/schedules/overlap-authorizations/${id}/revoke`, {
+          version: row.version,
+          reason: 'Synthetic revocation',
+        }),
+        200,
+        (v) => v,
+      );
+      await drain();
+      const h2 = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
+      expect(h2.map((a) => a.overlapStatus)).toEqual(['UNAUTHORIZED', 'AUTHORIZED']);
+    });
+
+    it('AT31 (Q7): an assignment end moved back over processed evidence re-derives those days; a backdated assignment does too', async () => {
+      const m = await member(['school']);
+      const date = nextDay();
+      // Unscheduled evidence (no duty): the assignment is a candidate for it (P4-D15).
+      await session(m.id, at(date, '09:00'), at(date, '12:00'));
+      await drain();
+      expect(await pendingOf(m.id)).toEqual([]);
+      // Ending the assignment the day before the evidence, after the fact (Q7: current dates).
+      await freshOwner();
+      const a = await prisma.assignment.findUniqueOrThrow({ where: { id: m.a.school! } });
+      const endBody = {
+        version: a.version,
+        endDate: addDays(date, -1),
+        endReasonCategory: 'COMPLETED',
+        reason: 'Synthetic end',
+      };
+      const first = await call(owner)('post', `/assignments/${a.id}/end`, endBody);
+      const token = (first.body as { scheduleImpact?: { impactToken?: string } }).scheduleImpact
+        ?.impactToken;
+      const res = token
+        ? await call(owner)(
+            'post',
+            `/assignments/${a.id}/end`,
+            {
+              ...endBody,
+              scheduleResolution: {
+                impactToken: token,
+                uncovered: { action: 'CANCEL' },
+                acknowledgeWarnings: [UND],
+              },
+            },
+            randomUUID(),
+          )
+        : first;
+      expect(res.status).toBe(200);
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toContainEqual([
+        date,
+        'ASSIGNMENT_CHANGED',
+      ]);
+      await drain();
+      expect(await pendingOf(m.id)).toEqual([]);
+      expect((await allocations(m.id)).map((x) => x.role)).toEqual(['UNSCHEDULED']);
+      // A backdated new assignment far from the evidence requests nothing; one covering the
+      // evidence day requests it again (it is a new candidate for the unscheduled time).
+      const eng = a.engagementId;
+      await t.assignment(owner, eng, {
+        positionId: position,
+        programId: programs.hifdh,
+        startDate: addDays(date, -40),
+        endDate: addDays(date, -35),
+      });
+      expect(await pendingOf(m.id)).toEqual([]);
+      await t.assignment(owner, eng, {
+        positionId: position,
+        programId: programs.hifdh,
+        startDate: addDays(date, -1),
+      });
+      const after = (await pendingOf(m.id)).map((r) => [dateOf(r), r.reason]);
+      expect(after).toContainEqual([date, 'ASSIGNMENT_CHANGED']);
+      expect(new Set(after.map((x) => x[1]))).toEqual(new Set(['ASSIGNMENT_CHANGED']));
+    });
+
+    it('M3 (Owner option A): the derivation uses the PUBLISHED slot management — a draft, a reverted draft and a later publication', async () => {
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      // A published, PROGRAM-managed School slot held by the member and an overlapping Hifdh
+      // duty; the overlap is authorized at PROGRAM scope (valid only for program-managed slots).
+      const cell = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:dhuhr',
+            localStartTime: '09:00',
+            localEndTime: '10:00',
+            holders: [{ assignmentId: m.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell('PROGRAM'));
+      await duty(m.a.hifdh!, date, '09:30', '10:00');
+      const [lo, hi] = [m.a.school!, m.a.hifdh!].sort();
+      const program = (id: string) => (id === m.a.school ? programs.school : programs.hifdh);
+      await prisma.$executeRaw`
+        INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
+          program_a_id, program_b_id, kind, compatibility_statement, reason, approver_scope,
+          approved_by_id, approved_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${lo}::uuid, ${hi}::uuid,
+                ${program(lo!)}::uuid, ${program(hi!)}::uuid, 'STANDING',
+                'Synthetic: compatible duties.', 'Synthetic program-scope approval', 'PROGRAM',
+                ${owner.user.id}::uuid, ${new Date(at(date, '00:00') - 86_400_000)}::timestamptz)`;
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: { programId: programs.school, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      expect(slot.management).toBe('PROGRAM');
+      // Before the slot starts, a DRAFT reclassifies it as organization-managed (never
+      // published). Saving a draft enqueues nothing.
+      await t.save(owner, cell('ORGANIZATION'));
+      const draft = await prisma.responsibilitySlot.findUniqueOrThrow({ where: { id: slot.id } });
+      expect([draft.management, draft.publishedRevision === draft.revision]).toEqual([
+        'ORGANIZATION',
+        false,
+      ]);
+      expect(await prisma.attendanceRecomputeRequest.count({ where: { personId: m.id } })).toBe(0);
+      // The duties happen while the draft is pending.
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      await drain();
+      // Published state only: the slot is PROGRAM-managed for attendance, so the program-scope
+      // authorization holds. (The working value would make the overlap UNAUTHORIZED.)
+      const hifdh = () =>
+        allocations(m.id).then((rows) => rows.filter((a) => a.assignmentId === m.a.hifdh));
+      expect((await hifdh()).map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
+      const derived = (await dayRow(m.id, date)).derivationHash;
+      // Re-deriving while the draft is still pending reproduces the same result and hash.
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${date}::date, 'RECALCULATION', now())`;
+      await drain();
+      expect((await hifdh()).map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
+      expect((await dayRow(m.id, date)).derivationHash).toEqual(derived);
+      // The published revision is what counts: its recorded management is still PROGRAM.
+      const published = await prisma.responsibilitySlotRevision.findUniqueOrThrow({
+        where: { slotId_revision: { slotId: slot.id, revision: draft.publishedRevision! } },
+      });
+      expect(published.management).toBe('PROGRAM');
+    });
+
+    it('M3 (Owner option A): published slot state through draft, publication and a later contrary draft — inputs, watermark and the publication request', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      const body = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:asr',
+            localStartTime: '15:00',
+            localEndTime: '16:00',
+            holders: [{ assignmentId: m.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, body('PROGRAM'));
+      await publish(programs.school, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${date}T00:00:00Z`),
+          seriesKey: 'salah:asr',
+        },
+      });
+      const probe = () =>
+        prisma.$transaction(async (tx) => ({
+          org: (await loadWindow(tx, m.id, date)).orgManagedSlots.has(slot.id),
+          watermark: await inputWatermark(tx, m.id, date),
+        }));
+      const published = await probe();
+      expect(published.org).toBe(false);
+      // A draft reclassification changes neither the inputs nor the watermark.
+      await t.save(owner, body('ORGANIZATION'));
+      expect(await probe()).toEqual(published);
+      // Reverting the draft (the draft is discarded by saving the published value back).
+      await t.save(owner, body('PROGRAM'));
+      expect(await probe()).toEqual(published);
+      // Publishing the reclassification changes both, and enqueues the evidence-bearing day:
+      // an early clock-in (open session) overlaps the slot duty.
+      await t.save(owner, body('ORGANIZATION'));
+      moveTo(at(date, '14:50'));
+      await clockIn(m);
+      await drain();
+      await publish(programs.school, date);
+      const after = await probe();
+      expect(after.org).toBe(true);
+      expect(after.watermark).not.toEqual(published.watermark);
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'PUBLICATION'],
+      ]);
+      await drain();
+      // Historical published state: a later contrary draft (with evidence on the day) changes
+      // neither the published value nor the watermark, and enqueues nothing.
+      await t.save(owner, body('PROGRAM'));
+      expect(await probe()).toEqual(after);
+      expect(await pendingOf(m.id)).toEqual([]);
+    });
+
+    // ---------------------------------------------------------------------------------------
+    // PB8 / PB9 (Owner-approved corrections): Phase 3 reads a slot's management in the state it
+    // checks — PUBLISHED: the published revision's; POST_PUBLICATION: the working management of
+    // the slots the operation publishes, the published one of the others; WORKING: the draft.
+    // Each assertion marked (W) fails if the check reads the WORKING management instead.
+    // ---------------------------------------------------------------------------------------
+    /**
+     * A published School slot (`management`) held by a new member at 09:00–10:00, an
+     * overlapping published Hifdh duty 09:30–10:00, and a STANDING authorization at `scope`.
+     */
+    async function pb8World(
+      management: 'PROGRAM' | 'ORGANIZATION',
+      scope: 'PROGRAM' | 'ORGANIZATION',
+    ) {
+      const m = await member(['school', 'hifdh']);
+      const date = nextDay();
+      const cell = (value: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:dhuhr',
+            localStartTime: '09:00',
+            localEndTime: '10:00',
+            holders: [{ assignmentId: m.a.school }],
+            management: value,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell(management));
+      await duty(m.a.hifdh!, date, '09:30', '10:00');
+      // Published under an organization-wide approval (valid for either management), which is
+      // then replaced by the approval at `scope` (one ACTIVE STANDING approval per pair).
+      const setup = await pb8Authorize(m, date, 'ORGANIZATION');
+      await publish(programs.school, date);
+      await publish(programs.hifdh, date);
+      await pb8Revoke(setup);
+      const authId = await pb8Authorize(m, date, scope);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: { programId: programs.school, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      const hifdhDuty = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { assignmentId: m.a.hifdh!, localDate: new Date(`${date}T00:00:00Z`) },
+      });
+      expect([slot.management, slot.publishedRevision]).toEqual([management, slot.revision]);
+      return { m, date, cell, slot, hifdhDuty: hifdhDuty.id, authId };
+    }
+    async function pb8Authorize(
+      m: Member,
+      date: string,
+      scope: 'PROGRAM' | 'ORGANIZATION',
+    ): Promise<string> {
+      const [lo, hi] = [m.a.school!, m.a.hifdh!].sort();
+      const program = (id: string) => (id === m.a.school ? programs.school : programs.hifdh);
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
+          program_a_id, program_b_id, kind, compatibility_statement, reason, approver_scope,
+          approved_by_id, approved_at)
+        VALUES (${id}::uuid, ${m.id}::uuid, ${lo}::uuid, ${hi}::uuid,
+                ${program(lo!)}::uuid, ${program(hi!)}::uuid, 'STANDING',
+                'Synthetic: compatible duties.', 'Synthetic approval',
+                ${scope}, ${owner.user.id}::uuid,
+                ${new Date(at(date, '00:00') - 86_400_000)}::timestamptz)`;
+      return id;
+    }
+    const pb8Revoke = (id: string) => prisma.$executeRaw`
+      UPDATE overlap_authorizations SET status = 'REVOKED', revoked_at = now(),
+        revoked_by_id = ${owner.user.id}::uuid, revoke_reason = 'Synthetic', version = version + 1
+      WHERE id = ${id}::uuid`;
+    /** The authorization applied to each of the member's overlaps in `state`. */
+    const classify = async (m: Member, state: OverlapState) =>
+      (await overlapPairs(prisma, state, { personIds: [m.id] })).map((r) => r.authorization_id);
+    const needsOrg = async (slotId: string, requirePublished = false) =>
+      (
+        await prisma.$queryRaw<{ v: boolean }[]>`
+          SELECT ${slotNeedsOrganizationSql(Prisma.sql`${slotId}::uuid`, { requirePublished })} AS v`
+      )[0]!.v;
+    async function previewBlocking(programId: string, date: string) {
+      await freshOwner();
+      const q = new URLSearchParams({ programId, from: date, to: date });
+      return ok(
+        await call(owner)('get', `/schedules/publications/preview?${q.toString()}`),
+        200,
+        (v) =>
+          (v as { blocking: { code: string; subjectType: string; subjectId: string }[] }).blocking,
+      );
+    }
+    async function publishResponse(programId: string, date: string) {
+      await freshOwner();
+      const body = await withPreviewToken(
+        t,
+        owner,
+        ackAttendance({ programId, from: date, to: date }),
+      );
+      return call(owner)('post', '/schedules/publications', body, randomUUID());
+    }
+
+    it('PB8: a draft-only promotion never changes PUBLISHED or POST_PUBLICATION authorization; its publication is checked against the post-publication management; discarding it restores the preview', async () => {
+      const w = await pb8World('PROGRAM', 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // A DRAFT reclassification (never published).
+      await t.save(owner, w.cell('ORGANIZATION'));
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]); // (W)
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([
+        w.authId,
+      ]); // (W): the slot is not published by this operation
+      // The draft view shows what publishing the draft would do.
+      expect(await classify(w.m, { kind: 'WORKING' })).toEqual([null]);
+      expect(
+        await classify(w.m, { kind: 'POST_PUBLICATION', ids: [], slots: [w.slot.id] }),
+      ).toEqual([null]);
+      // Publishing the Hifdh duty alone (its own program) is checked against the slot's
+      // PUBLISHED management: still authorized. (W)
+      expect(
+        await publicationOverlapCheck(prisma, [w.hifdhDuty], [w.hifdhDuty], {
+          includeCoverage: true,
+        }),
+      ).toEqual({ unauthorized: [], differentLocations: [], unauthorizedSlots: [] });
+      // Organization-level restrictions outside a publication take the stricter of the two.
+      expect(await needsOrg(w.slot.id)).toBe(true);
+      // Publishing the slot would withdraw the program-scope authorization from its published
+      // duty: the slot (never the other side) is reported, and nothing is published.
+      const slotProblem = {
+        code: 'OVERLAP_UNAUTHORIZED',
+        subjectType: 'SLOT',
+        subjectId: w.slot.id,
+      };
+      expect(await previewBlocking(programs.school, w.date)).toContainEqual(slotProblem);
+      const refused = await publishResponse(programs.school, w.date);
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        422,
+        'PUBLICATION_BLOCKED',
+      ]);
+      const unchanged = await prisma.responsibilitySlot.findUniqueOrThrow({
+        where: { id: w.slot.id },
+      });
+      expect(unchanged.publishedRevision).toBe(w.slot.publishedRevision);
+      // PB10 (Owner option A): the refusal is transactional and non-sensitive — it names only
+      // the publisher's own slot (never the overlapping duty, its program or its Person), and
+      // nothing was published or recorded.
+      expect((refused.body as { publicationProblems?: unknown }).publicationProblems).toEqual([
+        slotProblem,
+      ]);
+      expect(refused.text).not.toContain(w.hifdhDuty);
+      expect(refused.text).not.toContain(w.m.id);
+      expect(await prisma.schedulePublicationItem.count({ where: { subjectId: w.slot.id } })).toBe(
+        1,
+      );
+      // Discarding the draft (saving the published value back) clears the problem.
+      await t.save(owner, w.cell('PROGRAM'));
+      expect(await previewBlocking(programs.school, w.date)).not.toContainEqual(slotProblem);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // With an organization-wide approval the promotion publishes, and from then on only that
+      // approval applies.
+      await t.save(owner, w.cell('ORGANIZATION'));
+      await pb8Revoke(w.authId);
+      const orgAuth = await pb8Authorize(w.m, w.date, 'ORGANIZATION');
+      expect(await previewBlocking(programs.school, w.date)).not.toContainEqual(slotProblem);
+      ok(await publishResponse(programs.school, w.date), 201, (v) => v);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([orgAuth]);
+      // A program-scope approval no longer applies to the now organization-managed slot.
+      await pb8Revoke(orgAuth);
+      await pb8Authorize(w.m, w.date, 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+    });
+
+    it('PB8: conflicting classifications — an unpublished demotion of an organization-managed slot authorizes nothing until it is published', async () => {
+      const w = await pb8World('ORGANIZATION', 'PROGRAM');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      await t.save(owner, w.cell('PROGRAM'));
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]); // (W)
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([null]); // (W)
+      expect(
+        await publicationOverlapCheck(prisma, [w.hifdhDuty], [w.hifdhDuty], {
+          includeCoverage: true,
+        }),
+      ).toMatchObject({ unauthorized: [w.hifdhDuty] }); // (W)
+      expect(await classify(w.m, { kind: 'WORKING' })).toEqual([w.authId]);
+      expect(
+        await classify(w.m, { kind: 'POST_PUBLICATION', ids: [], slots: [w.slot.id] }),
+      ).toEqual([w.authId]);
+      // Approving or publishing outside a publication still needs organization authority
+      // (the published management is ORGANIZATION). (W)
+      expect(await needsOrg(w.slot.id)).toBe(true);
+      // Through the API: an approver of both programs (program scope only) cannot approve a
+      // one-time overlap of the slot's duty while only the demotion draft says PROGRAM. (W)
+      const role = await customRole(
+        app,
+        'PB8 approver',
+        ['schedules.read', 'schedules.manage', 'schedules.approve_overlap', 'workforce.read'],
+        ['PROGRAM'],
+      );
+      const approver = await scopedActor(
+        app,
+        'Synthetic PB8 Approver',
+        role,
+        'PROGRAM',
+        programs.school,
+      );
+      await grantRole(app, approver.user.id, { id: role }, 'PROGRAM', { scopeId: programs.hifdh });
+      const schoolDuty = await prisma.shiftOccurrence.findFirstOrThrow({
+        where: { slotId: w.slot.id, assignmentId: w.m.a.school! },
+      });
+      const oneTime = await call(approver)('post', '/schedules/overlap-authorizations', {
+        personId: w.m.id,
+        assignmentAId: w.m.a.school,
+        assignmentBId: w.m.a.hifdh,
+        kind: 'ONE_TIME',
+        occurrenceIds: [schoolDuty.id, w.hifdhDuty],
+        compatibilityStatement: 'Synthetic: compatible duties.',
+        reason: 'Synthetic one-time approval',
+      });
+      expect([oneTime.status, (oneTime.body as { code?: string }).code]).toEqual([
+        403,
+        'FORBIDDEN',
+      ]);
+      // An overlap that is unauthorized before AND after the publication is not caused by the
+      // management change: without any approval, the slot is not reported.
+      await pb8Revoke(w.authId);
+      expect(
+        (await previewBlocking(programs.school, w.date)).filter((p) => p.subjectType === 'SLOT'),
+      ).toEqual([]);
+      const authId = await pb8Authorize(w.m, w.date, 'PROGRAM');
+      // Publishing the demotion authorizes the overlap; the slot is not reported.
+      expect(
+        (await previewBlocking(programs.school, w.date)).filter((p) => p.subjectType === 'SLOT'),
+      ).toEqual([]);
+      ok(await publishResponse(programs.school, w.date), 201, (v) => v);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([authId]);
+      expect(await needsOrg(w.slot.id)).toBe(false);
+    });
+
+    it('PB9: a published duty whose slot has no valid published revision receives no authorization, fails closed for organization checks and makes its day UNDERIVABLE', async () => {
+      // Organization-wide approval, which would apply under either management.
+      const w = await pb8World('PROGRAM', 'ORGANIZATION');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      expect([await needsOrg(w.slot.id), await needsOrg(w.slot.id, true)]).toEqual([false, false]);
+      // Synthetic corruption (bypassing the guards, test database only): the slot loses its
+      // published revision while its duty stays published.
+      const corrupt = async (status: string, published: number | null) =>
+        prisma.$transaction(async (tx) => {
+          // The scratch database of this suite only; the table's own guards are suspended for
+          // this one statement inside the transaction.
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+          await tx.$executeRaw`
+            UPDATE responsibility_slots SET status = ${status}::occurrence_status,
+              published_revision = ${published}::int WHERE id = ${w.slot.id}::uuid`;
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+        });
+      await corrupt('DRAFT', null);
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      expect(await classify(w.m, { kind: 'POST_PUBLICATION', ids: [w.hifdhDuty] })).toEqual([null]);
+      expect([await needsOrg(w.slot.id), await needsOrg(w.slot.id, true)]).toEqual([false, true]);
+      const inputs = await prisma.$transaction((tx) => loadWindow(tx, w.m.id, w.date));
+      expect(inputs.orgManagedSlots.has(w.slot.id)).toBe(false);
+      expect(
+        inputs.segments
+          .filter((x) => x.slotId === w.slot.id)
+          .map((x) => (x.resolution.ok ? 'ok' : x.resolution.code)),
+      ).toEqual(['SLOT_PUBLICATION_INCONSISTENT']);
+      await session(w.m.id, at(w.date, '09:00'), at(w.date, '10:00'));
+      await drain();
+      const day = await dayRow(w.m.id, w.date);
+      expect([day.derivationState, day.underivableCode, day.derivationHash]).toEqual([
+        'UNDERIVABLE',
+        'SLOT_PUBLICATION_INCONSISTENT',
+        null,
+      ]);
+      expect(await allocations(w.m.id)).toEqual([]);
+      // Restoring the published revision restores the derivation (nothing sticky).
+      await corrupt('PUBLISHED', w.slot.publishedRevision);
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${w.m.id}::uuid, ${w.date}::date, 'RECALCULATION', now())
+        ON CONFLICT (person_id, local_date) WHERE processed_at IS NULL DO NOTHING`;
+      await drain();
+      expect((await dayRow(w.m.id, w.date)).derivationState).toBe('FULL');
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([w.authId]);
+      // A CANCELLED published revision under a live published duty is not valid either.
+      const next = w.slot.revision + 1;
+      await prisma.$executeRaw`
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason, actor_user_id, correlation_id)
+        SELECT slot_id, ${next}::int, program_id, series_key, congregation_key, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               work_location_id, holder_mode, management, 'CANCELLED', change_reason,
+               actor_user_id, correlation_id
+        FROM responsibility_slot_revisions
+        WHERE slot_id = ${w.slot.id}::uuid AND revision = ${w.slot.revision}::int`;
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+        await tx.$executeRaw`
+          UPDATE responsibility_slots SET revision = ${next}::int, published_revision = ${next}::int
+          WHERE id = ${w.slot.id}::uuid`;
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+      });
+      expect(await classify(w.m, { kind: 'PUBLISHED' })).toEqual([null]);
+      expect(await needsOrg(w.slot.id, true)).toBe(true);
+      const cancelled = await prisma.$transaction((tx) => loadWindow(tx, w.m.id, w.date));
+      expect(
+        cancelled.segments
+          .filter((x) => x.slotId === w.slot.id)
+          .map((x) => (x.resolution.ok ? 'ok' : x.resolution.code)),
+      ).toEqual(['SLOT_PUBLICATION_INCONSISTENT']);
+    });
+
+    it('PB11: coverage and workforce-impact management need organization authority when the working OR the published management is ORGANIZATION; a protected substitute needs both; an inconsistent slot fails closed', async () => {
+      const role = await customRole(
+        app,
+        'PB11 program manager',
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(
+        app,
+        'Synthetic PB11 Manager',
+        role,
+        'PROGRAM',
+        programs.school,
+      );
+      const schoolDuty = async (slotId: string) =>
+        (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId } })).id;
+      /** What the protected-substitute check sees for the duty (ORGANIZATION admits one). */
+      const safeguarding = async (dutyId: string) =>
+        (await dutyFacts(prisma, dutyId))!.slotManagement;
+      /** The program manager asks for cover (the coverage management permission). */
+      const askCover = async (dutyId: string) =>
+        (
+          await call(manager)(
+            'post',
+            `/schedules/occurrences/${dutyId}/coverage-requirements`,
+            { reasonCategory: 'UNAVAILABLE' },
+            randomUUID(),
+          )
+        ).status;
+      /**
+       * The program manager ends the holder's School assignment: the 409 SCHEDULE_IMPACT carries
+       * a resolution token only when they may resolve it (the workforce-impact permission).
+       */
+      const mayResolve = async (m: Member) => {
+        const res = await call(manager)('post', `/assignments/${m.a.school}/end`, {
+          endReasonCategory: 'COMPLETED',
+          reason: 'Synthetic end',
+          version: await assignmentVersion(app, m.a.school!),
+          endDate: d(0),
+        });
+        expect([res.status, (res.body as { code?: string }).code]).toEqual([
+          409,
+          'SCHEDULE_IMPACT',
+        ]);
+        return (
+          typeof (res.body as { scheduleImpact?: { impactToken?: unknown } }).scheduleImpact
+            ?.impactToken === 'string'
+        );
+      };
+
+      // A. Promotion: published PROGRAM, then a draft ORGANIZATION.
+      const a = await pb8World('PROGRAM', 'PROGRAM');
+      const aDuty = await schoolDuty(a.slot.id);
+      expect([await safeguarding(aDuty), await mayResolve(a.m)]).toEqual(['PROGRAM', true]);
+      await t.save(owner, a.cell('ORGANIZATION'));
+      // The protected-substitute check is not satisfied by the unpublished promotion (W: a
+      // working-only read would admit a protected substitute here)…
+      expect(await safeguarding(aDuty)).toBe('PROGRAM');
+      // …and the program manager may neither arrange cover nor resolve the impact (also true
+      // with working-only reads; the demotion case B below is the one those reads would fail).
+      expect(await mayResolve(a.m)).toBe(false);
+      expect(await askCover(aDuty)).toBe(403);
+      // Published (with an organization-wide approval, PB10): organization-managed in every state.
+      await pb8Revoke(a.authId);
+      await pb8Authorize(a.m, a.date, 'ORGANIZATION');
+      await publish(programs.school, a.date);
+      expect(await safeguarding(aDuty)).toBe('ORGANIZATION');
+      expect(await askCover(aDuty)).toBe(403);
+
+      // B. Demotion: published ORGANIZATION, then a draft PROGRAM.
+      const b = await pb8World('ORGANIZATION', 'PROGRAM');
+      const bDuty = await schoolDuty(b.slot.id);
+      expect(await safeguarding(bDuty)).toBe('ORGANIZATION');
+      await t.save(owner, b.cell('PROGRAM'));
+      // The unpublished demotion admits no protected substitute and keeps the organization
+      // requirement for management (W: working-only would allow the program manager).
+      expect(await safeguarding(bDuty)).toBe('PROGRAM');
+      expect(await mayResolve(b.m)).toBe(false); // (W)
+      expect(await askCover(bDuty)).toBe(403); // (W)
+      // Published: program-managed in every state; the program manager may act.
+      await publish(programs.school, b.date);
+      expect(await mayResolve(b.m)).toBe(true);
+      expect(await askCover(bDuty)).toBe(201);
+
+      // C. Inconsistent published state (synthetic, guards suspended in this scratch database):
+      // the slot loses its published revision while its duty stays published.
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+        await tx.$executeRaw`
+          UPDATE responsibility_slots SET status = 'DRAFT', published_revision = NULL
+          WHERE id = ${b.slot.id}::uuid`;
+        await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+      });
+      const needs = async (failClosed: boolean) =>
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${b.slot.id}::uuid`, { failClosed })} AS v`
+        )[0]!.v;
+      expect([await needs(false), await needs(true)]).toEqual([false, true]);
+      expect(await mayResolve(b.m)).toBe(false);
+      expect(await safeguarding(bDuty)).toBe('PROGRAM');
+
+      // D. A never-published DRAFT slot without published duties is consistent: its working
+      // management governs (a program-managed draft needs no organization authority).
+      const c = await member(['school']);
+      const cDate = nextDay();
+      await t.save(owner, {
+        programId: programs.school,
+        from: cDate,
+        to: cDate,
+        cells: [
+          {
+            localDate: cDate,
+            seriesKey: 'salah:asr',
+            localStartTime: '15:00',
+            localEndTime: '16:00',
+            holders: [{ assignmentId: c.a.school }],
+            management: 'PROGRAM',
+          },
+        ],
+      });
+      const draftSlot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${cDate}T00:00:00Z`),
+          seriesKey: 'salah:asr',
+        },
+      });
+      expect(draftSlot.publishedRevision).toBeNull();
+      // Owner option B (2026-11-28): the never-published-draft exception is for management
+      // permissions only. An organization-managed never-published draft does NOT admit a
+      // protected substitute, although its management permission follows its working value.
+      const e = await member(['school']);
+      await t.save(owner, {
+        programId: programs.school,
+        from: cDate,
+        to: cDate,
+        cells: [
+          {
+            localDate: cDate,
+            seriesKey: 'salah:maghrib',
+            localStartTime: '17:00',
+            localEndTime: '17:30',
+            holders: [{ assignmentId: e.a.school }],
+            management: 'ORGANIZATION',
+          },
+        ],
+      });
+      const orgDraft = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${cDate}T00:00:00Z`),
+          seriesKey: 'salah:maghrib',
+        },
+      });
+      expect(await safeguarding(await schoolDuty(orgDraft.id))).toBe('PROGRAM');
+      expect(
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${orgDraft.id}::uuid`, { failClosed: true })} AS v`
+        )[0]!.v,
+      ).toBe(true);
+      expect(
+        (
+          await prisma.$queryRaw<{ v: boolean }[]>`
+            SELECT ${slotNeedsOrganizationSql(Prisma.sql`${draftSlot.id}::uuid`, { failClosed: true })} AS v`
+        )[0]!.v,
+      ).toBe(false);
+    });
+
+    it('PB11: coverage of an organization-managed slot duty — an unpublished demotion neither lets a program manager resolve the substitute’s impact nor lets a REASSIGN_COVERAGE replacement be confirmed by a program-scope publisher', async () => {
+      const holder = await member(['school']);
+      const sub = await member(['school']);
+      const target = await member(['school']);
+      const date = nextDay();
+      const cell = (management: 'PROGRAM' | 'ORGANIZATION') => ({
+        programId: programs.school,
+        from: date,
+        to: date,
+        cells: [
+          {
+            localDate: date,
+            seriesKey: 'salah:fajr',
+            localStartTime: '06:00',
+            localEndTime: '07:00',
+            holders: [{ assignmentId: holder.a.school }],
+            management,
+          },
+        ],
+      });
+      await freshOwner();
+      await t.save(owner, cell('ORGANIZATION'));
+      await publish(programs.school, date);
+      const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+        where: {
+          programId: programs.school,
+          localDate: new Date(`${date}T00:00:00Z`),
+          seriesKey: 'salah:fajr',
+        },
+      });
+      const dutyId = (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId: slot.id } }))
+        .id;
+      const q = ok(
+        await call(owner)(
+          'post',
+          `/schedules/occurrences/${dutyId}/coverage-requirements`,
+          { reasonCategory: 'TRAINING', releaseState: 'RELEASED' },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { id: string },
+      );
+      ok(
+        await call(owner)(
+          'post',
+          `/schedules/coverage-requirements/${q.id}/assignments`,
+          {
+            substituteAssignmentId: sub.a.school,
+            localStartTime: '06:00',
+            localEndTime: '07:00',
+            payArrangement: 'SEPARATELY_PAID',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+      await publish(programs.school, date);
+      // The coverage is published and confirmed; the demotion is only a draft.
+      await t.save(owner, cell('PROGRAM'));
+
+      const managerRole = await customRole(
+        app,
+        'PB11 program manager',
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        ['PROGRAM'],
+      );
+      const manager = await scopedActor(
+        app,
+        'Synthetic PB11 Manager',
+        managerRole,
+        'PROGRAM',
+        programs.school,
+      );
+      // An organization-wide manager who may publish only the School program.
+      const hybrid = await actorWithPermissions(
+        app,
+        ['schedules.read', 'schedules.manage', 'workforce.read', 'assignments.manage'],
+        'Synthetic PB11 Hybrid',
+      );
+      const publishRole = await customRole(
+        app,
+        'PB11 publisher',
+        ['schedules.read', 'schedules.publish'],
+        ['PROGRAM'],
+      );
+      await grantRole(app, hybrid.user.id, { id: publishRole }, 'PROGRAM', {
+        scopeId: programs.school,
+      });
+      const endSub = async (actor: Actor, extra: Record<string, unknown> = {}) =>
+        call(actor)(
+          'post',
+          `/assignments/${sub.a.school}/end`,
+          {
+            endReasonCategory: 'COMPLETED',
+            reason: 'Synthetic end',
+            version: await assignmentVersion(app, sub.a.school!),
+            endDate: d(0),
+            ...extra,
+          },
+          randomUUID(),
+        );
+      const tokenOf = (res: request.Response) =>
+        (res.body as { scheduleImpact?: { impactToken?: unknown } }).scheduleImpact?.impactToken;
+
+      // The program manager covers the substitute's coverage of the slot duty (S1): refused while
+      // the slot is published ORGANIZATION, whatever the draft says. (W)
+      const managed = await endSub(manager);
+      expect([managed.status, typeof tokenOf(managed)]).toEqual([409, 'undefined']);
+
+      // The hybrid may resolve it (organization-wide management) …
+      const first = await endSub(hybrid);
+      expect(first.status).toBe(409);
+      const token = tokenOf(first);
+      expect(typeof token).toBe('string');
+      ok(
+        await endSub(hybrid, {
+          scheduleResolution: {
+            acknowledgeWarnings: [UNDELIVERABLE],
+            impactToken: token,
+            providedCoverage: { action: 'REASSIGN_COVERAGE', toAssignmentId: target.a.school },
+          },
+        }),
+        200,
+        (v) => v,
+      );
+      // … but publishes only the School program: the replacement of coverage of a slot still
+      // published ORGANIZATION is not confirmed by them (it stays a draft for an organization-wide
+      // publisher). (W: with working-only reads the replacement is CONFIRMED here — mutant N8,
+      // which is the positive control that nothing else holds it back.)
+      const replacement = await prisma.coverageAssignment.findFirstOrThrow({
+        where: { requirementId: q.id, substituteAssignmentId: target.a.school! },
+      });
+      expect(replacement.status).toBe('DRAFT');
+    });
+
+    it('PB11 (Owner option B): a protected substitute is admitted only on a slot with a valid published ORGANIZATION revision — positive control, never-published drafts, a PROGRAM slot and invalid published revisions', async () => {
+      await freshOwner();
+      // Volunteers, so the minor's volunteer engagement raises no other refusal.
+      const volunteer = async (category: 'KNOWN_ADULT' | 'KNOWN_MINOR') => {
+        const id = await t.person(owner, category);
+        const eng = await t.engagement(owner, id, { kind: 'VOLUNTEER', startDate: d(-60) });
+        const a = await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs.school,
+          startDate: d(-60),
+        });
+        return { id, assignment: a.id };
+      };
+      const holder = await volunteer('KNOWN_ADULT');
+      const minor = await volunteer('KNOWN_MINOR');
+      const date = nextDay();
+      const saveSlot = async (
+        series: string,
+        from: string,
+        to: string,
+        management: 'PROGRAM' | 'ORGANIZATION',
+      ) => {
+        await t.save(owner, {
+          programId: programs.school,
+          from: date,
+          to: date,
+          cells: [
+            {
+              localDate: date,
+              seriesKey: series,
+              localStartTime: from,
+              localEndTime: to,
+              holders: [{ assignmentId: holder.assignment }],
+              management,
+            },
+          ],
+        });
+        const slot = await prisma.responsibilitySlot.findFirstOrThrow({
+          where: {
+            programId: programs.school,
+            localDate: new Date(`${date}T00:00:00Z`),
+            seriesKey: series,
+          },
+        });
+        const duty = (await prisma.shiftOccurrence.findFirstOrThrow({ where: { slotId: slot.id } }))
+          .id;
+        return { slot, duty };
+      };
+      const admits = async (dutyId: string) =>
+        (await dutyFacts(prisma, dutyId))!.slotManagement === 'ORGANIZATION';
+      /** The owner (organization scope, read_minors) names the minor as the substitute. */
+      const coverWithMinor = async (dutyId: string, from: string, to: string) => {
+        const q = ok(
+          await call(owner)(
+            'post',
+            `/schedules/occurrences/${dutyId}/coverage-requirements`,
+            { reasonCategory: 'TRAINING', releaseState: 'RELEASED' },
+            randomUUID(),
+          ),
+          201,
+          (v) => v as { id: string },
+        );
+        return call(owner)(
+          'post',
+          `/schedules/coverage-requirements/${q.id}/assignments`,
+          {
+            substituteAssignmentId: minor.assignment,
+            localStartTime: from,
+            localEndTime: to,
+            payArrangement: 'UNPAID_VOLUNTEER',
+          },
+          randomUUID(),
+        );
+      };
+      const refusalsOf = (res: request.Response) =>
+        (res.body as { coverageRefusals?: string[] }).coverageRefusals ?? [];
+
+      // Never-published drafts admit no protected substitute, ORGANIZATION or PROGRAM. (Mutant:
+      // restoring the draft exception makes the ORGANIZATION draft admit one.)
+      const orgDraft = await saveSlot('salah:fajr', '06:00', '07:00', 'ORGANIZATION');
+      const programDraft = await saveSlot('salah:dhuhr', '13:00', '14:00', 'PROGRAM');
+      expect([orgDraft.slot.publishedRevision, programDraft.slot.publishedRevision]).toEqual([
+        null,
+        null,
+      ]);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      expect(await admits(programDraft.duty)).toBe(false);
+
+      // Positive control: once published ORGANIZATION, the otherwise eligible minor is admitted
+      // through the coverage API.
+      await publish(programs.school, date);
+      expect(await admits(orgDraft.duty)).toBe(true);
+      const admitted = await coverWithMinor(orgDraft.duty, '06:00', '07:00');
+      expect(admitted.status).toBe(201);
+      // A published PROGRAM slot refuses the same minor (PROTECTED_PERSON_SLOT).
+      expect(await admits(programDraft.duty)).toBe(false);
+      const refused = await coverWithMinor(programDraft.duty, '13:00', '14:00');
+      expect([refused.status, (refused.body as { code?: string }).code]).toEqual([
+        422,
+        'NOT_ELIGIBLE',
+      ]);
+      expect(refusalsOf(refused)).toContain('PROTECTED_PERSON_SLOT');
+
+      // Invalid published revisions of the ORGANIZATION slot admit none (synthetic corruption in
+      // this suite's scratch database): missing, then CANCELLED.
+      const published = (
+        await prisma.responsibilitySlot.findUniqueOrThrow({ where: { id: orgDraft.slot.id } })
+      ).publishedRevision!;
+      const setSlot = (status: string, rev: number | null, current: number) =>
+        prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots DISABLE TRIGGER USER`);
+          await tx.$executeRaw`
+            UPDATE responsibility_slots SET status = ${status}::occurrence_status,
+              published_revision = ${rev}::int, revision = ${current}::int
+            WHERE id = ${orgDraft.slot.id}::uuid`;
+          await tx.$executeRawUnsafe(`ALTER TABLE responsibility_slots ENABLE TRIGGER USER`);
+        });
+      await setSlot('DRAFT', null, published);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      const cancelled = published + 1;
+      await prisma.$executeRaw`
+        INSERT INTO responsibility_slot_revisions (slot_id, revision, program_id, series_key,
+          congregation_key, local_date, local_start_time, local_end_time, end_day_offset,
+          start_at, end_at, dst_flags, work_location_id, holder_mode, management, status,
+          change_reason, actor_user_id, correlation_id)
+        SELECT slot_id, ${cancelled}::int, program_id, series_key, congregation_key, local_date,
+               local_start_time, local_end_time, end_day_offset, start_at, end_at, dst_flags,
+               work_location_id, holder_mode, management, 'CANCELLED', change_reason,
+               actor_user_id, correlation_id
+        FROM responsibility_slot_revisions
+        WHERE slot_id = ${orgDraft.slot.id}::uuid AND revision = ${published}::int`;
+      await setSlot('PUBLISHED', cancelled, cancelled);
+      expect(await admits(orgDraft.duty)).toBe(false);
+      // Restored: admitted again (the check is not sticky).
+      await setSlot('PUBLISHED', published, cancelled);
+      expect(await admits(orgDraft.duty)).toBe(true);
+    });
+
+    it('Q3 (P1): a prospective policy binding with pre-existing future evidence enqueues without the Person lock', async () => {
+      const m = await member(['school'], { pin: true });
+      const date = nextDay();
+      await duty(m.a.school!, date, '23:00', '23:59');
+      await publish(programs.school, date);
+      // An unrelated Person with evidence on the same dates (another program).
+      const other = await member(['hifdh'], { pin: true });
+      moveTo(at(date, '22:00'));
+      await clockIn(m);
+      await clockIn(other);
+      await drain();
+      const tomorrow = addDays(date, 1);
+      await freshOwner();
+      const pid = ok(
+        await call(owner)(
+          'post',
+          '/attendance/policies',
+          {
+            name: `Derivation prospective ${t.letters()}`,
+            reason: 'Synthetic test policy',
+            revision: { mode: 'TIMED', rules: timed('PAID'), effectiveFrom: tomorrow },
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { id: string },
+      ).id;
+      // A raw connection holds the Person as the attendance actors do (capture, the consumer:
+      // FOR NO KEY UPDATE). The policy write takes no Person serialization lock (P1), only the
+      // KEY SHARE of its requests' foreign key, which never conflicts with it: no wait.
+      await holder.query('BEGIN');
+      await holder.query('SELECT id FROM persons WHERE id = $1 FOR NO KEY UPDATE', [m.id]);
+      ok(
+        await call(owner)(
+          'post',
+          '/attendance/policy-bindings',
+          {
+            policyId: pid,
+            level: 'ASSIGNMENT',
+            targetId: m.a.school,
+            effectiveFrom: tomorrow,
+            reason: 'Synthetic',
+          },
+          randomUUID(),
+        ),
+        201,
+        (v) => v,
+      );
+      await holder.query('COMMIT');
+      // The open session owned by today runs into the binding's first day.
+      expect((await pendingOf(m.id)).map((r) => [dateOf(r), r.reason])).toEqual([
+        [date, 'POLICY_CHANGED'],
+      ]);
+      // The unrelated Person (evidence, but no assignment the target resolves through) gets
+      // nothing.
+      expect(await pendingOf(other.id)).toEqual([]);
+    });
+  });
+
+  // =============================================================================================
   describe('races (deterministic barriers; the Person row is the single serialization point)', () => {
     async function waiting(n = 1): Promise<void> {
       for (let i = 0; i < 400; i++) {
@@ -1253,13 +2646,18 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const [rx, ry] = await Promise.all([x, y]);
         const revoked = first === 'REVOKE' ? rx : ry;
         expect((revoked as request.Response).status).toBe(200);
+        await jobs.recompute.run();
         const h = (await allocations(m.id)).filter((a) => a.assignmentId === m.a.hifdh);
-        // The API stamps the revocation with database time (before the 2027 test instants): once
-        // it committed first, the whole overlap is UNAUTHORIZED; a derivation that ran first saw
-        // it authorized (its later recompute trigger is Batch 4.5B).
-        expect(h.map((a) => a.overlapStatus)).toEqual([
-          first === 'REVOKE' ? 'UNAUTHORIZED' : 'AUTHORIZED',
-        ]);
+        // Batch 4.5B-1 (Q5, approved change): the revocation takes effect at the application
+        // clock instant read after the Person lock (here after the session), never at an earlier
+        // database time; it is not retroactive (Q2), so the whole session stays AUTHORIZED in
+        // both orders. (Before 4.5B-1 the database-time stamp preceded the 2027 test instants
+        // and made the revocation retroactive when it committed first.)
+        const revokedAt = (
+          await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id: auth } })
+        ).revokedAt;
+        expect(revokedAt!.getTime()).toBeGreaterThan(at(date, '15:30'));
+        expect(h.map((a) => a.overlapStatus)).toEqual(['AUTHORIZED']);
       }
     });
 
@@ -1277,7 +2675,7 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const body = await withPreviewToken(
           t,
           owner,
-          ackUndeliverable({ programId: programs.school, from: later, to: later }),
+          ackAttendance({ programId: programs.school, from: later, to: later }),
         );
         await lockPerson(m.id);
         const pub = async (): Promise<request.Response> =>

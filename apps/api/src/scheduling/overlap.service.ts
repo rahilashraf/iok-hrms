@@ -45,8 +45,10 @@ import {
   scheduleWorkingSql,
 } from './scheduling-access.js';
 import { databaseCause } from './scheduling.service.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 import { daysBetween } from './wall-time.js';
 import { uuid7 } from './uuid7.js';
+import { requestPersonRederivation } from '../attendance/schedule-evidence.js';
 
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
@@ -557,6 +559,10 @@ export class OverlapService {
           const today = localDate(now, await this.timeZone(tx));
           // Lock order: the Person, then the assignments, then the named duties.
           await tx.$queryRaw`SELECT id FROM persons WHERE id = ${input.personId}::uuid FOR UPDATE`;
+          // Batch 4.5B-1 (Q5): the approval takes effect at an application-clock instant read
+          // AFTER the Person lock, the clock attendance evidence is captured with under the same
+          // lock (never the earlier transaction start, which would be marginally retroactive).
+          const effectiveAt = this.clock.now();
           const [lo, hi] = [input.assignmentAId, input.assignmentBId].sort() as [string, string];
           const rows = await tx.$queryRaw<
             {
@@ -645,7 +651,7 @@ export class OverlapService {
               await tx.$executeRaw`
                 INSERT INTO overlap_authorizations (id, person_id, assignment_a_id, assignment_b_id,
                   program_a_id, program_b_id, kind, valid_from, valid_to, compatibility_statement,
-                  reason, approver_scope, approved_by_id, correlation_id)
+                  reason, approver_scope, approved_by_id, correlation_id, approved_at)
                 VALUES (${id}::uuid, ${input.personId}::uuid, ${lo}::uuid, ${hi}::uuid,
                         ${a.program_id}::uuid, ${b.program_id}::uuid,
                         ${input.kind}::overlap_authorization_kind, ${input.validFrom ?? null}::date,
@@ -653,7 +659,7 @@ export class OverlapService {
                         ${redactFreeText(input.compatibilityStatement).slice(0, 500)},
                         ${redactFreeText(input.reason).slice(0, 500)},
                         ${approve.org ? 'ORGANIZATION' : 'PROGRAM'}, ${auth.user.id}::uuid,
-                        ${correlationId})`;
+                        ${correlationId}, ${effectiveAt}::timestamptz)`;
               if (occurrences.length > 0) {
                 await tx.$executeRaw`
                   INSERT INTO overlap_authorization_occurrences (authorization_id, occurrence_id,
@@ -669,6 +675,19 @@ export class OverlapService {
                   SELECT ${id}::uuid, c.id, c.start_at, c.end_at FROM coverage_assignments c
                   WHERE c.id = ANY(${named.coverage}::uuid[])`;
               }
+              // Batch 4.5B-1 (Q2, AT74): the Person-days whose as-of classification the approval
+              // can change (pieces at or after its instant: sessions owned by that date or the day
+              // before), in this transaction. Never retroactive: earlier pieces are unchanged.
+              const effectiveDate = localDate(effectiveAt, await this.timeZone(tx));
+              // Review L3: through the authorization's last date (unbounded unless TEMPORARY):
+              // future projections and early evidence are re-derived too (the Person's own rows).
+              await requestPersonRederivation(tx, {
+                personId: input.personId,
+                ranges: [{ from: effectiveDate, to: input.validTo ?? null }],
+                reason: 'OVERLAP_AUTHORIZED',
+                sourceRef: id,
+                at: effectiveAt,
+              });
               const row = await this.loadAuthorization(tx, id);
               await this.audit.record(
                 {
@@ -731,9 +750,10 @@ export class OverlapService {
           >`
             SELECT c.id, c.substitute_assignment_id AS assignment_id,
                    c.substitute_person_id AS person_id, c.holder_person_id,
-                   c.status::text AS status, c.start_at, s.management::text AS management
+                   c.status::text AS status, c.start_at,
+                   CASE WHEN o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}
+                        THEN 'ORGANIZATION' END AS management
             FROM coverage_assignments c JOIN shift_occurrences o ON o.id = c.occurrence_id
-            LEFT JOIN responsibility_slots s ON s.id = o.slot_id
             WHERE c.id = ANY(${covIds}::uuid[]) ORDER BY c.id FOR SHARE OF c`;
     const invalidCoverage = (message: string) =>
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
@@ -777,8 +797,9 @@ export class OverlapService {
       }[]
     >`
       SELECT o.id, o.assignment_id, o.status::text AS status, o.start_at,
-             s.management::text AS management
-      FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+             CASE WHEN o.slot_id IS NOT NULL AND ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'))}
+                  THEN 'ORGANIZATION' END AS management
+      FROM shift_occurrences o
       WHERE o.id = ANY(${ids}::uuid[]) ORDER BY o.id FOR SHARE OF o`;
     const invalid = (message: string) =>
       new AccessRefusal('VALIDATION_FAILED', 'The request body is invalid.', undefined, {
@@ -798,6 +819,10 @@ export class OverlapService {
     ) {
       throw invalid('name at least one duty or coverage of each assignment');
     }
+    // Batch 4.5B-1 (PB8): `management` is ORGANIZATION when the slot's working OR published
+    // management is (an approval must satisfy the classifier both before and after a pending
+    // management change is published; neither an unpublished promotion nor an unpublished
+    // demotion loosens the organization-level restriction).
     if ([...rows, ...covRows].some((r) => r.management === 'ORGANIZATION') && !approve.org) {
       throw new AccessRefusal(
         'FORBIDDEN',
@@ -849,6 +874,9 @@ export class OverlapService {
           const today = localDate(now, await this.timeZone(tx));
           await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR UPDATE`;
           await tx.$queryRaw`SELECT id FROM overlap_authorizations WHERE id = ${id}::uuid FOR UPDATE`;
+          // Batch 4.5B-1 (Q5): the revocation takes effect at an application-clock instant read
+          // after the Person lock (the evidence clock), not at the transaction start.
+          const effectiveAt = this.clock.now();
           const row = await this.loadAuthorization(tx, id);
           // Both assignments must be visible to the caller with the recorded programs (else it
           // does not exist for them; the same predicate as the list, review L2).
@@ -902,9 +930,25 @@ export class OverlapService {
           ).filter((r) => r.authorization_id === id);
           await tx.$executeRaw`
             UPDATE overlap_authorizations SET status = 'REVOKED', revoked_by_id = ${auth.user.id}::uuid,
-              revoked_at = CURRENT_TIMESTAMP, revoke_reason = ${redactFreeText(input.reason).slice(0, 500)},
+              revoked_at = ${effectiveAt}::timestamptz,
+              revoke_reason = ${redactFreeText(input.reason).slice(0, 500)},
               version = version + 1
             WHERE id = ${id}::uuid`;
+          // Batch 4.5B-1 (Q2, AT74): the Person-days whose as-of classification the revocation
+          // changes (pieces at or after its instant), in this transaction.
+          const effectiveDate = localDate(effectiveAt, await this.timeZone(tx));
+          await requestPersonRederivation(tx, {
+            personId: row.person_id,
+            ranges: [
+              {
+                from: effectiveDate,
+                to: row.valid_to ? fromDbDate(row.valid_to) : null,
+              },
+            ],
+            reason: 'OVERLAP_REVOKED',
+            sourceRef: id,
+            at: effectiveAt,
+          });
           const after = await overlapPairs(
             tx,
             { kind: 'PUBLISHED' },

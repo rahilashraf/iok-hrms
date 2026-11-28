@@ -67,6 +67,7 @@ import {
   scheduleWorkingSql,
 } from './scheduling-access.js';
 import { mapScheduleDatabaseErrors } from './scheduling.service.js';
+import { slotNeedsOrganizationSql } from './slot-management.js';
 import { uuid7 } from './uuid7.js';
 import { daysBetween } from './wall-time.js';
 
@@ -209,10 +210,15 @@ export class CoverageService {
   private static async loadDuty(reader: Reader, id: string): Promise<DutyRow | null> {
     const rows = await reader.$queryRaw<DutyRow[]>`
       SELECT o.id, o.assignment_id, o.person_id, o.program_id, o.position_id, o.slot_id,
-             s.management::text AS slot_management, o.local_date, o.start_at, o.end_at,
+             -- Batch 4.5B-1 (PB11): ORGANIZATION when the working OR the published management
+             -- is (an inconsistent published state fails closed), for the permission checks.
+             CASE WHEN o.slot_id IS NULL THEN NULL
+                  WHEN ${slotNeedsOrganizationSql(Prisma.raw('o.slot_id'), { failClosed: true })}
+                  THEN 'ORGANIZATION' ELSE 'PROGRAM' END AS slot_management,
+             o.local_date, o.start_at, o.end_at,
              o.status::text AS status, o.published_live, o.published_start_at,
              o.published_end_at, o.label
-      FROM shift_occurrences o LEFT JOIN responsibility_slots s ON s.id = o.slot_id
+      FROM shift_occurrences o
       WHERE o.id = ${id}::uuid`;
     return rows[0] ?? null;
   }
