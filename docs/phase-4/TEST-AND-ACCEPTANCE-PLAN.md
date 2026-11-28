@@ -137,7 +137,7 @@
 | AT7  | Complete                                | New PIN works, old fails; old tokens fail; shown once; no-store replay `409 REPLAY_NOT_ALLOWED`; hash only                                                       | —                                                        |
 | AT40 | Partial (4.2 backend part)              | DEVICE actor foreign key; device lifecycle, enrollment, rotation, PIN and identity audits; append-only security log and events                                   | Evidence, corrections, approvals (4.3–4.6)               |
 | AT41 | Partial (4.2 backend part)              | Interaction token refused on web routes; identify response carries nothing else                                                                                  | Screen clearing and browser storage (B, 4.7)             |
-| AT42 | Partial (4.2 backend part)              | Age-protected display name (first name only); PIN administration and lockout notices gated by `workforce.read_minors`; device locations only via `kiosks.manage` | Attendance reads (4.6), kiosk screens (4.7)              |
+| AT42 | Partial (4.2 backend part)              | Age-protected display name (first name only); PIN administration and lockout notices gated by `workforce.read_minors`; device locations only via `kiosks.manage`; day-detail reads gated by `workforce.read_minors` and audited (4.5B-2) | Other attendance reads (4.6), kiosk screens (4.7)        |
 | AT46 | Partial (API complete)                  | Last seen (throttled), app version, skew, ONLINE/STALE/NEVER_SEEN                                                                                                | Management screen (B, 4.7 or later admin UI)             |
 | AT47 | Partial (flag portion)                  | Flag mode records `NETWORK_UNEXPECTED` (deduplicated) with a notice and never refuses; REFUSE refused at the API                                                 | Approval-blocking attendance exception on captures (4.3) |
 | AT48 | Complete                                | 60 s, 3 actions, device binding, PIN version, suspension, revocation, rotation; one winner for the last action (C)                                               | —                                                        |
@@ -276,7 +276,7 @@ Every race in CONCURRENCY §4 is a barrier test.
 | Burst: 10 concurrent clock-ins (different Persons)              | All complete ≤ 1.5 s; none fail |
 | Person lock hold time in capture                                | ≤ 15 ms p95                     |
 | Daily view, one program (40 Persons)                            | ≤ 300 / 700 ms                  |
-| Person day detail                                               | ≤ 100 / 250 ms                  |
+| Person day detail                                               | p95 ≤ 300 ms (OD-8)             |
 | Timesheet, one Person, 31 days                                  | ≤ 300 / 700 ms                  |
 | Program timesheet page (50 Persons × 14 days)                   | ≤ 1 / 2.5 s                     |
 | Approval batch of 100                                           | ≤ 3 s                           |

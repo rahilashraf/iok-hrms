@@ -316,6 +316,29 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
 - **PB13 and PB14 (decided 2026-11-27):** accepted temporarily as documented Low residuals for private development. Not resolved.
 - **PB15 (2026-11-27; accepted 2026-11-28 for the private-development gate):** the controlled re-measurement passed 9 of 9 canonical runs on the final executable code (full derivation 54–57/s, backlog recovery 53–59/s; threshold unchanged at ≥ 50/s; LOCAL-VERIFICATION §1.0c). PB15 stays **open as a headroom observation**. The earlier failed measurements are preserved, and the gate must be re-measured on production-like hardware.
 
+## 0k. Batch 4.5B-2 decisions (2026-11-28)
+
+After the read-only 4.5B-2 reconciliation and its correction, the Owner approved OD-1 to OD-10 and five final confirmations, and authorized **Batch 4.5B-2 only** (from `main` `2d23134`, tree `18c6991`; rahilashraf/iok-hrms#48 merged). **4.6 and later batches are not authorized.** Implementation: BATCH-4.5B2-NOTES.md.
+
+- **OD-1 — Historical reads of ended assignments: approved.** An assignment covers an attendance date when it and its engagement were valid on that date (not CANCELLED, `start_date <= date <= end_date`) and the reader holds current applicable authorization. Ended assignments are not reactivated, and ordinary workforce reads do not widen (`openSql`, `assertMayResolve` and the shared coverage helpers are unchanged).
+- **OD-2 — ASSIGNED_PEOPLE on the date: approved.** Supervision in effect on the attendance date, through the reader's current linked Person and a current active grant. Supervision that began after the date never counts.
+- **OD-3 — Q10 supersedes older descriptions: approved.** CLIPPED readers never receive Person-level totals. The older text of ARCHITECTURE §12, P4-D17 and API-CONTRACTS §6 is corrected.
+- **OD-4 — Hidden Person-level exceptions: approved.** NETWORK_UNEXPECTED, UNSCHEDULED_PRESENCE, UNSCHEDULED_ATTENDANCE and AMBIGUOUS_ALLOCATION are hidden from CLIPPED readers. Session-linked exceptions (MISSING_CLOCK_OUT, BREAK_END_MISSING, LONG_SESSION, REQUIRED_BREAK_NOT_TAKEN) appear minimally (type, severity, status; no times or occurrence) only when their session intersects covered time.
+- **OD-5 — Transfer day and unreliable context fail closed: approved.** For PROGRAM access, an assignment whose context on the date is not a single reliable, non-reconstructed program is not covered. Ambiguous or unknown time is never placed in `otherAssignmentsMs`.
+- **OD-6 — Dates: approved.** Person-day semantics use the session's owner date; assignment-day semantics use the piece's local date, including overnight and DST cases.
+- **OD-7 — Stale exceptions: approved.** Exceptions raised by an earlier derivation of the owner day are hidden while the day is not FULL or PROVISIONAL. **R-B2-1** (the derivation leaves them OPEN on UNDERIVABLE and failure-fallback days) stays open as a derivation residual.
+- **OD-8 — Day-read performance: approved.** p95 ≤ 300 ms (TEST-AND-ACCEPTANCE-PLAN §5 corrected).
+- **OD-9 — No approval fields: approved.** Approval belongs to Batch 4.6.
+- **OD-10 — Protected-read audit: approved.** Action `attendance.day.protected_viewed`, written in a separate transaction after the read-only snapshot.
+
+**Final confirmations (implementation authorization):**
+
+1. **FULL eligibility:** FULL only for authorized SELF and ORGANIZATION readers; PROGRAM and ASSIGNED_PEOPLE readers always receive CLIPPED, even with complete assignment coverage.
+2. **R-B2-2 accepted temporarily (Low).** On a completed, non-protected day, a `null` aggregate tells a CLIPPED reader that another assignment had unreliable context that day (a one-bit inference). The aggregate is never partial or unreliable and never contains ambiguous time.
+3. **Protected reads are audited, SELF included.** An audit failure gives a generic `503` with no attendance data. T2 revalidates the exact route T1 established (SELF stays usable for an eligible Person-day even with no assignment; ORGANIZATION keeps current organization authorization; PROGRAM and ASSIGNED_PEOPLE keep scoped authorization and historical coverage; `workforce.read_minors` stays valid); the recheck never widens the response, and a revocation before the audit transaction completes prevents release. Audit metadata carries no totals, restricted programs or device data.
+4. **CANCELLED assignments** never grant historical access or count as reliable time.
+5. **Documentation conflicts** are corrected in this batch (ARCHITECTURE §12, P4-D17, API-CONTRACTS §5a/§6, TEST-AND-ACCEPTANCE-PLAN AT42 and §5, PERMISSIONS-AND-SCOPES §3).
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
@@ -498,7 +521,7 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
 - **Approvers:**
   - `attendance.approve` covering the assignment, or ASSIGNED_PEOPLE supervisors;
   - for supervisors, use the relationship **current on the duty's date** (Phase 3 left this "to be confirmed in Phase 4"; recommended for auditability).
-- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs. Session and break times are clipped to the reviewer's covered allocations (review F6).
+- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs. Session and break times are clipped to the reviewer's covered allocations (review F6). _Superseded for reads by Q10/Q11 and OD-3 (§0j, §0k): a PROGRAM or ASSIGNED_PEOPLE reader never receives Person-level totals; it receives only the covered time and, on completed days of non-protected Persons with fully reliable attribution, one `otherAssignmentsMs` figure without intervals, programs or identities._
 - **Hash per assignment-day** (review F6): each approval binds the hash of its assignment-day, which includes the Person-level inputs (session and break intervals) it depends on. A change to a shared clock-in therefore invalidates every affected program's approval, and none other.
 - **Person-level corrections** (review F6): correcting a shared clock-in, clock-out or break, or resolving a Person-level exception, needs `attendance.manage` covering every affected assignment, or ORG. A single-program manager files a correction request instead.
 - **Partial approval** (review F18): a Person-day is fully approved only when all its assignment-days are; Phase 6 reads `fullyApproved`.

@@ -393,7 +393,7 @@ stateDiagram-v2
 
 See [`PERMISSIONS-AND-SCOPES.md`](PERMISSIONS-AND-SCOPES.md).
 
-- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. Unique Person-level totals are shown without the other program's details (P4-D17). Session and break times are **clipped** to the reader's covered allocations (review F6), so a reader does not learn when the Person worked for another program. **Condition of P4-D17:** cross-program aggregates never expose protected Persons or permit whereabouts inference (PERMISSIONS-AND-SCOPES §3).
+- **Program scope:** a manager of one program sees only that program's attribution of a multi-program Person. PROGRAM and ASSIGNED_PEOPLE readers always receive the CLIPPED day view and never Person-level totals (Q10 and OD-3 supersede the earlier P4-D17 wording; OPEN-DECISIONS §0j, §0k). On completed days of non-protected Persons with fully reliable attribution, they see one `otherAssignmentsMs` figure without intervals, programs or identities (Q11). Session and break times are **clipped** to the reader's covered allocations (review F6), so a reader does not learn when the Person worked for another program. **Condition of P4-D17:** cross-program aggregates never expose protected Persons or permit whereabouts inference (PERMISSIONS-AND-SCOPES §3).
 - **Protected Persons:** attendance about an age-protected Person is visible only with `workforce.read_minors` (existing pattern).
 - **Kiosk privacy:** the kiosk shows no directory, schedule details beyond the Person's own eligible actions, history, or protected data, and it clears itself after each interaction (KIOSK-SECURITY §5).
 
