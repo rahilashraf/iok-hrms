@@ -796,6 +796,81 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(refusal(res)).toMatchObject({ status: 404, detail: 'No person with this ID.' });
       expect(await audits(w.id)).toEqual([]);
     });
+
+    it('SCOPED: losing the coverage of an overnight piece of D+1 before T2 completes prevents release', async () => {
+      // A minor: School (since long ago) and Hifdh (starting D+1). One session D 20:00 → D+1
+      // 02:00, owned by D: its Hifdh piece counts for D+1 and is released only via Hifdh|D+1.
+      await freshOwner();
+      const id = await t.person(owner, 'KNOWN_MINOR');
+      const eng = await t.engagement(owner, id, { kind: 'VOLUNTEER', startDate: d(-60) });
+      const date = nextDay();
+      const next = addDays(date, 1);
+      const school = (
+        await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs.school,
+          startDate: d(-60),
+        })
+      ).id;
+      const hifdh = (
+        await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs.hifdh,
+          startDate: next,
+        })
+      ).id;
+      await duty(school, date, '20:00', '23:00');
+      await duty(hifdh, next, '00:00', '02:00');
+      await publish(programs.school, date);
+      await publish(programs.hifdh, next);
+      await session(id, at(date, '20:00'), at(next, '02:00'));
+      await drain();
+      const reader = await scopedActor(
+        app,
+        'Synthetic Two-Program Minors Reader',
+        minorsReaderRole,
+        'PROGRAM',
+        programs.school,
+      );
+      await prisma.$executeRaw`
+        INSERT INTO user_role_grants (id, user_id, role_id, scope_type, scope_id, valid_from,
+                                      valid_until, granted_at, granted_by_id)
+        SELECT gen_random_uuid(), user_id, role_id, scope_type, ${programs.hifdh}::uuid, valid_from,
+               valid_until, granted_at, granted_by_id
+        FROM user_role_grants WHERE user_id = ${reader.user.id}::uuid AND scope_type = 'PROGRAM'`;
+      const signed = await as(reader);
+      // With both grants, the D view releases the D+1 Hifdh piece.
+      const before = viewOf(await call(signed)('get', `/attendance/people/${id}/day?date=${date}`));
+      expect(before.visibility).toBe('CLIPPED');
+      expect(before.allocations.map((a) => [a.assignmentId, a.localDate])).toEqual([
+        [school, date],
+        [hifdh, next],
+      ]);
+      const audited = (await audits(id)).length;
+      // Revoke only the Hifdh grant while T2 waits for the access-control lock.
+      await holder.query('BEGIN');
+      await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+        ACCESS_CONTROL_LOCK_KEY.toString(),
+      ]);
+      const pending = call(signed)('get', `/attendance/people/${id}/day?date=${date}`).then(
+        (r) => r,
+      );
+      await waitForLockWaiters();
+      await holder.query(
+        `UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED'
+         WHERE user_id = $1 AND scope_id = $2`,
+        [reader.user.id, programs.hifdh],
+      );
+      await holder.query('COMMIT');
+      expect(refusal(await pending)).toMatchObject({
+        status: 404,
+        detail: 'No person with this ID.',
+      });
+      expect(await audits(id)).toHaveLength(audited);
+      // The next read is a fresh T1 with School only: the D+1 Hifdh piece is not released.
+      const after = viewOf(await call(signed)('get', `/attendance/people/${id}/day?date=${date}`));
+      expect(after.allocations.map((a) => a.assignmentId)).toEqual([school]);
+    });
   });
 
   /** Waits until another session waits on a lock (advisory or row). */

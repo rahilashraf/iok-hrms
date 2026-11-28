@@ -90,6 +90,17 @@ const pair = (p: Partial<PairFacts> = {}): PairFacts => ({
 
 /** School 13–20 (covered by the reader), Hifdh 18–20 (not), unscheduled 20–21. */
 function facts(overrides: Partial<DayFacts> = {}): DayFacts {
+  const base = baseFacts(overrides);
+  // By default the only owner day is the date itself, in its stored state.
+  return {
+    ...base,
+    ownerDayStates:
+      overrides.ownerDayStates ?? new Map(base.day ? [[base.date, base.day.state] as const] : []),
+    crossingSessions: overrides.crossingSessions ?? [],
+  };
+}
+
+function baseFacts(overrides: Partial<DayFacts>): DayFacts {
   return {
     personId: PERSON,
     date: D,
@@ -154,6 +165,8 @@ function facts(overrides: Partial<DayFacts> = {}): DayFacts {
     ]),
     readerPrograms: [P_SCHOOL],
     authorizations: new Map([[AUTH, { a: A_SCHOOL, b: A_HIFDH }]]),
+    ownerDayStates: new Map(),
+    crossingSessions: [],
     ...overrides,
   };
 }
@@ -369,6 +382,171 @@ describe('attendance day view (Batch 4.5B-2)', () => {
       [],
     );
     expect(view({ visibility: 'FULL', exceptions: [stale] }).exceptions).toHaveLength(1);
+  });
+
+  it('OD-7 across days: staleness follows the exception’s own owner day, not the requested date', () => {
+    const fromPrev: ExceptionRow = {
+      type: 'UNSCHEDULED_ATTENDANCE',
+      severity: 'REVIEW',
+      status: 'OPEN',
+      localDate: D,
+      ownerProgramId: null,
+      derivationOwnerDate: PREV,
+      sessionId: S1,
+      occurrenceId: null,
+      assignmentId: null,
+      start: t0,
+      end: t0 + H,
+    };
+    // D is FULL, the earlier owner day is UNDERIVABLE: hidden.
+    const prevUnderivable = new Map([
+      [D, 'FULL' as const],
+      [PREV, 'UNDERIVABLE' as const],
+    ]);
+    expect(
+      view({ visibility: 'FULL', exceptions: [fromPrev], ownerDayStates: prevUnderivable })
+        .exceptions,
+    ).toEqual([]);
+    // No row for the owner day: hidden (never shown on an unknown derivation).
+    expect(
+      view({ visibility: 'FULL', exceptions: [fromPrev], ownerDayStates: new Map([[D, 'FULL']]) })
+        .exceptions,
+    ).toEqual([]);
+    const prevFull = new Map([
+      [D, 'FULL' as const],
+      [PREV, 'FULL' as const],
+    ]);
+    expect(
+      view({ visibility: 'FULL', exceptions: [fromPrev], ownerDayStates: prevFull }).exceptions,
+    ).toHaveLength(1);
+    // The reverse: D UNDERIVABLE does not hide an exception owned by a FULL earlier day.
+    const underivable: DayRow = { ...fullDay, state: 'UNDERIVABLE', hash: null };
+    expect(
+      view({
+        visibility: 'FULL',
+        day: underivable,
+        exceptions: [fromPrev],
+        ownerDayStates: new Map([
+          [D, 'UNDERIVABLE'],
+          [PREV, 'FULL'],
+        ]),
+      }).exceptions,
+    ).toHaveLength(1);
+  });
+
+  it('otherAssignmentsMs is null (never partial) when an earlier owner day reaching into the date is incomplete', () => {
+    expect(view().otherAssignmentsMs).toBe(0);
+    const crossing = [{ ownerDate: PREV, closed: true }];
+    for (const state of ['UNDERIVABLE', 'PROVISIONAL', 'PHYSICAL_ONLY'] as const) {
+      expect(
+        view({
+          crossingSessions: crossing,
+          ownerDayStates: new Map([
+            [D, 'FULL'],
+            [PREV, state],
+          ]),
+        }).otherAssignmentsMs,
+      ).toBeNull();
+    }
+    // No stored row for the earlier owner day.
+    expect(view({ crossingSessions: crossing }).otherAssignmentsMs).toBeNull();
+    // An unclosed session reaching into the date.
+    expect(
+      view({
+        crossingSessions: [{ ownerDate: PREV, closed: false }],
+        ownerDayStates: new Map([
+          [D, 'FULL'],
+          [PREV, 'FULL'],
+        ]),
+      }).otherAssignmentsMs,
+    ).toBeNull();
+    // A piece counting for the date from an owner day not known to be FULL (defensive).
+    expect(
+      view({
+        allocations: [
+          piece(t0 - 2 * H, t0, A_SCHOOL, P_SCHOOL, { ownerDate: PREV }),
+          piece(t0, t0 + 7 * H, A_SCHOOL, P_SCHOOL),
+        ],
+      }).otherAssignmentsMs,
+    ).toBeNull();
+    // Complete earlier owner day: the figure is shown.
+    expect(
+      view({
+        crossingSessions: crossing,
+        ownerDayStates: new Map([
+          [D, 'FULL'],
+          [PREV, 'FULL'],
+        ]),
+      }).otherAssignmentsMs,
+    ).toBe(0);
+  });
+
+  it('FULL lists only the sessions owned by the date (others serve clipping only)', () => {
+    const v = view({
+      visibility: 'FULL',
+      sessions: [
+        {
+          id: '00000000-0000-4000-8000-0000000000c2',
+          ownerDate: PREV,
+          start: t0 - 10 * H,
+          end: t0 - 8 * H,
+          status: 'CLOSED',
+          breaks: [],
+        },
+        { id: S1, ownerDate: D, start: t0, end: t0 + 8 * H, status: 'CLOSED', breaks: [] },
+      ],
+    });
+    expect(v.sessions.map((x) => x.ownerDate)).toEqual([D]);
+  });
+
+  it('a clipped overlap interval is shown only as one contiguous fragment of its own covered pieces', () => {
+    const overlap: ExceptionRow = {
+      type: 'UNAUTHORIZED_OVERLAP',
+      severity: 'BLOCKS_APPROVAL',
+      status: 'OPEN',
+      localDate: D,
+      ownerProgramId: P_SCHOOL,
+      derivationOwnerDate: null,
+      sessionId: null,
+      occurrenceId: OCC1,
+      assignmentId: A_SCHOOL,
+      start: t0,
+      end: t0 + 6 * H,
+    };
+    // Two covered school fragments with an uncovered gap: no interval (a span would include it).
+    const split = view({
+      allocations: [
+        piece(t0, t0 + H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + 3 * H, t0 + 4 * H, A_SCHOOL, P_SCHOOL),
+      ],
+      exceptions: [overlap],
+    });
+    expect(split.exceptions).toEqual([
+      {
+        type: 'UNAUTHORIZED_OVERLAP',
+        severity: 'BLOCKS_APPROVAL',
+        status: 'OPEN',
+        startAt: null,
+        endAt: null,
+        occurrenceId: OCC1,
+      },
+    ]);
+    // Another covered assignment's piece does not extend the interval.
+    const other = view({
+      allocations: [
+        piece(t0, t0 + H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + H, t0 + 3 * H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2 }),
+      ],
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+      ]),
+      exceptions: [overlap],
+    });
+    expect(other.exceptions[0]).toMatchObject({
+      startAt: new Date(t0).toISOString(),
+      endAt: new Date(t0 + H).toISOString(),
+    });
   });
 
   it('pending: stored values shown but never current; no aggregate', () => {

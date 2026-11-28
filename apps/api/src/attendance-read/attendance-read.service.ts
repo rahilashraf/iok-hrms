@@ -95,13 +95,21 @@ export class AttendanceReadService {
     requested: string | null,
     date: string,
   ): Promise<AttendanceDayView> {
-    const snapshot = await this.prisma.$transaction(
-      async (tx) => {
-        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-        return this.snapshot(tx, auth, requested, date);
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
-    );
+    let snapshot: Snapshot;
+    try {
+      snapshot = await this.prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+          return this.snapshot(tx, auth, requested, date);
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      );
+    } catch (e) {
+      // Denials are recorded after T1 ends (no second connection while T1 holds one).
+      if (!(e instanceof DeniedRead)) throw e;
+      await this.authz.recordDenied(auth, ['attendance.read'], e.resource);
+      throw forbidden();
+    }
     if (snapshot.protectedPerson) await this.auditProtected(auth, snapshot, date);
     return snapshot.view;
   }
@@ -128,8 +136,7 @@ export class AttendanceReadService {
     if (me) {
       if (linked === null) throw new AppException('NOT_FOUND', { detail: NOT_LINKED });
       if (!selfRead) {
-        await this.authz.recordDenied(auth, ['attendance.read'], 'self:attendance_day');
-        throw forbidden();
+        throw new DeniedRead('self:attendance_day');
       }
       personId = linked;
       route = { kind: 'SELF' };
@@ -144,8 +151,7 @@ export class AttendanceReadService {
       ] as const);
       read = coverage['attendance.read'];
       if (!reaches(read)) {
-        await this.authz.recordDenied(auth, ['attendance.read'], 'attendance.day');
-        throw forbidden();
+        throw new DeniedRead('attendance.day');
       }
       const ok = await tx.$queryRaw<{ ok: boolean }[]>`
         SELECT (EXISTS (SELECT 1 FROM persons WHERE id = ${personId}::uuid AND status <> 'MERGED')
@@ -161,24 +167,22 @@ export class AttendanceReadService {
       }
     }
 
-    const dates = [addDays(date, -1), date, addDays(date, 1)];
-    const pairs = await loadPairs(tx, read, personId, tz, dates);
+    const pairs = await loadPairs(tx, read, personId, tz, readDates(date));
     if (route.kind === 'ORGANIZATION' && !read.org) {
       if (!anyCoveredOnDate(pairs, date)) throw notFound();
       route = {
         kind: 'SCOPED',
+        // Every covered pair of D−1, D and D+1: overnight pieces and exceptions are judged on
+        // their own local date, so T2 must recheck each of them (never only D).
         covered: [...pairs].filter(
-          ([key, p]) =>
-            key.endsWith(`|${date}`) &&
-            p.valid &&
-            (p.bySupervision || (p.byProgram && p.reliableProgram !== null)),
+          ([, p]) => p.valid && (p.bySupervision || (p.byProgram && p.reliableProgram !== null)),
         ),
       };
     }
     const visibility = route.kind === 'SCOPED' ? 'CLIPPED' : 'FULL';
     const protectedRows = await tx.$queryRaw<{ p: boolean }[]>`
       SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, today)} AS p`;
-    const facts = await this.loadFacts(tx, personId, date);
+    const facts = await this.loadFacts(tx, personId, date, tz);
     const authorizationIds = [
       ...new Set(facts.allocations.flatMap((a) => a.overlapAuthorizationIds)),
     ];
@@ -208,10 +212,19 @@ export class AttendanceReadService {
     tx: Tx,
     personId: string,
     date: string,
+    tz: string,
   ): Promise<
     Pick<
       DayFacts,
-      'day' | 'assignmentDays' | 'allocations' | 'sessions' | 'exceptions' | 'presence' | 'pending'
+      | 'day'
+      | 'assignmentDays'
+      | 'allocations'
+      | 'sessions'
+      | 'exceptions'
+      | 'presence'
+      | 'pending'
+      | 'ownerDayStates'
+      | 'crossingSessions'
     >
   > {
     const days = await tx.$queryRaw<
@@ -386,7 +399,7 @@ export class AttendanceReadService {
       FROM attendance_exceptions x
       LEFT JOIN shift_occurrences o
         ON o.id = coalesce(x.occurrence_id, (CASE WHEN (x.details->>'occurrenceId') ~
-             '^[0-9a-fA-F-]{36}$' THEN (x.details->>'occurrenceId')::uuid END))
+             '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (x.details->>'occurrenceId')::uuid END))
       WHERE x.person_id = ${personId}::uuid AND x.status <> 'SUPERSEDED'
         AND (x.local_date = ${date}::date OR x.derivation_owner_date = ${date}::date)
       ORDER BY x.local_date, x.type, x.created_at, x.id`;
@@ -475,6 +488,35 @@ export class AttendanceReadService {
       confirmedAt: p.confirmed_at,
     }));
 
+    // Sessions owned by an earlier date that reach into the date (their pieces counting for the
+    // date come from that owner day's derivation), and the state of every owner day the view
+    // relies on (the date, those owners, and the exceptions' derivation owners).
+    const crossing = await tx.$queryRaw<{ owner: Date; closed: boolean }[]>`
+      SELECT local_date AS owner, (status = 'CLOSED' AND end_at IS NOT NULL) AS closed
+      FROM timed_sessions
+      WHERE person_id = ${personId}::uuid AND status <> 'VOID' AND local_date < ${date}::date
+        AND start_at < ((${addDays(date, 1)}::date)::timestamp AT TIME ZONE ${tz})
+        AND (end_at IS NULL OR end_at > ((${date}::date)::timestamp AT TIME ZONE ${tz}))`;
+    const crossingSessions = crossing.map((c) => ({
+      ownerDate: fromDbDate(c.owner),
+      closed: c.closed,
+    }));
+    const ownerDates = [
+      ...new Set([
+        ...crossingSessions.map((c) => c.ownerDate),
+        ...exceptions.flatMap((e) => (e.derivationOwnerDate ? [e.derivationOwnerDate] : [])),
+      ]),
+    ].filter((d) => d !== date);
+    const ownerDayStates = new Map<string, DayState>();
+    if (day) ownerDayStates.set(date, day.state);
+    if (ownerDates.length > 0) {
+      for (const r of await tx.$queryRaw<{ local_date: Date; state: DayState }[]>`
+        SELECT local_date, derivation_state::text AS state FROM attendance_days
+        WHERE person_id = ${personId}::uuid AND local_date = ANY(${ownerDates}::date[])`) {
+        ownerDayStates.set(fromDbDate(r.local_date), r.state);
+      }
+    }
+
     const pendingRows = await tx.$queryRaw<{ pending: boolean; retrying: boolean }[]>`
       SELECT count(*) > 0 AS pending,
              coalesce(bool_or(physical_last_error IS NOT NULL), false) AS retrying
@@ -489,6 +531,8 @@ export class AttendanceReadService {
       sessions: [...ownedFirst, ...sessions.filter((s) => s.ownerDate !== date)],
       exceptions,
       presence,
+      ownerDayStates,
+      crossingSessions,
       pending: {
         pending: pendingRows[0]?.pending === true,
         retrying: pendingRows[0]?.retrying === true,
@@ -559,7 +603,7 @@ export class AttendanceReadService {
     if (minors[0]?.ok !== true) return false;
     if (s.route.kind === 'ORGANIZATION') return read.org;
     // SCOPED: every pair T1 covered is still covered by the same route (a lost pair refuses).
-    const now = await loadPairs(tx, read, s.personId, tz, [date]);
+    const now = await loadPairs(tx, read, s.personId, tz, readDates(date));
     return s.route.covered.every(([key, before]) => {
       const p = now.get(key);
       if (!p || !p.valid) return false;
@@ -572,6 +616,18 @@ export class AttendanceReadService {
       );
     });
   }
+}
+
+/** A T1 refusal for lack of `attendance.read`, recorded after the snapshot ends. */
+class DeniedRead extends Error {
+  constructor(readonly resource: string) {
+    super('attendance read denied');
+  }
+}
+
+/** The local dates whose coverage a day view may rely on (pieces and exceptions of D±1). */
+function readDates(date: string): string[] {
+  return [addDays(date, -1), date, addDays(date, 1)];
 }
 
 function holdsSelfRead(grants: readonly EffectiveGrant[]): boolean {

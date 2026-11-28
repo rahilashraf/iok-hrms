@@ -139,6 +139,10 @@ export interface DayFacts {
   readonly exceptions: readonly ExceptionRow[];
   readonly presence: readonly PresenceRow[];
   readonly pending: { readonly pending: boolean; readonly retrying: boolean };
+  /** The stored state of each owner day the view relies on (absent: no row). */
+  readonly ownerDayStates: ReadonlyMap<string, DayState>;
+  /** Sessions owned by an earlier date that reach into the date. */
+  readonly crossingSessions: readonly { readonly ownerDate: string; readonly closed: boolean }[];
   readonly pairs: ReadonlyMap<string, PairFacts>;
   /** The reader's PROGRAM grants (attendance.read), for the frozen-program check. */
   readonly readerPrograms: readonly string[];
@@ -294,7 +298,9 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
       ),
       ambiguous: a.ambiguous,
     })),
-    sessions: full ? f.sessions.map(fullSession) : clippedSessions(f.sessions, coveredSet),
+    sessions: full
+      ? f.sessions.filter((s) => s.ownerDate === f.date).map(fullSession)
+      : clippedSessions(f.sessions, coveredSet),
     presence: f.presence
       .filter(
         (p) =>
@@ -373,6 +379,16 @@ function totalsOf(d: DayRow): AttendanceDayView['totals'] {
 function otherAssignments(f: DayFacts, covered: readonly Interval[]): number | null {
   if (f.day?.state !== 'FULL' || f.pending.pending || !(f.date < f.today)) return null;
   if (f.protectedPerson) return null;
+  // Pieces counting for the date may come from an earlier owner day: that day must be complete
+  // too (a closed session and a FULL derivation), or the figure could be partial.
+  if (f.crossingSessions.some((c) => !c.closed || f.ownerDayStates.get(c.ownerDate) !== 'FULL'))
+    return null;
+  if (
+    f.allocations.some(
+      (a) => a.localDate === f.date && f.ownerDayStates.get(a.ownerDate) !== 'FULL',
+    )
+  )
+    return null;
   const others = f.allocations.filter(
     (a) =>
       a.localDate === f.date &&
@@ -429,13 +445,13 @@ function clippedSessions(
 
 function exceptionsOf(f: DayFacts, covered: readonly Interval[]): AttendanceDayView['exceptions'] {
   const full = f.visibility === 'FULL';
-  const derivedDay = derived(f.day?.state);
   const sessionOf = new Map(f.sessions.map((s) => [s.id, s]));
   const out: AttendanceDayView['exceptions'] = [];
   for (const e of f.exceptions) {
-    // OD-7 (R-B2-1): exceptions raised by an earlier derivation of this owner day are stale
-    // when the day is no longer FULL or PROVISIONAL (UNDERIVABLE, or the failure fallback).
-    if (e.derivationOwnerDate === f.date && !derivedDay) continue;
+    // OD-7 (R-B2-1): exceptions raised by an earlier derivation of their owner day are stale
+    // when that owner day (this date, or another one) is no longer FULL or PROVISIONAL.
+    if (e.derivationOwnerDate !== null && !derived(f.ownerDayStates.get(e.derivationOwnerDate)))
+      continue;
     if (full) {
       out.push({
         type: e.type,
@@ -453,10 +469,23 @@ function exceptionsOf(f: DayFacts, covered: readonly Interval[]): AttendanceDayV
       let startAt: string | null = null;
       let endAt: string | null = null;
       if (e.type === 'UNAUTHORIZED_OVERLAP' && e.start !== null && e.end !== null) {
-        const inside = intersect([{ start: e.start, end: e.end }], covered);
-        if (inside.length > 0) {
+        // Only the exception's own covered pieces, and only when one contiguous fragment
+        // remains (a span across fragments would include uncovered time).
+        const own = union(
+          f.allocations
+            .filter(
+              (a) =>
+                a.assignmentId === e.assignmentId &&
+                a.localDate === e.localDate &&
+                a.role !== 'UNSCHEDULED' &&
+                covers(f, a.assignmentId, a.localDate, a.programId),
+            )
+            .map((a) => ({ start: a.start, end: a.end })),
+        );
+        const inside = intersect([{ start: e.start, end: e.end }], intersect(own, covered));
+        if (inside.length === 1) {
           startAt = iso(inside[0]!.start);
-          endAt = iso(inside[inside.length - 1]!.end);
+          endAt = iso(inside[0]!.end);
         }
       }
       // The overlap count of the other side is never part of the representation (Q12).
