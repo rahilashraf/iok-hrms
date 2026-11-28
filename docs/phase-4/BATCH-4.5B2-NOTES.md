@@ -24,11 +24,11 @@
 
 `visibility` is decided from the route T1 established, never from coverage completeness:
 
-| Route | How it is established | Visibility |
-|---|---|---|
-| SELF | `/me/...`, or the Person route for one's own linked Person, with a SELF `attendance.read` grant | `FULL` |
-| ORGANIZATION | `attendance.read` at ORGANIZATION scope | `FULL` |
-| SCOPED | PROGRAM or ASSIGNED_PEOPLE `attendance.read` covering at least one assignment on the date | `CLIPPED` |
+| Route        | How it is established                                                                           | Visibility |
+| ------------ | ----------------------------------------------------------------------------------------------- | ---------- |
+| SELF         | `/me/...`, or the Person route for one's own linked Person, with a SELF `attendance.read` grant | `FULL`     |
+| ORGANIZATION | `attendance.read` at ORGANIZATION scope                                                         | `FULL`     |
+| SCOPED       | PROGRAM or ASSIGNED_PEOPLE `attendance.read` covering at least one assignment on the date       | `CLIPPED`  |
 
 **FULL:** the stored physical projection; Person-level totals (FULL or PROVISIONAL derivations only; `null` otherwise, never zero); the Person-day hash and `underivableCode`; every allocation piece (ORIGINAL, COVERAGE, UNSCHEDULED); every session and break; every exception that is not stale (OD-7); CONFIRMED and FLAGGED presence.
 
@@ -77,7 +77,7 @@ A piece, exception or presence row is covered when its pair is valid and either 
    - SELF: the account is still linked to the Person and still holds a SELF `attendance.read` grant (usable with no assignment);
    - ORGANIZATION: `read_minors` still satisfied and `attendance.read` still ORGANIZATION;
    - SCOPED: `read_minors` still satisfied and every pair T1 covered is still valid and covered by the same route (supervision, or program with the same reliable program).
-   The recheck can only refuse; it never changes the view.
+     The recheck can only refuse; it never changes the view.
 3. It records `attendance.day.protected_viewed` (actor, subject Person, `{ view, date, visibility, route }`; no totals, programs, devices or locations).
 
 A failed revalidation is the same generic `404`; any other failure (the audit write) is a generic `503 SERVICE_UNAVAILABLE` with no attendance data. A grant revoked while T2 waits for the lock is seen by the recheck (integration test). An unprotected Person's read writes no audit event.
