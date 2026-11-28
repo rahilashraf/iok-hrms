@@ -239,6 +239,11 @@ describe('attendance day view (Batch 4.5B-2)', () => {
     expect(view({ pending: { pending: true, retrying: false } }).otherAssignmentsMs).toBeNull();
     expect(view({ today: D }).otherAssignmentsMs).toBeNull();
     expect(view({ day: { ...fullDay, state: 'PROVISIONAL' } }).otherAssignmentsMs).toBeNull();
+    // Even with no piece of its own to reveal the state (the date's own state is checked).
+    expect(
+      view({ day: { ...fullDay, state: 'PROVISIONAL' }, allocations: [] }).otherAssignmentsMs,
+    ).toBeNull();
+    expect(view({ allocations: [] }).otherAssignmentsMs).toBe(0);
   });
 
   it('otherAssignmentsMs is null for an age-protected Person', () => {

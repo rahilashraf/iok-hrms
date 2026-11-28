@@ -1048,5 +1048,44 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(second.allocations.every((a) => a.localDate === next)).toBe(true);
       expect(second.coveredSessionMs).toBe(2 * H);
     });
+
+    it('M2: no aggregate on D while an earlier owner day whose session reaches into D is not FULL', async () => {
+      const m = await member(['school', 'hifdh']);
+      const prev = nextDay();
+      const date = addDays(prev, 1);
+      await duty(m.a.school!, prev, '20:00', '23:59');
+      await duty(m.a.school!, date, '09:00', '10:00');
+      await duty(m.a.hifdh!, date, '11:00', '12:00');
+      await publish(programs.school, prev, date);
+      await publish(programs.hifdh, date);
+      await session(m.id, at(prev, '20:00'), at(date, '00:30'));
+      await session(m.id, at(date, '09:00'), at(date, '10:00'));
+      await session(m.id, at(date, '11:00'), at(date, '12:00'));
+      await drain();
+      completeDay(date);
+      expect(viewOf(await readDay(schoolReader, m.id, date)).otherAssignmentsMs).toBe(H);
+      // The earlier owner day becomes UNDERIVABLE (its pieces are gone): D alone looks complete.
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SELECT set_config('iok.attendance_derivation', 'on', true)`);
+        await tx.$executeRaw`DELETE FROM attendance_allocations WHERE person_id = ${m.id}::uuid AND owner_date = ${prev}::date`;
+        await tx.$executeRaw`
+          UPDATE attendance_days SET derivation_state = 'UNDERIVABLE', derivation_hash = NULL,
+            underivable_code = 'POLICY_UNRESOLVED', physical_ms = NULL, net_unique_ms = NULL,
+            unique_scheduled_ms = NULL, unscheduled_ms = NULL, ambiguous_ms = NULL,
+            break_paid_ms = NULL, break_unpaid_ms = NULL, break_mixed_ms = NULL,
+            break_unclassified_ms = NULL, presence_expected_count = NULL,
+            presence_confirmed_count = NULL, presence_flagged_count = NULL
+          WHERE person_id = ${m.id}::uuid AND local_date = ${prev}::date`;
+      });
+      const v = viewOf(await readDay(schoolReader, m.id, date));
+      expect(v.derivation).toMatchObject({ state: 'FULL', recomputePending: false });
+      expect(v.otherAssignmentsMs).toBeNull();
+      // Restore a consistent derivation.
+      await prisma.$executeRaw`
+        INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, created_at)
+        VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${prev}::date, 'RECALCULATION', now())`;
+      await drain();
+      expect(viewOf(await readDay(schoolReader, m.id, date)).otherAssignmentsMs).toBe(H);
+    });
   });
 });
