@@ -12,6 +12,7 @@ import {
   issuePinResponseSchema,
   manualAttendanceEventResponseSchema,
 } from '@iok/contracts';
+import { AccessMutations } from '../src/access/access-mutation.js';
 import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
 import { AttendanceReadService } from '../src/attendance-read/attendance-read.service.js';
@@ -540,6 +541,28 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(protectedOne).toEqual(unknown);
     });
 
+    it('every 404 is decided in T1 before any attendance fact is read, and never reaches the audit transaction', async () => {
+      const hifdhOnly = await member(['hifdh']);
+      const minor = await t.person(owner, 'KNOWN_MINOR');
+      const date = nextDay();
+      const facts = vi.spyOn(
+        AttendanceReadService.prototype as unknown as Record<string, () => unknown>,
+        'loadFacts',
+      );
+      const t2 = vi.spyOn(AccessMutations.prototype, 'run');
+      try {
+        expect(refusal(await readDay(schoolReader, randomUUID(), date)).status).toBe(404);
+        expect(refusal(await readDay(schoolReader, hifdhOnly.id, date)).status).toBe(404);
+        // Protected without read_minors: refused by T1's own check, not only by T2's recheck.
+        expect(refusal(await readDay(orgReader, minor, date)).status).toBe(404);
+        expect(facts).not.toHaveBeenCalled();
+        expect(t2).not.toHaveBeenCalled();
+      } finally {
+        facts.mockRestore();
+        t2.mockRestore();
+      }
+    });
+
     it('403 without attendance.read anywhere (Payroll Staff, workforce-only), before any existence check', async () => {
       const m = await member(['school']);
       const date = nextDay();
@@ -617,6 +640,23 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(refusal(await readDay(hifdhReader, m.id, date)).status).toBe(404);
       expect(viewOf(await readDay(orgReader, m.id, date)).visibility).toBe('FULL');
       expect(viewOf(await readDay(hifdhReader, m.id, addDays(date, 1))).visibility).toBe('CLIPPED');
+      // A reader of BOTH programs is not covered either: the context is not a single program.
+      const bothReader = await scopedActor(
+        app,
+        'Synthetic Two-Program Reader',
+        readerRole,
+        'PROGRAM',
+        programs.school,
+      );
+      await prisma.$executeRaw`
+        INSERT INTO user_role_grants (id, user_id, role_id, scope_type, scope_id, valid_from,
+                                      valid_until, granted_at, granted_by_id)
+        SELECT gen_random_uuid(), user_id, role_id, scope_type, ${programs.hifdh}::uuid, valid_from,
+               valid_until, granted_at, granted_by_id
+        FROM user_role_grants WHERE user_id = ${bothReader.user.id}::uuid AND scope_type = 'PROGRAM'`;
+      expect(refusal(await readDay(bothReader, m.id, date)).status).toBe(404);
+      expect(viewOf(await readDay(bothReader, m.id, addDays(date, -1))).visibility).toBe('CLIPPED');
+      expect(viewOf(await readDay(bothReader, m.id, addDays(date, 1))).visibility).toBe('CLIPPED');
     });
 
     it('OD-2: supervision in effect on the date covers it; supervision begun after the date does not', async () => {

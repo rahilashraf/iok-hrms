@@ -440,4 +440,47 @@ describe('attendance day view (Batch 4.5B-2)', () => {
     expect(v.allocations.map((a) => [a.ownerDate, a.localDate])).toEqual([[PREV, D]]);
     expect(v.coveredSessionMs).toBe(2 * H);
   });
+
+  it('DST fall-back (America/Toronto, 2027-11-07): instants, not wall clock; the repeated hour counts once', () => {
+    const DST = '2027-11-07';
+    const at = (wall: string, offset: string) => Date.parse(`${DST}T${wall}:00${offset}`);
+    const s0 = at('00:00', '-04:00');
+    const s1 = at('03:00', '-05:00'); // four elapsed hours, three on the wall clock
+    const day = (p: Partial<AllocationRow>) => ({ ownerDate: DST, localDate: DST, ...p });
+    const v = view({
+      date: DST,
+      today: '2027-11-20',
+      allocations: [
+        // 00:30 EDT → 01:30 EST: two hours through the repeated hour, covered.
+        piece(at('00:30', '-04:00'), at('01:30', '-05:00'), A_SCHOOL, P_SCHOOL, day({})),
+        // 02:00 EST → 03:00 EST: one hour, another program (reliably attributed).
+        piece(at('02:00', '-05:00'), s1, A_HIFDH, P_HIFDH, day({ occurrenceId: OCC2 })),
+      ],
+      sessions: [
+        {
+          id: S1,
+          ownerDate: DST,
+          start: s0,
+          end: s1,
+          status: 'CLOSED',
+          breaks: [{ start: at('01:15', '-04:00'), end: at('01:15', '-05:00') }],
+        },
+      ],
+      pairs: new Map([
+        [pairKey(A_SCHOOL, DST), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, DST), pair({ reliableProgram: P_HIFDH })],
+      ]),
+    });
+    expect(v.coveredSessionMs).toBe(2 * H);
+    expect(v.otherAssignmentsMs).toBe(H);
+    expect(v.sessions).toEqual([
+      {
+        ownerDate: DST,
+        startAt: '2027-11-07T04:30:00.000Z',
+        endAt: '2027-11-07T06:30:00.000Z',
+        status: 'CLOSED',
+        breaks: [{ startAt: '2027-11-07T05:15:00.000Z', endAt: '2027-11-07T06:15:00.000Z' }],
+      },
+    ]);
+  });
 });
