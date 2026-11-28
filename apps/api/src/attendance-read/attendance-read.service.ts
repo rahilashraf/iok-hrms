@@ -1,0 +1,608 @@
+import { Injectable } from '@nestjs/common';
+import type { AttendanceDayView } from '@iok/contracts';
+import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
+import { AuthorizationService } from '../access/authorization.service.js';
+import type { EffectiveGrant } from '../access/authorization.types.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthContext } from '../auth/auth-context.js';
+import { Clock } from '../common/clock.js';
+import { AppException } from '../common/errors/app-exception.js';
+import { fromDbDate, localDate } from '../common/local-date.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { linkedPersonId, NOT_LINKED } from '../notifications/self-link.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { addDays } from '../scheduling/wall-time.js';
+import {
+  type Coverage,
+  coverageFor,
+  minorOkSql,
+  NO_COVERAGE,
+  nonSelf,
+  protectedPersonSql,
+  reaches,
+} from '../workforce/scope-coverage.js';
+import {
+  type AllocationRow,
+  type AssignmentDayRow,
+  buildDayView,
+  type DayFacts,
+  type DayRow,
+  type DayState,
+  type ExceptionRow,
+  type PairFacts,
+  type PresenceRow,
+  type SessionRow,
+} from './attendance-day-view.js';
+import { anyCoveredOnDate, loadPairs } from './attendance-read-access.js';
+
+type Tx = Prisma.TransactionClient;
+
+/** The generic refusal for an unknown, hidden or protected Person (byte-identical bodies). */
+export const NOT_FOUND_PERSON = 'No person with this ID.';
+const UNAVAILABLE = 'Attendance is temporarily unavailable. Try again later.';
+
+/** The authorization route T1 established; T2 revalidates exactly this route (never wider). */
+type Route =
+  | { readonly kind: 'SELF' }
+  | { readonly kind: 'ORGANIZATION' }
+  | { readonly kind: 'SCOPED'; readonly covered: readonly [string, PairFacts][] };
+
+interface Snapshot {
+  readonly view: AttendanceDayView;
+  readonly personId: string;
+  readonly route: Route;
+  readonly protectedPerson: boolean;
+  readonly me: boolean;
+}
+
+/**
+ * Batch 4.5B-2: attendance day detail and self-service reads (API-CONTRACTS §6; Q10–Q16; the
+ * 4.5B-2 decisions).
+ *
+ * **T1** is one REPEATABLE READ, READ ONLY transaction: grants, the account link, coverage,
+ * historical context, the stored derivation, pending requests, sessions, allocations,
+ * exceptions and presence all come from one snapshot. The consumer commits a derivation with
+ * its acknowledgement atomically, so a read never mixes a derivation with another state's
+ * request status. Plain SELECTs only: no row locks, no advisory locks, no attendance flags; it
+ * never touches the 4.5B-1 lock order.
+ *
+ * **T2** (age-protected Persons only, including SELF): under the shared access-control lock
+ * (`AccessMutations`, which grant and link changes take exclusively), it revalidates the exact
+ * route T1 used, then records `attendance.day.protected_viewed`. The response is released only
+ * after T2 commits. A failed revalidation is the generic `404`; a failed audit write is a generic
+ * `503`, never with attendance data.
+ */
+@Injectable()
+export class AttendanceReadService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authz: AuthorizationService,
+    private readonly mutations: AccessMutations,
+    private readonly audit: AuditService,
+    private readonly clock: Clock,
+  ) {}
+
+  personDay(auth: AuthContext, personId: string, date: string): Promise<AttendanceDayView> {
+    return this.read(auth, personId, date);
+  }
+
+  myDay(auth: AuthContext, date: string): Promise<AttendanceDayView> {
+    return this.read(auth, null, date);
+  }
+
+  private async read(
+    auth: AuthContext,
+    requested: string | null,
+    date: string,
+  ): Promise<AttendanceDayView> {
+    const snapshot = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        return this.snapshot(tx, auth, requested, date);
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    if (snapshot.protectedPerson) await this.auditProtected(auth, snapshot, date);
+    return snapshot.view;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // T1: authorization and every read, one snapshot
+  // ---------------------------------------------------------------------------------------
+
+  private async snapshot(
+    tx: Tx,
+    auth: AuthContext,
+    requested: string | null,
+    date: string,
+  ): Promise<Snapshot> {
+    const tz = await timeZone(tx);
+    const today = localDate(this.clock.now(), tz);
+    const grants = await this.authz.loadGrants(auth.user.id, tx);
+    const linked = await linkedPersonId(tx, auth.user.id);
+    const selfRead = holdsSelfRead(grants);
+    const me = requested === null;
+    let route: Route;
+    let personId: string;
+    let read: Coverage = NO_COVERAGE;
+    if (me) {
+      if (linked === null) throw new AppException('NOT_FOUND', { detail: NOT_LINKED });
+      if (!selfRead) {
+        await this.authz.recordDenied(auth, ['attendance.read'], 'self:attendance_day');
+        throw forbidden();
+      }
+      personId = linked;
+      route = { kind: 'SELF' };
+    } else if (linked === requested && selfRead) {
+      personId = requested;
+      route = { kind: 'SELF' };
+    } else {
+      personId = requested;
+      const coverage = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+        'attendance.read',
+        'workforce.read_minors',
+      ] as const);
+      read = coverage['attendance.read'];
+      if (!reaches(read)) {
+        await this.authz.recordDenied(auth, ['attendance.read'], 'attendance.day');
+        throw forbidden();
+      }
+      const ok = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT (EXISTS (SELECT 1 FROM persons WHERE id = ${personId}::uuid AND status <> 'MERGED')
+                AND ${minorOkSql(coverage['workforce.read_minors'], Prisma.sql`${personId}::uuid`, today)}) AS ok`;
+      if (ok[0]?.ok !== true) throw notFound();
+      route = { kind: 'ORGANIZATION' };
+    }
+    if (route.kind === 'SELF') {
+      const exists = await tx.$queryRaw<{ ok: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM persons WHERE id = ${personId}::uuid AND status <> 'MERGED') AS ok`;
+      if (exists[0]?.ok !== true) {
+        throw me ? new AppException('NOT_FOUND', { detail: NOT_LINKED }) : notFound();
+      }
+    }
+
+    const dates = [addDays(date, -1), date, addDays(date, 1)];
+    const pairs = await loadPairs(tx, read, personId, tz, dates);
+    if (route.kind === 'ORGANIZATION' && !read.org) {
+      if (!anyCoveredOnDate(pairs, date)) throw notFound();
+      route = {
+        kind: 'SCOPED',
+        covered: [...pairs].filter(
+          ([key, p]) =>
+            key.endsWith(`|${date}`) &&
+            p.valid &&
+            (p.bySupervision || (p.byProgram && p.reliableProgram !== null)),
+        ),
+      };
+    }
+    const visibility = route.kind === 'SCOPED' ? 'CLIPPED' : 'FULL';
+    const protectedRows = await tx.$queryRaw<{ p: boolean }[]>`
+      SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, today)} AS p`;
+    const facts = await this.loadFacts(tx, personId, date);
+    const authorizationIds = [
+      ...new Set(facts.allocations.flatMap((a) => a.overlapAuthorizationIds)),
+    ];
+    const authorizations = new Map<string, { a: string; b: string }>();
+    if (authorizationIds.length > 0) {
+      for (const r of await tx.$queryRaw<{ id: string; a: string; b: string }[]>`
+        SELECT id, assignment_a_id AS a, assignment_b_id AS b FROM overlap_authorizations
+        WHERE id = ANY(${authorizationIds}::uuid[])`) {
+        authorizations.set(r.id, { a: r.a, b: r.b });
+      }
+    }
+    const view = buildDayView({
+      ...facts,
+      personId,
+      date,
+      today,
+      visibility,
+      protectedPerson: protectedRows[0]?.p === true,
+      pairs,
+      readerPrograms: read.programs,
+      authorizations,
+    });
+    return { view, personId, route, protectedPerson: protectedRows[0]?.p === true, me };
+  }
+
+  private async loadFacts(
+    tx: Tx,
+    personId: string,
+    date: string,
+  ): Promise<
+    Pick<
+      DayFacts,
+      'day' | 'assignmentDays' | 'allocations' | 'sessions' | 'exceptions' | 'presence' | 'pending'
+    >
+  > {
+    const days = await tx.$queryRaw<
+      {
+        state: DayState;
+        version: number | null;
+        derived_at: Date | null;
+        code: string | null;
+        hash: Uint8Array | null;
+        session_count: number;
+        closed_session_count: number;
+        physical_minutes: number;
+        open_session: boolean;
+        unresolved_session: boolean;
+        physical_ms: bigint | null;
+        net_unique_ms: bigint | null;
+        unique_scheduled_ms: bigint | null;
+        unscheduled_ms: bigint | null;
+        ambiguous_ms: bigint | null;
+        break_paid_ms: bigint | null;
+        break_unpaid_ms: bigint | null;
+        break_mixed_ms: bigint | null;
+        break_unclassified_ms: bigint | null;
+        presence_expected: number | null;
+        presence_confirmed: number | null;
+        presence_flagged: number | null;
+      }[]
+    >`
+      SELECT derivation_state::text AS state, derivation_version AS version,
+             derived_at, underivable_code AS code, derivation_hash AS hash,
+             session_count, closed_session_count, physical_minutes, open_session,
+             unresolved_session, physical_ms, net_unique_ms, unique_scheduled_ms, unscheduled_ms,
+             ambiguous_ms, break_paid_ms, break_unpaid_ms, break_mixed_ms, break_unclassified_ms,
+             presence_expected_count AS presence_expected,
+             presence_confirmed_count AS presence_confirmed,
+             presence_flagged_count AS presence_flagged
+      FROM attendance_days WHERE person_id = ${personId}::uuid AND local_date = ${date}::date`;
+    const d = days[0];
+    const day: DayRow | null = d
+      ? {
+          state: d.state,
+          version: d.version,
+          derivedAt: d.derived_at,
+          underivableCode: d.code,
+          hash: d.hash === null ? null : Buffer.from(d.hash),
+          sessionCount: d.session_count,
+          closedSessionCount: d.closed_session_count,
+          physicalMinutes: d.physical_minutes,
+          openSession: d.open_session,
+          unresolvedSession: d.unresolved_session,
+          physicalMs: num(d.physical_ms),
+          netUniqueMs: num(d.net_unique_ms),
+          uniqueScheduledMs: num(d.unique_scheduled_ms),
+          unscheduledMs: num(d.unscheduled_ms),
+          ambiguousMs: num(d.ambiguous_ms),
+          breakPaidMs: num(d.break_paid_ms),
+          breakUnpaidMs: num(d.break_unpaid_ms),
+          breakMixedMs: num(d.break_mixed_ms),
+          breakUnclassifiedMs: num(d.break_unclassified_ms),
+          presenceExpected: d.presence_expected,
+          presenceConfirmed: d.presence_confirmed,
+          presenceFlagged: d.presence_flagged,
+        }
+      : null;
+
+    const assignmentDays: AssignmentDayRow[] = (
+      await tx.$queryRaw<
+        {
+          assignment_id: string;
+          state: DayState;
+          hash: Uint8Array | null;
+          attributed_ms: bigint | null;
+          attributed_scheduled_ms: bigint | null;
+          paid_break_ms: bigint | null;
+          unpaid_break_ms: bigint | null;
+          presence_expected: number | null;
+          presence_confirmed: number | null;
+          presence_flagged: number | null;
+        }[]
+      >`
+        SELECT assignment_id, derivation_state::text AS state, derivation_hash AS hash,
+               attributed_ms, attributed_scheduled_ms, paid_break_ms, unpaid_break_ms,
+               presence_expected_count AS presence_expected,
+               presence_confirmed_count AS presence_confirmed,
+               presence_flagged_count AS presence_flagged
+        FROM attendance_day_assignments
+        WHERE person_id = ${personId}::uuid AND local_date = ${date}::date
+        ORDER BY assignment_id`
+    ).map((r) => ({
+      assignmentId: r.assignment_id,
+      state: r.state,
+      hash: r.hash === null ? null : Buffer.from(r.hash),
+      attributedMs: num(r.attributed_ms),
+      attributedScheduledMs: num(r.attributed_scheduled_ms),
+      paidBreakMs: num(r.paid_break_ms),
+      unpaidBreakMs: num(r.unpaid_break_ms),
+      presenceExpected: r.presence_expected,
+      presenceConfirmed: r.presence_confirmed,
+      presenceFlagged: r.presence_flagged,
+    }));
+
+    const allocations: AllocationRow[] = (
+      await tx.$queryRaw<
+        {
+          owner_date: Date;
+          local_date: Date;
+          session_id: string;
+          start_at: Date;
+          end_at: Date;
+          role: AllocationRow['role'];
+          assignment_id: string | null;
+          program_id: string | null;
+          occurrence_id: string | null;
+          net_ms: bigint;
+          paid_break_ms: bigint;
+          unpaid_break_ms: bigint;
+          unclassified_break_ms: bigint;
+          overlap_status: AllocationRow['overlapStatus'];
+          overlap_authorization_ids: string[];
+          ambiguous: boolean;
+        }[]
+      >`
+        SELECT owner_date, local_date, session_id, start_at, end_at, role::text AS role,
+               assignment_id, program_id, occurrence_id, net_ms, paid_break_ms, unpaid_break_ms,
+               unclassified_break_ms, overlap_status::text AS overlap_status,
+               overlap_authorization_ids, ambiguous
+        FROM attendance_allocations
+        WHERE person_id = ${personId}::uuid
+          AND (owner_date = ${date}::date OR local_date = ${date}::date)
+        ORDER BY start_at, end_at, role, assignment_id NULLS LAST`
+    ).map((r) => ({
+      ownerDate: fromDbDate(r.owner_date),
+      localDate: fromDbDate(r.local_date),
+      sessionId: r.session_id,
+      start: r.start_at.getTime(),
+      end: r.end_at.getTime(),
+      role: r.role,
+      assignmentId: r.assignment_id,
+      programId: r.program_id,
+      occurrenceId: r.occurrence_id,
+      netMs: Number(r.net_ms),
+      paidBreakMs: Number(r.paid_break_ms),
+      unpaidBreakMs: Number(r.unpaid_break_ms),
+      unclassifiedBreakMs: Number(r.unclassified_break_ms),
+      overlapStatus: r.overlap_status,
+      overlapAuthorizationIds: r.overlap_authorization_ids ?? [],
+      ambiguous: r.ambiguous,
+    }));
+
+    // Sessions owned by the date, those any piece of the date comes from, and those an exception
+    // of the date refers to (never VOID).
+    const sessionIds = [...new Set(allocations.map((a) => a.sessionId))];
+    const exceptionRows = await tx.$queryRaw<
+      {
+        type: ExceptionRow['type'];
+        severity: ExceptionRow['severity'];
+        status: ExceptionRow['status'] | 'SUPERSEDED';
+        local_date: Date;
+        owner_program_id: string | null;
+        derivation_owner_date: Date | null;
+        session_id: string | null;
+        occurrence_id: string | null;
+        assignment_id: string | null;
+        start_at: string | null;
+        end_at: string | null;
+      }[]
+    >`
+      SELECT x.type::text AS type, x.severity::text AS severity, x.status::text AS status,
+             x.local_date, x.owner_program_id, x.derivation_owner_date, x.session_id,
+             o.id AS occurrence_id, o.assignment_id,
+             x.details->>'startAt' AS start_at, x.details->>'endAt' AS end_at
+      FROM attendance_exceptions x
+      LEFT JOIN shift_occurrences o
+        ON o.id = coalesce(x.occurrence_id, (CASE WHEN (x.details->>'occurrenceId') ~
+             '^[0-9a-fA-F-]{36}$' THEN (x.details->>'occurrenceId')::uuid END))
+      WHERE x.person_id = ${personId}::uuid AND x.status <> 'SUPERSEDED'
+        AND (x.local_date = ${date}::date OR x.derivation_owner_date = ${date}::date)
+      ORDER BY x.local_date, x.type, x.created_at, x.id`;
+    const sessionRows = await tx.$queryRaw<
+      {
+        id: string;
+        local_date: Date;
+        start_at: Date;
+        end_at: Date | null;
+        status: SessionRow['status'];
+      }[]
+    >`
+      SELECT id, local_date, start_at, end_at, status::text AS status FROM timed_sessions
+      WHERE person_id = ${personId}::uuid AND status <> 'VOID'
+        AND (local_date = ${date}::date
+             OR id = ANY(${sessionIds}::uuid[])
+             OR id = ANY(${exceptionRows.flatMap((e) => (e.session_id ? [e.session_id] : []))}::uuid[]))
+      ORDER BY start_at, id`;
+    const breakRows =
+      sessionRows.length === 0
+        ? []
+        : await tx.$queryRaw<{ session_id: string; start_at: Date; end_at: Date | null }[]>`
+            SELECT session_id, start_at, end_at FROM session_breaks
+            WHERE session_id = ANY(${sessionRows.map((s) => s.id)}::uuid[])
+            ORDER BY session_id, start_at`;
+    const sessions: SessionRow[] = sessionRows.map((s) => ({
+      id: s.id,
+      ownerDate: fromDbDate(s.local_date),
+      start: s.start_at.getTime(),
+      end: s.end_at === null ? null : s.end_at.getTime(),
+      status: s.status,
+      breaks: breakRows
+        .filter((b) => b.session_id === s.id)
+        .map((b) => ({
+          start: b.start_at.getTime(),
+          end: b.end_at === null ? null : b.end_at.getTime(),
+        })),
+    }));
+    // The FULL view lists the sessions owned by the date; others serve clipping only.
+    const ownedFirst = sessions.filter((s) => s.ownerDate === date);
+
+    const exceptions: ExceptionRow[] = exceptionRows
+      .filter((e) => e.status !== 'SUPERSEDED')
+      .map((e) => ({
+        type: e.type,
+        severity: e.severity,
+        status: e.status as ExceptionRow['status'],
+        localDate: fromDbDate(e.local_date),
+        ownerProgramId: e.owner_program_id,
+        derivationOwnerDate: e.derivation_owner_date ? fromDbDate(e.derivation_owner_date) : null,
+        sessionId: e.session_id,
+        occurrenceId: e.occurrence_id,
+        assignmentId: e.assignment_id,
+        start: instantOf(e.start_at),
+        end: instantOf(e.end_at),
+      }));
+
+    const presence: PresenceRow[] = (
+      await tx.$queryRaw<
+        {
+          occurrence_id: string | null;
+          assignment_id: string | null;
+          owner_program_id: string | null;
+          local_date: Date;
+          status: PresenceRow['status'];
+          flag_reason: PresenceRow['flagReason'];
+          confirmed_at: Date;
+        }[]
+      >`
+        SELECT p.occurrence_id, p.assignment_id, p.owner_program_id,
+               coalesce(p.occurrence_local_date, ev.local_date) AS local_date,
+               p.status::text AS status, p.flag_reason::text AS flag_reason, p.confirmed_at
+        FROM presence_confirmations p JOIN attendance_events ev ON ev.id = p.event_id
+        WHERE p.person_id = ${personId}::uuid AND p.status IN ('CONFIRMED', 'FLAGGED')
+          AND (p.occurrence_local_date = ${date}::date
+               OR (p.occurrence_local_date IS NULL AND ev.person_id = ${personId}::uuid
+                   AND ev.local_date = ${date}::date))
+        ORDER BY p.confirmed_at, p.id`
+    ).map((p) => ({
+      occurrenceId: p.occurrence_id,
+      assignmentId: p.assignment_id,
+      ownerProgramId: p.owner_program_id,
+      localDate: fromDbDate(p.local_date),
+      status: p.status,
+      flagReason: p.flag_reason,
+      confirmedAt: p.confirmed_at,
+    }));
+
+    const pendingRows = await tx.$queryRaw<{ pending: boolean; retrying: boolean }[]>`
+      SELECT count(*) > 0 AS pending,
+             coalesce(bool_or(physical_last_error IS NOT NULL), false) AS retrying
+      FROM attendance_recompute_requests
+      WHERE person_id = ${personId}::uuid AND processed_at IS NULL
+        AND local_date BETWEEN ${addDays(date, -2)}::date AND ${addDays(date, 2)}::date`;
+
+    return {
+      day,
+      assignmentDays,
+      allocations,
+      sessions: [...ownedFirst, ...sessions.filter((s) => s.ownerDate !== date)],
+      exceptions,
+      presence,
+      pending: {
+        pending: pendingRows[0]?.pending === true,
+        retrying: pendingRows[0]?.retrying === true,
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // T2: protected-Person audit, after revalidating T1's exact route
+  // ---------------------------------------------------------------------------------------
+
+  private async auditProtected(auth: AuthContext, s: Snapshot, date: string): Promise<void> {
+    const refusal = s.me ? NOT_LINKED : NOT_FOUND_PERSON;
+    try {
+      await this.mutations.run(
+        auth,
+        [],
+        async (tx, grants) => {
+          if (!(await this.stillAuthorized(tx, auth, grants, s, date))) {
+            throw new AccessRefusal('NOT_FOUND', refusal);
+          }
+          await this.audit.record(
+            {
+              action: 'attendance.day.protected_viewed',
+              outcome: 'SUCCESS',
+              actor: { type: 'USER', userId: auth.user.id },
+              subject: { type: 'person', id: s.personId },
+              details: {
+                view: 'attendance_day',
+                date,
+                visibility: s.view.visibility,
+                route: s.route.kind,
+              },
+            },
+            tx,
+          );
+        },
+        { lock: 'shared' },
+      );
+    } catch (e) {
+      // Revalidation failures and authentication or MFA refusals keep their meaning; any other
+      // failure (the audit write) is a generic 503 and no attendance data is released.
+      if (e instanceof AppException || e instanceof AccessRefusal) throw e;
+      throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+    }
+  }
+
+  /** Revalidates the route T1 used, with current state; never widens it. */
+  private async stillAuthorized(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    s: Snapshot,
+    date: string,
+  ): Promise<boolean> {
+    if (s.route.kind === 'SELF') {
+      return (await linkedPersonId(tx, auth.user.id)) === s.personId && holdsSelfRead(grants);
+    }
+    const tz = await timeZone(tx);
+    const today = localDate(this.clock.now(), tz);
+    const coverage = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+      'attendance.read',
+      'workforce.read_minors',
+    ] as const);
+    const read = coverage['attendance.read'];
+    const minors = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT ${minorOkSql(coverage['workforce.read_minors'], Prisma.sql`${s.personId}::uuid`, today)} AS ok`;
+    if (minors[0]?.ok !== true) return false;
+    if (s.route.kind === 'ORGANIZATION') return read.org;
+    // SCOPED: every pair T1 covered is still covered by the same route (a lost pair refuses).
+    const now = await loadPairs(tx, read, s.personId, tz, [date]);
+    return s.route.covered.every(([key, before]) => {
+      const p = now.get(key);
+      if (!p || !p.valid) return false;
+      if (before.bySupervision && p.bySupervision) return true;
+      return (
+        before.byProgram &&
+        p.byProgram &&
+        p.reliableProgram !== null &&
+        p.reliableProgram === before.reliableProgram
+      );
+    });
+  }
+}
+
+function holdsSelfRead(grants: readonly EffectiveGrant[]): boolean {
+  return grants.some((g) => g.scopeType === 'SELF' && g.permissions.has('attendance.read'));
+}
+
+async function timeZone(reader: Tx): Promise<string> {
+  const rows = await reader.$queryRaw<{ tz: string }[]>`
+    SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
+  return rows[0]?.tz ?? 'America/Toronto';
+}
+
+function num(v: bigint | null): number | null {
+  if (v === null) return null;
+  const n = Number(v);
+  if (!Number.isSafeInteger(n)) throw new Error('attendance duration exceeds the safe range');
+  return n;
+}
+
+function instantOf(v: string | null): number | null {
+  if (v === null) return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+}
+
+function notFound(): AppException {
+  return new AppException('NOT_FOUND', { detail: NOT_FOUND_PERSON });
+}
+
+function forbidden(): AppException {
+  return new AppException('FORBIDDEN', {
+    detail: 'You do not have permission to perform this action.',
+  });
+}

@@ -21,4 +21,5 @@ export * from './my-schedule.js';
 export * from './notifications.js';
 export * from './attendance.js';
 export * from './attendance-admin.js';
+export * from './attendance-day.js';
 export * from './kiosk.js';

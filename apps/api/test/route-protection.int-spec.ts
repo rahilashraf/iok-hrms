@@ -104,6 +104,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/attendance/events': 'resource:attendance.manage',
   'GET /api/v1/attendance/jobs/status': 'perm:attendance.policies.manage',
   'POST /api/v1/me/attendance/pin': 'self-service',
+  // Phase 4, Batch 4.5B-2: attendance day detail and the caller's own day (resource-scoped; FULL
+  // or CLIPPED decided by the service).
+  'GET /api/v1/attendance/people/:id/day': 'resource:attendance.read',
+  'GET /api/v1/me/attendance/day': 'resource:attendance.read',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -376,6 +380,9 @@ describe('route protection', () => {
     // no correction, void, approval, timesheet or recalculation route.
     const attendanceAdmin =
       /^(POST \/api\/v1\/attendance\/events|GET \/api\/v1\/attendance\/jobs\/status)$/;
+    // Phase 4, Batch 4.5B-2 (authorized): exactly the two day-detail reads; no program day list,
+    // timesheet, exception, correction, approval or recalculation route.
+    const attendanceDay = /^GET \/api\/v1\/(attendance\/people\/:id\/day|me\/attendance\/day)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -390,7 +397,8 @@ describe('route protection', () => {
             !attendancePolicy.test(r) &&
             !kioskAuth.test(r) &&
             !kioskCapture.test(r) &&
-            !attendanceAdmin.test(r),
+            !attendanceAdmin.test(r) &&
+            !attendanceDay.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

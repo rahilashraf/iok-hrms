@@ -1,0 +1,444 @@
+import { attendanceDayViewSchema } from '@iok/contracts';
+import { describe, expect, it } from 'vitest';
+import {
+  type AllocationRow,
+  buildDayView,
+  type DayFacts,
+  type DayRow,
+  type ExceptionRow,
+  type PairFacts,
+  pairKey,
+} from './attendance-day-view.js';
+
+/**
+ * Batch 4.5B-2: the pure day-view builder (no database). Each privacy rule has its own negative
+ * case; the integration suite covers authorization and the snapshot.
+ */
+const D = '2027-03-10';
+const PREV = '2027-03-09';
+const H = 3_600_000;
+const t0 = Date.parse('2027-03-10T13:00:00.000Z');
+const PERSON = '00000000-0000-4000-8000-000000000001';
+const A_SCHOOL = '00000000-0000-4000-8000-0000000000a1';
+const A_HIFDH = '00000000-0000-4000-8000-0000000000a2';
+const A_OTHER = '00000000-0000-4000-8000-0000000000a3';
+const P_SCHOOL = '00000000-0000-4000-8000-0000000000b1';
+const P_HIFDH = '00000000-0000-4000-8000-0000000000b2';
+const P_OTHER = '00000000-0000-4000-8000-0000000000b3';
+const S1 = '00000000-0000-4000-8000-0000000000c1';
+const OCC1 = '00000000-0000-4000-8000-0000000000d1';
+const OCC2 = '00000000-0000-4000-8000-0000000000d2';
+const AUTH = '00000000-0000-4000-8000-0000000000e1';
+
+const fullDay: DayRow = {
+  state: 'FULL',
+  version: 1,
+  derivedAt: new Date(t0 + 10 * H),
+  underivableCode: null,
+  hash: Buffer.alloc(32, 7),
+  sessionCount: 1,
+  closedSessionCount: 1,
+  physicalMinutes: 480,
+  openSession: false,
+  unresolvedSession: false,
+  physicalMs: 8 * H,
+  netUniqueMs: 8 * H - 1_800_000,
+  uniqueScheduledMs: 7 * H,
+  unscheduledMs: H,
+  ambiguousMs: 0,
+  breakPaidMs: 0,
+  breakUnpaidMs: 1_800_000,
+  breakMixedMs: 0,
+  breakUnclassifiedMs: 0,
+  presenceExpected: 2,
+  presenceConfirmed: 1,
+  presenceFlagged: 1,
+};
+
+const piece = (
+  start: number,
+  end: number,
+  assignmentId: string | null,
+  programId: string | null,
+  extra: Partial<AllocationRow> = {},
+): AllocationRow => ({
+  ownerDate: D,
+  localDate: D,
+  sessionId: S1,
+  start,
+  end,
+  role: assignmentId === null ? 'UNSCHEDULED' : 'ORIGINAL',
+  assignmentId,
+  programId,
+  occurrenceId: assignmentId === null ? null : OCC1,
+  netMs: end - start,
+  paidBreakMs: 0,
+  unpaidBreakMs: 0,
+  unclassifiedBreakMs: 0,
+  overlapStatus: 'NONE',
+  overlapAuthorizationIds: [],
+  ambiguous: false,
+  ...extra,
+});
+
+const pair = (p: Partial<PairFacts> = {}): PairFacts => ({
+  valid: true,
+  byProgram: false,
+  bySupervision: false,
+  reliableProgram: null,
+  ...p,
+});
+
+/** School 13–20 (covered by the reader), Hifdh 18–20 (not), unscheduled 20–21. */
+function facts(overrides: Partial<DayFacts> = {}): DayFacts {
+  return {
+    personId: PERSON,
+    date: D,
+    today: '2027-03-20',
+    visibility: 'CLIPPED',
+    protectedPerson: false,
+    day: fullDay,
+    assignmentDays: [
+      {
+        assignmentId: A_SCHOOL,
+        state: 'FULL',
+        hash: Buffer.alloc(32, 1),
+        attributedMs: 7 * H,
+        attributedScheduledMs: 7 * H,
+        paidBreakMs: 0,
+        unpaidBreakMs: 0,
+        presenceExpected: 0,
+        presenceConfirmed: 0,
+        presenceFlagged: 0,
+      },
+      {
+        assignmentId: A_HIFDH,
+        state: 'FULL',
+        hash: Buffer.alloc(32, 2),
+        attributedMs: 2 * H,
+        attributedScheduledMs: 2 * H,
+        paidBreakMs: 0,
+        unpaidBreakMs: 0,
+        presenceExpected: 0,
+        presenceConfirmed: 0,
+        presenceFlagged: 0,
+      },
+    ],
+    allocations: [
+      piece(t0, t0 + 7 * H, A_SCHOOL, P_SCHOOL, {
+        overlapStatus: 'AUTHORIZED',
+        overlapAuthorizationIds: [AUTH],
+      }),
+      piece(t0 + 5 * H, t0 + 7 * H, A_HIFDH, P_HIFDH, {
+        occurrenceId: OCC2,
+        overlapStatus: 'AUTHORIZED',
+        overlapAuthorizationIds: [AUTH],
+      }),
+      piece(t0 + 7 * H, t0 + 8 * H, null, null),
+    ],
+    sessions: [
+      {
+        id: S1,
+        ownerDate: D,
+        start: t0,
+        end: t0 + 8 * H,
+        status: 'CLOSED',
+        breaks: [{ start: t0 + 3 * H, end: t0 + 3 * H + 1_800_000 }],
+      },
+    ],
+    exceptions: [],
+    presence: [],
+    pending: { pending: false, retrying: false },
+    pairs: new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ reliableProgram: P_HIFDH })],
+    ]),
+    readerPrograms: [P_SCHOOL],
+    authorizations: new Map([[AUTH, { a: A_SCHOOL, b: A_HIFDH }]]),
+    ...overrides,
+  };
+}
+
+const view = (o: Partial<DayFacts> = {}) => attendanceDayViewSchema.parse(buildDayView(facts(o)));
+
+describe('attendance day view (Batch 4.5B-2)', () => {
+  it('FULL: Person-level totals, hash, every piece, every session; no clipping', () => {
+    const v = view({ visibility: 'FULL' });
+    expect(v.totals?.physicalMs).toBe(8 * H);
+    expect(v.totals?.presence).toEqual({ expected: 2, confirmed: 1, flagged: 1 });
+    expect(v.derivation.personDayHash).toBe('07'.repeat(32));
+    expect(v.allocations.map((a) => a.role)).toEqual(['ORIGINAL', 'ORIGINAL', 'UNSCHEDULED']);
+    expect(v.sessions).toHaveLength(1);
+    expect(v.coveredSessionMs).toBeNull();
+    expect(v.otherAssignmentsMs).toBeNull();
+  });
+
+  it('CLIPPED never carries Person-level totals, the Person hash, the code, or unscheduled pieces', () => {
+    const v = view();
+    expect(v.totals).toBeNull();
+    expect(v.physical).toBeNull();
+    expect(v.derivation.personDayHash).toBeNull();
+    expect(v.derivation.underivableCode).toBeNull();
+    expect(v.allocations.map((a) => a.assignmentId)).toEqual([A_SCHOOL]);
+    expect(v.assignments.map((a) => a.assignmentId)).toEqual([A_SCHOOL]);
+  });
+
+  it('CLIPPED: overlap authorization ids only when both sides are covered', () => {
+    expect(view().allocations[0]?.overlapAuthorizationIds).toEqual([]);
+    const both = view({
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+      ]),
+    });
+    expect(
+      both.allocations.filter((a) => a.assignmentId === A_SCHOOL)[0]?.overlapAuthorizationIds,
+    ).toEqual([AUTH]);
+  });
+
+  it('coveredSessionMs is the union of covered pieces (overlapping covered assignments counted once)', () => {
+    const v = view({
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ byProgram: true, reliableProgram: P_HIFDH })],
+      ]),
+      readerPrograms: [P_SCHOOL, P_HIFDH],
+    });
+    // 13–20 and 18–20: 7 h, not 9 h.
+    expect(v.coveredSessionMs).toBe(7 * H);
+  });
+
+  it('otherAssignmentsMs: the non-covered scheduled time outside covered time, unscheduled excluded', () => {
+    // Hifdh 18–20 lies inside School 13–20: nothing outside covered time.
+    expect(view().otherAssignmentsMs).toBe(0);
+    const separate = view({
+      allocations: [
+        piece(t0, t0 + 3 * H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + 4 * H, t0 + 6 * H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2 }),
+        piece(t0 + 5 * H, t0 + 7 * H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2 }),
+        piece(t0 + 7 * H, t0 + 8 * H, null, null),
+      ],
+    });
+    // Union 17–20 (3 h), never 4 h; the unscheduled hour is not included.
+    expect(separate.otherAssignmentsMs).toBe(3 * H);
+  });
+
+  it('otherAssignmentsMs is null unless the day is completed', () => {
+    expect(view({ pending: { pending: true, retrying: false } }).otherAssignmentsMs).toBeNull();
+    expect(view({ today: D }).otherAssignmentsMs).toBeNull();
+    expect(view({ day: { ...fullDay, state: 'PROVISIONAL' } }).otherAssignmentsMs).toBeNull();
+  });
+
+  it('otherAssignmentsMs is null for an age-protected Person', () => {
+    expect(view({ protectedPerson: true }).otherAssignmentsMs).toBeNull();
+  });
+
+  it('otherAssignmentsMs is null (never partial) when any non-covered piece is unreliably attributed', () => {
+    const unknown = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ reliableProgram: null })], // transfer day / unknown context
+    ]);
+    expect(view({ pairs: unknown }).otherAssignmentsMs).toBeNull();
+    const cancelled = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ valid: false, reliableProgram: P_HIFDH })],
+    ]);
+    expect(view({ pairs: cancelled }).otherAssignmentsMs).toBeNull();
+    const mismatched = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ reliableProgram: P_OTHER })], // frozen program differs
+    ]);
+    expect(view({ pairs: mismatched }).otherAssignmentsMs).toBeNull();
+  });
+
+  it('a PROGRAM route requires the frozen program to be the reliable one and the reader’s', () => {
+    const v = view({
+      allocations: [piece(t0, t0 + 2 * H, A_SCHOOL, P_OTHER)],
+    });
+    expect(v.allocations).toEqual([]);
+    expect(v.coveredSessionMs).toBe(0);
+  });
+
+  it('CLIPPED sessions and breaks are clipped to covered pieces; open sessions are never shown', () => {
+    const v = view({
+      sessions: [
+        {
+          id: S1,
+          ownerDate: D,
+          start: t0 - H,
+          end: t0 + 8 * H,
+          status: 'CLOSED',
+          breaks: [{ start: t0 - H, end: t0 + H }],
+        },
+        { id: OCC1, ownerDate: D, start: t0 + 9 * H, end: null, status: 'OPEN', breaks: [] },
+      ],
+    });
+    expect(v.sessions).toEqual([
+      {
+        ownerDate: D,
+        startAt: new Date(t0).toISOString(),
+        endAt: new Date(t0 + 7 * H).toISOString(),
+        status: 'CLOSED',
+        breaks: [{ startAt: new Date(t0).toISOString(), endAt: new Date(t0 + H).toISOString() }],
+      },
+    ]);
+  });
+
+  it('exceptions: Q12/OD-4 — hidden types, own-side overlap clipped without the count, minimal session-linked', () => {
+    const ex = (e: Partial<ExceptionRow>): ExceptionRow => ({
+      type: 'LATE_START',
+      severity: 'REVIEW',
+      status: 'OPEN',
+      localDate: D,
+      ownerProgramId: null,
+      derivationOwnerDate: null,
+      sessionId: null,
+      occurrenceId: null,
+      assignmentId: null,
+      start: null,
+      end: null,
+      ...e,
+    });
+    const v = view({
+      exceptions: [
+        ex({ type: 'UNSCHEDULED_ATTENDANCE', start: t0 + 7 * H, end: t0 + 8 * H, sessionId: S1 }),
+        ex({ type: 'AMBIGUOUS_ALLOCATION', sessionId: S1 }),
+        ex({ type: 'NETWORK_UNEXPECTED', sessionId: S1 }),
+        ex({ type: 'UNSCHEDULED_PRESENCE' }),
+        ex({
+          type: 'UNAUTHORIZED_OVERLAP',
+          severity: 'BLOCKS_APPROVAL',
+          ownerProgramId: P_SCHOOL,
+          occurrenceId: OCC1,
+          assignmentId: A_SCHOOL,
+          start: t0 + 6 * H,
+          end: t0 + 9 * H,
+        }),
+        ex({
+          type: 'UNAUTHORIZED_OVERLAP',
+          severity: 'BLOCKS_APPROVAL',
+          ownerProgramId: P_HIFDH,
+          occurrenceId: OCC2,
+          assignmentId: A_HIFDH,
+          start: t0 + 5 * H,
+          end: t0 + 7 * H,
+        }),
+        ex({ type: 'LONG_SESSION', sessionId: S1 }),
+      ],
+    });
+    expect(v.exceptions).toEqual([
+      {
+        type: 'UNAUTHORIZED_OVERLAP',
+        severity: 'BLOCKS_APPROVAL',
+        status: 'OPEN',
+        startAt: new Date(t0 + 6 * H).toISOString(),
+        endAt: new Date(t0 + 7 * H).toISOString(),
+        occurrenceId: OCC1,
+      },
+      {
+        type: 'LONG_SESSION',
+        severity: 'REVIEW',
+        status: 'OPEN',
+        startAt: null,
+        endAt: null,
+        occurrenceId: null,
+      },
+    ]);
+  });
+
+  it('OD-7: stale earlier-derivation exceptions are hidden when the day is no longer derived', () => {
+    const stale: ExceptionRow = {
+      type: 'UNSCHEDULED_ATTENDANCE',
+      severity: 'REVIEW',
+      status: 'OPEN',
+      localDate: D,
+      ownerProgramId: null,
+      derivationOwnerDate: D,
+      sessionId: S1,
+      occurrenceId: null,
+      assignmentId: null,
+      start: t0,
+      end: t0 + H,
+    };
+    const underivable: DayRow = {
+      ...fullDay,
+      state: 'UNDERIVABLE',
+      underivableCode: 'POLICY_UNRESOLVED',
+      hash: null,
+    };
+    expect(view({ visibility: 'FULL', day: underivable, exceptions: [stale] }).exceptions).toEqual(
+      [],
+    );
+    expect(view({ visibility: 'FULL', exceptions: [stale] }).exceptions).toHaveLength(1);
+  });
+
+  it('pending: stored values shown but never current; no aggregate', () => {
+    const v = view({ visibility: 'FULL', pending: { pending: true, retrying: true } });
+    expect(v.derivation).toMatchObject({
+      state: 'FULL',
+      recomputePending: true,
+      retrying: true,
+      current: false,
+    });
+    expect(v.totals?.physicalMs).toBe(8 * H);
+    expect(view().derivation.current).toBe(true);
+  });
+
+  it('no stored day: state NONE, every value null, never zero', () => {
+    const v = view({
+      visibility: 'FULL',
+      day: null,
+      allocations: [],
+      assignmentDays: [],
+      sessions: [],
+    });
+    expect(v.derivation).toMatchObject({ state: 'NONE', version: null, current: false });
+    expect([v.totals, v.physical, v.coveredSessionMs]).toEqual([null, null, null]);
+  });
+
+  it('FLAGGED presence is never counted as CONFIRMED; CLIPPED shows covered occurrences only', () => {
+    const v = view({
+      presence: [
+        {
+          occurrenceId: OCC1,
+          assignmentId: A_SCHOOL,
+          ownerProgramId: P_SCHOOL,
+          localDate: D,
+          status: 'FLAGGED',
+          flagReason: 'OUTSIDE_WINDOW',
+          confirmedAt: new Date(t0),
+        },
+        {
+          occurrenceId: OCC2,
+          assignmentId: A_HIFDH,
+          ownerProgramId: P_HIFDH,
+          localDate: D,
+          status: 'CONFIRMED',
+          flagReason: null,
+          confirmedAt: new Date(t0),
+        },
+        {
+          occurrenceId: null,
+          assignmentId: null,
+          ownerProgramId: null,
+          localDate: D,
+          status: 'FLAGGED',
+          flagReason: 'UNSCHEDULED',
+          confirmedAt: new Date(t0),
+        },
+      ],
+    });
+    expect(v.presence.map((p) => [p.occurrenceId, p.status])).toEqual([[OCC1, 'FLAGGED']]);
+  });
+
+  it('overnight: pieces carry owner and local dates; coverage is judged on the piece date', () => {
+    const v = view({
+      allocations: [
+        piece(t0 - 10 * H, t0 - 8 * H, A_SCHOOL, P_SCHOOL, { ownerDate: PREV, localDate: D }),
+        piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { localDate: '2027-03-11' }),
+      ],
+    });
+    expect(v.allocations.map((a) => [a.ownerDate, a.localDate])).toEqual([[PREV, D]]);
+    expect(v.coveredSessionMs).toBe(2 * H);
+  });
+});
