@@ -107,4 +107,9 @@ A failed revalidation is the same generic `404`; any other failure (the audit wr
 - **R-B2-1** (open, derivation residual, OD-7): UNDERIVABLE and failure-fallback days leave earlier OPEN derivation exceptions (`derivation_owner_date` set). The read hides them while the day is not FULL or PROVISIONAL; the rows remain.
 - **R-B2-2** (open, Low, accepted temporarily): a `null` `otherAssignmentsMs` on a completed, non-protected day tells a CLIPPED reader that another assignment had unreliable context that day (one bit). Avoiding it would mean dropping the aggregate.
 
+- **L-a** (open, Low, review): T2 also rechecks D−1 pairs, which no released item uses. A context change touching only D−1 (or D+1), committed during a protected SCOPED read, causes a spurious generic 404. It only narrows access; a retry succeeds.
+- **L-b** (open, Low, review; Owner confirmation requested): an OPEN or UNRESOLVED session that started before D keeps `otherAssignmentsMs` `null` for later dates until it is resolved.
+- **L3** (open, Low, Owner decision requested): on the ASSIGNED_PEOPLE route `assignments[].programId` may name a program outside the reader's grants; `allocations[].overlapStatus` reveals that an overlap exists when its other side is not covered.
+- **Minors and OD-1** (Info, Owner confirmation requested): current `read_minors` coverage (Q15) is required, so a PROGRAM reader cannot read an ended minor assignment's days (fails closed).
+
 **Carried (unchanged):** PB2, PB3, PB5–PB7, PB8-8, PB12–PB17, PB15 headroom, N-B1–N-B3, and every earlier residual (BATCH-4.5B1-NOTES §10 and before).
