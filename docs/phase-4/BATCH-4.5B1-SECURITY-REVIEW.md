@@ -201,3 +201,27 @@ No migration; the hash format and `DERIVATION_VERSION` are unchanged.
 | PB11-4 | Low      | The REASSIGN test has no explicit positive control.                                                                                                                      | Addressed: mutant N8 (working-only read) makes the replacement CONFIRMED in the same test, which is the control.          |
 | PB11-5 | Low      | The protected-substitute draft branch was untested.                                                                                                                      | **Fixed**: an organization-managed never-published draft admits a protected substitute; mutant N9 killed.                 |
 | PB11-6 | Info     | `DutyFacts.slotManagement` now means "admits a protected substitute"; test C leaves a synthetic corrupt slot (fresh dates per test).                                     | Recorded.                                                                                                                 |
+
+## 9. Protected substitutes: Owner option B (2026-11-28)
+
+**Change (`6318a3d`):** `slotAdmitsProtectedSql` now requires a published revision row (inner join). That revision must have management ORGANIZATION and status other than CANCELLED, and the working management must be ORGANIZATION.
+
+The never-published-draft branch is removed from the protected check only. `INCONSISTENT_PUBLISHED` and `slotNeedsOrganizationSql` (the management-permission exception) are unchanged. No schema, hash, derivation, overlap, publication or threshold change.
+
+**Every eligibility path uses it.** `dutyFactsMany` → `structuralRefusals` (`PROTECTED_PERSON_SLOT`) → `assessmentOf`, reached from:
+
+- `assessSubstitutes`: coverage stage and cover, the board, candidates, the REASSIGN_COVERAGE target check;
+- `assessCoverageItems`: the publication coverage gate, the publication snapshot, the REASSIGN_COVERAGE confirm.
+
+**Independent review: no Critical, High or Medium findings; the change matches option B.**
+
+- Every column involved is NOT NULL, so the predicate cannot fail open.
+- No other path places a substitute on a duty.
+- The management-permission exception is intact; case D asserts both behaviours.
+
+| Id  | Severity | Finding                                                                                                                                                                                                                                      | Disposition                                                                                        |
+| --- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| B-1 | Low      | Workflow: a protected substitute cannot be staged on a first-time organization slot (nor published together with it). The slot must be published first, then the coverage staged and confirmed.                                              | Accepted under the decision; recorded as **PB16** (document for users).                            |
+| B-2 | Low      | Test gaps: the "missing revision" case (DRAFT with published duties) was refused by the old code too; a pointer to a nonexistent revision is not tested; the never-published negatives check the predicate, not the API 422.                 | Recorded (test gaps). The never-published allowance itself is detected (mutant B1).                |
+| B-3 | Low      | REASSIGN_COVERAGE is covered only through the shared predicate. `assertTargets` skips a duty with no facts (`if (!duty) continue`), while the publication gate fails closed.                                                                 | Recorded: **PB17** (an end-to-end protected REASSIGN test and fail-closed handling as follow-ups). |
+| B-4 | Info     | Not re-checked later: coverage already CONFIRMED when a slot is later demoted, or when the substitute later becomes protected. Duties without a slot never get the protected check (pre-existing). Timetable holders follow R-M3 separately. | Recorded.                                                                                          |

@@ -1,6 +1,6 @@
 # Phase 4, Batch 4.5B-1 — Local Verification
 
-**Final executable commit:** `99962234c440674a74d4c459e05435ea2d00a474` (PB11 and its test hardening, §1.0b; later commits change documentation only; the PB15 gate re-measurement is in §1.0c). Earlier executable commits: `f588c88` (PB8/PB9, run D, §1.0a), `ab093e8` (M3, run C, §1.0), `b1d6cd5` (runs A and B).
+**Final executable commit:** `6318a3d544125080d0e7d0ad7bb4ee066f0159d1` (protected substitutes, Owner option B, §1.0d; later commits change documentation only). Earlier executable commits: `9996223` (PB11, runs E and F, §1.0b; PB15 re-measurement §1.0c), `f588c88` (PB8/PB9, run D), `ab093e8` (M3, run C), `b1d6cd5` (runs A and B).
 **Baseline:** `main` `b0f2a890bf1bd237f83a51a04d5dbae70be1e166` (tree `7b90e1df1008fe2062c8daf60a77a2ec97a130eb`).
 **Environment:** a local container with PostgreSQL 17 (Docker), Node 24 and pnpm; synthetic data only.
 
@@ -63,6 +63,32 @@ The fix (`b1d6cd5`):
 | 19  | Administration and jobs performance (4.3B) | Pass                          | 2 / 2                                                  |
 | 20  | Presence performance (4.4)                 | Pass                          | 5 / 5                                                  |
 | 21  | Derivation performance (4.5A)              | Pass                          | 2 / 2                                                  |
+
+### 1.0d Run G: protected substitutes, Owner option B (`6318a3d`, final)
+
+The change touches `slot-management.ts` (`slotAdmitsProtectedSql`), comments in `coverage-substitute.ts`, and the derivation acceptance spec. It does not touch the derivation, migrations, contracts, dependencies or the web app. Environment: Node 24.22.1, PostgreSQL 17.11, recreated `iok_hrms_test`.
+
+| #       | Check                                                                 | Result                                                            |
+| ------- | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 01–04   | `pnpm verify` (format, lint, typecheck, unit, build)                  | Pass (api 593, web 137, contracts 164)                            |
+| 10      | Integration (fresh database; includes every deterministic race suite) | **1,526 passed, 0 failed** (one new test)                         |
+| 12, 12b | Browser E2E, twice                                                    | 159 / 159, 159 / 159                                              |
+| 13      | Scheduling performance smoke                                          | 14 / 14                                                           |
+| 16      | S31 full-volume gate                                                  | 10 / 10 (coverage candidates p95 135 ms; G7 publish p95 1,469 ms) |
+| 14      | gitleaks                                                              | no leaks                                                          |
+
+**Mutation testing (option B): 3 of 3 killed.**
+
+- **B1** restores the never-published allowance (the decision's required mutation).
+- **B2** accepts a CANCELLED published revision.
+- **B3** ignores the working management.
+
+**Not re-run** (unaffected):
+
+- **Derivation throughput:** the derivation never calls `slotAdmitsProtectedSql`, and the environment did not change materially. PB15 keeps its §1.0c result (9/9 on `9996223`; full 54–57/s, backlog 53–59/s), with all earlier failed measurements preserved.
+- **Migration checks:** run C.
+- **Kiosk, capture, jobs and presence performance:** runs C/A.
+- **Audits and the backup rehearsal:** run A.
 
 ### 1.0c PB15: controlled derivation throughput re-measurement (2026-11-27)
 
