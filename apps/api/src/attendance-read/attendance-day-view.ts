@@ -264,7 +264,7 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
       .filter((d) => full || covers(f, d.assignmentId, f.date, reliableOf(f, d.assignmentId)))
       .map((d) => ({
         assignmentId: d.assignmentId,
-        programId: reliableOf(f, d.assignmentId),
+        programId: programShown(f, full, reliableOf(f, d.assignmentId)),
         state: d.state,
         attributedMs: d.attributedMs,
         attributedScheduledMs: d.attributedScheduledMs,
@@ -280,7 +280,10 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
               },
         assignmentDayHash: derived(d.state) ? hex(d.hash) : null,
       })),
-    allocations: visibleAllocations.map((a) => ({
+    allocations: (full
+      ? visibleAllocations.map((a) => ({ a, status: a.overlapStatus }))
+      : clippedPieces(f, visibleAllocations)
+    ).map(({ a, status }) => ({
       ownerDate: a.ownerDate,
       localDate: a.localDate,
       startAt: iso(a.start),
@@ -292,7 +295,7 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
       paidBreakMs: a.paidBreakMs,
       unpaidBreakMs: a.unpaidBreakMs,
       unclassifiedBreakMs: a.unclassifiedBreakMs,
-      overlapStatus: a.overlapStatus,
+      overlapStatus: status,
       overlapAuthorizationIds: a.overlapAuthorizationIds.filter((id) =>
         authorizationVisible(id, a.localDate),
       ),
@@ -315,6 +318,87 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
       })),
     exceptions: exceptionsOf(f, coveredSet),
   };
+}
+
+/**
+ * L3 (Owner decision 2026-11-29): in CLIPPED, a program identifier is shown only when it is one
+ * of the reader's PROGRAM grants; a supervision-only reader never learns one.
+ */
+function programShown(f: DayFacts, full: boolean, programId: string | null): string | null {
+  if (full || programId === null) return programId;
+  return f.readerPrograms.includes(programId) ? programId : null;
+}
+
+/**
+ * L3: a covered piece's overlap status is disclosed in CLIPPED only when every other scheduled
+ * piece it overlaps (any assignment, any program) is itself covered, and every authorization it
+ * cites has both sides covered. Otherwise the status would reveal an uncovered assignment, so it
+ * is withheld (`null`), never replaced by an affirmative value.
+ */
+function overlapDisclosed(f: DayFacts, a: AllocationRow): boolean {
+  if (a.overlapStatus === 'NONE') return true;
+  const partners = f.allocations.filter(
+    (b) =>
+      b !== a &&
+      b.role !== 'UNSCHEDULED' &&
+      b.start < a.end &&
+      a.start < b.end &&
+      (b.assignmentId !== a.assignmentId || b.occurrenceId !== a.occurrenceId),
+  );
+  if (partners.length === 0) return false;
+  if (!partners.every((b) => covers(f, b.assignmentId, b.localDate, b.programId))) return false;
+  return a.overlapAuthorizationIds.every((id) => {
+    const pair = f.authorizations.get(id);
+    return !!pair && coversAny(f, pair.a, a.localDate) && coversAny(f, pair.b, a.localDate);
+  });
+}
+
+/**
+ * L3: the CLIPPED pieces with their disclosed overlap status. The derivation splits a duty's
+ * piece where another assignment's duty begins or ends, so the boundaries themselves would
+ * reveal an uncovered assignment's times: contiguous pieces of the same occurrence, role and
+ * session are merged whenever either one's status is withheld (durations summed, status `null`).
+ */
+function clippedPieces(
+  f: DayFacts,
+  rows: readonly AllocationRow[],
+): { a: AllocationRow; status: AllocationRow['overlapStatus'] | null }[] {
+  const out: { a: AllocationRow; status: AllocationRow['overlapStatus'] | null }[] = [];
+  const last = new Map<string, number>();
+  for (const a of [...rows].sort((x, y) => x.start - y.start || x.end - y.end)) {
+    const status = overlapDisclosed(f, a) ? a.overlapStatus : null;
+    const key = [
+      a.assignmentId,
+      a.occurrenceId,
+      a.role,
+      a.sessionId,
+      a.ownerDate,
+      a.localDate,
+    ].join('|');
+    const i = last.get(key);
+    const p = i === undefined ? undefined : out[i];
+    if (p && p.a.end === a.start && (p.status === null || status === null)) {
+      out[i!] = {
+        a: {
+          ...p.a,
+          end: a.end,
+          netMs: p.a.netMs + a.netMs,
+          paidBreakMs: p.a.paidBreakMs + a.paidBreakMs,
+          unpaidBreakMs: p.a.unpaidBreakMs + a.unpaidBreakMs,
+          unclassifiedBreakMs: p.a.unclassifiedBreakMs + a.unclassifiedBreakMs,
+          overlapAuthorizationIds: [
+            ...new Set([...p.a.overlapAuthorizationIds, ...a.overlapAuthorizationIds]),
+          ],
+          ambiguous: p.a.ambiguous || a.ambiguous,
+        },
+        status: null,
+      };
+      continue;
+    }
+    last.set(key, out.length);
+    out.push({ a, status });
+  }
+  return out;
 }
 
 /** Covered on the date by any route (an authorization's sides carry no frozen program). */

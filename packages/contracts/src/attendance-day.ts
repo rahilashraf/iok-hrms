@@ -80,7 +80,11 @@ export const attendanceDayPhysicalSchema = z.strictObject({
 
 export const attendanceDayAssignmentSchema = z.strictObject({
   assignmentId: z.uuid(),
-  /** The assignment's single reliable program on the date; `null` when not reliable. */
+  /**
+   * The assignment's single reliable program on the date. `null` when not reliable, or, in
+   * `CLIPPED`, when the program is not one of the reader's PROGRAM grants (L3: a supervision-only
+   * reader never learns a program identifier). `null` never means "no program".
+   */
   programId: z.uuid().nullable(),
   state: z.enum(ATTENDANCE_ASSIGNMENT_DAY_STATES),
   attributedMs: ms.nullable(),
@@ -106,7 +110,11 @@ export const attendanceDayAllocationSchema = z.strictObject({
   paidBreakMs: ms,
   unpaidBreakMs: ms,
   unclassifiedBreakMs: ms,
-  overlapStatus: z.enum(ATTENDANCE_OVERLAP_STATUSES),
+  /**
+   * `CLIPPED`: `null` (not disclosed) unless every assignment this piece overlaps is covered by
+   * the reader (L3); never replaced by `NONE`. `FULL`: always present.
+   */
+  overlapStatus: z.enum(ATTENDANCE_OVERLAP_STATUSES).nullable(),
   /** CLIPPED: only authorizations whose two assignments are both covered. */
   overlapAuthorizationIds: z.array(z.uuid()),
   ambiguous: z.boolean(),

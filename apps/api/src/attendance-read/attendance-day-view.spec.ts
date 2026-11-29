@@ -208,6 +208,118 @@ describe('attendance day view (Batch 4.5B-2)', () => {
     ).toEqual([AUTH]);
   });
 
+  it('L3: CLIPPED shows a program id only within the reader’s PROGRAM grants; FULL unchanged', () => {
+    const supervisionOnly = view({
+      readerPrograms: [],
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ bySupervision: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ reliableProgram: P_HIFDH })],
+      ]),
+    });
+    expect(supervisionOnly.assignments.map((a) => [a.assignmentId, a.programId])).toEqual([
+      [A_SCHOOL, null],
+    ]);
+    expect(supervisionOnly.allocations.map((a) => a.assignmentId)).toEqual([A_SCHOOL]);
+    expect(supervisionOnly.coveredSessionMs).toBe(7 * H);
+    expect(view().assignments.map((a) => a.programId)).toEqual([P_SCHOOL]);
+    expect(view({ visibility: 'FULL' }).assignments.map((a) => a.programId)).toEqual([
+      P_SCHOOL,
+      P_HIFDH,
+    ]);
+  });
+
+  it('L3: CLIPPED overlap status only when every overlapped assignment is covered; never a substitute value', () => {
+    // School is covered, Hifdh (which it overlaps, authorized) is not: withheld.
+    const one = view();
+    expect(one.allocations.map((a) => [a.assignmentId, a.overlapStatus])).toEqual([
+      [A_SCHOOL, null],
+    ]);
+    // Both covered: disclosed.
+    const both = view({
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+      ]),
+    });
+    expect(both.allocations.map((a) => a.overlapStatus)).toEqual(['AUTHORIZED', 'AUTHORIZED']);
+    // UNAUTHORIZED with an uncovered partner: withheld, not NONE.
+    const unauthorized = view({
+      allocations: [
+        piece(t0, t0 + 7 * H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' }),
+        piece(t0 + 5 * H, t0 + 7 * H, A_HIFDH, P_HIFDH, {
+          occurrenceId: OCC2,
+          overlapStatus: 'UNAUTHORIZED',
+        }),
+      ],
+    });
+    expect(unauthorized.allocations[0]?.overlapStatus).toBeNull();
+    // A status with no visible partner at all is withheld (fail closed).
+    const orphan = view({
+      allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' })],
+    });
+    expect(orphan.allocations[0]?.overlapStatus).toBeNull();
+    // Split pieces of one duty around an uncovered overlap are merged: no boundary reveals it.
+    const split = view({
+      allocations: [
+        piece(t0, t0 + 2 * H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + 2 * H, t0 + 4 * H, A_SCHOOL, P_SCHOOL, {
+          overlapStatus: 'AUTHORIZED',
+          overlapAuthorizationIds: [AUTH],
+          unpaidBreakMs: 600_000,
+        }),
+        piece(t0 + 4 * H, t0 + 7 * H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + 2 * H, t0 + 4 * H, A_HIFDH, P_HIFDH, {
+          occurrenceId: OCC2,
+          overlapStatus: 'AUTHORIZED',
+          overlapAuthorizationIds: [AUTH],
+        }),
+      ],
+    });
+    expect(split.allocations).toHaveLength(1);
+    expect(split.allocations[0]).toMatchObject({
+      assignmentId: A_SCHOOL,
+      startAt: new Date(t0).toISOString(),
+      endAt: new Date(t0 + 7 * H).toISOString(),
+      netMs: 7 * H,
+      unpaidBreakMs: 600_000,
+      overlapStatus: null,
+      overlapAuthorizationIds: [],
+    });
+    expect(split.coveredSessionMs).toBe(7 * H);
+    // When the overlapped assignment is covered too, nothing is merged or withheld.
+    const open = view({
+      allocations: [
+        piece(t0, t0 + 2 * H, A_SCHOOL, P_SCHOOL),
+        piece(t0 + 2 * H, t0 + 4 * H, A_SCHOOL, P_SCHOOL, {
+          overlapStatus: 'AUTHORIZED',
+          overlapAuthorizationIds: [AUTH],
+        }),
+        piece(t0 + 2 * H, t0 + 4 * H, A_HIFDH, P_HIFDH, {
+          occurrenceId: OCC2,
+          overlapStatus: 'AUTHORIZED',
+          overlapAuthorizationIds: [AUTH],
+        }),
+      ],
+      pairs: new Map([
+        [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+        [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+      ]),
+    });
+    expect(open.allocations.map((x) => x.overlapStatus)).toEqual([
+      'NONE',
+      'AUTHORIZED',
+      'AUTHORIZED',
+    ]);
+    // NONE reveals nothing and stays; FULL always shows the status.
+    const none = view({ allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL)] });
+    expect(none.allocations[0]?.overlapStatus).toBe('NONE');
+    expect(view({ visibility: 'FULL' }).allocations.map((a) => a.overlapStatus)).toEqual([
+      'AUTHORIZED',
+      'AUTHORIZED',
+      'NONE',
+    ]);
+  });
+
   it('coveredSessionMs is the union of covered pieces (overlapping covered assignments counted once)', () => {
     const v = view({
       pairs: new Map([

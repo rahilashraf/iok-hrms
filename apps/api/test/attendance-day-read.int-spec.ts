@@ -685,6 +685,82 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(refusal(await readDay(supervisor, m.id, date)).status).toBe(404);
       expect(viewOf(await readDay(supervisor, m.id, addDays(date, 1))).visibility).toBe('CLIPPED');
     });
+
+    it('L3: a supervision-only reader (no PROGRAM grant) sees no program id and no overlap status revealing an uncovered assignment', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const s = await member(['hifdh']);
+      const supervisor = await scopedActor(
+        app,
+        'Synthetic Supervision-only Reader',
+        readerRole,
+        'ASSIGNED_PEOPLE',
+        s.id,
+        s.id,
+      );
+      const supervise = async (assignmentId: string) => {
+        await freshOwner();
+        ok(
+          await call(owner)(
+            'post',
+            `/assignments/${assignmentId}/supervision`,
+            { supervisorPersonId: s.id, kind: 'PRIMARY', startDate: d(-30) },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+      };
+      await supervise(m.a.school!);
+      // Only School supervised: covered School data, but no program id and no overlap status
+      // (School overlaps the uncovered Hifdh assignment).
+      const one = viewOf(await readDay(supervisor, m.id, date));
+      expect(one.visibility).toBe('CLIPPED');
+      expect(one.assignments.map((a) => [a.assignmentId, a.programId])).toEqual([
+        [m.a.school!, null],
+      ]);
+      expect(one.assignments[0]?.attributedMs).toBe(7 * H);
+      // One School piece: the boundaries of the uncovered Hifdh duty (11:00–13:00) are not shown.
+      expect(one.allocations.map((a) => [a.assignmentId, a.overlapStatus])).toEqual([
+        [m.a.school!, null],
+      ]);
+      expect([one.allocations[0]?.startAt, one.allocations[0]?.endAt]).toEqual([
+        new Date(at(date, '08:30')).toISOString(),
+        new Date(at(date, '15:30')).toISOString(),
+      ]);
+      expect(one.sessions.map((x) => [x.startAt, x.endAt])).toEqual([
+        [new Date(at(date, '08:30')).toISOString(), new Date(at(date, '15:30')).toISOString()],
+      ]);
+      expect(one.allocations[0]?.overlapAuthorizationIds).toEqual([]);
+      expect(one.coveredSessionMs).toBe(7 * H);
+      expect(JSON.stringify(one)).not.toContain(programs.school);
+      expect(JSON.stringify(one)).not.toContain(programs.hifdh);
+      expect(JSON.stringify(one)).not.toContain(m.a.hifdh!);
+      // Both supervised: the overlap is between covered assignments and is disclosed;
+      // program ids stay hidden (no PROGRAM grant).
+      await supervise(m.a.hifdh!);
+      const both = viewOf(await readDay(supervisor, m.id, date));
+      expect(both.allocations.map((a) => a.overlapStatus)).toEqual([
+        'NONE',
+        'AUTHORIZED',
+        'AUTHORIZED',
+        'NONE',
+      ]);
+      expect(both.assignments.map((a) => a.programId)).toEqual([null, null]);
+      expect(both.allocations.flatMap((a) => a.overlapAuthorizationIds)).toEqual([auth, auth]);
+      // A PROGRAM reader sees its own program id; FULL is unchanged.
+      const program = viewOf(await readDay(schoolReader, m.id, date));
+      expect(program.assignments.map((a) => a.programId)).toEqual([programs.school]);
+      expect(program.allocations.map((a) => a.overlapStatus)).toEqual([null]);
+      const full = viewOf(await readDay(orgReader, m.id, date));
+      expect(new Set(full.assignments.map((a) => a.programId))).toEqual(
+        new Set([programs.school, programs.hifdh]),
+      );
+      expect(
+        full.allocations.filter((a) => a.role !== 'UNSCHEDULED').map((a) => a.overlapStatus),
+      ).toEqual(['NONE', 'AUTHORIZED', 'AUTHORIZED', 'NONE']);
+    });
   });
 
   describe('Batch 4.5B-2: protected Persons (Q15, OD-10)', () => {
@@ -744,6 +820,28 @@ describe('attendance day reads (PostgreSQL)', () => {
           'visibility',
         ]);
       }
+    });
+
+    it('Decision 2: an ended assignment of a protected Person does not bypass current read_minors coverage (identical 404)', async () => {
+      const w = await minorWorld();
+      await prisma.$executeRaw`UPDATE assignments SET end_date = ${w.date}::date WHERE id = ${w.a}::uuid`;
+      completeDay(addDays(w.date, 2));
+      const scoped = await scopedActor(
+        app,
+        'Synthetic School Minors Reader (ended)',
+        minorsReaderRole,
+        'PROGRAM',
+        programs.school,
+      );
+      const before = (await audits(w.id)).length;
+      const ended = refusal(await readDay(scoped, w.id, w.date));
+      const unknown = refusal(await readDay(scoped, randomUUID(), w.date));
+      expect(ended).toEqual(unknown);
+      expect(ended).toMatchObject({ status: 404, detail: 'No person with this ID.' });
+      expect(await audits(w.id)).toHaveLength(before);
+      // Organization-wide read_minors still reads the historical day (FULL, audited).
+      expect(viewOf(await readDay(orgMinors, w.id, w.date)).visibility).toBe('FULL');
+      expect(await audits(w.id)).toHaveLength(before + 1);
     });
 
     it('a failed audit write is a generic 503 without attendance data', async () => {
