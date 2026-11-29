@@ -225,6 +225,7 @@ export class AttendanceReadService {
       | 'pending'
       | 'ownerDayStates'
       | 'crossingSessions'
+      | 'partnerPieces'
     >
   > {
     const days = await tx.$queryRaw<
@@ -326,53 +327,11 @@ export class AttendanceReadService {
       presenceFlagged: r.presence_flagged,
     }));
 
-    const allocations: AllocationRow[] = (
-      await tx.$queryRaw<
-        {
-          owner_date: Date;
-          local_date: Date;
-          session_id: string;
-          start_at: Date;
-          end_at: Date;
-          role: AllocationRow['role'];
-          assignment_id: string | null;
-          program_id: string | null;
-          occurrence_id: string | null;
-          net_ms: bigint;
-          paid_break_ms: bigint;
-          unpaid_break_ms: bigint;
-          unclassified_break_ms: bigint;
-          overlap_status: AllocationRow['overlapStatus'];
-          overlap_authorization_ids: string[];
-          ambiguous: boolean;
-        }[]
-      >`
-        SELECT owner_date, local_date, session_id, start_at, end_at, role::text AS role,
-               assignment_id, program_id, occurrence_id, net_ms, paid_break_ms, unpaid_break_ms,
-               unclassified_break_ms, overlap_status::text AS overlap_status,
-               overlap_authorization_ids, ambiguous
-        FROM attendance_allocations
-        WHERE person_id = ${personId}::uuid
-          AND (owner_date = ${date}::date OR local_date = ${date}::date)
-        ORDER BY start_at, end_at, role, assignment_id NULLS LAST`
-    ).map((r) => ({
-      ownerDate: fromDbDate(r.owner_date),
-      localDate: fromDbDate(r.local_date),
-      sessionId: r.session_id,
-      start: r.start_at.getTime(),
-      end: r.end_at.getTime(),
-      role: r.role,
-      assignmentId: r.assignment_id,
-      programId: r.program_id,
-      occurrenceId: r.occurrence_id,
-      netMs: Number(r.net_ms),
-      paidBreakMs: Number(r.paid_break_ms),
-      unpaidBreakMs: Number(r.unpaid_break_ms),
-      unclassifiedBreakMs: Number(r.unclassified_break_ms),
-      overlapStatus: r.overlap_status,
-      overlapAuthorizationIds: r.overlap_authorization_ids ?? [],
-      ambiguous: r.ambiguous,
-    }));
+    const allocations = await loadAllocations(
+      tx,
+      Prisma.sql`person_id = ${personId}::uuid
+        AND (owner_date = ${date}::date OR local_date = ${date}::date)`,
+    );
 
     // Sessions owned by the date, those any piece of the date comes from, and those an exception
     // of the date refers to (never VOID).
@@ -488,6 +447,24 @@ export class AttendanceReadService {
       confirmedAt: p.confirmed_at,
     }));
 
+    // L3: every scheduled piece overlapping the pieces and exception intervals of the view, from
+    // any date, so overlap disclosure never relies on a partner that was not loaded.
+    const spans = [
+      ...allocations.map((a) => [a.start, a.end] as const),
+      ...exceptions.flatMap((e) =>
+        e.start !== null && e.end !== null ? [[e.start, e.end] as const] : [],
+      ),
+    ];
+    const partnerPieces =
+      spans.length === 0
+        ? []
+        : await loadAllocations(
+            tx,
+            Prisma.sql`person_id = ${personId}::uuid AND role <> 'UNSCHEDULED'
+              AND start_at < ${new Date(Math.max(...spans.map((x) => x[1])))}
+              AND end_at > ${new Date(Math.min(...spans.map((x) => x[0])))}`,
+          );
+
     // Sessions owned by an earlier date that reach into the date (their pieces counting for the
     // date come from that owner day's derivation), and the state of every owner day the view
     // relies on (the date, those owners, and the exceptions' derivation owners).
@@ -533,6 +510,7 @@ export class AttendanceReadService {
       presence,
       ownerDayStates,
       crossingSessions,
+      partnerPieces,
       pending: {
         pending: pendingRows[0]?.pending === true,
         retrying: pendingRows[0]?.retrying === true,
@@ -628,6 +606,56 @@ class DeniedRead extends Error {
 /** The local dates whose coverage a day view may rely on (pieces and exceptions of D±1). */
 function readDates(date: string): string[] {
   return [addDays(date, -1), date, addDays(date, 1)];
+}
+
+/** Allocation pieces matching `where`, in the view's order. */
+async function loadAllocations(tx: Tx, where: Prisma.Sql): Promise<AllocationRow[]> {
+  return (
+    await tx.$queryRaw<
+      {
+        owner_date: Date;
+        local_date: Date;
+        session_id: string;
+        start_at: Date;
+        end_at: Date;
+        role: AllocationRow['role'];
+        assignment_id: string | null;
+        program_id: string | null;
+        occurrence_id: string | null;
+        net_ms: bigint;
+        paid_break_ms: bigint;
+        unpaid_break_ms: bigint;
+        unclassified_break_ms: bigint;
+        overlap_status: AllocationRow['overlapStatus'];
+        overlap_authorization_ids: string[];
+        ambiguous: boolean;
+      }[]
+    >`
+        SELECT owner_date, local_date, session_id, start_at, end_at, role::text AS role,
+               assignment_id, program_id, occurrence_id, net_ms, paid_break_ms, unpaid_break_ms,
+               unclassified_break_ms, overlap_status::text AS overlap_status,
+               overlap_authorization_ids, ambiguous
+        FROM attendance_allocations
+        WHERE ${where}
+        ORDER BY start_at, end_at, role, assignment_id NULLS LAST`
+  ).map((r) => ({
+    ownerDate: fromDbDate(r.owner_date),
+    localDate: fromDbDate(r.local_date),
+    sessionId: r.session_id,
+    start: r.start_at.getTime(),
+    end: r.end_at.getTime(),
+    role: r.role,
+    assignmentId: r.assignment_id,
+    programId: r.program_id,
+    occurrenceId: r.occurrence_id,
+    netMs: Number(r.net_ms),
+    paidBreakMs: Number(r.paid_break_ms),
+    unpaidBreakMs: Number(r.unpaid_break_ms),
+    unclassifiedBreakMs: Number(r.unclassified_break_ms),
+    overlapStatus: r.overlap_status,
+    overlapAuthorizationIds: r.overlap_authorization_ids ?? [],
+    ambiguous: r.ambiguous,
+  }));
 }
 
 function holdsSelfRead(grants: readonly EffectiveGrant[]): boolean {

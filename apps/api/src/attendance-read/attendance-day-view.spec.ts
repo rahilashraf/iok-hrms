@@ -97,6 +97,8 @@ function facts(overrides: Partial<DayFacts> = {}): DayFacts {
     ownerDayStates:
       overrides.ownerDayStates ?? new Map(base.day ? [[base.date, base.day.state] as const] : []),
     crossingSessions: overrides.crossingSessions ?? [],
+    // By default the partner pieces are the loaded pieces themselves.
+    partnerPieces: overrides.partnerPieces ?? base.allocations,
   };
 }
 
@@ -167,6 +169,7 @@ function baseFacts(overrides: Partial<DayFacts>): DayFacts {
     authorizations: new Map([[AUTH, { a: A_SCHOOL, b: A_HIFDH }]]),
     ownerDayStates: new Map(),
     crossingSessions: [],
+    partnerPieces: [],
     ...overrides,
   };
 }
@@ -253,6 +256,15 @@ describe('attendance day view (Batch 4.5B-2)', () => {
       ],
     });
     expect(unauthorized.allocations[0]?.overlapStatus).toBeNull();
+    // A partner loaded only as a partner piece (another local date) that is not covered.
+    const viaPrev = view({
+      allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' })],
+      partnerPieces: [
+        piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' }),
+        piece(t0 - H, t0 + H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2, localDate: PREV }),
+      ],
+    });
+    expect(viaPrev.allocations[0]?.overlapStatus).toBeNull();
     // A status with no visible partner at all is withheld (fail closed).
     const orphan = view({
       allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' })],
@@ -455,15 +467,8 @@ describe('attendance day view (Batch 4.5B-2)', () => {
         ex({ type: 'LONG_SESSION', sessionId: S1 }),
       ],
     });
+    // School's overlap exception is hidden: the Hifdh piece it overlaps is not covered (L3).
     expect(v.exceptions).toEqual([
-      {
-        type: 'UNAUTHORIZED_OVERLAP',
-        severity: 'BLOCKS_APPROVAL',
-        status: 'OPEN',
-        startAt: new Date(t0 + 6 * H).toISOString(),
-        endAt: new Date(t0 + 7 * H).toISOString(),
-        occurrenceId: OCC1,
-      },
       {
         type: 'LONG_SESSION',
         severity: 'REVIEW',
@@ -473,6 +478,53 @@ describe('attendance day view (Batch 4.5B-2)', () => {
         occurrenceId: null,
       },
     ]);
+  });
+
+  it('L3: an overlap exception is shown (own side, clipped) only when every overlapped assignment is covered', () => {
+    const overlap: ExceptionRow = {
+      type: 'UNAUTHORIZED_OVERLAP',
+      severity: 'BLOCKS_APPROVAL',
+      status: 'OPEN',
+      localDate: D,
+      ownerProgramId: P_SCHOOL,
+      derivationOwnerDate: null,
+      sessionId: null,
+      occurrenceId: OCC1,
+      assignmentId: A_SCHOOL,
+      start: t0 + 5 * H,
+      end: t0 + 7 * H,
+    };
+    const covered = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+    ]);
+    expect(view({ exceptions: [overlap] }).exceptions).toEqual([]);
+    expect(view({ exceptions: [overlap], pairs: covered }).exceptions).toEqual([
+      {
+        type: 'UNAUTHORIZED_OVERLAP',
+        severity: 'BLOCKS_APPROVAL',
+        status: 'OPEN',
+        startAt: new Date(t0 + 5 * H).toISOString(),
+        endAt: new Date(t0 + 7 * H).toISOString(),
+        occurrenceId: OCC1,
+      },
+    ]);
+    // A partner from another date (loaded only as a partner piece) that is not covered hides it.
+    const prevPartner = piece(t0 + 5 * H, t0 + 6 * H, A_HIFDH, P_HIFDH, {
+      occurrenceId: OCC2,
+      localDate: PREV,
+    });
+    expect(
+      view({
+        exceptions: [overlap],
+        pairs: covered,
+        partnerPieces: [...facts().allocations, prevPartner],
+      }).exceptions,
+    ).toEqual([]);
+    // No visible partner at all: hidden (fail closed).
+    expect(view({ exceptions: [overlap], pairs: covered, partnerPieces: [] }).exceptions).toEqual(
+      [],
+    );
   });
 
   it('OD-7: stale earlier-derivation exceptions are hidden when the day is no longer derived', () => {
@@ -631,11 +683,18 @@ describe('attendance day view (Batch 4.5B-2)', () => {
       end: t0 + 6 * H,
     };
     // Two covered school fragments with an uncovered gap: no interval (a span would include it).
+    // The overlapped Hifdh piece is covered (supervision), so the exception itself is shown.
+    const hifdhCovered = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+    ]);
     const split = view({
       allocations: [
         piece(t0, t0 + H, A_SCHOOL, P_SCHOOL),
         piece(t0 + 3 * H, t0 + 4 * H, A_SCHOOL, P_SCHOOL),
       ],
+      partnerPieces: [piece(t0, t0 + 6 * H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2 })],
+      pairs: hifdhCovered,
       exceptions: [overlap],
     });
     expect(split.exceptions).toEqual([

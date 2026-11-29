@@ -141,6 +141,11 @@ export interface DayFacts {
   readonly pending: { readonly pending: boolean; readonly retrying: boolean };
   /** The stored state of each owner day the view relies on (absent: no row). */
   readonly ownerDayStates: ReadonlyMap<string, DayState>;
+  /**
+   * L3: every scheduled piece (any date) overlapping the view's pieces and exception intervals,
+   * used only to decide whether an overlap may be disclosed to a CLIPPED reader.
+   */
+  readonly partnerPieces: readonly AllocationRow[];
   /** Sessions owned by an earlier date that reach into the date. */
   readonly crossingSessions: readonly { readonly ownerDate: string; readonly closed: boolean }[];
   readonly pairs: ReadonlyMap<string, PairFacts>;
@@ -337,20 +342,38 @@ function programShown(f: DayFacts, full: boolean, programId: string | null): str
  */
 function overlapDisclosed(f: DayFacts, a: AllocationRow): boolean {
   if (a.overlapStatus === 'NONE') return true;
-  const partners = f.allocations.filter(
-    (b) =>
-      b !== a &&
-      b.role !== 'UNSCHEDULED' &&
-      b.start < a.end &&
-      a.start < b.end &&
-      (b.assignmentId !== a.assignmentId || b.occurrenceId !== a.occurrenceId),
-  );
-  if (partners.length === 0) return false;
-  if (!partners.every((b) => covers(f, b.assignmentId, b.localDate, b.programId))) return false;
+  if (
+    !partnersCovered(
+      f,
+      a.start,
+      a.end,
+      (b) => b.assignmentId !== a.assignmentId || b.occurrenceId !== a.occurrenceId,
+    )
+  )
+    return false;
   return a.overlapAuthorizationIds.every((id) => {
     const pair = f.authorizations.get(id);
     return !!pair && coversAny(f, pair.a, a.localDate) && coversAny(f, pair.b, a.localDate);
   });
+}
+
+/**
+ * L3: whether every other scheduled piece overlapping `[start, end)` (selected by `other`) is
+ * covered for the reader. No such piece means an unknown partner: not covered (fail closed).
+ */
+function partnersCovered(
+  f: DayFacts,
+  start: number,
+  end: number,
+  other: (b: AllocationRow) => boolean,
+): boolean {
+  const partners = f.partnerPieces.filter(
+    (b) => b.role !== 'UNSCHEDULED' && b.start < end && start < b.end && other(b),
+  );
+  return (
+    partners.length > 0 &&
+    partners.every((b) => covers(f, b.assignmentId, b.localDate, b.programId))
+  );
 }
 
 /**
@@ -552,6 +575,15 @@ function exceptionsOf(f: DayFacts, covered: readonly Interval[]): AttendanceDayV
       if (!covers(f, e.assignmentId, e.localDate, e.ownerProgramId)) continue;
       let startAt: string | null = null;
       let endAt: string | null = null;
+      // L3 (supersedes Q12 here): an overlap exception is shown only when every assignment it
+      // overlaps is covered for the reader; otherwise it would reveal an uncovered assignment.
+      if (
+        e.type === 'UNAUTHORIZED_OVERLAP' &&
+        (e.start === null ||
+          e.end === null ||
+          !partnersCovered(f, e.start, e.end, (b) => b.assignmentId !== e.assignmentId))
+      )
+        continue;
       if (e.type === 'UNAUTHORIZED_OVERLAP' && e.start !== null && e.end !== null) {
         // Only the exception's own covered pieces, and only when one contiguous fragment
         // remains (a span across fragments would include uncovered time).

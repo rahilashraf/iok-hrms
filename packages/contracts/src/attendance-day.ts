@@ -112,7 +112,9 @@ export const attendanceDayAllocationSchema = z.strictObject({
   unclassifiedBreakMs: ms,
   /**
    * `CLIPPED`: `null` (not disclosed) unless every assignment this piece overlaps is covered by
-   * the reader (L3); never replaced by `NONE`. `FULL`: always present.
+   * the reader (L3); never replaced by `NONE`. Contiguous pieces of one occurrence are merged
+   * when any of them is withheld, so a merged piece may span time whose status alone would have
+   * been disclosable. `FULL`: always present.
    */
   overlapStatus: z.enum(ATTENDANCE_OVERLAP_STATUSES).nullable(),
   /** CLIPPED: only authorizations whose two assignments are both covered. */

@@ -686,6 +686,68 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(viewOf(await readDay(supervisor, m.id, addDays(date, 1))).visibility).toBe('CLIPPED');
     });
 
+    it('L3: an UNAUTHORIZED overlap with an uncovered assignment is not revealed (no status, no boundaries, no exception)', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      moveTo(at(date, '07:00'));
+      await freshOwner();
+      const row = await prisma.overlapAuthorization.findUniqueOrThrow({ where: { id: auth } });
+      ok(
+        await call(owner)('post', `/schedules/overlap-authorizations/${auth}/revoke`, {
+          version: row.version,
+          reason: 'Synthetic revocation',
+        }),
+        200,
+        (v) => v,
+      );
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const full = viewOf(await readDay(orgReader, m.id, date));
+      expect(full.exceptions.map((e) => e.type)).toContain('UNAUTHORIZED_OVERLAP');
+      expect(full.allocations.map((a) => a.overlapStatus)).toContain('UNAUTHORIZED');
+      const s = await member(['hifdh']);
+      const supervisor = await scopedActor(
+        app,
+        'Synthetic Supervision-only Reader (unauthorized)',
+        readerRole,
+        'ASSIGNED_PEOPLE',
+        s.id,
+        s.id,
+      );
+      const supervise = async (assignmentId: string) => {
+        await freshOwner();
+        ok(
+          await call(owner)(
+            'post',
+            `/assignments/${assignmentId}/supervision`,
+            { supervisorPersonId: s.id, kind: 'PRIMARY', startDate: d(-30) },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+      };
+      await supervise(m.a.school!);
+      const one = viewOf(await readDay(supervisor, m.id, date));
+      expect(
+        one.allocations.map((a) => [a.assignmentId, a.overlapStatus, a.startAt, a.endAt]),
+      ).toEqual([
+        [
+          m.a.school!,
+          null,
+          new Date(at(date, '08:30')).toISOString(),
+          new Date(at(date, '15:30')).toISOString(),
+        ],
+      ]);
+      expect(one.exceptions.map((e) => e.type)).not.toContain('UNAUTHORIZED_OVERLAP');
+      expect(JSON.stringify(one)).not.toContain('UNAUTHORIZED');
+      expect(JSON.stringify(one)).not.toContain(m.a.hifdh!);
+      // Supervising both: the overlap is between covered assignments and is shown.
+      await supervise(m.a.hifdh!);
+      const both = viewOf(await readDay(supervisor, m.id, date));
+      expect(both.allocations.map((a) => a.overlapStatus)).toContain('UNAUTHORIZED');
+      expect(both.exceptions.map((e) => e.type)).toContain('UNAUTHORIZED_OVERLAP');
+    });
+
     it('L3: a supervision-only reader (no PROGRAM grant) sees no program id and no overlap status revealing an uncovered assignment', async () => {
       const { m, date, auth } = await schoolHifdh();
       await session(m.id, at(date, '08:30'), at(date, '15:30'));
