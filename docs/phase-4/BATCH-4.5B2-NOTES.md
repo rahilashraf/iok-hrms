@@ -47,6 +47,18 @@
 
 **Dates** (OD-6): allocation pieces carry `ownerDate` (the session's attribution date) and `localDate` (the date the piece counts for). The facts include pieces whose owner date or local date is the requested date; coverage and the aggregate are judged on the piece's local date. Arithmetic is on instants, so DST days are exact (unit test, 2027-11-07).
 
+### 2a. L3 redaction in CLIPPED (Owner decision 1, 2026-11-29; OPEN-DECISIONS §0l)
+
+- `assignments[].programId`: only when the program is one of the reader's PROGRAM grants, otherwise `null`. A supervision-only reader never learns a program identifier.
+- `allocations[].overlapStatus` (now nullable): `NONE` is always shown. `AUTHORIZED` and `UNAUTHORIZED` are shown only when every overlapping scheduled piece of another occurrence (from any date) is covered for the reader, and every cited authorization has both sides covered. Otherwise the field is `null`: withheld, never replaced by `NONE`.
+- **Piece merging:** contiguous pieces of one occurrence, role, session and dates are merged when either one's status is withheld. Durations are summed, ids are unioned and then filtered, and the status is `null`. The derivation's split points would otherwise reveal an uncovered duty's start and end.
+- **UNAUTHORIZED_OVERLAP exceptions:** hidden from a CLIPPED reader unless every assignment they overlap is covered (supersedes Q12 for that case). When shown, they carry the single-fragment own-side interval.
+- **Partner facts:** T1 loads every scheduled piece that overlaps the view's pieces and exception intervals, from any date (`partnerPieces`, with explicit `timestamptz` bounds). It is never returned. Partners are judged on their own local date; a partner outside D−1..D+1 has no pair, so it is treated as uncovered (fail closed).
+- FULL views, covered intervals and attributed totals are unchanged.
+- These rules apply to every CLIPPED reader.
+- **Decision 2:** an ended assignment of a protected Person does not bypass current `read_minors` (identical 404).
+- **Decision 3:** an unresolved earlier session keeps `otherAssignmentsMs` `null` (L-b).
+
 ## 3. Historical authorization (OD-1, OD-2, OD-5; confirmation 4)
 
 For each assignment of the Person on D−1, D and D+1 (`loadPairs`, one statement per date):
@@ -108,8 +120,12 @@ A failed revalidation is the same generic `404`; any other failure (the audit wr
 - **R-B2-2** (open, Low, accepted temporarily): a `null` `otherAssignmentsMs` on a completed, non-protected day tells a CLIPPED reader that another assignment had unreliable context that day (one bit). Avoiding it would mean dropping the aggregate.
 
 - **L-a** (open, Low, review): T2 also rechecks D−1 pairs, which no released item uses. A context change touching only D−1 (or D+1), committed during a protected SCOPED read, causes a spurious generic 404. It only narrows access; a retry succeeds.
-- **L-b** (open, Low, review; Owner confirmation requested): an OPEN or UNRESOLVED session that started before D keeps `otherAssignmentsMs` `null` for later dates until it is resolved.
-- **L3** (open, Low, Owner decision requested): on the ASSIGNED_PEOPLE route `assignments[].programId` may name a program outside the reader's grants; `allocations[].overlapStatus` reveals that an overlap exists when its other side is not covered.
-- **Minors and OD-1** (Info, Owner confirmation requested): current `read_minors` coverage (Q15) is required, so a PROGRAM reader cannot read an ended minor assignment's days (fails closed).
+- **L-b** (open, Low; **kept** by Owner decision 3): an OPEN or UNRESOLVED session that started before D keeps `otherAssignmentsMs` `null` for later dates until it is resolved. No lookback cutoff; to be revisited with the future correction workflow.
+- **L3** (**resolved**, Owner decision 1, §2a).
+- **Minors and OD-1** (**decided**, Owner decision 2: fail closed, unchanged; regression test added).
+- **L3-x** (open, Info, raised for the Owner): hiding an UNAUTHORIZED_OVERLAP exception from a reader who covers only one side means that reader does not see a BLOCKS_APPROVAL item. This matters when 4.6 approvals are designed. Showing it, even without an interval, would reveal the uncovered assignment.
+- **L1-agg** (open, Info, raised for the Owner): a non-zero `otherAssignmentsMs` shows that some other scheduled work exists (approved under Q11 and Decision 5). Confirm that it is exempt from L3.
+
+- **Performance gates** (open, **escalated**): the presence gate (consumer ≥ 50/s; lock hold ≤ 15 ms) and the derivation gate (≥ 50/s) fail in the current container on both this branch and `main` `2d23134` alike (LOCAL-VERIFICATION §3). Thresholds are unchanged.
 
 **Carried (unchanged):** PB2, PB3, PB5–PB7, PB8-8, PB12–PB17, PB15 headroom, N-B1–N-B3, and every earlier residual (BATCH-4.5B1-NOTES §10 and before).

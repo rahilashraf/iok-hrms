@@ -44,8 +44,34 @@ All seven fixes are correct and complete. **No new Critical, High or Medium find
 
 Info: the pending window D−2..D+2 does not reach the owner day of a session longer than 48 hours, but that owner day's FULL-state check still applies. No integration test covers a crossing session on a DST date; the unit test covers the interval logic.
 
+## 3a. L3 correction reviews (Owner decision 1, 2026-11-29)
+
+**Review of `5e80992`: not yet approved.**
+
+- **High:** a clipped UNAUTHORIZED_OVERLAP exception still exposed the uncovered duty's exact interval, because the L2 interval reads the unmerged pieces.
+- **Medium:** the overlap-partner check used only the loaded pieces. A partner from another local date in an overnight session was missed, so a status could be disclosed.
+- **Low:** the aggregate's existence signal (L1-agg), the merge widening (now documented in the contract), and the two meanings of `programId: null` (accepted, documented).
+
+**Fixed in `2ee7f32` and `51bcb85`:**
+
+- overlap exceptions are hidden unless every overlapped assignment is covered;
+- `partnerPieces` covers every overlapping scheduled piece from any date;
+- new unit and integration tests (a revoked authorization, an unloaded partner) and mutants M33–M35.
+
+**Re-review of `51bcb85`: H1 and M1 fixed; no regressions; no Critical, High or Medium findings.**
+
+- **Low:** the partner-window `Date` parameters lacked explicit `::timestamptz` casts, so a non-UTC session TimeZone could shift the window. Fixed in `e3dce9b`, together with a `reduce` in place of the argument spread.
+- **Info:** exceptions can now be hidden from every non-organization reader of a one-sided overlap (escalated as L3-x).
+
+Verified:
+
+- **Bounding window:** sufficient; partners always come from the same session and derivation.
+- **Partners outside D−1..D+1:** over-hide only.
+- **Remaining L3 leaks:** none found across allocations, sessions, assignments, presence, exceptions and `coveredSessionMs`.
+- **Decision 2 test:** meaningful.
+
 ## 4. Owner decisions requested (no code changed)
 
-1. **L3:** keep or hide `assignments[].programId` on the ASSIGNED_PEOPLE route when the program is outside the reader's grants, and keep or reduce `allocations[].overlapStatus` (AUTHORIZED or UNAUTHORIZED) when the other side is not covered.
+1. ~~**L3:**~~ decided 2026-11-29 (§3a). Previously: keep or hide `assignments[].programId` on the ASSIGNED_PEOPLE route when the program is outside the reader's grants, and keep or reduce `allocations[].overlapStatus` (AUTHORIZED or UNAUTHORIZED) when the other side is not covered.
 2. **Minors and OD-1:** confirm that current `read_minors` coverage (Q15) governs historical reads of a minor's ended assignments (today this fails closed).
 3. **L-b:** confirm that an unresolved earlier session keeps the aggregate off, or bound the lookback.

@@ -2,9 +2,69 @@
 
 Environment: Node 24, PostgreSQL 17 (Docker), recreated `iok_hrms_test` and `iok_hrms_e2e_test`, synthetic data only. Thresholds are unchanged. Every failed stage is recorded.
 
-## 1. Full verification (run A, `8683d6d`, final executable code)
+## 0. Final verification (run B, `e3dce9b`, final executable code after the L3 correction)
 
-Commits after `8683d6d` change documentation only (Prettier formatting and these documents).
+Commits after `e3dce9b` change documentation only. Environment: Node 24.22.1, PostgreSQL 17.11, 4 CPUs, 16 GB, freshly rebooted container with no other test processes; recreated `iok_hrms_test` and `iok_hrms_e2e_test`.
+
+| #             | Check                                                                | Result                                                                                                              |
+| ------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 01–03         | Format, lint, typecheck                                              | Pass                                                                                                                |
+| 04            | Unit                                                                 | Pass: api 617, web 137, contracts 164                                                                               |
+| 05–09         | Prisma validate, fresh database, deploy and re-deploy, drift, status | Pass (no migration)                                                                                                 |
+| 10            | Integration on a fresh database                                      | **1,552 passed, 0 failed** (includes route protection, privacy, races and the 27-test day-read spec)                |
+| 11            | Build                                                                | Pass                                                                                                                |
+| 12, 12b       | Browser E2E, twice                                                   | 159 / 159, 159 / 159                                                                                                |
+| 13            | Scheduling performance smoke                                         | 14 / 14                                                                                                             |
+| 15a           | Day-read performance (p95 ≤ 300 ms)                                  | Pass: FULL 16.3, CLIPPED 20.0, protected (T1 + T2) 20.2, pending 20.3 ms                                            |
+| 15b           | Derivation throughput (≥ 50/s)                                       | **Failed:** full 45/s, backlog 47/s. Reproduces identically on `main` (§3.2)                                        |
+| 15c, 15d, 15f | Kiosk, capture, jobs performance                                     | Pass                                                                                                                |
+| 15e           | Presence performance                                                 | **Failed:** consumer 43/s (< 50); lock hold p95 14.4 ms (pass in this run). Reproduces identically on `main` (§3.1) |
+| 16            | S31                                                                  | 10 / 10 (G7 publish p95 1,516 ms; coverage candidates p95 110 ms)                                                   |
+| 14            | gitleaks                                                             | No leaks                                                                                                            |
+| 17            | `pnpm audit --prod`                                                  | No known vulnerabilities                                                                                            |
+| 18            | Dependency changes since `main`                                      | None                                                                                                                |
+
+**Mutation testing after the L3 correction: 50 of 50 killed** (code `51bcb85`; `e3dce9b` changes only the partner-window casts, which no mutant targets). All 44 earlier mutants still apply and are killed. M30 (unredacted `programId`) and M31 (unredacted `overlapStatus`) are killed, as required. M32 (pieces not merged), M33 (partners not required to be covered), M34 (overlap exception shown with an uncovered partner) and M35 (partner check over loaded pieces only) are also killed.
+
+## 3.1 Presence performance: controlled investigation (Owner request, 2026-11-29)
+
+Canonical workload (`attendance-presence-performance.perf-spec.ts`, unchanged thresholds and fixtures), quiet container, run consecutively. Every measurement is preserved (logs in the session scratchpad):
+
+| Run      | Final `e3dce9b`: lock hold p95 / consumer | `main` `2d23134`: lock hold p95 / consumer |
+| -------- | ----------------------------------------- | ------------------------------------------ |
+| 1        | 11.7 ms / 45/s                            | 15.7 ms / 44/s                             |
+| 2        | 14.1 / 48                                 | 14.1 / 46                                  |
+| 3        | 14.0 / 44                                 | 11.7 / 43                                  |
+| 4        | 10.8 / 42                                 | 14.8 / 48                                  |
+| 5        | 16.1 / 45                                 | 15.2 / 43                                  |
+| 6        | 15.7 / 46                                 | 14.1 / 45                                  |
+| 7        | 12.1 / 46                                 | 14.6 / 39                                  |
+| 8        | 15.7 / 44                                 | 13.7 / 44                                  |
+| 9        | 13.3 / 49                                 | 16.0 / 44                                  |
+| 10       | 17.0 / 48                                 | 17.7 / 44                                  |
+| **Pass** | lock hold 6/10, **consumer 0/10**         | lock hold 6/10, **consumer 0/10**          |
+
+- **Neither mandatory metric passes reliably on either commit.** Consumer throughput never reaches 50/s, and lock hold passes only 6 times in 10.
+- **Not attributable to the batch:** the distributions are indistinguishable. The batch changes no presence, capture, consumer or derivation code, and an earlier A/B with the module unregistered (§3) was also indistinguishable.
+- **Escalated to the Owner** without any threshold, fixture or application change.
+
+## 3.2 Derivation throughput in run B
+
+Alternating runs, same environment:
+
+| Run | Final full / backlog | `main` full / backlog |
+| --- | -------------------- | --------------------- |
+| 1   | 44 / 46              | 46 / 47               |
+| 2   | 45 / 45              | 48 / 44               |
+| 3   | 47 / 46              | 47 / 48               |
+| 4   | 47 / 47              | 48 / 48               |
+| 5   | 46 / 47              | 47 / 49               |
+
+Both commits fail (≥ 50/s required). Run A (`8683d6d`, the previous day's container) measured 58/s and 59/s. The PB15 headroom observation applies: the environment varies, and the gate must be measured on production-like hardware. **Escalated.**
+
+## 1. Full verification (run A, `8683d6d`, before the L3 correction)
+
+Run A is kept as recorded.
 
 | #             | Check                                                                                          | Result                                                                                                                                   |
 | ------------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
