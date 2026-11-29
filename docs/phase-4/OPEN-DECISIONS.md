@@ -360,6 +360,22 @@ After reviewing Draft PR #49 (rahilashraf/iok-hrms#49), the independent review a
 - **Decision 3 — L-b: approved, keep conservative suppression.** An unresolved earlier session that prevents reliable completeness keeps `otherAssignmentsMs` `null`. There is no lookback cutoff and no derivation change. **L-b** stays an open Low residual, to be revisited with the future correction workflow.
 - **Presence-performance gate:** still FAILED in the development container. No threshold change, waiver or benchmark-only code change; a controlled investigation is required, and escalation if a mandatory gate keeps failing (BATCH-4.5B2-LOCAL-VERIFICATION §3).
 
+## 0m. Batch 4.5B-2 Owner decisions on L3-x, L1-agg and performance (2026-11-29)
+
+The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy corrections and independent re-review are accepted for the current private-development stage, **subject to the outstanding performance gates**.
+
+- **L3-x — approved: privacy-first.**
+  - For CLIPPED readers, UNAUTHORIZED_OVERLAP exceptions are hidden when the reader cannot see every relevant side of the overlap. No hidden assignment identities, programs, intervals, overlap counts or authorization details are revealed.
+  - This is a **read-layer redaction only**: the stored exception and its approval-blocking semantics are unchanged.
+- **Batch 4.6 approval-safety requirement (recorded; 4.6 is not implemented):** approval checks must use the complete authorized internal exception state, never the redacted read response. A partially authorized user must not be able to approve a blocked day because a blocking exception was hidden from their view.
+- **L1-agg — approved: a narrow exception to L3.**
+  - The Q11 aggregate `otherAssignmentsMs` stays, with all its restrictions: completed day, non-protected Person, reliable attribution, nothing pending.
+  - It is a single duration only: never other program identifiers, assignment identities, intervals, timestamps, locations, devices or overlap relationships.
+  - The inference limitation (R-B2-2, and "non-zero means other scheduled work exists") stays documented.
+- **Performance — no waiver.**
+  - The canonical presence and derivation gates remain mandatory; the latest run is a failure even though `main` fails similarly.
+  - A read-only performance investigation was authorized, with no threshold, fixture, measurement or application-code change. Results: BATCH-4.5B2-LOCAL-VERIFICATION §3.3.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

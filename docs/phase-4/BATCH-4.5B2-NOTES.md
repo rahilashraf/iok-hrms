@@ -123,9 +123,9 @@ A failed revalidation is the same generic `404`; any other failure (the audit wr
 - **L-b** (open, Low; **kept** by Owner decision 3): an OPEN or UNRESOLVED session that started before D keeps `otherAssignmentsMs` `null` for later dates until it is resolved. No lookback cutoff; to be revisited with the future correction workflow.
 - **L3** (**resolved**, Owner decision 1, §2a).
 - **Minors and OD-1** (**decided**, Owner decision 2: fail closed, unchanged; regression test added).
-- **L3-x** (open, Info, raised for the Owner): hiding an UNAUTHORIZED_OVERLAP exception from a reader who covers only one side means that reader does not see a BLOCKS_APPROVAL item. This matters when 4.6 approvals are designed. Showing it, even without an interval, would reveal the uncovered assignment.
-- **L1-agg** (open, Info, raised for the Owner): a non-zero `otherAssignmentsMs` shows that some other scheduled work exists (approved under Q11 and Decision 5). Confirm that it is exempt from L3.
+- **L3-x** (**decided** 2026-11-29, privacy-first; OPEN-DECISIONS §0m): hidden from CLIPPED readers who cannot see every side; a read-layer redaction only. **Batch 4.6 requirement:** approval checks use the complete authorized internal exception state, never the redacted read response, so a partially authorized user cannot approve a blocked day because a blocking exception was hidden from them.
+- **L1-agg** (**decided** 2026-11-29: a narrow exception to L3; §0m): a single duration with every Q11 restriction. The inference (non-zero means other scheduled work exists) is an accepted, documented limitation alongside R-B2-2.
 
-- **Performance gates** (open, **escalated**): the presence gate (consumer ≥ 50/s; lock hold ≤ 15 ms) and the derivation gate (≥ 50/s) fail in the current container on both this branch and `main` `2d23134` alike (LOCAL-VERIFICATION §3). Thresholds are unchanged.
+- **Performance gates** (open, **no waiver**, §0m; investigation in LOCAL-VERIFICATION §3.3, remediation proposed): the presence gate (consumer ≥ 50/s; lock hold ≤ 15 ms) and the derivation gate (≥ 50/s) fail in the current container on both this branch and `main` `2d23134` alike (LOCAL-VERIFICATION §3). Thresholds are unchanged.
 
 **Carried (unchanged):** PB2, PB3, PB5–PB7, PB8-8, PB12–PB17, PB15 headroom, N-B1–N-B3, and every earlier residual (BATCH-4.5B1-NOTES §10 and before).

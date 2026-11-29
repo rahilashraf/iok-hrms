@@ -75,3 +75,9 @@ Verified:
 1. ~~**L3:**~~ decided 2026-11-29 (§3a). Previously: keep or hide `assignments[].programId` on the ASSIGNED_PEOPLE route when the program is outside the reader's grants, and keep or reduce `allocations[].overlapStatus` (AUTHORIZED or UNAUTHORIZED) when the other side is not covered.
 2. **Minors and OD-1:** confirm that current `read_minors` coverage (Q15) governs historical reads of a minor's ended assignments (today this fails closed).
 3. **L-b:** confirm that an unresolved earlier session keeps the aggregate off, or bound the lookback.
+
+## 5. Owner decisions on the escalated items (2026-11-29, OPEN-DECISIONS §0m)
+
+- **L3-x:** privacy-first hiding is approved as a read-layer redaction. Batch 4.6 must check approvals against the complete internal exception state, never the redacted response.
+- **L1-agg:** the Q11 aggregate is a narrow, documented exception to L3.
+- No code changed in this round.
