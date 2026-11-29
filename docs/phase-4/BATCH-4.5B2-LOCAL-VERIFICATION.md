@@ -209,6 +209,151 @@ The stage is recorded as **failed in this environment**. The thresholds are unch
 3. **Derivation headroom (PB15).** Derivation passes whenever the CPU is in its faster state but has only about 6–14% headroom. Consider the same profiling for the derivation transaction, so the gate is robust to normal variance.
 4. **Measurement-method change (Owner decision only, not proposed by default).** Alternatives such as counting only calibrated-CPU runs, or using medians over N runs, change the measurement method and are listed only for completeness.
 
+## 3.5 Targeted profiling and remediation design (Owner request, 2026-11-29; read-only)
+
+**Baseline verified:**
+
+- the repository is private;
+- PR #49 is Draft, with head `a0c8032`;
+- the final executable commit is `e3dce9b`, and `main` is `2d23134`;
+- the working tree is clean.
+
+**Method (no change to the application, tests, fixtures, thresholds or schema):**
+
+- **Profiled copies of the canonical specs:** temporary, never-committed copies of the two canonical specs, byte-identical except for a wrapper around the measured call:
+  - presence: `jobs.recompute.run()`;
+  - derivation: the full-derivation loop and the backlog loop.
+
+  The wrapper resets and exports `pg_stat_statements` and records an inspector CPU profile (200 µs sampling).
+
+- **Database statistics:** on the local test container only, `pg_stat_statements` (with planning tracking) and `track_io_timing` were enabled through `ALTER SYSTEM`. They were reset afterwards; `postgresql.auto.conf` is back to its prior content.
+- **Round-trip measurements:** a raw `pg` round-trip micro-benchmark, a Prisma-versus-`pg` per-statement benchmark and `EXPLAIN (ANALYZE, BUFFERS, SUMMARY)` of the dominant statement.
+- **Effect of the instrumentation:** profiling overhead lowers throughput (32–36/s profiled against about 45/s unprofiled). The figures below are a breakdown, not gate measurements.
+
+### Measured
+
+Per Person-day; consumer transaction (`PhysicalRecomputeJob.processOne`); serial, one connection:
+
+|                                                       | Presence consumer | Derivation full | Derivation backlog |
+| ----------------------------------------------------- | ----------------- | --------------- | ------------------ |
+| Wall, profiled (ms)                                   | 26.3–28.5         | 26.9–28.7       | 25.6–28.4          |
+| Top-level SQL statements                              | 44                | 34              | 34                 |
+| Plans (no plan reuse)                                 | 42                | 32              | 32                 |
+| **Database planning (ms)**                            | **6.45**          | **5.37**        | **5.54**           |
+| Database execution (ms)                               | 1.79–1.88         | 3.15–3.53       | 3.02–3.57          |
+| Shared-buffer reads from disk                         | 0                 | 0               | 0                  |
+| Node CPU idle, waiting on the database (% of profile) | 62%               | 60%             | 65%                |
+| Prisma client runtime CPU (ms)                        | 4.4               | 3.9             | 3.7                |
+| `pg` driver CPU (ms)                                  | 1.2               | 0.9             | 0.8                |
+| Application derivation CPU (ms)                       | 0.3               | 0.6             | 0.5                |
+
+**Round trips and per-statement cost** (same container, host networking):
+
+| Measurement                                    | p50      | Mean                        |
+| ---------------------------------------------- | -------- | --------------------------- |
+| Raw `pg` round trip, simple protocol           | 0.060 ms |                             |
+| Raw `pg` round trip, extended protocol         | 0.066 ms |                             |
+| Raw `pg`, one statement                        |          | 0.077 ms                    |
+| Prisma `$queryRaw` (adapter-pg), one statement |          | 0.166 ms (about 2.2×)       |
+| Empty Prisma `$transaction`                    |          | 0.26 ms                     |
+| Prisma transaction with 10 statements          |          | 1.95 ms (raw `pg`: 0.73 ms) |
+
+**Dominant statement: the derivation input watermark** (`inputWatermark`, review F3).
+
+- It runs twice per window and has the highest cost of any statement.
+- Planning: 1.14–1.25 ms per call on the warm connection; 7.2–7.9 ms on a cold backend.
+- Execution: 0.25–0.59 ms per call.
+- Shape: 10 aggregate subqueries over a 4-way UNION CTE (38 plan nodes). Two of its terms aggregate the whole `attendance_policy_bindings` and `attendance_policy_revisions` tables, so their cost grows with policy history.
+
+**Repeated reads (presence workload).** About 11 read statements run twice per Person-day: occurrences and revisions, policy bindings and revisions, assignment context, coverage, organization time zone and similar. The derivation workload runs them once. The second set comes from `reconcilePresence` → `presenceResponsibilities`, which re-resolves the schedule and policy facts the window load has just read.
+
+**Not observed:**
+
+- no storage or I/O constraint (0 disk reads; fsync about 0.1 ms; iowait ≤ 1%);
+- no index problems (every hot statement executes in ≤ 0.06 ms, except the writes and the watermark);
+- no pool waits (the consumer is serial on one connection);
+- no lock waits in the serial benchmarks;
+- negligible JSON and GC cost (GC ≤ 1.2% of the profile).
+
+### Assessment
+
+**Hypotheses, derived from the measurements:**
+
+- The consumer is **latency-bound per statement**, not database-bound or CPU-bound in application code.
+- Each statement costs about 0.17 ms in Prisma and the driver plus server-side planning (0.03–1.25 ms). The application's own derivation work is under 1 ms.
+- At about 22 ms per Person-day unprofiled, the budget for 50/s is 20 ms. The largest reducible components are:
+  1. planning (5.4–6.5 ms);
+  2. the per-statement fixed cost (about 0.17 ms × 34–44);
+  3. the presence path's duplicate reads.
+- The presence lock-hold gate (PRESENCE_CONFIRM capture) runs through the same Prisma statement-by-statement path. Its p95 of 30 samples is sensitive to the CPU variance (§3.3). Not profiled in detail.
+
+### Ranked optimization candidates (hypotheses; none implemented)
+
+| #   | Candidate                                                                                                                                                                                                                                       | Expected saving per Person-day                            | Scope and risk                                                                     | Invariants to preserve                                                                                                                 |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| C1  | Reuse the window's already-loaded schedule and policy facts in presence reconciliation instead of re-reading them (`reconcilePresence` / `presenceResponsibilities`).                                                                           | About 3 ms (about 11 statements); presence path only      | Small; medium risk (reconciliation semantics, 4.4 tests)                           | Same snapshot and Person lock; FLAGGED/CONFIRMED semantics; reconciliation results identical (existing 4.4 acceptance and race suites) |
+| C2  | Reduce the watermark's planning and execution cost: a simpler shape (separate small statements, or a cached plan through a prepared or server-side function) and no whole-table policy aggregates (a policy-change counter or version instead). | About 2–3 ms (both paths); larger as policy history grows | Small to medium; medium risk. A server-side function or counter needs a migration  | Review F3: any input change between the two reads must roll back; the published-state rules (M3, PB4)                                  |
+| C3  | Merge or remove small redundant reads (time zone read 2–3 times; bindings and revisions; the separate `set_config` and advisory-fence statements combined with adjacent ones).                                                                  | About 1–2 ms                                              | Small; low risk                                                                    | Lock order (policy fence shared, then Person); derivation flag before writes                                                           |
+| C4  | Plan reuse for the hot path (named prepared statements or server-side functions for the 6–8 most-planned statements).                                                                                                                           | Up to about 3–4 ms of the remaining planning              | Medium; medium risk; may require bypassing the Prisma adapter for these statements | The same SQL semantics; parameter types                                                                                                |
+| C5  | Issue the hot-path statements through the raw `pg` driver instead of Prisma `$queryRaw`.                                                                                                                                                        | About 3–4 ms                                              | Large; high risk (stack convention, transaction handling)                          | All of the above; not recommended first                                                                                                |
+
+**Estimate (hypothesis):**
+
+- C1 + C2 + C3 would take presence from about 22 to 15–17 ms (about 60–65/s) and derivation from about 20–22 to 16–18 ms (about 55–62/s) in this container.
+- That clears the gates with about 15–25% headroom even in the slower-CPU periods measured in §3.3 (the slowest periods were about 25% slower).
+- It must be verified by measurement.
+
+### Recommended reference environment (Investigation C)
+
+**Hardware and configuration:**
+
+- **CPU:** a dedicated (not shared or burstable) x86-64 or ARM64 vCPU, at least 2 (preferably 4). Modern server cores (for example Intel Ice Lake or later, AMD Zen 3 or later, AWS Graviton 3 or later) at ≥ 3 GHz sustained. Single-thread performance matters most, because both gates are serial per connection.
+- **RAM:** 8 GB.
+- **Storage:** SSD or NVMe with fdatasync ≤ 1 ms (`pg_test_fsync`).
+- **Software:** Node 24.x; PostgreSQL 17.x with the repository's configuration (defaults plus `shared_buffers` ≥ 128 MB). The database and the API on the same host, or on a private network with RTT ≤ 0.5 ms.
+- **Container limits:** none below 2 dedicated vCPU and 4 GB. No other workloads; CPU frequency scaling at "performance" where it is configurable.
+
+**Calibration per session (recorded, never used as a filter):**
+
+- the fixed CPU micro-benchmark (`perfinv/cpubench.js`; in this container 667–861 ms; a reference machine should be stable within ±5%);
+- the `pg` round-trip benchmark (≤ 0.1 ms local);
+- `pg_test_fsync`.
+
+**Runs:**
+
+- Fresh scratch databases (the specs create their own), the canonical workloads unchanged.
+- Each gate run 10 times consecutively. Every run is reported, and the gate passes only if all 10 pass.
+- `main` is run alongside whenever a change is assessed.
+
+**Production note (hypothesis):** on Railway the API and PostgreSQL are separate services on a private network. A higher round-trip time than localhost (if 0.3–1 ms) would multiply by 34–44 statements per Person-day. Reducing statements (C1, C3) and planning (C2, C4) therefore matters more in production than in this benchmark.
+
+**Estimated cost:**
+
+- a dedicated 2–4 vCPU VM with SSD from a major cloud provider: roughly US$40–120 per month, or hourly on demand for benchmark sessions only;
+- the Railway equivalent depends on the plan.
+
+Unverified estimates; no infrastructure was created.
+
+### Conclusion
+
+**Code, then hardware:**
+
+- The gates are not met because of a per-statement latency budget (planning, ORM and driver cost, round trips) amplified by CPU variance, not because of a slow query, I/O or locking.
+- Hardware alone (a stable, faster CPU) would likely reach about 53–56/s for derivation (as in this container's fast periods), but the presence consumer stays marginal.
+- The recommended route is a small code-efficiency batch (C1–C3), measured on the reference environment.
+
+**Proposed separately reviewable batch ("4.5P: attendance consumer efficiency"; not authorized):**
+
+- **Scope:** C1, C2 and C3 only. A migration only if C2 uses a counter or function (decision point).
+- **Unchanged:** derivation results, the hash, lock order, the F3 watermark guarantee, the acknowledgement atomicity, the thresholds and the fixtures.
+- **Verification:**
+  - the existing derivation, presence and race suites;
+  - new equivalence tests (the same results before and after, over the acceptance worlds);
+  - mutation of the watermark guarantee;
+  - an independent review;
+  - the gates 10 times on the final commit and on `main`, in the reference environment if available.
+- **Estimated size:** about 150–300 changed lines in `attendance-derivation/` and `attendance-presence/`, plus tests.
+
 ## 4. Mutation testing (approved 24 cases, extended)
 
 The script applies each mutant to the source, then runs the day-view unit spec and the day-read integration spec, then restores the source. Final code `3b8c38c` and later tests.
