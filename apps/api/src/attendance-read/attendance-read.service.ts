@@ -461,8 +461,8 @@ export class AttendanceReadService {
         : await loadAllocations(
             tx,
             Prisma.sql`person_id = ${personId}::uuid AND role <> 'UNSCHEDULED'
-              AND start_at < ${new Date(Math.max(...spans.map((x) => x[1])))}
-              AND end_at > ${new Date(Math.min(...spans.map((x) => x[0])))}`,
+              AND start_at < ${new Date(spans.reduce((m, x) => Math.max(m, x[1]), -Infinity))}::timestamptz
+              AND end_at > ${new Date(spans.reduce((m, x) => Math.min(m, x[0]), Infinity))}::timestamptz`,
           );
 
     // Sessions owned by an earlier date that reach into the date (their pieces counting for the
