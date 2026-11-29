@@ -11,7 +11,7 @@ Commits after `e3dce9b` change documentation only. Environment: Node 24.22.1, Po
 | 01–03         | Format, lint, typecheck                                              | Pass                                                                                                                |
 | 04            | Unit                                                                 | Pass: api 617, web 137, contracts 164                                                                               |
 | 05–09         | Prisma validate, fresh database, deploy and re-deploy, drift, status | Pass (no migration)                                                                                                 |
-| 10            | Integration on a fresh database                                      | **1,552 passed, 0 failed** (includes route protection, privacy, races and the 27-test day-read spec)                |
+| 10            | Integration on a fresh database                                      | **1,552 passed, 0 failed** (includes route protection, privacy, races and the 26-test day-read spec)                |
 | 11            | Build                                                                | Pass                                                                                                                |
 | 12, 12b       | Browser E2E, twice                                                   | 159 / 159, 159 / 159                                                                                                |
 | 13            | Scheduling performance smoke                                         | 14 / 14                                                                                                             |
