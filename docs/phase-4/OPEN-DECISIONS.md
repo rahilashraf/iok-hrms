@@ -339,6 +339,27 @@ After the read-only 4.5B-2 reconciliation and its correction, the Owner approved
 4. **CANCELLED assignments** never grant historical access or count as reliable time.
 5. **Documentation conflicts** are corrected in this batch (ARCHITECTURE §12, P4-D17, API-CONTRACTS §5a/§6, TEST-AND-ACCEPTANCE-PLAN AT42 and §5, PERMISSIONS-AND-SCOPES §3).
 
+## 0l. Batch 4.5B-2 Owner decisions after review (2026-11-29)
+
+After reviewing Draft PR #49 (rahilashraf/iok-hrms#49), the independent review and the verification report, the Owner approved three narrow decisions within the Batch 4.5B-2 scope. The PR stays Draft; a separate squash-merge authorization is required.
+
+- **Decision 1 — L3: approved, hide unauthorized information.** For CLIPPED readers:
+  - program identifiers are never exposed outside the reader's authorized program visibility;
+  - overlap status or details that reveal an uncovered assignment or another program are never exposed;
+  - authorized covered intervals, attributed totals and FULL views are preserved;
+  - the redaction is the narrowest consistent with strict contracts, and an unauthorized value is never replaced by a misleading affirmative status.
+
+  **Implementation (BATCH-4.5B2-NOTES §2a):**
+  - `assignments[].programId` appears only within the reader's PROGRAM grants, otherwise `null`.
+  - `allocations[].overlapStatus` is nullable and withheld unless every overlapping scheduled piece (any date) is covered and every cited authorization has both sides covered.
+  - Contiguous pieces of one occurrence are merged when a status is withheld, so split boundaries never reveal an uncovered duty.
+  - An UNAUTHORIZED_OVERLAP exception is hidden from a CLIPPED reader unless every overlapped assignment is covered. **This supersedes Q12 for that case.** Hiding rather than showing it without an interval was chosen because a visible exception would itself reveal the uncovered assignment and contradict the withheld status. The Owner may reverse this.
+  - The rules apply to every CLIPPED reader (PROGRAM readers had the same exposure).
+
+- **Decision 2 — Protected historical attendance: approved, fail closed.** Historical attendance of an ended assignment does not bypass the current `workforce.read_minors` requirement (Q15). Insufficient current coverage returns the identical generic 404; historical authorization is not widened. Regression test: "Decision 2: an ended assignment of a protected Person…".
+- **Decision 3 — L-b: approved, keep conservative suppression.** An unresolved earlier session that prevents reliable completeness keeps `otherAssignmentsMs` `null`. There is no lookback cutoff and no derivation change. **L-b** stays an open Low residual, to be revisited with the future correction workflow.
+- **Presence-performance gate:** still FAILED in the development container. No threshold change, waiver or benchmark-only code change; a controlled investigation is required, and escalation if a mandatory gate keeps failing (BATCH-4.5B2-LOCAL-VERIFICATION §3).
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
