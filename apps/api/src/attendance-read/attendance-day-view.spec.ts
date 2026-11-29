@@ -256,15 +256,37 @@ describe('attendance day view (Batch 4.5B-2)', () => {
       ],
     });
     expect(unauthorized.allocations[0]?.overlapStatus).toBeNull();
-    // A partner loaded only as a partner piece (another local date) that is not covered.
+    // Review M1: the loaded partner (Hifdh) is covered, but an unloaded partner from the
+    // previous local date (a third assignment) is not: withheld.
+    const A_X = '00000000-0000-4000-8000-0000000000a9';
+    const school = piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' });
+    const hifdh = piece(t0, t0 + H, A_HIFDH, P_HIFDH, {
+      occurrenceId: OCC2,
+      overlapStatus: 'UNAUTHORIZED',
+    });
+    const bothCovered = new Map([
+      [pairKey(A_SCHOOL, D), pair({ byProgram: true, reliableProgram: P_SCHOOL })],
+      [pairKey(A_HIFDH, D), pair({ bySupervision: true, reliableProgram: P_HIFDH })],
+    ]);
     const viaPrev = view({
-      allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' })],
+      allocations: [school, hifdh],
+      pairs: bothCovered,
       partnerPieces: [
-        piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' }),
-        piece(t0 - H, t0 + H, A_HIFDH, P_HIFDH, { occurrenceId: OCC2, localDate: PREV }),
+        school,
+        hifdh,
+        piece(t0 - H, t0 + H, A_X, P_OTHER, {
+          occurrenceId: '00000000-0000-4000-8000-0000000000d9',
+          localDate: PREV,
+        }),
       ],
     });
-    expect(viaPrev.allocations[0]?.overlapStatus).toBeNull();
+    expect(viaPrev.allocations.map((a) => a.overlapStatus)).toEqual([null, null]);
+    // Without the unloaded partner, both covered: disclosed.
+    expect(
+      view({ allocations: [school, hifdh], pairs: bothCovered }).allocations.map(
+        (a) => a.overlapStatus,
+      ),
+    ).toEqual(['UNAUTHORIZED', 'UNAUTHORIZED']);
     // A status with no visible partner at all is withheld (fail closed).
     const orphan = view({
       allocations: [piece(t0, t0 + H, A_SCHOOL, P_SCHOOL, { overlapStatus: 'UNAUTHORIZED' })],
