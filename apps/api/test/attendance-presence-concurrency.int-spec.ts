@@ -3,7 +3,9 @@ import type { INestApplication } from '@nestjs/common';
 import type pg from 'pg';
 import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
+import { presenceResponsibilities } from '../src/attendance-presence/presence-responsibilities.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
@@ -593,6 +595,88 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     });
     expect(after.physicalProcessedGeneration).toBe(after.physicalGeneration);
     expect(after.processedAt).not.toBeNull();
+  });
+
+  it('4.5P C1 equivalence: the window’s responsibilities of each owner date equal a fresh read (release, coverage, cancellation, neighbouring dates)', async () => {
+    const date = nextDay();
+    const before = addDays(date, -1);
+    const after = addDays(date, 1);
+    const holderM = await world.member();
+    const sub = await world.member({ supply: true });
+    const a = await world.duty(holderM.masjid, date, '10:00', '12:00');
+    await world.duty(holderM.masjid, date, '14:00', '15:00');
+    await world.duty(holderM.masjid, before, '20:00', '20:30');
+    await world.duty(holderM.masjid, after, '06:00', '06:30');
+    const cancelled = await world.duty(holderM.masjid, date, '16:00', '16:30');
+    for (const d of [before, date, after]) await world.publish(world.masjid, d);
+    await world.releaseAndCover(a.id, sub.masjid, { from: '10:00', to: '11:00' });
+    await world.cancelDuty(cancelled.id);
+    await world.publish(world.masjid, date);
+    for (const personId of [holderM.id, sub.id]) {
+      for (const center of [before, date, after]) {
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
+          const loaded = await loadWindow(tx, personId, center);
+          for (const d of loaded.owners) {
+            const fresh = await presenceResponsibilities(tx, personId, d, d);
+            expect(loaded.presence.filter((r) => r.localDate === d)).toEqual(fresh);
+          }
+        });
+      }
+    }
+    // The scenario is not vacuous: both Persons have responsibilities on the date.
+    const count = async (personId: string) =>
+      (await presenceResponsibilities(prisma, personId, date, date)).length;
+    expect(await count(holderM.id)).toBe(2);
+    expect(await count(sub.id)).toBe(1);
+  });
+
+  it('4.5P C1 race: consumer reconciliation versus a published cancellation of the confirmed duty, both orders — same final state', async () => {
+    for (const first of ['consumer', 'publication'] as const) {
+      const { m, occId, date } = await scheduled('15:00', '15:30');
+      expect(statusOf(await confirm(k1, await world.token(k1, m.cred), occId))).toBe(201);
+      await world.cancelDuty(occId);
+      const body = await world.publicationBody(world.masjid, date);
+      const [claimed] = (await jobs.recompute.claim(50)).filter((r) => r.person_id === m.id);
+      expect(claimed).toBeDefined();
+      await lockPersons(m.id);
+      let running: Promise<boolean> | undefined;
+      let publishing: Promise<request.Response> | undefined;
+      const run = () => {
+        running = jobs.recompute.processOne(claimed!);
+      };
+      const pub = () => {
+        publishing = send(world.sendPublication(body));
+      };
+      if (first === 'consumer') run();
+      else pub();
+      await waiting(1);
+      if (first === 'consumer') pub();
+      else run();
+      await waiting(2);
+      await release();
+      const processed = await running!;
+      const published = await publishing!;
+      expect(processed).toBe(true);
+      expect(statusOf(published)).toBe(201);
+      // Reconciliation inside the consumer sees exactly the state the derivation saw: before the
+      // cancellation (consumer first) or after it (publication first).
+      expect(await exceptions(m.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toHaveLength(
+        first === 'consumer' ? 0 : 1,
+      );
+      for (let i = 0; i < 5; i++) {
+        const r = await jobs.recompute.run();
+        if ((r.details?.claimed ?? 0) === 0) break;
+      }
+      // Same final state in both orders: the evidence is preserved, one exception, nothing lost.
+      expect((await confirmations(m.id)).map((c) => c.status)).toEqual(['CONFIRMED']);
+      expect(await exceptions(m.id, 'SCHEDULE_CHANGED_AFTER_CAPTURE')).toHaveLength(1);
+      expect(
+        await prisma.attendanceRecomputeRequest.count({
+          where: { personId: m.id, processedAt: null },
+        }),
+      ).toBe(0);
+    }
   });
 
   it('R15: two late confirmations of one occurrence after the prompt — one FLAGGED record, one 409', async () => {

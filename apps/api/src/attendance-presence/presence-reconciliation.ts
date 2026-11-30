@@ -1,6 +1,9 @@
 import type { Prisma } from '../generated/prisma/client.js';
 import { raiseException } from '../attendance/attendance-exceptions.js';
-import { presenceResponsibilities } from './presence-responsibilities.js';
+import {
+  type PresenceResponsibility,
+  presenceResponsibilities,
+} from './presence-responsibilities.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -60,12 +63,20 @@ export async function lockPresencePersons(
  * released, covered, re-covered or no longer the Person's — a `SCHEDULE_CHANGED_AFTER_CAPTURE`
  * exception is raised once per (confirmation, new expectation) (AI9 dedupe). The confirmation
  * and its event are preserved unchanged. Returns the number of exceptions raised.
+ *
+ * Batch 4.5P (C1): the derivation passes the date's responsibilities it already computed in the
+ * same transaction (`WindowInputs.presence`, from the window's published segments and policy
+ * facts, filtered to the date). They are identical to a fresh `presenceResponsibilities` read:
+ * every input of it is serialized with the consumer (the Person lock, which publications,
+ * assignment and engagement changes also take, and the policy-change fence), and the derivation's
+ * input watermark verified them. Omitted (the physical-only fallback): read here, as before.
  */
 export async function reconcilePresence(
   tx: Tx,
   personId: string,
   date: string,
   now: Date,
+  responsibilities?: readonly PresenceResponsibility[],
 ): Promise<number> {
   const confirmations = await tx.$queryRaw<
     {
@@ -83,7 +94,10 @@ export async function reconcilePresence(
     ORDER BY id`;
   if (confirmations.length === 0) return 0;
   const current = new Map(
-    (await presenceResponsibilities(tx, personId, date, date)).map((r) => [r.occurrenceId, r]),
+    (responsibilities ?? (await presenceResponsibilities(tx, personId, date, date))).map((r) => [
+      r.occurrenceId,
+      r,
+    ]),
   );
   let raised = 0;
   for (const c of confirmations) {
