@@ -2752,7 +2752,11 @@ describe('full attendance derivation (PostgreSQL)', () => {
     it('4.5P C2 equivalence: the optimized watermark equals the 4.5A form for every branch, and each branch is still observed', async () => {
       const holderM = await member(['school']);
       const sub = await member(['school']);
-      const date = nextDay();
+      // The window's earliest day (date − 3) must still be in the future when the duty is
+      // created, however late in the suite this runs: reserve four days and centre on the last.
+      const first = nextDay();
+      for (let k = 0; k < 3; k++) nextDay();
+      const date = addDays(first, 3);
       const far = addDays(date, 10);
       const own = await duty(holderM.a.school!, date, '08:00', '09:00');
       const ownFar = await duty(holderM.a.school!, far, '08:00', '09:00');
