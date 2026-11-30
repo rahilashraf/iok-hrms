@@ -66,10 +66,14 @@ export async function lockPresencePersons(
  *
  * Batch 4.5P (C1): the derivation passes the date's responsibilities it already computed in the
  * same transaction (`WindowInputs.presence`, from the window's published segments and policy
- * facts, filtered to the date). They are identical to a fresh `presenceResponsibilities` read:
- * every input of it is serialized with the consumer (the Person lock, which publications,
- * assignment and engagement changes also take, and the policy-change fence), and the derivation's
- * input watermark verified them. Omitted (the physical-only fallback): read here, as before.
+ * facts, filtered to the date), so reconciliation uses exactly the state the derivation used. The
+ * schedule and policy writers that reach this Person wait for the Person lock (or the
+ * policy-change fence) that the consumer holds, and the derivation's two input-watermark reads
+ * verified the inputs; a change landing later advances or opens a pending request, so the next
+ * window reconciles it (nothing is lost). Equal to a fresh `[date, date]` read, except that the
+ * window's wider context history can resolve a segment that starts after midnight of the date,
+ * which a fresh single-date read would leave unresolved (the window's result is the complete one).
+ * Omitted (the physical-only fallback): read here, as before.
  */
 export async function reconcilePresence(
   tx: Tx,

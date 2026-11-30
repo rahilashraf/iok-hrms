@@ -2758,6 +2758,8 @@ describe('full attendance derivation (PostgreSQL)', () => {
       const ownFar = await duty(holderM.a.school!, far, '08:00', '09:00');
       const cov = await duty(holderM.a.school!, date, '11:00', '12:00');
       const covFar = await duty(holderM.a.school!, far, '11:00', '12:00');
+      const edgeBefore = await duty(holderM.a.school!, addDays(date, -3), '08:00', '09:00');
+      const edgeAfter = await duty(holderM.a.school!, addDays(date, 3), '08:00', '09:00');
       await publish(programs.school, date, far);
       await freshOwner();
       for (const o of [cov, covFar]) {
@@ -2815,30 +2817,47 @@ describe('full attendance derivation (PostgreSQL)', () => {
       ];
       for (const c of cases) {
         await prisma
-          .$transaction(async (tx) => {
-            if (c.move) {
-              // A duty's date is immutable (the guard trigger); the review N2 branch exists
-              // defensively. To observe each branch alone, the guard is disabled inside this
-              // rolled-back transaction only (transactional DDL; nothing persists).
-              await tx.$executeRawUnsafe(
-                'ALTER TABLE shift_occurrences DISABLE TRIGGER shift_occurrences_guard',
-              );
-              await tx.$executeRaw`UPDATE shift_occurrences SET local_date = ${c.move[1]}::date WHERE id = ${c.move[0]}::uuid`;
-            }
-            for (const personId of [holderM.id, sub.id]) {
-              for (const center of [addDays(date, -1), date, addDays(date, 1)]) {
-                expect(await inputWatermark(tx, personId, center), c.name).toBe(
-                  await referenceWatermark(tx, personId, center),
+          .$transaction(
+            async (tx) => {
+              if (c.move) {
+                // A duty's date is immutable (the guard trigger); the review N2 branch exists
+                // defensively. To observe each branch alone, the guard is disabled inside this
+                // rolled-back transaction only (transactional DDL; nothing persists).
+                await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '5s'`);
+                await tx.$executeRawUnsafe(
+                  'ALTER TABLE shift_occurrences DISABLE TRIGGER shift_occurrences_guard',
                 );
+                await tx.$executeRaw`UPDATE shift_occurrences SET local_date = ${c.move[1]}::date WHERE id = ${c.move[0]}::uuid`;
               }
-            }
-            // Sensitivity: a change to the occurrence reachable only through this branch
-            // changes the watermark (an unsafe simplification would miss it).
-            const before = await inputWatermark(tx, c.person, date);
-            await tx.$executeRaw`UPDATE shift_occurrences SET version = version + 1 WHERE id = ${c.probe}::uuid`;
-            const after = await inputWatermark(tx, c.person, date);
-            expect(after, c.name).not.toBe(before);
-            expect(after, c.name).toBe(await referenceWatermark(tx, c.person, date));
+              for (const personId of [holderM.id, sub.id]) {
+                for (const center of [addDays(date, -1), date, addDays(date, 1)]) {
+                  expect(await inputWatermark(tx, personId, center), c.name).toBe(
+                    await referenceWatermark(tx, personId, center),
+                  );
+                }
+              }
+              // Sensitivity: a change to the occurrence reachable only through this branch
+              // changes the watermark (an unsafe simplification would miss it).
+              const before = await inputWatermark(tx, c.person, date);
+              await tx.$executeRaw`UPDATE shift_occurrences SET version = version + 1 WHERE id = ${c.probe}::uuid`;
+              const after = await inputWatermark(tx, c.person, date);
+              expect(after, c.name).not.toBe(before);
+              expect(after, c.name).toBe(await referenceWatermark(tx, c.person, date));
+              throw new Rollback();
+            },
+            { timeout: 15_000 },
+          )
+          .catch((e: unknown) => {
+            if (!(e instanceof Rollback)) throw e;
+          });
+      }
+      // The window's edges (center ± 3) are watched: a change there changes the watermark.
+      for (const edge of [edgeBefore, edgeAfter]) {
+        await prisma
+          .$transaction(async (tx) => {
+            const before = await inputWatermark(tx, holderM.id, date);
+            await tx.$executeRaw`UPDATE shift_occurrences SET version = version + 1 WHERE id = ${edge.id}::uuid`;
+            expect(await inputWatermark(tx, holderM.id, date)).not.toBe(before);
             throw new Rollback();
           })
           .catch((e: unknown) => {
@@ -2922,6 +2941,22 @@ describe('full attendance derivation (PostgreSQL)', () => {
 
     it('4.5P C3 equivalence: policy facts with the window’s organization row equal a fresh read', async () => {
       const { m, date } = await schoolHifdh();
+      // A Person without duties (a transfer needs none in the way).
+      const t2 = await member(['school']);
+      // A program transfer at 22:30 local (02:30 UTC the next day): its context boundary falls on a
+      // different date in UTC, so a wrong time zone would change the facts.
+      moveTo(at(date, '22:30'));
+      await freshOwner();
+      const current = await prisma.assignment.findUniqueOrThrow({ where: { id: t2.a.school! } });
+      ok(
+        await call(owner)('patch', `/assignments/${t2.a.school!}`, {
+          version: current.version,
+          reason: 'Synthetic transfer',
+          programId: programs.hifdh,
+        }),
+        200,
+        (v) => v,
+      );
       await prisma.$transaction(async (tx) => {
         const input = {
           assignmentIds: [m.a.school!, m.a.hifdh!],
@@ -2934,6 +2969,14 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const fresh = await loadPolicyFacts(tx, input);
         const shared = await loadPolicyFacts(tx, { ...input, organization: org! });
         expect(shared).toEqual(fresh);
+        // The transferred Person: its context boundary is 22:30 local (02:30 UTC next day).
+        expect((await loadWindow(tx, t2.id, date)).policyFacts).toEqual(
+          await loadPolicyFacts(tx, {
+            assignmentIds: [t2.a.school!],
+            from: addDays(date, -3),
+            to: addDays(date, 3),
+          }),
+        );
         // The window itself resolves the same facts (and reads the organization once).
         expect((await loadWindow(tx, m.id, date)).policyFacts).toEqual(
           await loadPolicyFacts(tx, {
