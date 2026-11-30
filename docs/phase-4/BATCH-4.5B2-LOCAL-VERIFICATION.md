@@ -429,7 +429,7 @@ Unverified estimates; no infrastructure was created.
 - day-read p95 16–18 ms; kiosk, capture and jobs: pass; gitleaks and audit: clean; no dependency change.
 - Derivation 61/60 per second in this run.
 - Presence: consumer 59/s, but lock hold p95 15.7 ms, so **failed**.
-- **Integration: 1,556 passed, 1 failed.** The new C2 equivalence test created a window-edge duty at date − 3, which was already in the past this late in the suite (the duty creation returned 409). Test fix `ac79b01`; integration re-run on a fresh database: see below.
+- **Integration: 1,556 passed, 1 failed.** The new C2 equivalence test created a window-edge duty at date − 3, which was already in the past this late in the suite (the duty creation returned 409). Test fix `ac79b01`; integration re-run on a fresh database at `ac79b01`: **1,557 passed, 0 failed**.
 
 ## 4. Mutation testing (approved 24 cases, extended)
 
