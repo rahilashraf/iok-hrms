@@ -331,6 +331,62 @@ describe('full attendance derivation (PostgreSQL)', () => {
     });
   const ms = (n: bigint | null | undefined) => (n === null || n === undefined ? null : Number(n));
   /** School 08:30–15:30 and Hifdh 11:00–13:00, both published, overlap authorized. */
+  /**
+   * Batch 4.5P (C2): the 4.5A input watermark, verbatim (four UNION branches), as the reference the
+   * optimized form must equal exactly.
+   */
+  async function referenceWatermark(
+    tx: Prisma.TransactionClient,
+    personId: string,
+    center: string,
+  ): Promise<string> {
+    const from = addDays(center, -3);
+    const to = addDays(center, 3);
+    const rows = await tx.$queryRaw<{ w: string | null }[]>`
+    WITH occ AS (
+      SELECT o.id FROM shift_occurrences o
+      WHERE o.person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      -- Review N2: also by the published revision's date (what forPerson reads).
+      SELECT o.id FROM shift_occurrences o
+      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
+      WHERE o.person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT c.occurrence_id FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
+      WHERE c.substitute_person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
+      UNION
+      SELECT c.occurrence_id FROM coverage_assignments c
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      WHERE c.substitute_person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+    )
+    SELECT md5(concat_ws('|',
+      (SELECT string_agg(concat_ws(',', o.id, o.published_revision, o.published_live, o.version), ';' ORDER BY o.id)
+         FROM shift_occurrences o WHERE o.id IN (SELECT id FROM occ)),
+      (SELECT string_agg(concat_ws(',', c.id, c.published_revision, c.published_status, c.version), ';' ORDER BY c.id)
+         FROM coverage_assignments c WHERE c.occurrence_id IN (SELECT id FROM occ)),
+      (SELECT string_agg(concat_ws(',', q.id, q.published_revision, q.version), ';' ORDER BY q.id)
+         FROM coverage_requirements q WHERE q.occurrence_id IN (SELECT id FROM occ)),
+      -- Batch 4.5B-1 (M3, Owner option A): the slot's PUBLISHED revision only; a draft or a
+      -- discarded draft changes neither this watermark nor the derivation.
+      (SELECT string_agg(concat_ws(',', r.id, r.published_revision), ';' ORDER BY r.id)
+         FROM responsibility_slots r WHERE r.id IN (SELECT o.slot_id FROM shift_occurrences o WHERE o.id IN (SELECT id FROM occ))),
+      (SELECT string_agg(concat_ws(',', a.id, a.version), ';' ORDER BY a.id)
+         FROM overlap_authorizations a WHERE a.person_id = ${personId}::uuid),
+      (SELECT string_agg(concat_ws(',', a.id, a.version), ';' ORDER BY a.id)
+         FROM assignments a WHERE a.person_id = ${personId}::uuid),
+      (SELECT concat_ws(',', count(*), max(h.recorded_at), max(h.valid_to))
+         FROM assignment_context_history h WHERE h.person_id = ${personId}::uuid),
+      (SELECT concat_ws(',', count(*), max(b.created_at), sum(b.version), max(b.effective_to))
+         FROM attendance_policy_bindings b),
+      (SELECT concat_ws(',', count(*), max(v.created_at), max(v.effective_to))
+         FROM attendance_policy_revisions v),
+      (SELECT string_agg(timezone, ',') FROM organizations)
+    )) AS w`;
+    return rows[0]?.w ?? '';
+  }
+
   async function schoolHifdh(hifdh: 'hifdh' | 'hifdhPaid' = 'hifdh') {
     const m = await member(['school', hifdh]);
     const date = nextDay();
@@ -2690,6 +2746,177 @@ describe('full attendance derivation (PostgreSQL)', () => {
         const [rx, ry] = await Promise.all([x, y]);
         expect(((first === 'PUBLISH' ? rx : ry) as request.Response).status).toBe(201);
         expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
+      }
+    });
+
+    it('4.5P C2 equivalence: the optimized watermark equals the 4.5A form for every branch, and each branch is still observed', async () => {
+      const holderM = await member(['school']);
+      const sub = await member(['school']);
+      const date = nextDay();
+      const far = addDays(date, 10);
+      const own = await duty(holderM.a.school!, date, '08:00', '09:00');
+      const ownFar = await duty(holderM.a.school!, far, '08:00', '09:00');
+      const cov = await duty(holderM.a.school!, date, '11:00', '12:00');
+      const covFar = await duty(holderM.a.school!, far, '11:00', '12:00');
+      await publish(programs.school, date, far);
+      await freshOwner();
+      for (const o of [cov, covFar]) {
+        const req = coverageRequirementSchema.parse(
+          ok(
+            await call(owner)('post', `/schedules/occurrences/${o.id}/coverage-requirements`, {
+              reasonCategory: 'ILLNESS',
+              releaseState: 'RELEASED',
+            }),
+            201,
+            (v) => v,
+          ),
+        );
+        ok(
+          await call(owner)('post', `/schedules/coverage-requirements/${req.id}/assignments`, {
+            substituteAssignmentId: sub.a.school,
+            localStartTime: '11:00',
+            localEndTime: '12:00',
+            payArrangement: 'SEPARATELY_PAID',
+          }),
+          201,
+          (v) => v,
+        );
+      }
+      await publish(programs.school, date, far);
+      class Rollback extends Error {}
+      // Each case runs in a transaction that is rolled back: the working date of one occurrence
+      // diverges from its published revision's date, so it is reachable through ONE branch only.
+      const cases: { name: string; move?: [string, string]; probe: string; person: string }[] = [
+        { name: 'none', probe: own.id, person: holderM.id },
+        {
+          name: 'own, published date only',
+          move: [own.id, far],
+          probe: own.id,
+          person: holderM.id,
+        },
+        {
+          name: 'own, working date only',
+          move: [ownFar.id, date],
+          probe: ownFar.id,
+          person: holderM.id,
+        },
+        {
+          name: 'covered, published date only',
+          move: [cov.id, far],
+          probe: cov.id,
+          person: sub.id,
+        },
+        {
+          name: 'covered, working date only',
+          move: [covFar.id, date],
+          probe: covFar.id,
+          person: sub.id,
+        },
+      ];
+      for (const c of cases) {
+        await prisma
+          .$transaction(async (tx) => {
+            if (c.move) {
+              // A duty's date is immutable (the guard trigger); the review N2 branch exists
+              // defensively. To observe each branch alone, the guard is disabled inside this
+              // rolled-back transaction only (transactional DDL; nothing persists).
+              await tx.$executeRawUnsafe(
+                'ALTER TABLE shift_occurrences DISABLE TRIGGER shift_occurrences_guard',
+              );
+              await tx.$executeRaw`UPDATE shift_occurrences SET local_date = ${c.move[1]}::date WHERE id = ${c.move[0]}::uuid`;
+            }
+            for (const personId of [holderM.id, sub.id]) {
+              for (const center of [addDays(date, -1), date, addDays(date, 1)]) {
+                expect(await inputWatermark(tx, personId, center), c.name).toBe(
+                  await referenceWatermark(tx, personId, center),
+                );
+              }
+            }
+            // Sensitivity: a change to the occurrence reachable only through this branch
+            // changes the watermark (an unsafe simplification would miss it).
+            const before = await inputWatermark(tx, c.person, date);
+            await tx.$executeRaw`UPDATE shift_occurrences SET version = version + 1 WHERE id = ${c.probe}::uuid`;
+            const after = await inputWatermark(tx, c.person, date);
+            expect(after, c.name).not.toBe(before);
+            expect(after, c.name).toBe(await referenceWatermark(tx, c.person, date));
+            throw new Rollback();
+          })
+          .catch((e: unknown) => {
+            if (!(e instanceof Rollback)) throw e;
+          });
+      }
+      // The immutability guard is enabled again (the DDL was rolled back).
+      const [guard] = await prisma.$queryRaw<{ enabled: string }[]>`
+        SELECT tgenabled::text AS enabled FROM pg_trigger
+        WHERE tgrelid = 'shift_occurrences'::regclass AND tgname = 'shift_occurrences_guard'`;
+      expect(guard?.enabled).toBe('O');
+    });
+
+    it('4.5P C2 races: a change to an own or covered occurrence committed while the window is read rolls back; committed before, it is derived', async () => {
+      const holderM = await member(['school']);
+      const sub = await member(['school']);
+      const date = nextDay();
+      const own = await duty(holderM.a.school!, date, '08:00', '09:00');
+      const cov = await duty(holderM.a.school!, date, '11:00', '12:00');
+      await publish(programs.school, date);
+      await freshOwner();
+      const req = coverageRequirementSchema.parse(
+        ok(
+          await call(owner)('post', `/schedules/occurrences/${cov.id}/coverage-requirements`, {
+            reasonCategory: 'ILLNESS',
+            releaseState: 'RELEASED',
+          }),
+          201,
+          (v) => v,
+        ),
+      );
+      ok(
+        await call(owner)('post', `/schedules/coverage-requirements/${req.id}/assignments`, {
+          substituteAssignmentId: sub.a.school,
+          localStartTime: '11:00',
+          localEndTime: '12:00',
+          payArrangement: 'SEPARATELY_PAID',
+        }),
+        201,
+        (v) => v,
+      );
+      await publish(programs.school, date);
+      await session(holderM.id, at(date, '08:00'), at(date, '09:00'));
+      await session(sub.id, at(date, '11:00'), at(date, '12:00'));
+      await drain();
+      const bump = (occurrenceId: string) =>
+        prisma.$executeRaw`UPDATE shift_occurrences SET version = version + 1 WHERE id = ${occurrenceId}::uuid`;
+      for (const [personId, occurrenceId] of [
+        [holderM.id, own.id],
+        [sub.id, cov.id],
+      ] as const) {
+        // Order 1: committed between the two watermark reads (no Person lock involved).
+        let calls = 0;
+        await expect(
+          prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
+            const spy = new Proxy(tx, {
+              get(target, key) {
+                if (key === '$queryRaw') {
+                  return async (...args: unknown[]) => {
+                    calls++;
+                    if (calls === 3) await bump(occurrenceId);
+                    return (target.$queryRaw as (...a: unknown[]) => Promise<unknown>)(...args);
+                  };
+                }
+                return Reflect.get(target, key) as unknown;
+              },
+            });
+            await deriveAndStore(spy, personId, date, clock.now(), [date]);
+          }),
+        ).rejects.toMatchObject({ code: 'DERIVATION_INPUT_CHANGED' });
+        // Order 2: committed before the window is read: derived, nothing to roll back.
+        await bump(occurrenceId);
+        await prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
+          await deriveAndStore(tx, personId, date, clock.now(), [date]);
+        });
+        expect((await dayRow(personId, date)).derivationState).toBe('FULL');
       }
     });
 

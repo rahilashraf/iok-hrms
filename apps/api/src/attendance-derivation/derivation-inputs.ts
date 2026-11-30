@@ -195,22 +195,24 @@ export async function inputWatermark(tx: Tx, personId: string, center: string): 
   const to = shiftDate(center, 3);
   const rows = await tx.$queryRaw<{ w: string | null }[]>`
     WITH occ AS (
+      -- Batch 4.5P (C2): the same set as the 4.5A form (four UNION branches), with each pair of
+      -- branches merged into one: the Person's own occurrences, and the occurrences they cover,
+      -- whose working date OR (review N2) published revision's date is in the range. The rows
+      -- are consumed only as a set (IN), so the watermark is identical; it is cheaper to plan.
       SELECT o.id FROM shift_occurrences o
-      WHERE o.person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
-      UNION
-      -- Review N2: also by the published revision's date (what forPerson reads).
-      SELECT o.id FROM shift_occurrences o
-      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
-      WHERE o.person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
+      WHERE o.person_id = ${personId}::uuid
+        AND (o.local_date BETWEEN ${from}::date AND ${to}::date
+             OR EXISTS (SELECT 1 FROM shift_occurrence_revisions r
+                        WHERE r.occurrence_id = o.id AND r.revision = o.published_revision
+                          AND r.local_date BETWEEN ${from}::date AND ${to}::date))
       UNION
       SELECT c.occurrence_id FROM coverage_assignments c
       JOIN shift_occurrences o ON o.id = c.occurrence_id
-      JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
-      WHERE c.substitute_person_id = ${personId}::uuid AND r.local_date BETWEEN ${from}::date AND ${to}::date
-      UNION
-      SELECT c.occurrence_id FROM coverage_assignments c
-      JOIN shift_occurrences o ON o.id = c.occurrence_id
-      WHERE c.substitute_person_id = ${personId}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+      WHERE c.substitute_person_id = ${personId}::uuid
+        AND (o.local_date BETWEEN ${from}::date AND ${to}::date
+             OR EXISTS (SELECT 1 FROM shift_occurrence_revisions r
+                        WHERE r.occurrence_id = o.id AND r.revision = o.published_revision
+                          AND r.local_date BETWEEN ${from}::date AND ${to}::date))
     )
     SELECT md5(concat_ws('|',
       (SELECT string_agg(concat_ws(',', o.id, o.published_revision, o.published_live, o.version), ';' ORDER BY o.id)
