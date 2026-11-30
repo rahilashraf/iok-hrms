@@ -350,10 +350,21 @@ interface RevisionRow {
  */
 export async function loadPolicyFacts(
   reader: Reader,
-  input: { readonly assignmentIds: readonly string[]; readonly from: string; readonly to: string },
+  input: {
+    readonly assignmentIds: readonly string[];
+    readonly from: string;
+    readonly to: string;
+    /**
+     * Batch 4.5P (C3): the organization row (`id`, `timezone`) the caller already read in the
+     * same transaction (the derivation window). Omitted: read here, as before.
+     */
+    readonly organization?: { readonly id: string | null; readonly tz: string | null };
+  },
 ): Promise<PolicyFacts> {
-  const org = await reader.$queryRaw<{ id: string; tz: string }[]>`
-    SELECT id, timezone AS tz FROM organizations LIMIT 1`;
+  const org = input.organization
+    ? [input.organization]
+    : await reader.$queryRaw<{ id: string; tz: string }[]>`
+        SELECT id, timezone AS tz FROM organizations LIMIT 1`;
   const organizationId = org[0]?.id ?? null;
   const tz = org[0]?.tz ?? 'America/Toronto';
   const ids = [...new Set(input.assignmentIds)];

@@ -244,9 +244,11 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const outerFrom = shiftDate(center, -3);
   const outerTo = shiftDate(center, 3);
 
+  // Batch 4.5P (C3): the organization row is read once and shared with `loadPolicyFacts` (the
+  // same singleton row, read between the two watermark reads, which include its time zone).
   const org = await tx.$queryRaw<
-    { tz: string }[]
-  >`SELECT timezone AS tz FROM organizations LIMIT 1`;
+    { id: string; tz: string }[]
+  >`SELECT id, timezone AS tz FROM organizations LIMIT 1`;
   const timeZone = org[0]?.tz ?? 'America/Toronto';
 
   // Sessions of the seven owner dates (outer ones only for their allocations' context: open
@@ -328,6 +330,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     assignmentIds: [...assignments.keys()],
     from: outerFrom,
     to: outerTo,
+    organization: { id: org[0]?.id ?? null, tz: org[0]?.tz ?? null },
   });
 
   // Published segments (ORIGINAL minus published releases, published CONFIRMED coverage, never

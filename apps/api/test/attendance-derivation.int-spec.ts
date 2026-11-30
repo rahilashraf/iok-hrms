@@ -20,6 +20,7 @@ import {
 } from '../src/attendance-jobs/physical-recompute.job.js';
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
 import { inputWatermark, loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
+import { loadPolicyFacts } from '../src/attendance/policy-resolution.js';
 import { ManualClock } from '../src/common/clock.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -2690,6 +2691,36 @@ describe('full attendance derivation (PostgreSQL)', () => {
         expect(((first === 'PUBLISH' ? rx : ry) as request.Response).status).toBe(201);
         expect((await dayRow(m.id, date)).derivationState).toBe('FULL');
       }
+    });
+
+    it('4.5P C3 equivalence: policy facts with the window’s organization row equal a fresh read', async () => {
+      const { m, date } = await schoolHifdh();
+      await prisma.$transaction(async (tx) => {
+        const input = {
+          assignmentIds: [m.a.school!, m.a.hifdh!],
+          from: addDays(date, -3),
+          to: addDays(date, 3),
+        };
+        const [org] = await tx.$queryRaw<{ id: string; tz: string }[]>`
+          SELECT id, timezone AS tz FROM organizations LIMIT 1`;
+        expect(org).toBeDefined();
+        const fresh = await loadPolicyFacts(tx, input);
+        const shared = await loadPolicyFacts(tx, { ...input, organization: org! });
+        expect(shared).toEqual(fresh);
+        // The window itself resolves the same facts (and reads the organization once).
+        expect((await loadWindow(tx, m.id, date)).policyFacts).toEqual(
+          await loadPolicyFacts(tx, {
+            assignmentIds: [
+              ...(
+                await tx.$queryRaw<{ id: string }[]>`
+                SELECT id FROM assignments WHERE person_id = ${m.id}::uuid ORDER BY id`
+              ).map((r) => r.id),
+            ],
+            from: addDays(date, -3),
+            to: addDays(date, 3),
+          }),
+        );
+      });
     });
 
     it('review F3: an input the Person lock does not serialize, committed while the window is read, rolls the derivation back for a retry', async () => {
