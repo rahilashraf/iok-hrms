@@ -354,6 +354,83 @@ Unverified estimates; no infrastructure was created.
   - the gates 10 times on the final commit and on `main`, in the reference environment if available.
 - **Estimated size:** about 150–300 changed lines in `attendance-derivation/` and `attendance-presence/`, plus tests.
 
+## 3.6 Batch 4.5P remediation: measurements (2026-11-30)
+
+**Environment:** this container; Node 24.22.1; PostgreSQL 17.11; 4 vCPU (KVM Xeon); 16 GB. No other workloads. Per-run CPU calibration (the fixed micro-benchmark, lower is faster) and `vmstat` were recorded. **This is not the reference hardware recommended in §3.5**, which is not available to this session; slow runs are kept, and no threshold was changed.
+
+**Isolated effect of each optimization** (variants interleaved round-robin, 4 rounds; mean [range]):
+
+| Variant        | Presence consumer (≥ 50/s) | Lock hold p95 (≤ 15 ms) | Full derivation (≥ 50/s) | Backlog (≥ 50/s) |
+| -------------- | -------------------------- | ----------------------- | ------------------------ | ---------------- |
+| base `e3dce9b` | 46.0 [43–53]               | 15.7 [14.2–18.2]        | 47.0 [43–49]             | 47.2 [44–50]     |
+| C1 only        | **54.2** [51–60]           | 15.0 [11.9–16.8]        | 46.2 [45–47]             | 47.0 [43–49]     |
+| C3 only        | 44.2 [43–46]               | 15.0 [11.9–16.9]        | 46.2 [45–48]             | 47.8 [46–49]     |
+| C2 only        | 45.5 [43–48]               | 15.9 [14.8–17.1]        | **52.0** [49–58]         | **52.8** [49–60] |
+| combined       | **60.5** [50–71]           | 13.9 [13.1–15.9]        | **53.0** [48–61]         | **54.5** [50–62] |
+
+**Final gate assessment** (10 consecutive runs each, same session; final commit then `main`):
+
+| Run          | CPU bench ms (presence / derivation) | Presence consumer /s | Lock hold p95 ms | Derivation full / backlog /s |
+| ------------ | ------------------------------------ | -------------------- | ---------------- | ---------------------------- |
+| `6b187ea` 1  | 765 / 753                            | 55                   | 15.6             | 50 / 49                      |
+| `6b187ea` 2  | 766 / 768                            | 55                   | 17.7             | 51 / 50                      |
+| `6b187ea` 3  | 773 / 744                            | 60                   | 11.3             | 49 / 53                      |
+| `6b187ea` 4  | 727 / 782                            | 57                   | 16.1             | 51 / 53                      |
+| `6b187ea` 5  | 764 / 759                            | 57                   | 20.2             | 49 / 50                      |
+| `6b187ea` 6  | 738 / 742                            | 58                   | 15.4             | 50 / 48                      |
+| `6b187ea` 7  | 782 / 784                            | 55                   | 13               | 50 / 48                      |
+| `6b187ea` 8  | 748 / 788                            | 55                   | 12.6             | 50 / 50                      |
+| `6b187ea` 9  | 753 / 742                            | 58                   | 12.4             | 54 / 51                      |
+| `6b187ea` 10 | 752 / 728                            | 57                   | 17.1             | 48 / 50                      |
+| `main` 1     | 763 / 756                            | 42                   | 16.2             | 47 / 45                      |
+| `main` 2     | 754 / 701                            | 44                   | 15.2             | 51 / 52                      |
+| `main` 3     | 746 / 774                            | 44                   | 12.4             | 46 / 49                      |
+| `main` 4     | 725 / 722                            | 44                   | 12.2             | 49 / 49                      |
+| `main` 5     | 763 / 763                            | 45                   | 15.5             | 49 / 52                      |
+| `main` 6     | 747 / 763                            | 44                   | 10.7             | 48 / 47                      |
+| `main` 7     | 776 / 760                            | 43                   | 15.7             | 47 / 45                      |
+| `main` 8     | 748 / 740                            | 44                   | 14.8             | 45 / 46                      |
+| `main` 9     | 777 / 756                            | 42                   | 15.5             | 45 / 47                      |
+| `main` 10    | 767 / 754                            | 42                   | 16.7             | 47 / 48                      |
+
+| Gate                           | Final `6b187ea`   | `main` `2d23134` |
+| ------------------------------ | ----------------- | ---------------- |
+| Presence consumer ≥ 50/s       | **10/10** (55–60) | 0/10 (42–45)     |
+| Presence lock hold p95 ≤ 15 ms | 4/10 (11.3–20.2)  | 4/10 (10.7–16.7) |
+| Full derivation ≥ 50/s         | 7/10 (48–54)      | 1/10 (45–51)     |
+| Backlog recovery ≥ 50/s        | 7/10 (48–53)      | 2/10 (45–52)     |
+
+**Outcome:**
+
+- **Presence consumer:** the gate is now met in every run.
+- **Derivation:** improved substantially but not in every run (CPU calibration 728–788 ms during these runs).
+- **Lock hold:** the gate is unchanged. It measures the PRESENCE_CONFIRM capture transaction, which 4.5P does not touch, and is the same as `main`.
+- **Status:** the mandatory gates are not all met in this environment.
+
+**Correctness (4.5P):**
+
+- **Equivalence tests:**
+  - C1: window responsibilities equal a fresh read (release, coverage, cancellation, neighbouring dates);
+  - C3: the same policy facts, including a context boundary at 22:30 local;
+  - C2: equal to the verbatim 4.5A query for each branch alone (transactional DDL, rolled back), with sensitivity per branch and at the window edges.
+- **Race tests in both orders:**
+  - C1: reconciliation against a published cancellation;
+  - C2: a change committed within or before the window read (`DERIVATION_INPUT_CHANGED` / derived).
+- **Targeted mutations: 12 of 12 killed.**
+  - P3b (wrong time zone to the policy facts) and P2f (window narrowed to ± 2) survived the first run.
+  - The tests were strengthened (a 22:30 context boundary; window-edge sensitivity), and both were re-run and killed.
+
+**Full verification on `6b187ea`:**
+
+- format, lint, typecheck, unit (api 617, web 137, contracts 164) and build: pass;
+- fresh-database migrate, drift and status: pass;
+- browser E2E, twice: 159/159 each;
+- perf smoke 14/14; S31 10/10 (G7 publish p95 1,383 ms);
+- day-read p95 16–18 ms; kiosk, capture and jobs: pass; gitleaks and audit: clean; no dependency change.
+- Derivation 61/60 per second in this run.
+- Presence: consumer 59/s, but lock hold p95 15.7 ms, so **failed**.
+- **Integration: 1,556 passed, 1 failed.** The new C2 equivalence test created a window-edge duty at date − 3, which was already in the past this late in the suite (the duty creation returned 409). Test fix `ac79b01`; integration re-run on a fresh database: see below.
+
 ## 4. Mutation testing (approved 24 cases, extended)
 
 The script applies each mutant to the source, then runs the day-view unit spec and the day-read integration spec, then restores the source. Final code `3b8c38c` and later tests.

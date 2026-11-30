@@ -81,3 +81,24 @@ Verified:
 - **L3-x:** privacy-first hiding is approved as a read-layer redaction. Batch 4.6 must check approvals against the complete internal exception state, never the redacted response.
 - **L1-agg:** the Q11 aggregate is a narrow, documented exception to L3.
 - No code changed in this round.
+
+## 6. Batch 4.5P remediation review (2026-11-30; `cc47ccb`, re-checked at `6b187ea`)
+
+An independent read-only reviewer worked from a clean export, with the Owner's C1/C2/C3 requirements.
+
+**Verdict:** C1, C2 and C3 are acceptable. C2 and C3 are proven exactly equivalent. C1 is equivalent in every realistic case, with one edge case in which the new result is the more complete one. No Critical, High or Medium findings.
+
+**Verified:**
+
+- no change to lock order, isolation, transaction boundaries or new locks;
+- no change to authorization, the 4.5B-2 read endpoints, contracts or data exposure;
+- C2 set equality is exact (NULLs, duplicates, missing occurrences), and the md5 terms are unchanged;
+- the trigger-disabling test is safe (DDL inside a transaction that always rolls back, guard verified re-enabled, integration files run serially).
+
+| #      | Severity | Finding                                                                                                                                                            | Resolution                                                                                                         |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Low-1  | Low      | C1 can differ from a fresh single-date read for a segment starting after midnight of its date; the window resolves it, the old read did not                        | Documented in the C1 code comment and the notes (4.5P-L1); no code change                                          |
+| Info-1 | Info     | The C1 comment overstated the lock argument (the F3 comment says some inputs are not Person-serialized)                                                            | Comment rewritten: watermark reads plus request and generation acknowledgement, with the lock protocol (`6b187ea`) |
+| Low-2  | Low      | The DDL test holds ACCESS EXCLUSIVE until rollback; default 5 s transaction timeout                                                                                | `SET LOCAL lock_timeout = '5s'` and a 15 s transaction timeout (`6b187ea`)                                         |
+| Info-2 | Info     | The race tests' fault injection depends on query order (`calls === 3`)                                                                                             | Accepted: the first order asserts the rollback actually happened, so a misplaced injection fails loudly            |
+| Low-3  | Low      | No B-tree index on `coverage_assignments(substitute_person_id)`: the coverage branch is a sequential scan in both forms; the new form does one scan instead of two | Recorded as 4.5P-L3; a schema change is out of scope                                                               |

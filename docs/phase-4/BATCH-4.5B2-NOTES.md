@@ -112,6 +112,39 @@ A failed revalidation is the same generic `404`; any other failure (the audit wr
 - TEST-AND-ACCEPTANCE-PLAN: AT42 (day-detail reads gated and audited) and §5 (Person day detail p95 ≤ 300 ms).
 - PERMISSIONS-AND-SCOPES §3: CLIPPED without unique totals; the aggregate's `null` (R-B2-2); OD-4 exceptions; attendance day reads use supervision on the date (OD-2); Person-level exception ownership note.
 
+## 7a. Batch 4.5P performance remediation (separately authorized, 2026-11-30)
+
+Batch 4.5P is separate from the original 4.5B-2 implementation, whose final executable commit was `e3dce9b`. The Owner authorized it within Draft PR #49, after the profiling in LOCAL-VERIFICATION §3.5.
+
+**Commits:**
+
+- `c1d5811` C1;
+- `35de597` C3;
+- `cc47ccb` C2;
+- `6b187ea`: tests, plus a comment correction after the review;
+- `ac79b01`: test only.
+
+**Final executable code: `6b187ea`.** `ac79b01` changes a test only.
+
+**Excluded:** C4 (plan caching) and C5 (raw driver). Also unchanged: Prisma, dependencies, the schema, the API contract, the privacy logic, the consumer design, the lock order, isolation and transaction boundaries.
+
+- **C1:** presence reconciliation reuses the window's responsibilities. `deriveAndStore` passes `loaded.presence.filter(r => r.localDate === d)` to `reconcilePresence` (new optional argument), instead of a fresh `presenceResponsibilities` read per date.
+  - **Equivalence:** every owner date lies in the window's presence range (center ± 2), and an occurrence's segments share its date. The policy facts are a superset, keyed lookups. `coverSought` is not used.
+  - **Concurrency:** schedule and policy writers wait for the Person lock or the policy fence that the consumer holds. The two watermark reads verify the inputs, and a later change advances or opens a pending request (nothing is lost).
+  - **One edge case (review Low-1):** the window's wider context history can resolve a responsibility whose segment starts after midnight of its date, which a fresh single-date read left unresolved. The window's result is the complete one.
+  - The physical-only fallback still reads fresh.
+- **C3:** the window reads the organization row once. `loadWindow` passes `{id, timezone}` to `loadPolicyFacts` (new optional input; other callers unchanged), removing one statement per window. It is the same singleton row, read between the two watermark reads, which include the time zone. With no organization row the behaviour is identical.
+- **C2:** a set-identical watermark query. The `occ` CTE of `inputWatermark` changes from four UNION branches to two, each with `(working date in range OR published revision's date in range)`.
+  - The set is identical (review: exact, including NULLs and duplicates), and the downstream md5 terms are unchanged, so the watermark is bit-identical and the F3 guarantee holds exactly.
+  - No migration, function, trigger or counter.
+
+**Measured (LOCAL-VERIFICATION §3.6):**
+
+- C1: presence consumer about +18%.
+- C2: derivation about +11–12%.
+- C3: within noise.
+- The final gates still do not all pass in this container (see the residual below).
+
 ## 8. Residuals
 
 **New:**
@@ -127,5 +160,9 @@ A failed revalidation is the same generic `404`; any other failure (the audit wr
 - **L1-agg** (**decided** 2026-11-29: a narrow exception to L3; §0m): a single duration with every Q11 restriction. The inference (non-zero means other scheduled work exists) is an accepted, documented limitation alongside R-B2-2.
 
 - **Performance gates** (open, **no waiver**, §0m): investigation in LOCAL-VERIFICATION §3.3. Profiling and remediation design are in §3.5: latency-bound per statement (planning, ORM per-statement cost, duplicate presence reads), not I/O or locking. A small efficiency batch (C1–C3) and a reference environment are proposed; neither is authorized.: the presence gate (consumer ≥ 50/s; lock hold ≤ 15 ms) and the derivation gate (≥ 50/s) fail in the current container on both this branch and `main` `2d23134` alike (LOCAL-VERIFICATION §3). Thresholds are unchanged.
+
+- **4.5P-R1** (open): the presence lock-hold gate (PRESENCE_CONFIRM capture, p95 ≤ 15 ms) is unchanged by 4.5P, which does not touch the capture path: 4/10 runs on both the final commit and `main`. Full derivation and backlog recovery pass 7/10 (previously 3/10 on the same code base). Not merge-ready on performance; a reference environment or a further authorized change is needed.
+- **4.5P-L1** (open, Low; review): C1 differs from a fresh single-date read only where the window can resolve a segment that starts after midnight of its date (the window's result is the complete one).
+- **4.5P-L3** (open, Low; review): `coverage_assignments` has no B-tree index on `substitute_person_id`, so the watermark's coverage branch is a sequential scan (in both forms). Adding one would be a schema change, out of scope.
 
 **Carried (unchanged):** PB2, PB3, PB5–PB7, PB8-8, PB12–PB17, PB15 headroom, N-B1–N-B3, and every earlier residual (BATCH-4.5B1-NOTES §10 and before).
