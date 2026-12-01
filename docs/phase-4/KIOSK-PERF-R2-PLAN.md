@@ -217,3 +217,98 @@ For each commit and each RTT state, the report shows:
 | Candidate passes 10/10 at matched RTT on all four gates | PR #50 can be proposed for merge authorization                                                 |
 | Lock hold fails with little headroom                    | The preserved O3 design (KIOSK-PERF-NOTES §4) is the next proposal, for separate authorization |
 | Consumer or derivation gates fail on main as well       | A separate investigation; these paths are not changed by PR #50                                |
+
+## 11. Provisioning and execution checklist (for separate Owner authorization)
+
+The plan was accepted for planning on 2026-12-01. **Nothing in this checklist has been done.** Each step names its gate. Steps marked **[Owner]** need an explicit Owner decision; **[operator]** steps are done by an authorized IOK operator.
+
+### A. Before any spend
+
+1. **[Owner]** Authorize R2 provisioning, naming:
+   - the cloud provider, account or project, and region;
+   - the spending cap (recommended hard cap: $50; expected spend about $5–15, §9);
+   - the operator.
+2. **[operator]** **Verify the actual prices** for the chosen instance types, storage and transfer on the provider's current price page and record them, with the date, in the evidence store.
+   - The figures in §9 are unverified list-price assumptions. This session's network policy blocks the providers' pricing pages, so they could not be checked.
+3. **[operator]** **Set spending controls before creating anything:**
+   - a provider budget with alerts at 50%, 80% and 100% of the cap;
+   - where supported, an automatic stop or terminate action at 100%;
+   - resource tags `iok-r2-bench`.
+   - On Railway (the probe in B only), set the project's usage limit to the authorized amount and confirm it in the project settings.
+4. **[operator]** Use a **separate non-production** account or project: no production credentials, data, DNS, Railway variables or shared networks.
+5. **[operator]** Confirm the repository's test-database guard is unchanged at the commit to be measured:
+
+   ```bash
+   git diff <main-sha> <candidate-sha> -- apps/api/scripts/test-database-guard.ts
+   ```
+
+   The output must be empty. The guard is never modified, bypassed or allow-listed for Railway hosts.
+
+### B. Railway network probe (approved non-production probe only)
+
+6. **[Owner]** Authorize a **non-production** Railway environment for a latency probe. The probe:
+   - uses no test suites and no application data;
+   - consists of a temporary PostgreSQL service and a temporary probe service in the production region, on private networking only.
+7. **[operator]** Run 1,000 sequential `SELECT 1` from the probe service to the private PostgreSQL. Record p50, p95, p99 and max round-trip time, the region, and the PostgreSQL version.
+8. **[operator]** Delete both probe services and the environment. Confirm that no usage continues.
+
+### C. R2 provisioning (§2–§6)
+
+9. **[operator]** Create the private network, the app host (4 vCPU, 8 GiB, non-burstable) and the DB host (4 vCPU, 16 GiB; 100 GiB SSD at 3,000 IOPS) in one availability zone, with security groups as in §2.
+10. **[operator]** On the DB host:
+    - install PostgreSQL at the version recorded in step 7, or 17.11 if they match;
+    - apply §5 and record `SHOW ALL`;
+    - create `iok_bench` (CREATEDB, generated password, never committed) and `iok_hrms_bench_test`;
+    - restrict `pg_hba` to the app host's private IP.
+11. **[operator]** On the app host:
+    - install Node 24.22.1 and pnpm 10.34.9, plus `sysstat`;
+    - load the environment from §6 step 4 (`DATABASE_URL` to `…/iok_hrms_bench_test` and `TEST_DATABASE_ALLOWED_HOSTS=<db private IP>`, with no Railway or production variables);
+    - copy `cpubench.js`.
+12. **[operator]** Verify the setup:
+    - the test-database guard passes (`node scripts/test-database-guard.ts` from `apps/api`);
+    - `prisma migrate deploy` succeeds;
+    - only synthetic data exists. The specs create their own synthetic Persons.
+
+### D. Calibration and latency matching
+
+13. **[operator]** Confirm both hosts are idle (`pidstat`). Run `cpubench.js` 3 times and record the median. Record the CPU model, `nproc`, steal time and PSI on both hosts.
+14. **[operator]** Measure the native R2 round-trip time exactly as in step 7. If it is faster than Railway's p50 by more than 0.1 ms, apply `tc netem` delay for the difference and re-measure (§4).
+
+### E. Execution (§7)
+
+15. **[operator]** Fix the SHAs and record them:
+    - baseline: current approved `main`;
+    - candidate: the PR #50 head.
+
+    If the security PR has merged, use main with the security fix and the rebased PR #50.
+
+16. **[operator]** Run 10 interleaved rounds per round-trip state (matched is required; native is optional): odd rounds baseline then candidate, even rounds candidate then baseline. Each run:
+    - `git checkout <sha>`, then `pnpm install --frozen-lockfile`, then `pnpm prepare:codegen`;
+    - run the presence spec, then the derivation spec (the commands in §7, unchanged);
+    - capture vmstat on both hosts, cpubench, PSI and an RTT spot check;
+    - keep every log.
+17. **[operator]** **Never** discard, re-run or exclude a run. Never change a threshold, spec or guard. A crashed or aborted run counts as a failed run.
+
+### F. Acceptance and reporting
+
+18. **Acceptance, at matched round-trip time.** Every one of the 10 candidate runs must pass all four gates:
+    - presence consumer ≥ 50 Person-days/s;
+    - presence lock-hold p95 ≤ 15 ms;
+    - full derivation ≥ 50 Person-days/s;
+    - backlog recovery ≥ 50 Person-days/s.
+
+    Pooled and paired statistics are diagnostic only.
+
+19. **Report:**
+    - the per-run tables for both commits;
+    - pass counts, medians and paired differences;
+    - the RTT distribution, calibration, `SHOW ALL`, the actual spend and the bill reference.
+20. **Next step depends on the result:**
+    - pass: PR #50 can be proposed for merge authorization;
+    - lock-hold failure with little headroom: propose O3 (preserved design, KIOSK-PERF-NOTES §4) for authorization;
+    - failure on main as well: open a separate investigation.
+
+### G. Cleanup (§8)
+
+21. **[operator]** Copy the evidence. Drop every `iok_%_test` database and the `iok_bench` role. Terminate the hosts and delete the volumes, network and credentials.
+22. **[operator]** Confirm no `iok-r2-bench` resources remain. Record the final cost against the cap.
