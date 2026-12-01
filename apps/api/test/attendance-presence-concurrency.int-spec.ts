@@ -10,6 +10,7 @@ import { startApp, testConfig } from './helpers.js';
 import type { TestKiosk } from './support/kiosk.js';
 import { edt, presenceWorld, type PresenceMember } from './support/presence-world.js';
 import { connect } from './support/schedule-sql.js';
+import { presenceDifferentialSweep } from './support/presence-differential.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays } from './support/work.js';
 
@@ -700,4 +701,12 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     for (let i = 0; i < 3; i++) expect(statusOf(await confirm(k1, t3, null))).toBe(201);
     expect(statusOf(await confirm(k1, t3, null))).toBe(401);
   });
+  // Kiosk capture performance remediation (O2): differential sweep over every state this suite
+  // built (published, draft-only, cancelled, re-timed, released, covered, slots, JOINT holders).
+  it('O2 differential: the single-occurrence read equals the original for every (Person, occurrence) pair', async () => {
+    const r = await presenceDifferentialSweep(prisma);
+    process.stdout.write(`O2-DIFFERENTIAL races ${JSON.stringify(r)}\n`);
+    expect(r.pairs).toBeGreaterThan(40);
+    expect(r.eligible).toBeGreaterThan(0);
+  }, 600_000);
 });
