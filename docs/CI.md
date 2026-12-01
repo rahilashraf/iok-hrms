@@ -54,43 +54,56 @@ Peak heap rises with the limit because garbage collection runs less often under 
 
 **Symptom.** After the lint heap fix, the first full run of the verify job ("Lint, typecheck, test, migrate, build") on PR #52 (`9c717e2`) reached the integration tests and was cancelled at its 20-minute `timeout-minutes`. The performance smoke, build and audit steps did not run. The browser and secret-scan jobs passed.
 
-**Steps in that run** (job 20:27:35–20:47:58 UTC):
+**Two CI runs on PR #52** (UTC):
 
-| Step                               | Duration              |
-| ---------------------------------- | --------------------- |
-| Set up, Postgres service, checkout | about 19 s            |
-| pnpm, Node, install                | about 25 s            |
-| Format check                       | 28 s                  |
-| Lint                               | 1 min 23 s            |
-| Typecheck                          | 41 s                  |
-| Unit tests                         | 42 s                  |
-| Prisma validate, migrations, drift | 6 s                   |
-| Integration tests                  | 16 min 7 s, cancelled |
-| Perf smoke, build, audit           | not run               |
+| Step                               | Run 1, `9c717e2` (20-min limit) | Run 2, `57e5927` (45-min limit) |
+| ---------------------------------- | ------------------------------- | ------------------------------- |
+| Set up, Postgres service, checkout | about 19 s                      | 20 s                            |
+| pnpm, Node, install                | about 25 s                      | 21 s                            |
+| Format check                       | 28 s                            | 20 s                            |
+| Lint                               | 1 min 23 s                      | 55 s                            |
+| Typecheck                          | 41 s                            | 26 s                            |
+| Unit tests                         | 42 s                            | 27 s                            |
+| Prisma validate, migrations, drift | 8 s                             | 5 s                             |
+| Integration tests                  | 16 min 7 s, **cancelled**       | 20 min 1 s, 1,526 / 1,526 pass  |
+| Scheduling performance smoke       | not run                         | 4 min 29 s (see below)          |
+| Build, audit                       | not run                         | not run (skipped after smoke)   |
+| **Job**                            | **20 min 23 s**                 | **27 min 33 s**                 |
 
 **Cause:**
 
 - The integration suite runs its 122 files one at a time against one shared database (`fileParallelism: false`).
-- It now takes about 17–19 minutes locally, and about 1.5 times as long on the runner.
+- It takes about 17.5–19.5 minutes locally (1,033–1,187 s wall time across runs) and 20 minutes or more on the runner.
 - CI last ran the full job on `main` on 2026-11-04 (see the lint section). The suite has grown since, in commits CI never ran.
-- The 20-minute limit was set when the suite was much smaller.
+- The 20-minute limit was set when the suite was much smaller. Integration alone now fills it.
 
-**Measurement.** The cancelled run completed 59 of the 122 files: 1,101 of 1,526 tests, with 855 s of file time. The same 59 files take 575 s locally, so the runner is about 1.49 times slower. Scaling the remaining files' local time (297 s) by that factor gives:
+**Sizing.**
 
-| Part                                         | Projected on the runner |
-| -------------------------------------------- | ----------------------- |
-| Steps before integration                     | about 4 min             |
-| Integration tests, including start-up        | about 24–25 min         |
-| Scheduling performance smoke (282 s locally) | about 7 min             |
-| Build (21 s locally) and audit               | about 1 min             |
-| **Verify job total**                         | **about 37 min**        |
+- **Run 1 was slower than run 2.** Runner speed varies: run 1's 59 completed files took 855 s, against 575 s locally, about 1.49 times slower. Run 2 matched local times more closely; its integration took 1,188 s against 1,062 s locally.
+- **Worst case from run 1.** Apply run 1's factor:
+  - **On file time:** integration is about 23.5 minutes and the job about 36–37 minutes.
+  - **On wall time:** integration is 26–29 minutes and the job 38–41 minutes.
+- **Measured.** Run 2's job, with build and audit, would be about 28 minutes. Build takes about 20 s locally.
 
 **Fix.** The verify job's `timeout-minutes` goes from 20 to 45.
 
 - **Unchanged:** every command, test, assertion, threshold, lint rule, security check and failure behaviour; the browser job (25 min) and the secret-scan job (10 min).
-- **Why 45:** it is about 8 minutes, or 20%, over the projected 37 minutes. That is enough for runner variance. It still stops a hung job well before GitHub's 6-hour default.
+- **Why 45:**
+  - It is about 17 minutes over the measured run.
+  - It is 4–9 minutes (10–20%) over the slow-runner projection, so it is adequate, not generous.
+  - It still stops a hung job well before GitHub's 6-hour default.
+  - The integration config fails a stuck test or hook within 15 s or 30 s.
+  - The perf config allows 30 minutes per test, so for a hung perf smoke this job limit is the backstop.
 
 **Watch for:**
 
 - If the verify job regularly runs past about 40 minutes, do not just raise the limit again.
 - Instead, look at the integration suite's run time, for example by sharding it across jobs or giving the slowest files their own databases. That needs its own review.
+
+**Known test-fixture defect, exposed but not caused by this change.** Run 2 failed in the scheduling performance smoke:
+
+- **What failed:** "serves coverage at S31 volumes" got `409 WARNINGS_UNACKNOWLEDGED` (`POSITION_DIFFERENT`), and the dependent self-service test then failed with "no covered holder".
+- **Cause:** a documented test-fixture defect, not a timing or threshold failure. The fixture's random program choice makes every substitute's position differ in about 1 run in 20. See `docs/phase-3/BATCH-3.5-NOTES.md` §10.2.
+- **Product behaviour:** as approved.
+- **Why CI shows it now:** CI had not reached that step before this change.
+- **Fix:** a test-only fixture correction, outside this CI change; it needs its own authorization.
