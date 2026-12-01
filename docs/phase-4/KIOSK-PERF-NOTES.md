@@ -70,17 +70,17 @@ Work under the lock was about 5 ms in PostgreSQL and 3.5–4 ms in Node. The slo
 
 **Why it is equivalent.** Each preserved property maps to the code as follows:
 
-| Preserved | How |
-| --- | --- |
-| Published versus draft | The join is on `r.revision = o.published_revision`, with `o.published_live`. Intervals come from `published_start_at` and `published_end_at`, requests from `published_release_state`, coverage from `published_status`, as in `publishedProjection` and `forPerson`. |
-| Holder and substitute eligibility | The holder's row is used only when `o.person_id` is the Person. Coverage is used only where `substitute_person_id` is the Person, with the inner join to the substitute's assignment (`forPerson`'s rule). Liveness is applied by the shared `projectDuty`. |
-| Organization-managed slots | `slot_id` and label come from the published revision. The fields are unchanged and pass through the shared assembly. |
-| Released and confirmed coverage | The shared `projectDuty`: holder minus published RELEASED, and each published CONFIRMED coverage. EXPLORING never releases. |
-| Overnight duties and local dates | The attribution date is the published revision's `local_date`, as the original date lookup used. Intervals are absolute instants. |
-| Protected Persons | Not consulted on this path, before or after. Safeguarding is enforced when the schedule is published (S35). A minor holder is in the differential test. |
-| Historical assignment and program attribution | Same `loadPolicyFacts` and `contextAt`. A responsibility reads only its own assignment's context, bindings and the organization's, so loading fewer assignments changes no result. |
-| Authorization, exclusion and overlap rules | Unchanged. The kiosk path already ran with `overlaps: false`. `coverSought` is informational and no presence consumer reads it. |
-| Lock order, idempotency, audit, rejections | Unchanged. Same reads at the same point under the same locks, and the same `OCCURRENCE_NOT_ELIGIBLE` and `ALREADY_CONFIRMED` refusals. |
+| Preserved                                     | How                                                                                                                                                                                                                                                                   |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Published versus draft                        | The join is on `r.revision = o.published_revision`, with `o.published_live`. Intervals come from `published_start_at` and `published_end_at`, requests from `published_release_state`, coverage from `published_status`, as in `publishedProjection` and `forPerson`. |
+| Holder and substitute eligibility             | The holder's row is used only when `o.person_id` is the Person. Coverage is used only where `substitute_person_id` is the Person, with the inner join to the substitute's assignment (`forPerson`'s rule). Liveness is applied by the shared `projectDuty`.           |
+| Organization-managed slots                    | `slot_id` and label come from the published revision. The fields are unchanged and pass through the shared assembly.                                                                                                                                                  |
+| Released and confirmed coverage               | The shared `projectDuty`: holder minus published RELEASED, and each published CONFIRMED coverage. EXPLORING never releases.                                                                                                                                           |
+| Overnight duties and local dates              | The attribution date is the published revision's `local_date`, as the original date lookup used. Intervals are absolute instants.                                                                                                                                     |
+| Protected Persons                             | Not consulted on this path, before or after. Safeguarding is enforced when the schedule is published (S35). A minor holder is in the differential test.                                                                                                               |
+| Historical assignment and program attribution | Same `loadPolicyFacts` and `contextAt`. A responsibility reads only its own assignment's context, bindings and the organization's, so loading fewer assignments changes no result.                                                                                    |
+| Authorization, exclusion and overlap rules    | Unchanged. The kiosk path already ran with `overlaps: false`. `coverSought` is informational and no presence consumer reads it.                                                                                                                                       |
+| Lock order, idempotency, audit, rejections    | Unchanged. Same reads at the same point under the same locks, and the same `OCCURRENCE_NOT_ELIGIBLE` and `ALREADY_CONFIRMED` refusals.                                                                                                                                |
 
 One occurrence never affects another occurrence's responsibility: grouping and anchoring are per occurrence, and projection and assembly are per duty. So reading one occurrence is exact.
 
@@ -110,11 +110,11 @@ One occurrence never affects another occurrence's responsibility: grouping and a
 
 **Statement count under the lock:**
 
-| | Statements + COMMIT |
-| --- | --- |
-| main | 21 + 1 |
-| after O1 | 20 + 1 |
-| after O1 + O2 | 14 + 1 |
+|               | Statements + COMMIT |
+| ------------- | ------------------- |
+| main          | 21 + 1              |
+| after O1      | 20 + 1              |
+| after O1 + O2 | 14 + 1              |
 
 ## 4. O3 — design only: consolidating the writes under the lock (not implemented)
 
@@ -150,6 +150,7 @@ One occurrence never affects another occurrence's responsibility: grouping and a
   - the recompute guard allows at most one generation step per row per statement, and B touches each row once.
 
   This must be re-verified against every trigger at implementation time.
+
 - **Unique constraints:**
   - `presence_confirmations_live_key` and `_event_key`;
   - `attendance_recompute_requests_pending_key` (ON CONFLICT, unchanged);
@@ -157,6 +158,7 @@ One occurrence never affects another occurrence's responsibility: grouping and a
   - `attendance_events_idempotency_key`.
 
   A violation in B aborts the whole statement, as an individual statement does now.
+
 - **Idempotency retries:** unchanged. The advisory lock and stored-key lookup come first; the key is inserted in the same transaction and only on success.
 - **Error-to-409 mapping:**
   - raw-statement errors surface as Prisma raw-query errors;
@@ -213,6 +215,45 @@ None was provisioned; provisioning and deployment are not authorized. All measur
 
 **R2 risk:** each 0.3 ms of network round-trip time adds roughly 4–5 ms to the lock hold at 14 statements (it was 6–7 ms at 21).
 
-## 6. Measurements
+## 6. Measurements and outcome
 
-See KIOSK-PERF-LOCAL-VERIFICATION.md.
+Full data: KIOSK-PERF-LOCAL-VERIFICATION.md. Everything is from the shared container (neither R1 nor R2), so it is diagnostic only.
+
+**Lock hold (10 runs per variant).**
+
+| Series           | Variant | Lock-hold passes | Median p95 |
+| ---------------- | ------- | ---------------- | ---------- |
+| §1 (vs main)     | main    | 6/10             | 13.1 ms    |
+| §1 (vs main)     | O1+O2   | 8/10             | 10.4 ms    |
+| §1b (controlled) | O2 only | 7/10             |            |
+| §1b (controlled) | O1+O2   | 9/10             |            |
+
+**Presence consumer:** main 5/10; the remediation variants 2–4/10.
+
+- It moves with container load in step with main.
+- The consumer path is unchanged; the paired difference is within noise.
+
+**Derivation:** main 5/10, O1+O2 5/10, with no regression.
+
+**Conclusion:** O1 + O2 reduce the lock hold, but the 10/10 per-run requirement is not met in this container for any gate, on main or on this branch. The O3 design (§4) is presented for separate authorization, as instructed. R2 acceptance remains unmeasured.
+
+## 7. O1 recommendation (Owner decision 2)
+
+O1 is kept, as the Owner decided. The controlled comparison (§1b) favours it slightly; the earlier uncontrolled 10/10 for O2 only was not repeated.
+
+## 8. Publication-race test (Owner decision 1)
+
+The two failures of the 400-Person publication race were test nondeterminism, not an application regression. The spec assumed an ordering it did not enforce.
+
+The fix is test-only (`969fdcb`): a deterministic barrier for publication-first, and a separate capture-first test asserting the 409 evidence warning. Both pass in all 21 runs.
+
+## 9. Residuals
+
+| #     | Severity          | Residual                                                                                                                                                                                                                            |
+| ----- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| KP-R1 | Blocker for merge | Performance gates not 10/10 in this container: lock hold, presence consumer, derivation and backlog, on main too. R1 and R2 are unavailable; provisioning is not authorized (§5). O3 is the remaining authorized-for-design option. |
+| KP-R2 | Low               | R2 network risk: each 0.3 ms of round-trip time adds about 4–5 ms of lock hold at 14 statements.                                                                                                                                    |
+| KP-L1 | Low               | `kioskEligibility` (timed actions) still reads the organization row under the lock. The same O1 reuse would apply; it is outside the authorized scope.                                                                              |
+| KP-L2 | Low               | Mutant K10 (wrong time zone passed with the reused row) survives. Killing it needs an assignment context change near local midnight, which the API cannot create in the suite. The value is identical by the singleton invariant.   |
+| KP-L3 | Info              | The `loadPolicyFacts` `organization` comment differs from PR #49's C3 wording, so merging both gives a trivial comment conflict.                                                                                                    |
+| KP-L4 | Info              | The organization guard can be bypassed only by a migration-level session setting or by disabling triggers. No application path does either.                                                                                         |
