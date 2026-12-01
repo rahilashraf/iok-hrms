@@ -1,4 +1,3 @@
-/* eslint-disable */
 // Kiosk capture performance remediation (review Low-1): a FROZEN copy of approved main's
 // `forPerson` and `publishedProjection` (2d23134), so the O2 differential reference is
 // independent of the projection and assembly this branch extracted into shared functions.
