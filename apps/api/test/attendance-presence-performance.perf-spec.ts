@@ -282,11 +282,25 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     const m = members[10]!;
     const k = kiosks[0]!;
     const token = await world.token(k, m.cred);
+    // Deterministic publication-first order (Owner decision, kiosk performance remediation): a
+    // test barrier holds the Person row; the publication is sent and observed waiting for it,
+    // then the capture is sent and observed queued behind it, then the barrier is released.
+    // PostgreSQL grants the row lock in arrival order, so the publication always commits first
+    // and the capture waits for it (AT80). Before, both were sent at once and the order was
+    // assumed; a capture that won the race correctly refused the publication with the
+    // evidence warning (see the capture-first test below), failing this test
+    // nondeterministically. Timing still starts when the publication is sent, so the barrier's
+    // short hold is included in (never excluded from) the publication time.
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM persons WHERE id = $1 FOR UPDATE', [m.id]);
     const t0 = performance.now();
     const pub = world.sendPublication(body).then((r) => [performance.now() - t0, r] as const);
+    await waiting(1);
     const cap = k
       .capture(token, 'PRESENCE_CONFIRM', { occurrenceId: laterIds[10] })
       .then((r) => [performance.now() - t0, r] as const);
+    await waiting(2);
+    await holder.query('COMMIT');
     const [[pubMs, pubRes], [capMs, capRes]] = await Promise.all([pub, cap]);
     expect(pubRes.status).toBe(201);
     expect(capRes.status).toBe(201);
@@ -294,4 +308,38 @@ describe('responsibility check-in performance (PostgreSQL)', () => {
     report['PRESENCE_CONFIRM racing that publication (end to end)'] = { ms: Math.round(capMs) };
     expect(pubMs).toBeLessThanOrEqual(5_000);
   }, 1_800_000);
+
+  it('a capture that commits before a publication re-timing its duty refuses that publication with the evidence warning', async () => {
+    // The legitimate capture-first outcome (Batch 4.5B-1, AT60): the same barrier, the opposite
+    // order. The capture records evidence first; the publication, which re-times that duty, is
+    // then refused with 409 WARNINGS_UNACKNOWLEDGED naming the duty, and nothing is published.
+    const date = addDays(DATE, 3);
+    const m = members[20]!;
+    const occ = await world.duty(m.masjid, date, '10:00', '10:30');
+    await world.publish(world.masjid, date);
+    await world.moveDuty(occ.id, '10:05', '10:35');
+    clock.advance(edt(date, '09:40') - clock.now().getTime());
+    const body = await world.publicationBody(world.masjid, date);
+    const k = kiosks[1]!;
+    const token = await world.token(k, m.cred);
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM persons WHERE id = $1 FOR UPDATE', [m.id]);
+    const cap = k.capture(token, 'PRESENCE_CONFIRM', { occurrenceId: occ.id }).then((r) => r);
+    await waiting(1);
+    const pub = world.sendPublication(body).then((r) => r);
+    await waiting(2);
+    await holder.query('COMMIT');
+    const [capRes, pubRes] = await Promise.all([cap, pub]);
+    expect(capRes.status, capRes.text.slice(0, 200)).toBe(201);
+    expect([pubRes.status, (pubRes.body as { code?: string }).code]).toEqual([
+      409,
+      'WARNINGS_UNACKNOWLEDGED',
+    ]);
+    expect((pubRes.body as { publicationWarnings?: unknown }).publicationWarnings).toEqual([
+      { code: 'ATTENDANCE_EVIDENCE_AFFECTED', subjectIds: [occ.id] },
+    ]);
+    // Nothing was published: the duty keeps its earlier published revision.
+    const after = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: occ.id } });
+    expect(after.publishedStartAt?.getTime()).toBe(edt(date, '10:00'));
+  }, 600_000);
 });
