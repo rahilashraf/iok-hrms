@@ -193,6 +193,8 @@ Presented for separate authorization only if O1 and O2 do not meet the gates (se
 
 ## 5. Reference environments (not available to this session)
 
+The concrete R2 benchmark plan, including the test-database guard constraint that rules out running the canonical specs on Railway itself, is in [KIOSK-PERF-R2-PLAN.md](KIOSK-PERF-R2-PLAN.md) (Owner authorization B, plan only).
+
 None was provisioned; provisioning and deployment are not authorized. All measurements in §6 come from this session's shared four-vCPU cloud container, which is **neither R1 nor R2**. They are diagnostic only and prove neither.
 
 **Resources required:**
