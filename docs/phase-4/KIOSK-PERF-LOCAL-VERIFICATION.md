@@ -164,6 +164,33 @@ Both are stable over three consecutive runs. The existing races R1–R17 pass.
 - **K10:** the time zone acts only through context-interval date spans. A fixture would need an assignment context change near local midnight, which the API cannot create in this suite. Recorded as residual KP-L2.
 - **K11:** the function falls back to reading the same row, so the result is identical. Only the performance changes.
 
-## 4. Full verification on `de7cca5`
+## 4. Full verification on `1512fd7` (final source and tests; fresh databases)
 
-(Filled in from the verification run, see below.)
+| Step                                                                                     | Result                                                                                  |
+| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Format check (`prettier --check .`)                                                      | Pass. The documentation-only Prettier issue from the earlier run on `de7cca5` is fixed. |
+| Lint (`eslint . --max-warnings=0`)                                                       | Pass                                                                                    |
+| Typecheck                                                                                | Pass                                                                                    |
+| Unit                                                                                     | Pass: API 593 / 593 (59 files), web 137 / 137                                           |
+| `prisma validate`, fresh test and E2E databases, migrate deploy, redeploy, drift, status | Pass                                                                                    |
+| Integration (fresh database)                                                             | Pass: 1,533 / 1,533 (123 files)                                                         |
+| Build                                                                                    | Pass                                                                                    |
+| Browser E2E, twice                                                                       | Pass: 159 / 159, 159 / 159                                                              |
+| Scheduling performance smoke                                                             | Pass                                                                                    |
+| Derivation performance (single run)                                                      | Pass: full 51, backlog 54                                                               |
+| Kiosk, capture, jobs performance                                                         | Pass                                                                                    |
+| Presence performance (single run)                                                        | Pass, 6 / 6: lock-hold p95 9.7 ms, consumer 50, both publication-race tests             |
+| S31 full volume                                                                          | Pass, 10 / 10                                                                           |
+| gitleaks (full history)                                                                  | Pass: 535 commits, no leaks                                                             |
+| `pnpm audit --prod`                                                                      | **Fail: 1 critical** (see below)                                                        |
+| Lockfile and `package.json`                                                              | Unchanged from main                                                                     |
+
+The single passing performance runs in this verification do not change the 10-run results in §1–§2.
+
+**The audit finding is pre-existing and not caused by this branch:**
+
+- **Advisory:** GHSA-ghv9-86vm-4v8m, `cross-spawn` from 7.0.0 to before 7.1.0, command injection on Windows when spawning batch files.
+- **Path:** `@prisma/client` → `prisma` → `@prisma/dev` → `foreground-child` → `cross-spawn`.
+- The lockfile is identical to approved main, so main has the same finding. The advisory was published after main's last verification.
+- The production API runs on Linux.
+- A dependency upgrade is not authorized in this batch. Recorded as residual KP-R3 for an Owner decision.
