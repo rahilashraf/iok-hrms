@@ -9,6 +9,7 @@ import {
 } from '../src/attendance-presence/presence-responsibilities.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { forOccurrence } from '../src/scheduling/expected-work.js';
 import { startApp, testConfig } from './helpers.js';
 import type { TestKiosk } from './support/kiosk.js';
 import {
@@ -189,7 +190,10 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
     const h1 = await world.member();
     const s1 = await world.member({ supply: true });
     const o1 = await world.duty(h1.masjid, published, '13:15', '13:45');
-    await world.releaseAndCover(o1.id, s1.masjid, { from: '13:25', to: '13:35' });
+    const cover1 = await world.releaseAndCover(o1.id, s1.masjid, { from: '13:25', to: '13:35' });
+    // A second duty of the same holder on the same date: the date-wide original read projects
+    // both together, the new read only the named one (each keeps only its own releases).
+    const o1b = await world.duty(h1.masjid, published, '15:30', '16:00');
     // (b) two substitutes covering the two halves of one duty.
     const h2 = await world.member();
     const s2 = await world.member({ supply: true });
@@ -228,6 +232,35 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
     const off = await world.member({ office: true });
     const oo = await world.duty(off.office as string, published, '09:00', '17:00');
     await world.publish(world.office, published);
+    // Draft-only changes after the last publication of this date: a label edit (a revision field
+    // the result shows) and a release of published coverage (working status RELEASED,
+    // published status still CONFIRMED). Neither is visible until published.
+    const o5row = await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: o5.id } });
+    world.must(
+      await world.call(await world.owner())('patch', `/schedules/occurrences/${o5.id}`, {
+        version: o5row.version,
+        label: 'Unpublished label',
+        reason: 'Synthetic draft relabel',
+      }),
+      200,
+      (v) => v,
+    );
+    world.must(
+      await world.call(await world.owner())(
+        'post',
+        `/schedules/coverage-assignments/${cover1.id}/release`,
+        {
+          version: (await prisma.coverageAssignment.findUniqueOrThrow({ where: { id: cover1.id } }))
+            .version,
+          reasonCategory: 'ILLNESS',
+        },
+      ),
+      200,
+      (v) => v,
+    );
+    expect(
+      (await prisma.coverageAssignment.findUniqueOrThrow({ where: { id: cover1.id } })).status,
+    ).toBe('RELEASED');
 
     // A date published once, then changed only in draft.
     const drafted = nextDay();
@@ -254,7 +287,8 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
         new Date(edt(published, '13:45')).toISOString(),
       ],
     ]);
-    expect((await same(s1.id, o1.id))?.role).toBe('COVERAGE');
+    // Published CONFIRMED coverage released only in draft: still the substitute's.
+    expect((await same(s1.id, o1.id))?.coverageAssignmentId).toBe(cover1.id);
     expect((await same(s2.id, o2.id))?.coverageAssignmentId).not.toBeNull();
     expect((await same(s3.id, o2.id))?.anchorStart.getTime()).toBe(edt(published, '14:30'));
     expect(await same(h2.id, o2.id)).toBeNull();
@@ -265,6 +299,11 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
     ]);
     expect((await same(h5.id, o5.id))?.role).toBe('ORIGINAL');
     expect(await same(h8.id, o8.id)).toBeNull();
+    // forOccurrence itself returns nothing for a cancelled or never-published occurrence.
+    expect(await prisma.$transaction((tx) => forOccurrence(tx, h8.id, o8.id))).toBeNull();
+    const r5 = await same(h5.id, o5.id);
+    expect(r5?.label).toBe('Synthetic');
+    expect((await same(h1.id, o1b.id))?.context.releaseRequests).toEqual([]);
     expect((await same(minor.id, ok.id))?.role).toBe('ORIGINAL');
     expect((await same(u.id, ou.id))?.ownerProgramId).toBe(unbound);
     expect(await same(off.id, oo.id)).toBeNull();
@@ -272,6 +311,7 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
     expect(await same(s4.id, o4.id)).toBeNull();
     expect((await same(h6.id, o6.id))?.anchorStart.getTime()).toBe(edt(drafted, '14:00'));
     expect(await same(h7.id, o7.id)).toBeNull();
+    expect(await prisma.$transaction((tx) => forOccurrence(tx, h7.id, o7.id))).toBeNull();
     // Another Person's duty is never theirs.
     expect(await same(h1.id, o2.id)).toBeNull();
     expect(await same(s1.id, o2.id)).toBeNull();
