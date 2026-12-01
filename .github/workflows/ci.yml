@@ -62,8 +62,8 @@ jobs:
       - name: Lint
         run: pnpm lint
         env:
-          # Type-aware ESLint over the whole workspace peaks at about 2.2-2.7 GB of heap, above the
-          # runner's default Node limit (about 2 GB). Lint step only; see docs/CI.md.
+          # Type-aware ESLint over the whole workspace needs about 2.2 GB of heap, at or above
+          # Node's default heap limit (about 2.0-2.2 GB). Lint step only; see docs/CI.md.
           NODE_OPTIONS: --max-old-space-size=4096
 
       - name: Typecheck
