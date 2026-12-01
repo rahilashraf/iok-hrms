@@ -16,7 +16,9 @@ jobs:
   verify:
     name: Lint, typecheck, test, migrate, build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Measured need is about 37 minutes, mostly the serial integration suite (about 25 min on the
+    # runner) and the performance smoke. 45 leaves headroom without hiding a hang; see docs/CI.md.
+    timeout-minutes: 45
 
     services:
       postgres:

@@ -49,3 +49,48 @@ Peak heap rises with the limit because garbage collection runs less often under 
   - The limit is a ceiling, not a reservation, and it does not change lint rules or results.
 
 **Watch for:** lint memory grows with the codebase. If lint approaches the new limit, investigate the ESLint configuration (for example, the type-aware project setup) instead of raising the limit again without review.
+
+## Verify job timeout (CI maintenance, 2026-12-01)
+
+**Symptom.** After the lint heap fix, the first full run of the verify job ("Lint, typecheck, test, migrate, build") on PR #52 (`9c717e2`) reached the integration tests and was cancelled at its 20-minute `timeout-minutes`. The performance smoke, build and audit steps did not run. The browser and secret-scan jobs passed.
+
+**Steps in that run** (job 20:27:35–20:47:58 UTC):
+
+| Step                               | Duration              |
+| ---------------------------------- | --------------------- |
+| Set up, Postgres service, checkout | about 19 s            |
+| pnpm, Node, install                | about 25 s            |
+| Format check                       | 28 s                  |
+| Lint                               | 1 min 23 s            |
+| Typecheck                          | 41 s                  |
+| Unit tests                         | 42 s                  |
+| Prisma validate, migrations, drift | 6 s                   |
+| Integration tests                  | 16 min 7 s, cancelled |
+| Perf smoke, build, audit           | not run               |
+
+**Cause:**
+
+- The integration suite runs its 122 files one at a time against one shared database (`fileParallelism: false`).
+- It now takes about 17–19 minutes locally, and about 1.5 times as long on the runner.
+- CI last ran the full job on `main` on 2026-11-04 (see the lint section). The suite has grown since, in commits CI never ran.
+- The 20-minute limit was set when the suite was much smaller.
+
+**Measurement.** The cancelled run completed 59 of the 122 files: 1,101 of 1,526 tests, with 855 s of file time. The same 59 files take 575 s locally, so the runner is about 1.49 times slower. Scaling the remaining files' local time (297 s) by that factor gives:
+
+| Part                                         | Projected on the runner |
+| -------------------------------------------- | ----------------------- |
+| Steps before integration                     | about 4 min             |
+| Integration tests, including start-up        | about 24–25 min         |
+| Scheduling performance smoke (282 s locally) | about 7 min             |
+| Build (21 s locally) and audit               | about 1 min             |
+| **Verify job total**                         | **about 37 min**        |
+
+**Fix.** The verify job's `timeout-minutes` goes from 20 to 45.
+
+- **Unchanged:** every command, test, assertion, threshold, lint rule, security check and failure behaviour; the browser job (25 min) and the secret-scan job (10 min).
+- **Why 45:** it is about 8 minutes, or 20%, over the projected 37 minutes. That is enough for runner variance. It still stops a hung job well before GitHub's 6-hour default.
+
+**Watch for:**
+
+- If the verify job regularly runs past about 40 minutes, do not just raise the limit again.
+- Instead, look at the integration suite's run time, for example by sharding it across jobs or giving the slowest files their own databases. That needs its own review.
