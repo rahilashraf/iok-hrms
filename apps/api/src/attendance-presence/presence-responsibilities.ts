@@ -271,7 +271,8 @@ export function withinWindow(r: PresenceResponsibility, at: Date): boolean {
  * its own assignments' facts (`presenceResponsibilities` groups by occurrence, and a resolution
  * reads only the assignment's own, its context's and the organization's bindings).
  * O1: `organization` is the row the capture read before the Person lock (the singleton's id
- * and time zone change only through a reviewed migration; triggers refuse anything else).
+ * and time zone change only through a reviewed migration; its guard triggers refuse any other
+ * change, and the capture uses this one row throughout).
  */
 export async function presenceResponsibility(
   reader: Reader,

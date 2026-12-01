@@ -708,5 +708,7 @@ describe('responsibility check-in races (PostgreSQL)', () => {
     process.stdout.write(`O2-DIFFERENTIAL races ${JSON.stringify(r)}\n`);
     expect(r.pairs).toBeGreaterThan(40);
     expect(r.eligible).toBeGreaterThan(0);
+    expect(r.roles.ORIGINAL ?? 0).toBeGreaterThan(0);
+    expect(r.roles.COVERAGE ?? 0).toBeGreaterThan(0);
   }, 600_000);
 });

@@ -7,6 +7,7 @@ import {
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import type { PrismaService } from '../../src/prisma/prisma.service.js';
 import { forOccurrence, forPerson } from '../../src/scheduling/expected-work.js';
+import { frozenForPerson } from './frozen-main-schedule.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -14,10 +15,11 @@ const torontoDate = (d: Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(d);
 
 /**
- * Kiosk capture performance remediation (O2): the ORIGINAL `presenceResponsibility`, kept
- * verbatim as the differential reference: the occurrence's published attribution date, then the
- * whole date's `presenceResponsibilities` (which reads `forPerson` and loads the policy facts
- * for every assignment of the date, organization row included).
+ * Kiosk capture performance remediation (O2): the ORIGINAL `presenceResponsibility` as the
+ * differential reference: the occurrence's published attribution date, then the whole date's
+ * segments from a FROZEN copy of main's `forPerson` (support/frozen-main-schedule.ts), then
+ * `presenceResponsibilities`, which loads the policy facts for every assignment of the date,
+ * organization row included.
  */
 export async function referencePresenceResponsibility(
   reader: Tx,
@@ -30,7 +32,12 @@ export async function referencePresenceResponsibility(
     WHERE o.id = ${occurrenceId}::uuid AND o.published_live`;
   const date = rows[0]?.local_date.toISOString().slice(0, 10);
   if (!date) return null;
-  const found = await presenceResponsibilities(reader, personId, date, date);
+  // Main's presenceResponsibilities read `forPerson(reader, personId, from, to, { overlaps:
+  // false })` itself; the frozen copy of main's forPerson is passed instead (review Low-1), so
+  // the reference does not share the projection and assembly this branch extracted.
+  const found = await presenceResponsibilities(reader, personId, date, date, {
+    segments: await frozenForPerson(reader, personId, date, date, { overlaps: false }),
+  });
   return found.find((r) => r.occurrenceId === occurrenceId) ?? null;
 }
 
@@ -48,7 +55,7 @@ export interface DifferentialResult {
  * database (published, draft-only, cancelled, re-timed) and, per occurrence, every candidate
  * Person: the holder, every substitute of any coverage row (any status), and one unrelated
  * Person. Run in one REPEATABLE READ transaction, so both sides read the same snapshot. Also
- * checks `forOccurrence` against `forPerson` for the same date (coverSought aside: informational,
+ * checks `forOccurrence` against the frozen copy of main's `forPerson` for the same date (coverSought aside: informational,
  * not read by presence) and that passing the organization row (O1) changes nothing.
  */
 export async function presenceDifferentialSweep(
@@ -91,9 +98,14 @@ export async function presenceDifferentialSweep(
           // Segment-level check: forOccurrence equals the date's forPerson for this occurrence.
           const one = await forOccurrence(tx, personId, o.id);
           if (one) {
-            const all = await forPerson(tx, personId, one.localDate, one.localDate, {
+            const all = await frozenForPerson(tx, personId, one.localDate, one.localDate, {
               overlaps: false,
             });
+            // The refactored shared forPerson (projectDuty, assembleSegments) equals main's.
+            expect(
+              await forPerson(tx, personId, one.localDate, one.localDate, { overlaps: false }),
+              `forPerson ${personId} / ${one.localDate}`,
+            ).toEqual(all);
             expect(one.segments, `segments ${personId} / ${o.id}`).toEqual(
               all.filter((s) => s.occurrenceId === o.id).map((s) => ({ ...s, coverSought: false })),
             );

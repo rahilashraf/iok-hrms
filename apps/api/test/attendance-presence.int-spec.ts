@@ -1408,5 +1408,8 @@ describe('responsibility check-ins (PostgreSQL)', () => {
     process.stdout.write(`O2-DIFFERENTIAL presence ${JSON.stringify(r)}\n`);
     expect(r.pairs).toBeGreaterThan(40);
     expect(r.eligible).toBeGreaterThan(0);
+    expect(r.roles.ORIGINAL ?? 0).toBeGreaterThan(0);
+    expect(r.roles.COVERAGE ?? 0).toBeGreaterThan(0);
+    expect(r.withSlot).toBeGreaterThan(0);
   }, 600_000);
 });

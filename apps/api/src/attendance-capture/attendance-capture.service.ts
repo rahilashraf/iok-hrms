@@ -271,9 +271,11 @@ export class AttendanceCaptureService {
           // The organization time zone is read before the Person lock (shorter lock hold).
           // Kiosk capture performance remediation (O1): with its id, so a presence confirmation
           // reuses this row for its policy facts instead of reading it again under the lock. The
-          // singleton's id and time zone change only through a reviewed migration (triggers refuse
-          // any other update, insert or delete), so the two reads could never differ. `timezone`
-          // is NOT NULL; with no row, both fall back to America/Toronto as before.
+          // singleton's id and time zone change only through a reviewed migration (its guard
+          // triggers refuse any other update, insert or delete; no application path sets the
+          // migration override), and the capture now uses this one row for both its local date
+          // and the policy facts. `timezone` is NOT NULL; with no row, both fall back to
+          // America/Toronto as before.
           const org = await tx.$queryRaw<{ id: string; tz: string }[]>`
             SELECT id, timezone AS tz FROM organizations LIMIT 1`;
           const tz = org[0]?.tz ?? 'America/Toronto';

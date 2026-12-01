@@ -339,13 +339,20 @@ describe('kiosk capture performance remediation: O1 and O2 (PostgreSQL)', () => 
     await waiting(1);
     // The capture has read the organization row and waits for the Person lock: any change to
     // the singleton is refused by its triggers (only a reviewed migration may change it).
-    await expect(
-      other.query(`UPDATE organizations SET timezone = 'UTC' WHERE id = $1`, [before[0]?.id]),
-    ).rejects.toThrow();
-    await expect(
-      other.query(`UPDATE organizations SET id = $1 WHERE id = $2`, [randomUUID(), before[0]?.id]),
-    ).rejects.toThrow();
-    await expect(other.query(`DELETE FROM organizations`)).rejects.toThrow();
+    // Each refusal is the singleton guard trigger's own (SQLSTATE 42501), not another error.
+    const guard =
+      /change only by a reviewed migration|created and removed only by a reviewed migration/;
+    for (const sql of [
+      [`UPDATE organizations SET timezone = 'UTC' WHERE id = $1`, [before[0]?.id]],
+      [`UPDATE organizations SET id = $1 WHERE id = $2`, [randomUUID(), before[0]?.id]],
+      [`DELETE FROM organizations`, []],
+    ] as const) {
+      const error = await other.query(sql[0], [...sql[1]]).then(
+        () => null,
+        (e: { code?: string; message?: string }) => e,
+      );
+      expect([error?.code, guard.test(error?.message ?? '')], sql[0]).toEqual(['42501', true]);
+    }
     await release();
     const r = await pending;
     expect(statusOf(r), r.text.slice(0, 300)).toBe(201);

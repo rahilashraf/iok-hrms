@@ -355,8 +355,9 @@ export async function loadPolicyFacts(
     readonly from: string;
     readonly to: string;
     /**
-     * Batch 4.5P (C3): the organization row (`id`, `timezone`) the caller already read in the
-     * same transaction (the derivation window). Omitted: read here, as before.
+     * The organization row (`id`, `timezone`) the caller already read in the same transaction
+     * (kiosk capture performance remediation O1: the presence confirmation reuses the row it read
+     * before the Person lock). Omitted: read here, as before.
      */
     readonly organization?: { readonly id: string | null; readonly tz: string | null };
   },
