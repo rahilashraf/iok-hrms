@@ -458,11 +458,11 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
           AND local_date BETWEEN ${from}::date AND ${to}::date
           AND published_revision IS DISTINCT FROM revision`
     ).map((r) => r.id);
-    const gate = await timed('overlap gate, program month (3,000 duties)', async () => {
+    const overlapGate = await timed('overlap gate, program month (3,000 duties)', async () => {
       const r = await publicationOverlapCheck(prisma, monthIds, monthIds);
       return r.unauthorized.length;
     });
-    timing('overlap gate, program month (3,000 duties)', 'p95', gate.p95, 1_500);
+    timing('overlap gate, program month (3,000 duties)', 'p95', overlapGate.p95, 1_500);
     expect(pending).toBeGreaterThanOrEqual(2_900);
     timing('publication preview (program month)', 'p95', preview.p95, 2_500);
     // One publication: it consumes the pending set, so it is measured once.
