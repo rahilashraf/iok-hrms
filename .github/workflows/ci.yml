@@ -16,7 +16,9 @@ jobs:
   verify:
     name: Lint, typecheck, test, migrate, build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Measured run about 28 min; slow-runner projection 37-41 min, mostly the serial integration
+    # suite and the performance smoke. 45 leaves headroom without hiding a hang; see docs/CI.md.
+    timeout-minutes: 45
 
     services:
       postgres:
@@ -61,6 +63,10 @@ jobs:
 
       - name: Lint
         run: pnpm lint
+        env:
+          # Type-aware ESLint over the whole workspace needs about 2.2 GB of heap, at or above
+          # Node's default heap limit (about 2.0-2.2 GB). Lint step only; see docs/CI.md.
+          NODE_OPTIONS: --max-old-space-size=4096
 
       - name: Typecheck
         run: pnpm typecheck
