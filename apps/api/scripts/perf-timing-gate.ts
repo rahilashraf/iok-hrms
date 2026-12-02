@@ -71,7 +71,9 @@ export class TimingGate {
     inclusive = false,
   ): TimingVerdict {
     const withinLimit = inclusive ? actualMs <= limitMs : actualMs < limitMs;
-    const gross = actualMs > limitMs * GROSS_REGRESSION_FACTOR;
+    // A non-finite measurement (NaN from an unparsable value, or Infinity) is never treated
+    // as runner noise: it counts as gross, so it fails in every mode.
+    const gross = !Number.isFinite(actualMs) || actualMs > limitMs * GROSS_REGRESSION_FACTOR;
     this.checks.push({ label, metric, actualMs, limitMs, inclusive, withinLimit, gross });
     if (withinLimit) return { kind: 'pass' };
     if (this.mode === 'enforce') return { kind: 'enforce-miss' };

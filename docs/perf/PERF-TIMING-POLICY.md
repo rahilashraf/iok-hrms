@@ -46,11 +46,11 @@ Implementation: `apps/api/scripts/perf-timing-gate.ts`, with its unit spec `perf
 - A banner at the start and end of the log says "DIAGNOSTIC … Not valid for acceptance".
 - A report lists every timing check, misses first, with the actual and limit values.
 - Each miss produces a GitHub **warning annotation**, shown on the pull request's checks.
-- A table of all 34 timings, with misses marked, is appended to the job's **step summary**.
+- A table of every timing that ran (34 when every test reaches its checks), with misses marked, is appended to the job's **step summary**.
 
 **The 3 × backstop:**
 
-- The smoke limits are already about 3 times the §16 targets. A measurement beyond 3 times its smoke limit is not runner noise: the largest miss observed on a shared runner was about 1.5 times the limit.
+- The smoke limits are already about 3 times the §16 targets. A measurement beyond 3 times its smoke limit is not runner noise: the largest documented smoke miss was about 1.5 times its limit (the program-month preview p95, 3,647 ms against 2,500 ms, in `docs/phase-3/BATCH-3.8-LOCAL-VERIFICATION.md`); the shared-runner miss on PR #52 was about 1.1 times (329 ms against 300 ms).
 - Such a measurement therefore fails even in diagnostic mode, so a pathological plan or a gross regression cannot pass CI.
 - The factor is a constant in code, not configuration. Changing it needs review.
 

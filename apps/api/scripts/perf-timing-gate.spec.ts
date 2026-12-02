@@ -68,6 +68,17 @@ describe('perf timing gate', () => {
     });
   });
 
+  it('treats a non-finite measurement as gross: it fails in both modes', () => {
+    for (const actual of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(new TimingGate('diagnostic').check('m', 'execution', actual, 60)).toEqual({
+        kind: 'gross-miss',
+      });
+      expect(new TimingGate('enforce').check('m', 'execution', actual, 60)).toEqual({
+        kind: 'enforce-miss',
+      });
+    }
+  });
+
   describe('reporting', () => {
     it('makes diagnostic misses visible as annotations, a log report and a summary table', () => {
       const g = new TimingGate('diagnostic');
