@@ -1,5 +1,6 @@
 import type { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import {
   coverageBoardResponseSchema,
   coverageCandidatesResponseSchema,
@@ -10,6 +11,7 @@ import {
   templateCreatedResponseSchema,
 } from '@iok/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { TimingGate, timingModeFrom } from '../scripts/perf-timing-gate.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { publishedProjection } from '../src/scheduling/coverage-projection.js';
 import { evaluateDuties } from '../src/scheduling/eligibility.js';
@@ -40,6 +42,11 @@ const RUNS = 20;
  * owner may; the exclusion constraints stay on), re-enables them, and checks the invariant
  * view. Limits are generous smoke limits (×3 the §16 targets); the measured p50/p95 are
  * printed for docs/perf/phase-3-3.1a.md. Synthetic data only.
+ *
+ * Absolute timing thresholds go through `timing()` (scripts/perf-timing-gate.ts): enforced by
+ * default, diagnostic only when PERF_TIMING_MODE=diagnostic (CI on shared runners). Every
+ * functional, integrity and plan assertion is a plain `expect` and always enforced. Policy:
+ * docs/perf/PERF-TIMING-POLICY.md.
  */
 describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
   let scratch: ScratchDatabase;
@@ -52,6 +59,25 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
   let assignment: string;
   const today = torontoToday();
   const results: Record<string, { p50: number; p95: number; rows?: number }> = {};
+  const gate = new TimingGate(timingModeFrom(process.env));
+
+  /**
+   * An absolute timing threshold (limits unchanged). Enforce mode asserts it exactly as before;
+   * diagnostic mode records a miss for the report and fails only beyond the gross-regression
+   * backstop.
+   */
+  function timing(label: string, metric: string, actual: number, limit: number, inclusive = false) {
+    const verdict = gate.check(label, metric, actual, limit, inclusive);
+    if (verdict.kind === 'pass' || verdict.kind === 'diagnostic-miss') return;
+    const message =
+      verdict.kind === 'gross-miss'
+        ? `${label} ${metric}: beyond the diagnostic gross-regression backstop`
+        : `${label} ${metric}`;
+    if (inclusive) expect(actual, message).toBeLessThanOrEqual(limit);
+    else expect(actual, message).toBeLessThan(limit);
+    // Unreachable for a miss; guards against a verdict/assertion mismatch.
+    throw new Error(`timing gate verdict ${verdict.kind} did not fail for ${message}`);
+  }
 
   async function timed(label: string, fn: () => Promise<number | undefined>) {
     const samples: number[] = [];
@@ -75,6 +101,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
   }
 
   beforeAll(async () => {
+    process.stdout.write(`${gate.banner()}\n`);
     scratch = await createScratchDatabase('schedperf');
     app = await startApp(
       testConfig({
@@ -167,6 +194,14 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
 
   afterAll(async () => {
     process.stdout.write(`schedule perf (ms): ${JSON.stringify(results)}\n`);
+    process.stdout.write(`${gate.banner()}\n${gate.report()}\n`);
+    for (const line of gate.annotations()) process.stdout.write(`${line}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        gate.summaryMarkdown('Scheduling performance smoke'),
+      );
+    }
     await app?.close();
     await scratch?.drop();
   });
@@ -202,8 +237,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return occurrenceListResponseSchema.parse(res.body).items.length;
     });
-    expect(p50).toBeLessThan(750);
-    expect(p95).toBeLessThan(1_800);
+    timing('program week', 'p50', p50, 750);
+    timing('program week', 'p95', p95, 1_800);
   });
 
   it('serves an organization-wide week page of 500 duties', async () => {
@@ -218,7 +253,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return occurrenceListResponseSchema.parse(res.body).items.length;
     });
-    expect(p95).toBeLessThan(1_800);
+    timing('organization week page (500)', 'p95', p95, 1_800);
   });
 
   it('serves a Person 4-week schedule (§16: ≤ 100 / 250 ms)', async () => {
@@ -233,8 +268,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return occurrenceListResponseSchema.parse(res.body).items.length;
     });
-    expect(p50).toBeLessThan(300);
-    expect(p95).toBeLessThan(750);
+    timing('person 4 weeks', 'p50', p50, 300);
+    timing('person 4 weeks', 'p95', p95, 750);
   });
 
   it('checks overlaps per mutation on the index (§16: ≤ 20 ms)', async () => {
@@ -247,7 +282,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     expect(text).not.toMatch(/Seq Scan on shift_occurrences/);
     const exec = Number(/Execution Time: ([\d.]+) ms/.exec(text)?.[1] ?? '999');
     results['overlap check (SQL)'] = { p50: Math.round(exec), p95: Math.round(exec) };
-    expect(exec).toBeLessThan(60);
+    timing('overlap check (SQL)', 'execution', exec, 60);
     // A whole one-off creation through the API (locks, checks, insert, revision, audit).
     let n = 0;
     const { p95 } = await timed('create one-off duty (API)', async () => {
@@ -264,7 +299,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return 1;
     });
-    expect(p95).toBeLessThan(750);
+    timing('create one-off duty (API)', 'p95', p95, 750);
   });
 
   it('materializes one daily template for 26 weeks, 20 runs on S31 data (§16: ≤ 300 ms)', async () => {
@@ -311,8 +346,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       rows,
     };
     // The §16 target is asserted at p50; p95 keeps the ×3 smoke margin used for every check.
-    expect(p50).toBeLessThanOrEqual(300);
-    expect(p95).toBeLessThan(900);
+    timing('materialize 26 weeks (daily, API, 20 runs)', 'p50', p50, 300, true);
+    timing('materialize 26 weeks (daily, API, 20 runs)', 'p95', p95, 900);
   }, 300_000);
 
   it('serves a dense program week of ≈ 1,500 duties (§16: ≤ 250 / 600 ms)', async () => {
@@ -367,8 +402,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return total;
     });
     expect(results['dense program week (all pages)']?.rows).toBe(1_500);
-    expect(p50).toBeLessThan(750);
-    expect(p95).toBeLessThan(1_800);
+    timing('dense program week (all pages)', 'p50', p50, 750);
+    timing('dense program week (all pages)', 'p95', p95, 1_800);
   });
   it('previews and publishes a program month of ≈ 3,000 pending changes in one transaction (§16: ≤ 5 s)', async () => {
     // Batch 3.2. The S31 seed leaves every horizon duty as a draft; densify one program month
@@ -423,13 +458,13 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
           AND local_date BETWEEN ${from}::date AND ${to}::date
           AND published_revision IS DISTINCT FROM revision`
     ).map((r) => r.id);
-    const gate = await timed('overlap gate, program month (3,000 duties)', async () => {
+    const overlapGate = await timed('overlap gate, program month (3,000 duties)', async () => {
       const r = await publicationOverlapCheck(prisma, monthIds, monthIds);
       return r.unauthorized.length;
     });
-    expect(gate.p95).toBeLessThan(1_500);
+    timing('overlap gate, program month (3,000 duties)', 'p95', overlapGate.p95, 1_500);
     expect(pending).toBeGreaterThanOrEqual(2_900);
-    expect(preview.p95).toBeLessThan(2_500);
+    timing('publication preview (program month)', 'p95', preview.p95, 2_500);
     // One publication: it consumes the pending set, so it is measured once.
     // Batch 3.6 (G7): the token comes from a preview taken first (not timed); the publication
     // itself recomputes and compares the reviewed state under its locks, and that is timed.
@@ -451,7 +486,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       rows: published.itemCount,
     };
     expect(published.itemCount).toBe(pending);
-    expect(elapsed).toBeLessThan(5_000);
+    timing('publish program month (one transaction)', 'once', elapsed, 5_000);
     expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
   }, 300_000);
 
@@ -501,7 +536,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       rows: refusal.scheduleImpact?.occurrences,
     };
     expect(refusal.scheduleImpact?.occurrences).toBeGreaterThan(150);
-    expect(elapsed).toBeLessThan(5_000);
+    timing('assignment end with impact resolution', 'once', elapsed, 5_000);
   }, 300_000);
 
   it('detects and classifies one Person’s overlaps for a mutation (Batch 3.3; §16: ≤ 20 ms)', async () => {
@@ -520,8 +555,8 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return r.unauthorized.length;
     });
     expect(results['overlap check, one duty (POST_PUBLICATION)']?.rows).toBe(1);
-    expect(p50).toBeLessThan(20);
-    expect(p95).toBeLessThan(60);
+    timing('overlap check, one duty (POST_PUBLICATION)', 'p50', p50, 20);
+    timing('overlap check, one duty (POST_PUBLICATION)', 'p95', p95, 60);
     const week = await timed(
       'overlap detection, one Person, 4 weeks (WORKING)',
       async () =>
@@ -537,7 +572,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
           )
         ).length,
     );
-    expect(week.p95).toBeLessThan(60);
+    timing('overlap detection, one Person, 4 weeks (WORKING)', 'p95', week.p95, 60);
   });
 
   it('lists a week of organization-wide overlaps (Batch 3.3; GET /schedules/overlaps)', async () => {
@@ -551,7 +586,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return (res.body as { items: unknown[] }).items.length;
     });
     expect(results['overlaps list, organization week (500 page)']?.rows).toBe(500);
-    expect(p95).toBeLessThan(1_800);
+    timing('overlaps list, organization week (500 page)', 'p95', p95, 1_800);
     const one = await timed('overlaps list, one Person, 93 days', async () => {
       const res = s.ok(
         await s.call(
@@ -564,7 +599,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return (res.body as { items: unknown[] }).items.length;
     });
     expect(results['overlaps list, one Person, 93 days']?.rows).toBeGreaterThan(80);
-    expect(one.p95).toBeLessThan(750);
+    timing('overlaps list, one Person, 93 days', 'p95', one.p95, 750);
   });
 
   it('evaluates eligibility at S31 volumes (Batch 3.4A: engine, preflight report, activation counts)', async () => {
@@ -589,12 +624,12 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       async () => (await evaluateDuties(prisma, ids)).length,
     );
     expect(results['eligibility engine, 3,000 duties']?.rows).toBe(ids.length);
-    expect(engine.p95).toBeLessThan(1_500);
+    timing('eligibility engine, 3,000 duties', 'p95', engine.p95, 1_500);
     const one = await timed(
       'eligibility engine, one duty',
       async () => (await evaluateDuties(prisma, ids.slice(0, 1))).length,
     );
-    expect(one.p95).toBeLessThan(60);
+    timing('eligibility engine, one duty', 'p95', one.p95, 60);
     const report = await timed('classification report (20 requirements)', async () => {
       const res = s.ok(
         await s.call(owner, 'get', '/organization/eligibility-requirements/classification-report'),
@@ -602,12 +637,12 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return (res.body as { items: unknown[] }).items.length;
     });
-    expect(report.p95).toBeLessThan(10_000);
+    timing('classification report (20 requirements)', 'p95', report.p95, 10_000);
     const state = await timed('scheduling eligibility state with counts', async () => {
       s.ok(await s.call(owner, 'get', '/organization/scheduling-eligibility'), 200);
       return 1;
     });
-    expect(state.p95).toBeLessThan(5_000);
+    timing('scheduling eligibility state with counts', 'p95', state.p95, 5_000);
   }, 600_000);
 
   it('serves coverage at S31 volumes (Batch 3.4B: board, candidates, R12.3 projection, publication)', async () => {
@@ -620,6 +655,19 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     const p2 = pick[0]?.id ?? '';
     const from = addDays(today, 40);
     const to = addDays(today, 69);
+    // Deterministic fixture (BATCH-3.5-NOTES §10.2): the substitutes take the position of the
+    // duties they cover, read from those duties, instead of the lowest-id position. Before, the
+    // position matched only when `p2` happened to hold position rank 0, so in about 1 run in 20
+    // every coverage carried POSITION_DIFFERENT and the publication was (correctly) refused.
+    // POSITION_DIFFERENT and its acknowledgement are covered by coverage.int-spec.ts (S13 tier 3).
+    const p2Positions = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT DISTINCT o.position_id AS id FROM shift_occurrences o
+      WHERE o.program_id = ${p2}::uuid AND o.local_date BETWEEN ${from}::date AND ${to}::date
+        AND o.status <> 'CANCELLED' AND o.local_start_time = TIME '09:00'`;
+    // Fixture precondition: the covered duties share one position, so a single substitute
+    // position matches every one. A seed change that breaks this fails here, not as a 409.
+    expect(p2Positions, 'covered duties of p2 must share one position').toHaveLength(1);
+    const coveredPosition = p2Positions[0]?.id ?? '';
     await prisma.$transaction(
       async (tx) => {
         await tx.$executeRaw`
@@ -632,7 +680,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
             INSERT INTO engagements (id, person_id, kind, start_date, updated_at)
             SELECT gen_random_uuid(), person_id, 'VOLUNTEER', ${addDays(today, -30)}::date, now() FROM pd RETURNING id, person_id)
           INSERT INTO assignments (id, engagement_id, person_id, position_id, program_id, kind, start_date, updated_at)
-          SELECT gen_random_uuid(), ne.id, ne.person_id, (SELECT id FROM positions ORDER BY id LIMIT 1),
+          SELECT gen_random_uuid(), ne.id, ne.person_id, ${coveredPosition}::uuid,
                  ${p2}::uuid, 'SUPPLY_POOL', ${addDays(today, -30)}::date, now() FROM ne`;
         await tx.$executeRaw`
           WITH d AS (
@@ -678,6 +726,13 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       SELECT (SELECT count(*)::int FROM coverage_requirements) AS q,
              (SELECT count(*)::int FROM coverage_assignments) AS c`;
     expect(counts[0]).toEqual({ q: 600, c: 600 });
+    // Regression (§10.2): every coverage's substitute holds the covered duty's position.
+    const mismatched = await prisma.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM coverage_assignments c
+      JOIN assignments sa ON sa.id = c.substitute_assignment_id
+      JOIN shift_occurrences o ON o.id = c.occurrence_id
+      WHERE sa.position_id IS DISTINCT FROM o.position_id`;
+    expect(mismatched[0]?.n).toBe(0);
     const board = await timed(
       'coverage board, program month (600 requests, page of 200)',
       async () => {
@@ -693,7 +748,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       },
     );
     expect(results['coverage board, program month (600 requests, page of 200)']?.rows).toBe(200);
-    expect(board.p95).toBeLessThan(2_500);
+    timing('coverage board, program month (600 requests, page of 200)', 'p95', board.p95, 2_500);
     const requirement = (
       await prisma.$queryRaw<
         { id: string }[]
@@ -711,14 +766,24 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return coverageCandidatesResponseSchema.parse(res.body).items.length;
     });
     expect(results['coverage candidates, one request (page of 100)']?.rows).toBeGreaterThan(20);
-    expect(cands.p95).toBeLessThan(2_500);
+    timing('coverage candidates, one request (page of 100)', 'p95', cands.p95, 2_500);
     const query = `programId=${p2}&from=${from}&to=${to}`;
     const preview = await timed('publication preview with coverage (program month)', async () => {
       const res = s.ok(await s.call(owner, 'get', `/schedules/publications/preview?${query}`), 200);
       const body = publicationPreviewSchema.parse(res.body);
       return body.added.length + body.changed.length + body.cancelled.length;
     });
-    expect(preview.p95).toBeLessThan(2_500);
+    timing('publication preview with coverage (program month)', 'p95', preview.p95, 2_500);
+    // Regression (§10.2): with the deterministic fixture the preview carries no
+    // POSITION_DIFFERENT; the only warning the publication below acknowledges is the
+    // undeliverable-recipients notice. Any other warning fails here, by name, instead of as an
+    // unexplained 409 (which is still asserted against below and never suppressed).
+    const coveragePreview = publicationPreviewSchema.parse(
+      s.ok(await s.call(owner, 'get', `/schedules/publications/preview?${query}`), 200).body,
+    );
+    expect(coveragePreview.warnings.map((w) => w.code).filter((c) => c !== UNDELIVERABLE)).toEqual(
+      [],
+    );
     const coverageBody = await withPreviewToken(
       s,
       owner,
@@ -740,7 +805,12 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
     };
     expect(pub.items.filter((i) => i.subjectType === 'COVERAGE')).toHaveLength(600);
     expect(pub.items.filter((i) => i.subjectType === 'COVERAGE_REQUIREMENT')).toHaveLength(600);
-    expect(elapsed).toBeLessThan(5_000);
+    timing(
+      'publish program month with 1,200 coverage items (one transaction)',
+      'once',
+      elapsed,
+      5_000,
+    );
     const ids = (
       await prisma.$queryRaw<
         { id: string }[]
@@ -752,7 +822,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         (await publishedProjection(prisma, ids)).filter((x) => x.substitutes.length === 1).length,
     );
     expect(results['R12.3 published projection, 600 duties']?.rows).toBe(600);
-    expect(proj.p95).toBeLessThan(1_500);
+    timing('R12.3 published projection, 600 duties', 'p95', proj.p95, 1_500);
     expect(await prisma.$queryRaw`SELECT * FROM schedule_invariant_violations LIMIT 5`).toEqual([]);
   }, 600_000);
 
@@ -792,7 +862,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       async () => (await forPerson(prisma, holder.id, holderDay, holderDay)).length,
     );
     expect(results['expected segments, one Person, one day (internal)']?.rows).toBeGreaterThan(0);
-    expect(oneDay.p95).toBeLessThan(80);
+    timing('expected segments, one Person, one day (internal)', 'p95', oneDay.p95, 80);
     const month = await timed('expected segments endpoint, substitute, 31 days', async () => {
       const res = s.ok(
         await s.call(
@@ -805,7 +875,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       return (res.body as { items: unknown[] }).items.length;
     });
     expect(results['expected segments endpoint, substitute, 31 days']?.rows).toBeGreaterThan(10);
-    expect(month.p95).toBeLessThan(2_500);
+    timing('expected segments endpoint, substitute, 31 days', 'p95', month.p95, 2_500);
     // ARCHITECTURE §16: a Person's 4-week schedule ≤ 100 ms / 250 ms.
     const mine = await timed('/me/schedule, 4 weeks', async () => {
       const res = s.ok(
@@ -814,7 +884,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       );
       return (res.body as { items: unknown[] }).items.length;
     });
-    expect(mine.p95).toBeLessThan(250);
+    timing('/me/schedule, 4 weeks', 'p95', mine.p95, 250);
     const page = await timed(
       `/me/notifications, first page of 50 (history ${reader.n})`,
       async () => {
@@ -822,7 +892,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
         return (res.body as { items: unknown[] }).items.length;
       },
     );
-    expect(page.p95).toBeLessThan(2_500);
+    timing('/me/notifications, first page of 50', 'p95', page.p95, 2_500);
     const first = (
       await prisma.$queryRaw<{ id: string }[]>`
         SELECT id FROM notifications WHERE recipient_person_id = ${reader.id}::uuid
@@ -832,7 +902,7 @@ describe('core scheduling performance (PostgreSQL, S31 volumes)', () => {
       s.ok(await s.call(employee, 'post', `/me/notifications/${first}/read`, {}), 200);
       return 1;
     });
-    expect(read.p95).toBeLessThan(2_500);
+    timing('/me/notifications/:id/read (idempotent)', 'p95', read.p95, 2_500);
     const start = performance.now();
     s.ok(await s.call(employee, 'post', '/me/notifications/read-all', {}), 200);
     results[`/me/notifications/read-all (${reader.n} notices)`] = {
