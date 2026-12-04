@@ -93,6 +93,9 @@ export async function buildKioskWorld(): Promise<KioskWorld> {
     );
     // A new session takes its maximum length from the ORGANIZATION default (4.3-Q3: no default
     // is invented). Bind the same synthetic policy there unless the organization already has one.
+    // Note: binding rows are append-only, so this default stays in the disposable e2e database
+    // (recreated by e2e/prepare-db.ts for every run) for the rest of the run. No other browser
+    // suite captures attendance or relies on the organization having no default.
     const org = await client.query<{ id: string }>('SELECT id FROM organizations LIMIT 1');
     const orgId = org.rows[0]?.id;
     if (!orgId) throw new Error('the e2e database has no organization row');
@@ -152,6 +155,27 @@ export async function newKioskDevice(
     { key: true },
   );
   return { id: created.device.id, code: created.enrollmentCode };
+}
+
+export async function suspendKioskDevice(
+  world: KioskWorld,
+  deviceId: string,
+  suspend: boolean,
+): Promise<void> {
+  const device = await call<{ version: number }>(
+    world.owner,
+    'GET',
+    `/attendance/kiosks/${deviceId}`,
+  );
+  await call(
+    world.owner,
+    'POST',
+    `/attendance/kiosks/${deviceId}/${suspend ? 'suspend' : 'resume'}`,
+    {
+      version: device.version,
+      reason: 'Synthetic e2e fixture',
+    },
+  );
 }
 
 export async function revokeKioskDevice(world: KioskWorld, deviceId: string): Promise<void> {

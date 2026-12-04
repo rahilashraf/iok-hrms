@@ -8,6 +8,7 @@ import {
   newKioskDevice,
   otherPin,
   revokeKioskDevice,
+  suspendKioskDevice,
 } from './support/kiosk-world';
 
 /**
@@ -235,6 +236,25 @@ test('no answer after sending: "Not confirmed"; Try again replays the committed 
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'Not confirmed — please tap Try again.',
   );
+  // A retry refused BEFORE the server looks for the first result (here: throttled at the nonce)
+  // proves nothing about the first attempt: it must stay "Not confirmed", never "Not recorded".
+  await page.route('**/api/v1/kiosk/nonce', (route) =>
+    route.fulfill({
+      status: 429,
+      contentType: 'application/problem+json',
+      body: JSON.stringify({
+        type: 'urn:iok-hrms:problem:kiosk-throttled',
+        title: 'Too many attempts on this device',
+        status: 429,
+        code: 'KIOSK_THROTTLED',
+      }),
+    }),
+  );
+  await tap('Try again');
+  await expect(page.getByText('It could not be checked just now.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Not confirmed' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Not recorded' })).toHaveCount(0);
+  await page.unroute('**/api/v1/kiosk/nonce');
   await tap('Try again');
   await expect(page.getByRole('status').filter({ hasText: /^Already recorded at/ })).toBeVisible();
   await page.unroute('**/api/v1/kiosk/actions');
@@ -263,6 +283,12 @@ test('unreachable before sending: "Not recorded" and nothing is queued', async (
 
 test('inactivity returns to the PIN pad after 20 s and forgets the Person', async () => {
   await identifyAndConfirm();
+  // Announced before it happens (FRONTEND-AND-UX §4.5); a touch would extend it.
+  await expect(
+    page
+      .getByRole('status')
+      .filter({ hasText: 'Returning to start. Touch the screen to continue.' }),
+  ).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole('heading', { name: world.person.displayName })).toBeHidden({
     timeout: 25_000,
   });
@@ -320,6 +346,20 @@ test('the forwarder boundary: session cookies never authenticate kiosk routes', 
     data: body,
   });
   expect(direct.status()).toBe(401);
+});
+
+test('a suspended device shows "not registered", keeps its key and recovers when resumed', async () => {
+  await suspendKioskDevice(world, device.id, true);
+  await page.reload();
+  await expect(
+    page.getByRole('heading', { name: 'This device is not registered for attendance' }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: 'digit 1' })).toHaveCount(0);
+  // Suspension is reversible: the key must not be offered for removal.
+  await expect(page.getByRole('button', { name: 'Set up with a new code' })).toHaveCount(0);
+  await suspendKioskDevice(world, device.id, false);
+  await tap('Check again');
+  await backToPad();
 });
 
 test('a revoked device shows "not registered" and no PIN pad', async () => {

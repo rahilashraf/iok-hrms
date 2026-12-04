@@ -133,6 +133,27 @@ export function isDeviceRefusal(code: string): boolean {
   return code === 'DEVICE_NOT_REGISTERED' || code === 'DEVICE_SUSPENDED';
 }
 
+/**
+ * Refusals that can only come from the capture itself, AFTER the server looked for a committed
+ * result under the same idempotency key (attendance-capture.service: signature and nonce, then
+ * replay, then token and state). On a retry only these prove the first attempt was NOT recorded;
+ * any other refusal (throttling, a rate limit, a device or routing refusal) is decided before
+ * the replay lookup and says nothing about the first attempt, so it stays "Not confirmed".
+ */
+export function isFinalAfterReplay(code: string): boolean {
+  return (
+    isStateConflict(code) ||
+    [
+      'INTERACTION_EXPIRED',
+      'ACTION_NOT_PERMITTED',
+      'ALREADY_CONFIRMED',
+      'OCCURRENCE_NOT_ELIGIBLE',
+      'SESSION_RULES_UNAVAILABLE',
+      'VALIDATION_FAILED',
+    ].includes(code)
+  );
+}
+
 /** State conflicts: the server sent the current state; show it and offer valid actions. */
 export function isStateConflict(code: string): boolean {
   return [

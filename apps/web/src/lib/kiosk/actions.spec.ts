@@ -4,6 +4,7 @@ import {
   confirmationOf,
   formatTime,
   isDeviceRefusal,
+  isFinalAfterReplay,
   isStateConflict,
   offeredActions,
   presenceLabel,
@@ -82,6 +83,34 @@ describe('messages', () => {
     expect(isDeviceRefusal('KIOSK_THROTTLED')).toBe(false);
     expect(isStateConflict('ALREADY_CLOCKED_IN')).toBe(true);
     expect(isStateConflict('INTERACTION_EXPIRED')).toBe(false);
+  });
+
+  it('on a retry, only refusals decided after the replay lookup are final (P4-D8)', () => {
+    // Decided after the server looked for the first attempt's committed result: final.
+    for (const code of [
+      'ALREADY_CLOCKED_IN',
+      'NOT_CLOCKED_IN',
+      'INTERACTION_EXPIRED',
+      'ACTION_NOT_PERMITTED',
+      'ALREADY_CONFIRMED',
+      'OCCURRENCE_NOT_ELIGIBLE',
+      'SESSION_RULES_UNAVAILABLE',
+    ]) {
+      expect(isFinalAfterReplay(code)).toBe(true);
+    }
+    // Decided before it (or ambiguous): the first attempt may still have been recorded.
+    for (const code of [
+      'KIOSK_THROTTLED',
+      'RATE_LIMITED',
+      'DEVICE_NOT_REGISTERED',
+      'DEVICE_SUSPENDED',
+      'BAD_REQUEST',
+      'ROUTE_NOT_FOUND',
+      'CONFLICT',
+      'UNKNOWN',
+    ]) {
+      expect(isFinalAfterReplay(code)).toBe(false);
+    }
   });
 
   it('labels responsibilities from the duty label, else the slot and congregation', () => {

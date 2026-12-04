@@ -379,6 +379,7 @@ describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
         'sec-fetch-site': 'same-origin',
         cookie: 'iok_session=stolen',
         'x-csrf-token': 'csrf',
+        'idempotency-key': crypto.randomUUID(),
         authorization: 'Bearer leaked',
         'x-kiosk-extra': 'unknown',
         'x-forwarded-for': '6.6.6.6',
@@ -396,6 +397,7 @@ describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
     expect(sent.get('sec-fetch-site')).toBe('same-origin');
     expect(sent.has('cookie')).toBe(false);
     expect(sent.has('x-csrf-token')).toBe(false);
+    expect(sent.has('idempotency-key')).toBe(false);
     expect(sent.has('authorization')).toBe(false);
     expect(sent.has('x-kiosk-extra')).toBe(false);
     expect(sent.has('x-forwarded-for')).toBe(false);

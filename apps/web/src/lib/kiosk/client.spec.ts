@@ -195,3 +195,22 @@ describe('enroll', () => {
     );
   });
 });
+
+describe('signing failures', () => {
+  it('a device key that cannot sign means nothing was sent ("unreachable"), never a hang', async () => {
+    const key = await generateDeviceKey();
+    const fetchImpl = vi.fn<typeof fetch>();
+    // A verify-only public key cannot sign: WebCrypto rejects, as a broken stored key would.
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, [
+      'sign',
+      'verify',
+    ]);
+    const client = new KioskClient(
+      { deviceId: DEVICE, credentialVersion: 1, privateKey: pair.publicKey },
+      { fetchImpl },
+    );
+    expect(await client.capture(TOKEN, body())).toEqual({ kind: 'unreachable' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(key.privateKey.extractable).toBe(false);
+  });
+});

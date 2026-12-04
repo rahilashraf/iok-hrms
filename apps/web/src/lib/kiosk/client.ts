@@ -144,24 +144,6 @@ export class KioskClient {
     return this.credential.deviceId;
   }
 
-  /** A fresh single-use nonce (signed GET, empty nonce line). */
-  async nonce(): Promise<string | null> {
-    const headers = await signedHeaders(this.credential, {
-      method: 'GET',
-      route: KIOSK_ROUTES.nonce,
-      body: null,
-      nonce: '',
-      interactionToken: null,
-    });
-    const outcome = await send(
-      kioskPath(KIOSK_ROUTES.nonce),
-      { method: 'GET', headers },
-      kioskNonceResponseSchema,
-      this.options,
-    );
-    return outcome.kind === 'ok' ? outcome.data.nonce : null;
-  }
-
   /**
    * One signed request with a fresh nonce. When the nonce itself cannot be obtained the request
    * is never sent (`unreachable`); a refused nonce (unknown or revoked device) reads as
@@ -174,13 +156,19 @@ export class KioskClient {
     schema: S,
     timeoutMs?: number,
   ): Promise<KioskOutcome<z.infer<S>>> {
-    const nonceHeaders = await signedHeaders(this.credential, {
-      method: 'GET',
-      route: KIOSK_ROUTES.nonce,
-      body: null,
-      nonce: '',
-      interactionToken: null,
-    });
+    let nonceHeaders: Record<string, string>;
+    try {
+      nonceHeaders = await signedHeaders(this.credential, {
+        method: 'GET',
+        route: KIOSK_ROUTES.nonce,
+        body: null,
+        nonce: '',
+        interactionToken: null,
+      });
+    } catch {
+      // The device key could not sign (storage or crypto failure): nothing was sent.
+      return { kind: 'unreachable' };
+    }
     const nonce = await send(
       kioskPath(KIOSK_ROUTES.nonce),
       { method: 'GET', headers: nonceHeaders },
@@ -189,13 +177,18 @@ export class KioskClient {
     );
     if (nonce.kind === 'refused') return nonce;
     if (nonce.kind !== 'ok') return { kind: 'unreachable' };
-    const headers = await signedHeaders(this.credential, {
-      method: 'POST',
-      route,
-      body,
-      nonce: nonce.data.nonce,
-      interactionToken,
-    });
+    let headers: Record<string, string>;
+    try {
+      headers = await signedHeaders(this.credential, {
+        method: 'POST',
+        route,
+        body,
+        nonce: nonce.data.nonce,
+        interactionToken,
+      });
+    } catch {
+      return { kind: 'unreachable' };
+    }
     if (body !== null) headers['content-type'] = 'application/json';
     return send(
       kioskPath(route),

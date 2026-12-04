@@ -38,6 +38,7 @@ const REQUEST_HEADERS = [
  * - the five `X-Kiosk-*` headers are relayed unchanged (on every other route they are dropped);
  * - the session cookie and CSRF token are never relayed, and `Set-Cookie` never comes back, so a
  *   kiosk request can never carry or obtain a user session ("a kiosk PIN is not a user session");
+ *   nor is an unsigned `Idempotency-Key` (the kiosk's key is inside the signed body);
  * - the path must be one of the exact, lower-case device routes (anything else: 404), and a query
  *   string is refused (the API refuses it too; the signed text carries no query);
  * - the body bytes are relayed exactly as received (never re-serialized), as for every route.
@@ -65,8 +66,15 @@ const KIOSK_REQUEST_HEADERS = [
   'x-kiosk-interaction',
 ] as const;
 
-/** Session credentials, never relayed on a kiosk route. */
-const SESSION_REQUEST_HEADERS: ReadonlySet<string> = new Set(['cookie', 'x-csrf-token']);
+/**
+ * Never relayed on a kiosk route: the session credentials, and `Idempotency-Key` (the kiosk's key
+ * lives inside the signed body; BATCH-4.2-NOTES §9, BATCH-4.3A-NOTES §10).
+ */
+const KIOSK_STRIPPED_HEADERS: ReadonlySet<string> = new Set([
+  'cookie',
+  'x-csrf-token',
+  'idempotency-key',
+]);
 
 /** Whether the request addresses the kiosk namespace (in any letter case). */
 export function isKioskPath(segments: readonly string[]): boolean {
@@ -225,7 +233,7 @@ export async function forward(
 
   const headers = new Headers();
   for (const name of REQUEST_HEADERS) {
-    if (kiosk && SESSION_REQUEST_HEADERS.has(name)) continue;
+    if (kiosk && KIOSK_STRIPPED_HEADERS.has(name)) continue;
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }

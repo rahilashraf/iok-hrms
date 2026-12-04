@@ -19,6 +19,7 @@ import {
   confirmationOf,
   formatTime,
   isDeviceRefusal,
+  isFinalAfterReplay,
   isStateConflict,
   offeredActions,
   type Pending,
@@ -37,6 +38,8 @@ export const KIOSK_APP_VERSION = 'web-4.7a';
 /** FRONTEND-AND-UX §4.1: back to the PIN pad 5 s after a confirmation, 20 s after inactivity. */
 export const CONFIRMATION_RESET_MS = 5_000;
 export const IDLE_RESET_MS = 20_000;
+/** The last part of the idle period, announced so a touch can extend it. */
+const IDLE_WARNING_MS = 5_000;
 
 const NUMBER_LENGTH = 5;
 const PIN_LENGTH = 6;
@@ -53,7 +56,7 @@ type Screen =
   | { readonly name: 'loading' }
   | { readonly name: 'unsupported' }
   | { readonly name: 'enroll'; readonly error: string | null; readonly busy: boolean }
-  | { readonly name: 'not-registered' }
+  | { readonly name: 'not-registered'; readonly suspended: boolean }
   | {
       readonly name: 'pad';
       readonly step: 'number' | 'pin';
@@ -69,6 +72,8 @@ type Screen =
       readonly name: 'not-confirmed';
       readonly who: Identified;
       readonly pending: Pending;
+      /** Why the last retry could not settle it, when known. */
+      readonly note: string | null;
     }
   | { readonly name: 'not-recorded'; readonly message: string }
   | { readonly name: 'done'; readonly title: string; readonly lines: readonly string[] };
@@ -103,27 +108,46 @@ export function KioskApp() {
     current.current = screen;
   }, [screen]);
 
-  // ---- Device bootstrap and heartbeat -------------------------------------------------------
-  const heartbeat = useCallback(async (c: KioskClient): Promise<void> => {
-    const outcome = await c.heartbeat(KIOSK_APP_VERSION, new Date());
-    if (outcome.kind === 'ok') {
-      setOffline(false);
-      clockOffsetMs.current = Date.parse(outcome.data.serverTime) - Date.now();
-      if (outcome.data.status === 'SUSPENDED') {
-        setScreen({ name: 'not-registered' });
-      } else {
-        setScreen((s) => (s.name === 'not-registered' || s.name === 'loading' ? PAD : s));
-      }
-    } else if (outcome.kind === 'refused' && isDeviceRefusal(outcome.code)) {
-      setScreen({ name: 'not-registered' });
-    } else if (outcome.kind === 'refused') {
-      // Throttled or similar: keep the current screen; the next heartbeat tries again.
-      setScreen((s) => (s.name === 'loading' ? PAD : s));
-    } else {
-      setOffline(true);
-      setScreen((s) => (s.name === 'loading' ? PAD : s));
+  /** Close the current interaction token on the server, if any (best effort). */
+  const leaveInteraction = useCallback(() => {
+    const s = current.current;
+    if (
+      client &&
+      (s.name === 'confirm-identity' ||
+        s.name === 'actions' ||
+        s.name === 'not-confirmed' ||
+        s.name === 'sending')
+    ) {
+      void client.endInteraction(s.who.token);
     }
-  }, []);
+  }, [client]);
+
+  // ---- Device bootstrap and heartbeat -------------------------------------------------------
+  const heartbeat = useCallback(
+    async (c: KioskClient): Promise<void> => {
+      const outcome = await c.heartbeat(KIOSK_APP_VERSION, new Date());
+      if (outcome.kind === 'ok') {
+        setOffline(false);
+        clockOffsetMs.current = Date.parse(outcome.data.serverTime) - Date.now();
+        if (outcome.data.status === 'SUSPENDED') {
+          leaveInteraction();
+          setScreen({ name: 'not-registered', suspended: true });
+        } else {
+          setScreen((s) => (s.name === 'not-registered' || s.name === 'loading' ? PAD : s));
+        }
+      } else if (outcome.kind === 'refused' && isDeviceRefusal(outcome.code)) {
+        leaveInteraction();
+        setScreen({ name: 'not-registered', suspended: outcome.code === 'DEVICE_SUSPENDED' });
+      } else if (outcome.kind === 'refused') {
+        // Throttled or similar: keep the current screen; the next heartbeat tries again.
+        setScreen((s) => (s.name === 'loading' ? PAD : s));
+      } else {
+        setOffline(true);
+        setScreen((s) => (s.name === 'loading' ? PAD : s));
+      }
+    },
+    [leaveInteraction],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -189,16 +213,10 @@ export function KioskApp() {
   // ---- Leaving an interaction: forget everything, close the token (best effort) --------------
   const reset = useCallback(
     (error: string | null = null) => {
-      const s = current.current;
-      if (
-        client &&
-        (s.name === 'confirm-identity' || s.name === 'actions' || s.name === 'not-confirmed')
-      ) {
-        void client.endInteraction(s.who.token);
-      }
+      leaveInteraction();
       setScreen(padWith(error));
     },
-    [client],
+    [leaveInteraction],
   );
 
   // ---- Inactivity and confirmation timers ----------------------------------------------------
@@ -221,13 +239,23 @@ export function KioskApp() {
     screen.name === 'not-recorded' ||
     (screen.name === 'pad' && !screen.busy && (screen.number !== '' || screen.error !== null));
 
+  // FRONTEND-AND-UX §4.5: the timeout announces "Returning to start" and any touch extends it.
+  const [idleWarning, setIdleWarning] = useState(false);
   useEffect(() => {
     if (!idleWatched) return;
     lastTouch.current = Date.now();
     const timer = setInterval(() => {
-      if (Date.now() - lastTouch.current >= IDLE_RESET_MS) reset();
+      const idle = Date.now() - lastTouch.current;
+      setIdleWarning(idle >= IDLE_RESET_MS - IDLE_WARNING_MS);
+      if (idle >= IDLE_RESET_MS) {
+        setIdleWarning(false);
+        reset();
+      }
     }, 500);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      setIdleWarning(false);
+    };
   }, [idleWatched, screen.name, reset]);
 
   useEffect(() => {
@@ -294,7 +322,7 @@ export function KioskApp() {
       }
       if (outcome.kind === 'refused') {
         if (isDeviceRefusal(outcome.code)) {
-          setScreen({ name: 'not-registered' });
+          setScreen({ name: 'not-registered', suspended: outcome.code === 'DEVICE_SUSPENDED' });
           return;
         }
         setScreen(padWith(refusalMessage(outcome.code)));
@@ -323,9 +351,23 @@ export function KioskApp() {
         if (client) void client.endInteraction(who.token);
         return;
       }
+      if (outcome.kind === 'refused' && retry && !isFinalAfterReplay(outcome.code)) {
+        // Refused before the server looked for the first attempt's result (throttling, a rate
+        // limit, a device refusal): the first attempt may still have been recorded. Never say
+        // "Not recorded" here (P4-D8).
+        setScreen({
+          name: 'not-confirmed',
+          who,
+          pending,
+          note: isDeviceRefusal(outcome.code)
+            ? 'This device can no longer check it. Please ask a supervisor to check your record for today.'
+            : 'It could not be checked just now. Please wait a moment and try again.',
+        });
+        return;
+      }
       if (outcome.kind === 'refused') {
         if (isDeviceRefusal(outcome.code)) {
-          setScreen({ name: 'not-registered' });
+          setScreen({ name: 'not-registered', suspended: outcome.code === 'DEVICE_SUSPENDED' });
           return;
         }
         if (outcome.code === 'INTERACTION_EXPIRED') {
@@ -340,6 +382,7 @@ export function KioskApp() {
           });
           return;
         }
+        if (client) void client.endInteraction(who.token);
         setScreen({
           name: 'not-recorded',
           message: `Not recorded. ${refusalMessage(outcome.code)}`,
@@ -349,6 +392,7 @@ export function KioskApp() {
       if (outcome.kind === 'unreachable' && !retry) {
         // Nothing was sent: a definite "Not recorded" (P4-D8, no offline queue).
         setOffline(true);
+        if (client) void client.endInteraction(who.token);
         setScreen({
           name: 'not-recorded',
           message: 'Not recorded. The server could not be reached. Please try again later.',
@@ -358,7 +402,7 @@ export function KioskApp() {
       // No definite answer (or a retry that could not be sent): the first attempt may have been
       // recorded. Only a retry with the same key can tell (it replays a committed result).
       setOffline(true);
-      setScreen({ name: 'not-confirmed', who, pending });
+      setScreen({ name: 'not-confirmed', who, pending, note: null });
     },
     [client],
   );
@@ -412,6 +456,11 @@ export function KioskApp() {
         >
           <WifiOff aria-hidden className="size-6" />
           No connection. Attendance cannot be recorded until the connection returns.
+        </div>
+      ) : null}
+      {idleWarning ? (
+        <div role="status" className="bg-info-50 px-6 py-3 text-center font-semibold text-info-700">
+          Returning to start. Touch the screen to continue.
         </div>
       ) : null}
       <main className="flex flex-1 flex-col items-center justify-center px-6 py-6">
@@ -507,7 +556,13 @@ function Body({
     case 'enroll':
       return <EnrollForm error={screen.error} busy={screen.busy} onSubmit={onEnroll} />;
     case 'not-registered':
-      return <NotRegistered onCheckAgain={onCheckAgain} onForget={onForget} />;
+      return (
+        <NotRegistered
+          suspended={screen.suspended}
+          onCheckAgain={onCheckAgain}
+          onForget={onForget}
+        />
+      );
     case 'pad': {
       const isNumber = screen.step === 'number';
       return (
@@ -597,6 +652,7 @@ function Body({
       return (
         <Panel title="Not confirmed">
           <Alert>Not confirmed — please tap Try again.</Alert>
+          {screen.note ? <p className="mt-4 font-semibold">{screen.note}</p> : null}
           <p className="mt-4 text-ink-muted">
             We did not get an answer. Trying again is safe: if it was already recorded, you will see
             that, and it will not be recorded twice.
@@ -659,9 +715,11 @@ function Panel({ title, children }: { title?: string; children: React.ReactNode 
 }
 
 function NotRegistered({
+  suspended,
   onCheckAgain,
   onForget,
 }: {
+  suspended: boolean;
   onCheckAgain: () => void;
   onForget: () => void;
 }) {
@@ -673,7 +731,8 @@ function NotRegistered({
         <button type="button" className={secondary} onClick={onCheckAgain}>
           Check again
         </button>
-        {confirming ? (
+        {/* A suspended device keeps its key: an administrator can resume it. */}
+        {suspended ? null : confirming ? (
           <div className="grid gap-3 rounded-card border border-line-strong p-4">
             <p>
               Remove this device&apos;s key and set it up with a new enrollment code? Only an
@@ -794,7 +853,7 @@ function ActionScreen({
             >
               {a.label}
             </button>
-            {a.note ? <p className="text-[18px] text-ink-muted">{a.note}</p> : null}
+            {a.note ? <p className="text-[20px] text-ink-muted">{a.note}</p> : null}
           </div>
         ))}
         <button type="button" className={cx(quiet, 'mt-auto')} onClick={onReset}>
@@ -821,7 +880,7 @@ function ActionScreen({
                     <span className="tabular-nums">{formatTime(c.startAt, now)}</span>
                   </button>
                   {c.withinWindow ? null : (
-                    <p className="mt-1 text-[18px] text-ink-muted">
+                    <p className="mt-1 text-[20px] text-ink-muted">
                       Outside the usual time: it will be recorded for review.
                     </p>
                   )}
