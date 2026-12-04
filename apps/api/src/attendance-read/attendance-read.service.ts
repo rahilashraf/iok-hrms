@@ -580,18 +580,19 @@ export class AttendanceReadService {
       SELECT ${minorOkSql(coverage['workforce.read_minors'], Prisma.sql`${s.personId}::uuid`, today)} AS ok`;
     if (minors[0]?.ok !== true) return false;
     if (s.route.kind === 'ORGANIZATION') return read.org;
-    // SCOPED: every pair T1 covered is still covered by the same route (a lost pair refuses).
+    // SCOPED: every pair T1 covered keeps every route it had in T1 (a lost pair or a lost route
+    // refuses). The view was built from T1's routes: supervision releases pieces whatever
+    // program they record, and a PROGRAM route shows the program id. Accepting a pair on the
+    // other route alone would release what the current authorization no longer covers.
     const now = await loadPairs(tx, read, s.personId, tz, readDates(date));
     return s.route.covered.every(([key, before]) => {
       const p = now.get(key);
       if (!p || !p.valid) return false;
-      if (before.bySupervision && p.bySupervision) return true;
-      return (
-        before.byProgram &&
-        p.byProgram &&
-        p.reliableProgram !== null &&
-        p.reliableProgram === before.reliableProgram
-      );
+      if (before.bySupervision && !p.bySupervision) return false;
+      if (before.byProgram && before.reliableProgram !== null) {
+        return p.byProgram && p.reliableProgram === before.reliableProgram;
+      }
+      return true;
     });
   }
 }

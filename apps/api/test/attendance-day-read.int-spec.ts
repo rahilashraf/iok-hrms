@@ -1031,6 +1031,92 @@ describe('attendance day reads (PostgreSQL)', () => {
       const after = viewOf(await call(signed)('get', `/attendance/people/${id}/day?date=${date}`));
       expect(after.allocations.map((a) => a.assignmentId)).toEqual([school]);
     });
+
+    it('SCOPED: losing one of the two routes T1 used (supervision or PROGRAM) before T2 completes prevents release', async () => {
+      // A minor in School, supervised by S since d(-30). The reader is linked to S and holds a
+      // School PROGRAM grant and an ASSIGNED_PEOPLE grant, so T1 covers the School pair by both
+      // routes; T2 must not accept the pair on the remaining route alone.
+      const assignedMinorsRole = await customRole(
+        app,
+        'Attendance reader (minors, assigned people)',
+        ['attendance.read', 'workforce.read', 'workforce.read_minors'],
+        ['ASSIGNED_PEOPLE'],
+      );
+      const twoRoutes = async (name: string) => {
+        const w = await minorWorld();
+        const s = await member(['hifdh']);
+        await freshOwner();
+        ok(
+          await call(owner)(
+            'post',
+            `/assignments/${w.a}/supervision`,
+            { supervisorPersonId: s.id, kind: 'PRIMARY', startDate: d(-30) },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+        const reader = await scopedActor(
+          app,
+          name,
+          minorsReaderRole,
+          'PROGRAM',
+          programs.school,
+          s.id,
+        );
+        await prisma.$executeRaw`
+          INSERT INTO user_role_grants (id, user_id, role_id, scope_type, scope_id, valid_from,
+                                        valid_until, granted_at, granted_by_id)
+          SELECT gen_random_uuid(), user_id, ${assignedMinorsRole}::uuid, 'ASSIGNED_PEOPLE',
+                 ${s.id}::uuid, valid_from, valid_until, granted_at, granted_by_id
+          FROM user_role_grants WHERE user_id = ${reader.user.id}::uuid AND scope_type = 'PROGRAM'`;
+        const signed = await as(reader);
+        const url = `/attendance/people/${w.id}/day?date=${w.date}`;
+        const both = viewOf(await call(signed)('get', url));
+        expect(both.visibility).toBe('CLIPPED');
+        expect(both.assignments.map((a) => [a.assignmentId, a.programId])).toEqual([
+          [w.a, programs.school],
+        ]);
+        return { w, reader, signed, url };
+      };
+      const revokeDuringT2 = async (
+        r: Awaited<ReturnType<typeof twoRoutes>>,
+        scopeType: 'PROGRAM' | 'ASSIGNED_PEOPLE',
+      ) => {
+        const audited = (await audits(r.w.id)).length;
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+          ACCESS_CONTROL_LOCK_KEY.toString(),
+        ]);
+        const pending = call(r.signed)('get', r.url).then((res) => res);
+        await waitForLockWaiters();
+        await holder.query(
+          `UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED'
+           WHERE user_id = $1 AND scope_type = $2`,
+          [r.reader.user.id, scopeType],
+        );
+        await holder.query('COMMIT');
+        expect(refusal(await pending)).toMatchObject({
+          status: 404,
+          detail: 'No person with this ID.',
+        });
+        expect(await audits(r.w.id)).toHaveLength(audited);
+      };
+
+      // Supervision revoked, PROGRAM (School) kept: refused; a fresh T1 on PROGRAM alone reads.
+      const one = await twoRoutes('Synthetic Two-Route Reader A');
+      await revokeDuringT2(one, 'ASSIGNED_PEOPLE');
+      expect(viewOf(await call(one.signed)('get', one.url)).visibility).toBe('CLIPPED');
+
+      // PROGRAM revoked, supervision kept: refused; a fresh T1 on supervision alone reads the
+      // day without the program id.
+      const two = await twoRoutes('Synthetic Two-Route Reader B');
+      await revokeDuringT2(two, 'PROGRAM');
+      const supervised = viewOf(await call(two.signed)('get', two.url));
+      expect(supervised.assignments.map((a) => [a.assignmentId, a.programId])).toEqual([
+        [two.w.a, null],
+      ]);
+    });
   });
 
   /** Waits until another session waits on a lock (advisory or row). */
