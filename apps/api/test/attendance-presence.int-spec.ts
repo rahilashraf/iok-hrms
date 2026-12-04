@@ -23,6 +23,7 @@ import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { ackAttendance } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
+import { presenceDifferentialSweep } from './support/presence-differential.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays } from './support/work.js';
@@ -1400,4 +1401,15 @@ describe('responsibility check-ins (PostgreSQL)', () => {
       expect(asA).toEqual([]);
     });
   });
+  // Kiosk capture performance remediation (O2): differential sweep over every state this suite
+  // built (published, draft-only, cancelled, re-timed, released, covered, slots, JOINT holders).
+  it('O2 differential: the single-occurrence read equals the original for every (Person, occurrence) pair', async () => {
+    const r = await presenceDifferentialSweep(prisma);
+    process.stdout.write(`O2-DIFFERENTIAL presence ${JSON.stringify(r)}\n`);
+    expect(r.pairs).toBeGreaterThan(40);
+    expect(r.eligible).toBeGreaterThan(0);
+    expect(r.roles.ORIGINAL ?? 0).toBeGreaterThan(0);
+    expect(r.roles.COVERAGE ?? 0).toBeGreaterThan(0);
+    expect(r.withSlot).toBeGreaterThan(0);
+  }, 600_000);
 });

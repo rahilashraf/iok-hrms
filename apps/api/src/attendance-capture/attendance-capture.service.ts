@@ -95,6 +95,8 @@ interface CaptureContext {
   ordered: boolean;
   /** Session rules read before the Person lock for the date then current (shorter lock hold). */
   readonly prefetched: PrefetchedRules | null;
+  /** O1: the organization row read before the Person lock (id and time zone). */
+  readonly organization: { readonly id: string | null; readonly tz: string | null };
 }
 
 type PrefetchedRules =
@@ -267,9 +269,17 @@ export class AttendanceCaptureService {
             });
           }
           // The organization time zone is read before the Person lock (shorter lock hold).
-          const org = await tx.$queryRaw<{ tz: string }[]>`
-            SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
+          // Kiosk capture performance remediation (O1): with its id, so a presence confirmation
+          // reuses this row for its policy facts instead of reading it again under the lock. The
+          // singleton's id and time zone change only through a reviewed migration (its guard
+          // triggers refuse any other update, insert or delete; no application path sets the
+          // migration override), and the capture now uses this one row for both its local date
+          // and the policy facts. `timezone` is NOT NULL; with no row, both fall back to
+          // America/Toronto as before.
+          const org = await tx.$queryRaw<{ id: string; tz: string }[]>`
+            SELECT id, timezone AS tz FROM organizations LIMIT 1`;
           const tz = org[0]?.tz ?? 'America/Toronto';
+          const organization = { id: org[0]?.id ?? null, tz: org[0]?.tz ?? null };
           // Session rules are organization policy, not serialized by the Person lock: read them
           // now for the actions that open a session; reused only if the local date is unchanged.
           let prefetched: PrefetchedRules | null = null;
@@ -330,6 +340,7 @@ export class AttendanceCaptureService {
             dates: new Set<string>(),
             ordered: false,
             prefetched,
+            organization,
           };
           const allows = (a: KioskAction) =>
             eligibility.eligible && eligibility.policyActions.includes(a);
@@ -709,7 +720,7 @@ export class AttendanceCaptureService {
       return eventId;
     }
 
-    const r = await presenceResponsibility(c.tx, c.personId, occurrenceId);
+    const r = await presenceResponsibility(c.tx, c.personId, occurrenceId, c.organization);
     if (!r) {
       throw new AppException('OCCURRENCE_NOT_ELIGIBLE', {
         detail: 'This responsibility is not available for you to confirm.',

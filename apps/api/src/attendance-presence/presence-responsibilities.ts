@@ -9,7 +9,7 @@ import {
   resolveFromFacts,
 } from '../attendance/policy-resolution.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { type DerivedSegment, forPerson } from '../scheduling/expected-work.js';
+import { type DerivedSegment, forOccurrence, forPerson } from '../scheduling/expected-work.js';
 
 type Reader = Prisma.TransactionClient;
 
@@ -126,7 +126,17 @@ export async function presenceResponsibilities(
    * transaction (the derivation window), covering `[from, to]`; they are filtered to the range
    * here. Omitted: loaded, as before. The result is identical either way.
    */
-  preloaded?: { readonly segments: readonly DerivedSegment[]; readonly facts: PolicyFacts },
+  preloaded?: {
+    readonly segments: readonly DerivedSegment[];
+    /** Omitted: loaded here for the segments' assignments (kiosk capture, O2). */
+    readonly facts?: PolicyFacts;
+    /**
+     * Kiosk capture performance remediation (O1): the organization row (`id`, `timezone`) the
+     * caller already read in the same transaction, passed to `loadPolicyFacts` (used only when
+     * the facts are loaded here).
+     */
+    readonly organization?: { readonly id: string | null; readonly tz: string | null };
+  },
 ): Promise<PresenceResponsibility[]> {
   const all = preloaded
     ? preloaded.segments.filter((s) => s.localDate >= from && s.localDate <= to)
@@ -142,6 +152,7 @@ export async function presenceResponsibilities(
       assignmentIds: [...new Set(segments.map((s) => s.assignmentId))],
       from,
       to,
+      ...(preloaded?.organization ? { organization: preloaded.organization } : {}),
     }));
   type Eligible = {
     seg: (typeof segments)[number];
@@ -248,24 +259,34 @@ export function withinWindow(r: PresenceResponsibility, at: Date): boolean {
 
 /**
  * The one responsibility the request names, found through the occurrence's own published
- * attribution date (one bounded, indexed lookup; 4.4-Q3: older occurrences are validated, not
- * refused for their age). Null when the occurrence is not this Person's eligible published
- * PRESENCE responsibility for any reason (cancelled, draft-only, another Person's, released,
- * uncovered, not PRESENCE, or not establishable): the caller refuses without saying which.
+ * attribution date (4.4-Q3: older occurrences are validated, not refused for their age). Null
+ * when the occurrence is not this Person's eligible published PRESENCE responsibility for any
+ * reason (cancelled, draft-only, another Person's, released, uncovered, not PRESENCE, or not
+ * establishable): the caller refuses without saying which.
+ *
+ * Kiosk capture performance remediation (O2): the occurrence's published state is read in ONE
+ * statement (`forOccurrence`) instead of the date lookup plus the whole date's `forPerson`
+ * (seven statements), and the policy facts are loaded for this occurrence's own assignments.
+ * The result is identical: a responsibility depends only on its own occurrence's segments and
+ * its own assignments' facts (`presenceResponsibilities` groups by occurrence, and a resolution
+ * reads only the assignment's own, its context's and the organization's bindings).
+ * O1: `organization` is the row the capture read before the Person lock (the singleton's id
+ * and time zone change only through a reviewed migration; its guard triggers refuse any other
+ * change, and the capture uses this one row throughout).
  */
 export async function presenceResponsibility(
   reader: Reader,
   personId: string,
   occurrenceId: string,
+  organization?: { readonly id: string | null; readonly tz: string | null },
 ): Promise<PresenceResponsibility | null> {
-  const rows = await reader.$queryRaw<{ local_date: Date }[]>`
-    SELECT r.local_date FROM shift_occurrences o
-    JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
-    WHERE o.id = ${occurrenceId}::uuid AND o.published_live`;
-  const date = rows[0]?.local_date.toISOString().slice(0, 10);
-  if (!date) return null;
-  const found = await presenceResponsibilities(reader, personId, date, date);
-  return found.find((r) => r.occurrenceId === occurrenceId) ?? null;
+  const found = await forOccurrence(reader, personId, occurrenceId);
+  if (!found) return null;
+  const list = await presenceResponsibilities(reader, personId, found.localDate, found.localDate, {
+    segments: found.segments,
+    ...(organization ? { organization } : {}),
+  });
+  return list.find((r) => r.occurrenceId === occurrenceId) ?? null;
 }
 
 /** The live (CONFIRMED or FLAGGED) scheduled confirmations among `occurrenceIds`. */

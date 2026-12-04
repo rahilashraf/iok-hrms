@@ -72,7 +72,17 @@ const ORG_RULES = {
 /** An instant in Toronto summer time (EDT, UTC−4). */
 export const edt = (date: string, hhmm: string) => Date.parse(`${date}T${hhmm}:00.000-04:00`);
 
-export async function presenceWorld(app: INestApplication, clock: ManualClock, start: string) {
+export async function presenceWorld(
+  app: INestApplication,
+  clock: ManualClock,
+  start: string,
+  /**
+   * Kiosk capture performance remediation (O1 tests): `orgPolicy: 'PRESENCE'` binds the
+   * organization level to the PRESENCE policy (default: NONE), so an assignment in a program
+   * with no binding of its own resolves through the organization's id.
+   */
+  options: { readonly orgPolicy?: 'NONE' | 'PRESENCE' } = {},
+) {
   const prisma = app.get(PrismaService);
   const t = timetableClient(app);
   let owner: Actor = await actorWith(app, ['OWNER'], 'Synthetic Owner');
@@ -132,8 +142,12 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
   const office = await t.program(owner, `Synthetic Office ${t.letters()}`);
   const imamPosition = await t.position(owner, `Synthetic Imam ${t.letters()}`);
   const adminPosition = await t.position(owner, `Synthetic Administrator ${t.letters()}`);
-  await bind(await policy('NONE', ORG_RULES), 'ORGANIZATION');
-  await bind(await policy('PRESENCE', PRESENCE_RULES), 'PROGRAM', masjid);
+  const presencePolicy = await policy('PRESENCE', PRESENCE_RULES);
+  await bind(
+    options.orgPolicy === 'PRESENCE' ? presencePolicy : await policy('NONE', ORG_RULES),
+    'ORGANIZATION',
+  );
+  await bind(presencePolicy, 'PROGRAM', masjid);
   await bind(await policy('TIMED', TIMED_RULES), 'PROGRAM', office);
 
   const world = {
@@ -146,9 +160,16 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
     owner: () => fresh(),
     call,
     must,
-    async member(opts: { office?: boolean; supply?: boolean } = {}): Promise<PresenceMember> {
+    async member(
+      opts: {
+        office?: boolean;
+        supply?: boolean;
+        programId?: string;
+        age?: 'KNOWN_ADULT' | 'KNOWN_MINOR';
+      } = {},
+    ): Promise<PresenceMember> {
       const o = await fresh();
-      const id = await t.person(o, 'KNOWN_ADULT');
+      const id = await t.person(o, opts.age ?? 'KNOWN_ADULT');
       const eng = await t.engagement(o, id, {
         kind: opts.supply ? 'TEMPORARY_PAID' : 'EMPLOYMENT',
         startDate: d(-60),
@@ -156,7 +177,7 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
       const m = (
         await t.assignment(o, eng.id, {
           positionId: imamPosition,
-          programId: masjid,
+          programId: opts.programId ?? masjid,
           startDate: d(-60),
           ...(opts.supply ? { kind: 'SUPPLY_POOL' } : {}),
         })

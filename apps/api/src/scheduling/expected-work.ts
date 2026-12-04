@@ -2,7 +2,7 @@ import type { ExpectedWorkSegment } from '@iok/contracts';
 import { fromDbDate } from '../common/local-date.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { Interval } from './coverage-intervals.js';
-import { publishedProjection } from './coverage-projection.js';
+import { type DutyProjection, projectDuty, publishedProjection } from './coverage-projection.js';
 import { overlapPairs } from './overlap-detection.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
@@ -83,13 +83,7 @@ export async function forPerson(
     JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
     WHERE o.person_id = ${personId}::uuid AND o.published_live
       AND r.local_date BETWEEN ${from}::date AND ${to}::date`;
-  const covered = await reader.$queryRaw<
-    (DutyRow & {
-      coverage_id: string;
-      substitute_assignment_id: string;
-      substitute_position_id: string;
-    })[]
-  >`
+  const covered = await reader.$queryRaw<CoveredRow[]>`
     SELECT o.id, o.person_id, o.published_revision AS revision, r.assignment_id, r.program_id,
            r.position_id, r.work_location_id, r.slot_id, r.label, r.local_date,
            c.id AS coverage_id, c.substitute_assignment_id, sa.position_id AS substitute_position_id
@@ -113,6 +107,189 @@ export async function forPerson(
           SELECT occurrence_id, start_at AS s, end_at AS e FROM coverage_requirements
           WHERE occurrence_id = ANY(${duties.map((d) => d.id)}::uuid[])
             AND release_state = 'EXPLORING'`;
+  const out = assembleSegments(personId, duties, covered, projections, exploring);
+  // §14.1: the authorizations that make an overlap of this segment legitimate (3.3 classifier on
+  // published state, coverage included). Only overlaps that intersect the segment count, so a
+  // holder released from the overlapping part carries none.
+  const timed = out.filter((x) => x.role !== 'UNCOVERED');
+  if (timed.length > 1 && options.overlaps !== false) {
+    const lo = new Date(Math.min(...timed.map((x) => Date.parse(x.startAt))));
+    const hi = new Date(Math.max(...timed.map((x) => Date.parse(x.endAt))));
+    const pairs = await overlapPairs(
+      reader,
+      { kind: 'PUBLISHED' },
+      { personIds: [personId], from: lo, to: hi, includeCoverage: true },
+    );
+    for (const seg of timed) {
+      const item = seg.role === 'COVERAGE' ? seg.coverageAssignmentId : seg.occurrenceId;
+      const s = Date.parse(seg.startAt);
+      const e = Date.parse(seg.endAt);
+      const ids = new Set<string>();
+      const sides: OverlapSide[] = [];
+      for (const pr of pairs) {
+        if (pr.authorization_id === null) continue;
+        if (pr.x_id !== item && pr.y_id !== item) continue;
+        if (pr.overlap_start.getTime() < e && pr.overlap_end.getTime() > s) {
+          ids.add(pr.authorization_id);
+          const other = pr.x_id === item ? 'y' : 'x';
+          sides.push({
+            authorizationId: pr.authorization_id,
+            assignmentId: other === 'x' ? pr.x_assignment : pr.y_assignment,
+            programId: other === 'x' ? pr.x_program : pr.y_program,
+          });
+        }
+      }
+      const mut = seg as unknown as {
+        overlapAuthorizationIds: string[];
+        overlapSides: OverlapSide[];
+      };
+      mut.overlapAuthorizationIds = [...ids].sort();
+      mut.overlapSides = sides;
+    }
+  }
+  return sortSegments(out);
+}
+
+/**
+ * Kiosk capture performance remediation (O2): the published segments of ONE occurrence that
+ * belong to `personId` (ORIGINAL when the Person holds it, COVERAGE for each of the Person's
+ * published CONFIRMED coverage pieces; the occurrence's UNCOVERED pieces too, as `forPerson`
+ * returns them), with the occurrence's published attribution date, in ONE statement.
+ *
+ * Exactly the rows `forPerson(reader, personId, date, date, { overlaps: false })` derives for
+ * this occurrence, where `date` is the occurrence's published `local_date`, read in the same
+ * statement:
+ * - the published revision (`o.published_revision`) of a `published_live` occurrence only, so
+ *   drafts, unpublished changes and cancelled duties are absent (null when not live);
+ * - the holder's row only when `o.person_id` is the Person; coverage only where
+ *   `substitute_person_id` is the Person and `published_status = 'CONFIRMED'`, with the
+ *   substitute assignment's position (the inner join `forPerson` uses);
+ * - the projection inputs `publishedProjection` reads (published start, end and liveness;
+ *   published RELEASED requests by id; published CONFIRMED coverage by start, then id) are
+ *   computed by the same {@link projectDuty}, and the segments by the same assembly.
+ * A segment of one occurrence never depends on another occurrence's rows (the projection and
+ * the assembly are per occurrence, and the overlap enrichment is off), so restricting the read
+ * to one occurrence is exact. `coverSought` (the EXPLORING read) is not computed and stays false:
+ * it is informational, and no presence consumer reads it.
+ */
+export async function forOccurrence(
+  reader: Reader,
+  personId: string,
+  occurrenceId: string,
+): Promise<{ localDate: string; segments: DerivedSegment[] } | null> {
+  type Json<T> = T[] | null;
+  const rows = await reader.$queryRaw<
+    (DutyRow & {
+      s: Date | null;
+      e: Date | null;
+      live: boolean;
+      requests: Json<{ id: string; s: string; e: string; revision: number }>;
+      coverage: Json<{
+        id: string;
+        person_id: string;
+        assignment_id: string;
+        position_id: string;
+        s: string;
+        e: string;
+        revision: number;
+      }>;
+    })[]
+  >`
+    SELECT o.id, o.person_id, o.published_revision AS revision, r.assignment_id, r.program_id,
+           r.position_id, r.work_location_id, r.slot_id, r.label, r.local_date,
+           o.published_start_at AS s, o.published_end_at AS e, o.published_live AS live,
+           (SELECT json_agg(json_build_object('id', q.id, 's', q.published_start_at,
+                              'e', q.published_end_at, 'revision', q.published_revision)
+                            ORDER BY q.id)
+              FROM coverage_requirements q
+             WHERE q.occurrence_id = o.id AND q.published_release_state = 'RELEASED') AS requests,
+           (SELECT json_agg(json_build_object('id', c.id, 'person_id', c.substitute_person_id,
+                              'assignment_id', c.substitute_assignment_id,
+                              'position_id', sa.position_id, 's', c.start_at, 'e', c.end_at,
+                              'revision', c.published_revision)
+                            ORDER BY c.start_at, c.id)
+              FROM coverage_assignments c
+              JOIN assignments sa ON sa.id = c.substitute_assignment_id
+             WHERE c.occurrence_id = o.id AND c.published_status = 'CONFIRMED') AS coverage
+    FROM shift_occurrences o
+    JOIN shift_occurrence_revisions r ON r.occurrence_id = o.id AND r.revision = o.published_revision
+    WHERE o.id = ${occurrenceId}::uuid AND o.published_live`;
+  const row = rows[0];
+  if (!row) return null;
+  const at = (v: string) => new Date(v);
+  const requests = (row.requests ?? []).map((q) => ({ ...q, s: at(q.s), e: at(q.e) }));
+  const coverage = (row.coverage ?? []).map((c) => ({ ...c, s: at(c.s), e: at(c.e) }));
+  const projection = projectDuty(row, requests, coverage);
+  const duty: DutyRow = {
+    id: row.id,
+    person_id: row.person_id,
+    revision: row.revision,
+    assignment_id: row.assignment_id,
+    program_id: row.program_id,
+    position_id: row.position_id,
+    work_location_id: row.work_location_id,
+    slot_id: row.slot_id,
+    label: row.label,
+    local_date: row.local_date,
+  };
+  const duties = row.person_id === personId ? [duty] : [];
+  const covered: CoveredRow[] = coverage
+    .filter((c) => c.person_id === personId)
+    .map((c) => ({
+      ...duty,
+      coverage_id: c.id,
+      substitute_assignment_id: c.assignment_id,
+      substitute_position_id: c.position_id,
+    }));
+  if (duties.length === 0 && covered.length === 0) {
+    return { localDate: fromDbDate(row.local_date), segments: [] };
+  }
+  const segments = assembleSegments(personId, duties, covered, new Map([[row.id, projection]]), []);
+  return { localDate: fromDbDate(row.local_date), segments: sortSegments(segments) };
+}
+
+/** The public shape (drops the internal access fields). */
+export function publicSegment(s: DerivedSegment): ExpectedWorkSegment {
+  const {
+    accessAssignmentId: _hidden,
+    overlapSides: _sides,
+    coverageRevision: _coverageRevision,
+    releaseRequests: _releaseRequests,
+    ...rest
+  } = s;
+  return rest;
+}
+
+type CoveredRow = DutyRow & {
+  coverage_id: string;
+  substitute_assignment_id: string;
+  substitute_position_id: string;
+};
+
+const SEGMENT_ROLE_ORDER = { ORIGINAL: 0, COVERAGE: 1, UNCOVERED: 2 } as const;
+
+/** The canonical segment order of {@link forPerson} (start, role, occurrence). */
+function sortSegments(out: DerivedSegment[]): DerivedSegment[] {
+  return out.sort(
+    (a, b) =>
+      a.startAt.localeCompare(b.startAt) ||
+      SEGMENT_ROLE_ORDER[a.role] - SEGMENT_ROLE_ORDER[b.role] ||
+      a.occurrenceId.localeCompare(b.occurrenceId),
+  );
+}
+
+/**
+ * Kiosk capture performance remediation (O2): the pure segment assembly of {@link forPerson}
+ * (before the optional overlap enrichment), shared with {@link forOccurrence} so both derive
+ * segments with the same code from the same published rows.
+ */
+function assembleSegments(
+  personId: string,
+  duties: readonly DutyRow[],
+  covered: readonly CoveredRow[],
+  projections: ReadonlyMap<string, DutyProjection>,
+  exploring: readonly { occurrence_id: string; s: Date; e: Date }[],
+): DerivedSegment[] {
   const out: DerivedSegment[] = [];
   const base = (d: DutyRow) => ({
     programId: d.program_id,
@@ -188,62 +365,5 @@ export async function forPerson(
       releaseRequests: [],
     });
   }
-  // §14.1: the authorizations that make an overlap of this segment legitimate (3.3 classifier on
-  // published state, coverage included). Only overlaps that intersect the segment count, so a
-  // holder released from the overlapping part carries none.
-  const timed = out.filter((x) => x.role !== 'UNCOVERED');
-  if (timed.length > 1 && options.overlaps !== false) {
-    const lo = new Date(Math.min(...timed.map((x) => Date.parse(x.startAt))));
-    const hi = new Date(Math.max(...timed.map((x) => Date.parse(x.endAt))));
-    const pairs = await overlapPairs(
-      reader,
-      { kind: 'PUBLISHED' },
-      { personIds: [personId], from: lo, to: hi, includeCoverage: true },
-    );
-    for (const seg of timed) {
-      const item = seg.role === 'COVERAGE' ? seg.coverageAssignmentId : seg.occurrenceId;
-      const s = Date.parse(seg.startAt);
-      const e = Date.parse(seg.endAt);
-      const ids = new Set<string>();
-      const sides: OverlapSide[] = [];
-      for (const pr of pairs) {
-        if (pr.authorization_id === null) continue;
-        if (pr.x_id !== item && pr.y_id !== item) continue;
-        if (pr.overlap_start.getTime() < e && pr.overlap_end.getTime() > s) {
-          ids.add(pr.authorization_id);
-          const other = pr.x_id === item ? 'y' : 'x';
-          sides.push({
-            authorizationId: pr.authorization_id,
-            assignmentId: other === 'x' ? pr.x_assignment : pr.y_assignment,
-            programId: other === 'x' ? pr.x_program : pr.y_program,
-          });
-        }
-      }
-      const mut = seg as unknown as {
-        overlapAuthorizationIds: string[];
-        overlapSides: OverlapSide[];
-      };
-      mut.overlapAuthorizationIds = [...ids].sort();
-      mut.overlapSides = sides;
-    }
-  }
-  const roleOrder = { ORIGINAL: 0, COVERAGE: 1, UNCOVERED: 2 } as const;
-  return out.sort(
-    (a, b) =>
-      a.startAt.localeCompare(b.startAt) ||
-      roleOrder[a.role] - roleOrder[b.role] ||
-      a.occurrenceId.localeCompare(b.occurrenceId),
-  );
-}
-
-/** The public shape (drops the internal access fields). */
-export function publicSegment(s: DerivedSegment): ExpectedWorkSegment {
-  const {
-    accessAssignmentId: _hidden,
-    overlapSides: _sides,
-    coverageRevision: _coverageRevision,
-    releaseRequests: _releaseRequests,
-    ...rest
-  } = s;
-  return rest;
+  return out;
 }
