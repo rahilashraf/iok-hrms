@@ -22,6 +22,14 @@ export const E2E_MFA_KEY = createHash('sha256')
   .update('iok-hrms e2e synthetic key')
   .digest('base64');
 
+/**
+ * Batch 4.7A: the published synthetic kiosk PIN pepper (the API's test suites use the same public
+ * label; the API refuses it in production). Not a secret.
+ */
+export const E2E_KIOSK_PIN_PEPPER = createHash('sha256')
+  .update('iok-hrms synthetic kiosk pepper - not a secret')
+  .digest('base64');
+
 /** Environment for the API under test. */
 export const API_ENV: Record<string, string> = {
   NODE_ENV: 'test',
@@ -30,6 +38,7 @@ export const API_ENV: Record<string, string> = {
   LOG_LEVEL: 'warn',
   DATABASE_URL: E2E_DATABASE_URL,
   MFA_ENCRYPTION_KEY: E2E_MFA_KEY,
+  KIOSK_PIN_PEPPER: E2E_KIOSK_PIN_PEPPER,
   ALLOWED_ORIGINS: WEB_ORIGIN,
   APP_PUBLIC_URL: WEB_ORIGIN,
   LOGIN_RATE_LIMIT_PER_IP: '10000',
