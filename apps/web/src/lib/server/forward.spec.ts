@@ -3,6 +3,8 @@ import {
   bodyLimitFor,
   clientAddress,
   forward,
+  isKioskPath,
+  KIOSK_DEVICE_ROUTES,
   MAX_BODY_BYTES,
   MAX_UPLOAD_BYTES,
   targetPath,
@@ -332,5 +334,184 @@ describe('clientAddress (X-Forwarded-For trust boundary)', () => {
     };
     expect(await send(0)).toBeNull();
     expect(await send(1)).toBe('198.51.100.7');
+  });
+});
+
+describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
+  // Synthetic, format-valid values: the API verifies them; the forwarder only relays them.
+  const DEVICE = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+  const NONCE = 'N'.repeat(43);
+  const SIGNATURE = 'S'.repeat(86);
+  const INTERACTION = 'I'.repeat(43);
+  const kioskHeaders = {
+    'x-kiosk-device': DEVICE,
+    'x-kiosk-credential-version': '1',
+    'x-kiosk-nonce': NONCE,
+    'x-kiosk-signature': SIGNATURE,
+    'x-kiosk-interaction': INTERACTION,
+  };
+
+  it('knows exactly the seven device routes and detects the namespace in any case', () => {
+    expect([...KIOSK_DEVICE_ROUTES].sort()).toEqual([
+      'kiosk/actions',
+      'kiosk/end-interaction',
+      'kiosk/enroll',
+      'kiosk/heartbeat',
+      'kiosk/identify',
+      'kiosk/nonce',
+      'kiosk/rotate',
+    ]);
+    expect(isKioskPath(['kiosk', 'actions'])).toBe(true);
+    expect(isKioskPath(['KIOSK', 'actions'])).toBe(true);
+    expect(isKioskPath(['attendance', 'kiosks'])).toBe(false);
+  });
+
+  it('relays the five X-Kiosk-* headers and the exact body bytes, without session credentials', async () => {
+    const fetchImpl = stubFetch(new Response('{}', { status: 201 }));
+    // Deliberately unusual JSON spacing and key order: the signature covers these exact bytes.
+    const raw = '{ "idempotencyKey":"x",  "action" : "CLOCK_IN" }\n';
+    const request = new Request('http://localhost:3000/api/v1/kiosk/actions', {
+      method: 'POST',
+      headers: {
+        ...kioskHeaders,
+        'content-type': 'application/json',
+        origin: 'http://localhost:3000',
+        'sec-fetch-site': 'same-origin',
+        cookie: 'iok_session=stolen',
+        'x-csrf-token': 'csrf',
+        authorization: 'Bearer leaked',
+        'x-kiosk-extra': 'unknown',
+        'x-forwarded-for': '6.6.6.6',
+      },
+      body: raw,
+    });
+    const res = await forward(request, ['kiosk', 'actions'], API, fetchImpl);
+    expect(res.status).toBe(201);
+    const [target, init] = fetchImpl.mock.calls[0]!;
+    expect((target as URL).href).toBe('http://api.internal:3001/api/v1/kiosk/actions');
+    const sent = new Headers(init?.headers);
+    for (const [name, value] of Object.entries(kioskHeaders)) expect(sent.get(name)).toBe(value);
+    expect(sent.get('content-type')).toBe('application/json');
+    expect(sent.get('origin')).toBe('http://localhost:3000');
+    expect(sent.get('sec-fetch-site')).toBe('same-origin');
+    expect(sent.has('cookie')).toBe(false);
+    expect(sent.has('x-csrf-token')).toBe(false);
+    expect(sent.has('authorization')).toBe(false);
+    expect(sent.has('x-kiosk-extra')).toBe(false);
+    expect(sent.has('x-forwarded-for')).toBe(false);
+    expect(new Uint8Array(init?.body as ArrayBuffer)).toEqual(new TextEncoder().encode(raw));
+  });
+
+  it('relays a signed GET without a body (nonce)', async () => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    const { 'x-kiosk-nonce': _n, 'x-kiosk-interaction': _i, ...headers } = kioskHeaders;
+    await forward(
+      new Request('http://localhost:3000/api/v1/kiosk/nonce', { headers }),
+      ['kiosk', 'nonce'],
+      API,
+      fetchImpl,
+    );
+    const init = fetchImpl.mock.calls[0]![1]!;
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get('x-kiosk-signature')).toBe(SIGNATURE);
+  });
+
+  it('drops X-Kiosk-* headers on every non-kiosk route (no device credential reaches web routes)', async () => {
+    for (const segments of [
+      ['auth', 'me'],
+      ['attendance', 'kiosks'],
+      ['me', 'attendance', 'pin'],
+    ]) {
+      const fetchImpl = stubFetch(new Response('{}'));
+      await forward(
+        new Request(`http://localhost:3000/api/v1/${segments.join('/')}`, {
+          headers: { ...kioskHeaders, cookie: 'iok_session=s' },
+        }),
+        segments,
+        API,
+        fetchImpl,
+      );
+      const sent = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+      for (const name of Object.keys(kioskHeaders)) expect(sent.has(name)).toBe(false);
+      expect(sent.get('cookie')).toBe('iok_session=s');
+    }
+  });
+
+  it.each([
+    [['kiosk']],
+    [['kiosk', 'unknown']],
+    [['Kiosk', 'actions']],
+    [['KIOSK', 'identify']],
+    [['kiosk', 'actions', 'extra']],
+    [['kiosk', 'Actions']],
+    [['kiosk', 'identify.']],
+  ])('refuses the non-canonical kiosk path %j without calling the API', async (segments) => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    const res = await forward(
+      new Request(`http://localhost:3000/api/v1/${segments.join('/')}`, {
+        method: 'POST',
+        headers: kioskHeaders,
+        body: '{}',
+      }),
+      segments,
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(404);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each(['?a=1', '?'])('refuses a query string (%j) on a kiosk route', async (query) => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    const res = await forward(
+      new Request(`http://localhost:3000/api/v1/kiosk/identify${query}`, {
+        method: 'POST',
+        headers: kioskHeaders,
+        body: '{}',
+      }),
+      ['kiosk', 'identify'],
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(400);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('never relays Set-Cookie from a kiosk route and marks the response no-store', async () => {
+    const upstreamHeaders = new Headers({ 'content-type': 'application/json' });
+    upstreamHeaders.append('set-cookie', 'iok_session=minted; HttpOnly; Path=/');
+    upstreamHeaders.set('cache-control', 'public, max-age=600');
+    upstreamHeaders.set('idempotency-replayed', 'true');
+    const fetchImpl = stubFetch(new Response('{}', { status: 200, headers: upstreamHeaders }));
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/kiosk/actions', {
+        method: 'POST',
+        headers: kioskHeaders,
+        body: '{}',
+      }),
+      ['kiosk', 'actions'],
+      API,
+      fetchImpl,
+    );
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('idempotency-replayed')).toBe('true');
+  });
+
+  it('still bounds kiosk bodies (1 MB), before calling the API', async () => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    const res = await forward(
+      new Request('http://localhost:3000/api/v1/kiosk/identify', {
+        method: 'POST',
+        headers: { ...kioskHeaders, 'content-type': 'application/json' },
+        body: 'x'.repeat(MAX_BODY_BYTES + 1),
+      }),
+      ['kiosk', 'identify'],
+      API,
+      fetchImpl,
+    );
+    expect(res.status).toBe(413);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

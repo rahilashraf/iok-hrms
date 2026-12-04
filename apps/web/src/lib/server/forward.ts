@@ -28,6 +28,51 @@ const REQUEST_HEADERS = [
   // Not x-forwarded-for: it is client-controlled. See clientAddress().
 ] as const;
 
+/**
+ * Kiosk device routes (Phase 4, Batch 4.7A; OPEN-DECISIONS §0e "Batch 4.7 forwarder").
+ *
+ * The kiosk app is a separate client class (API-CONTRACTS §1): its requests are authenticated
+ * only by the device signature over the method, the canonical path, the raw body bytes, the
+ * nonce and the interaction-token digest (IOK-KIOSK-V2). So for these routes, and only these:
+ *
+ * - the five `X-Kiosk-*` headers are relayed unchanged (on every other route they are dropped);
+ * - the session cookie and CSRF token are never relayed, and `Set-Cookie` never comes back, so a
+ *   kiosk request can never carry or obtain a user session ("a kiosk PIN is not a user session");
+ * - the path must be one of the exact, lower-case device routes (anything else: 404), and a query
+ *   string is refused (the API refuses it too; the signed text carries no query);
+ * - the body bytes are relayed exactly as received (never re-serialized), as for every route.
+ *
+ * The forwarder authenticates nothing itself: the API verifies every signature, nonce, device
+ * status and interaction token. This boundary only guarantees the signed material arrives intact
+ * and that kiosk credentials and session credentials never travel together.
+ */
+export const KIOSK_DEVICE_ROUTES = new Set([
+  'kiosk/enroll',
+  'kiosk/rotate',
+  'kiosk/nonce',
+  'kiosk/heartbeat',
+  'kiosk/identify',
+  'kiosk/end-interaction',
+  'kiosk/actions',
+]);
+
+/** Device-signature headers (contracts `KIOSK_HEADERS`), relayed on kiosk routes only. */
+const KIOSK_REQUEST_HEADERS = [
+  'x-kiosk-device',
+  'x-kiosk-credential-version',
+  'x-kiosk-nonce',
+  'x-kiosk-signature',
+  'x-kiosk-interaction',
+] as const;
+
+/** Session credentials, never relayed on a kiosk route. */
+const SESSION_REQUEST_HEADERS: ReadonlySet<string> = new Set(['cookie', 'x-csrf-token']);
+
+/** Whether the request addresses the kiosk namespace (in any letter case). */
+export function isKioskPath(segments: readonly string[]): boolean {
+  return (segments[0] ?? '').toLowerCase() === 'kiosk';
+}
+
 /** Response headers relayed to the browser (Set-Cookie handled separately). */
 const RESPONSE_HEADERS = [
   'cache-control',
@@ -162,13 +207,33 @@ export async function forward(
   const path = targetPath(segments);
   if (!path) return problem(404, 'ROUTE_NOT_FOUND', 'Route not found', 'No such API route.');
 
+  const kiosk = isKioskPath(segments);
+  const search = new URL(request.url).search;
+  if (kiosk) {
+    // Exact canonical device routes only: no other spelling or letter case reaches the API with
+    // device headers attached, and no query string (the signature covers no query).
+    if (!KIOSK_DEVICE_ROUTES.has(segments.join('/'))) {
+      return problem(404, 'ROUTE_NOT_FOUND', 'Route not found', 'No such API route.');
+    }
+    if (search !== '' || request.url.includes('?')) {
+      return problem(400, 'BAD_REQUEST', 'Bad request', 'Kiosk routes take no query parameters.');
+    }
+  }
+
   const target = new URL(path, apiOrigin);
-  target.search = new URL(request.url).search;
+  target.search = search;
 
   const headers = new Headers();
   for (const name of REQUEST_HEADERS) {
+    if (kiosk && SESSION_REQUEST_HEADERS.has(name)) continue;
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
+  }
+  if (kiosk) {
+    for (const name of KIOSK_REQUEST_HEADERS) {
+      const value = request.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
   }
   const client = clientAddress(
     request.headers.get('x-forwarded-for'),
@@ -226,7 +291,10 @@ export async function forward(
     const value = upstream.headers.get(name);
     if (value !== null) out.set(name, value);
   }
-  for (const cookie of upstream.headers.getSetCookie()) out.append('set-cookie', cookie);
+  // A kiosk route never sets a cookie (it has no session); never relay one if it did.
+  if (!kiosk) {
+    for (const cookie of upstream.headers.getSetCookie()) out.append('set-cookie', cookie);
+  }
   out.set('cache-control', 'no-store');
   return new Response(method === 'HEAD' ? null : upstream.body, {
     status: upstream.status,
