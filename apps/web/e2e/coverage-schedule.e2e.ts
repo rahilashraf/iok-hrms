@@ -12,7 +12,7 @@ import {
   today,
 } from './support/scoped-world';
 import { buildScheduleWorld, duty, publish, type ScheduleWorld } from './support/schedule-world';
-import { useSession, settled } from './support/ui';
+import { appAlert, useSession, settled } from './support/ui';
 
 /**
  * Phase 3, Batch 3.7: Coverage Board, candidate picker, overlaps, workforce-impact resolution,
@@ -233,7 +233,7 @@ test('1–3, 5, 11–13: the board shows states, partial and multiple cover, hid
   const options = await page.getByLabel('Program').locator('option').allTextContents();
   expect(options).not.toContain(w.programs.masjid.name);
   await open(page, w.schoolManager, boardUrl(w.programs.masjid.id, date));
-  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(appAlert(page)).toBeVisible();
   await expect(page.getByText(paid.P.name)).toHaveCount(0);
 });
 

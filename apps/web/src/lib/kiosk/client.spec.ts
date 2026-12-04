@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { captureBody, enroll, KioskClient } from './client';
 import { generateDeviceKey } from './signing';
@@ -7,7 +7,8 @@ import { generateDeviceKey } from './signing';
 const DEVICE = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
 const NONCE = 'n'.repeat(43);
 const TOKEN = 't'.repeat(43);
-const KEY = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c';
+// The capture idempotency key, generated at run time (a fixed UUID matched gitleaks' generic-api-key rule).
+const KEY = randomUUID();
 
 const nonceResponse = () =>
   new Response(JSON.stringify({ nonce: NONCE, expiresAt: '2027-01-04T13:36:00Z' }), {
