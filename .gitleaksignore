@@ -5,3 +5,8 @@
 # (generic-api-key matched "'idempotency-key': '<uuid>'"). Not a credential; the test now
 # generates the value at run time. Pushed history cannot be rewritten (no force-push).
 26c9140df8040dc1b7736e599640781508c24490:apps/web/src/lib/server/forward.spec.ts:generic-api-key:64
+#
+# 1ad7669: a synthetic UUID used as the capture idempotency key in the kiosk client unit test
+# (generic-api-key matched "const KEY = '<uuid>'"). Not a credential; the test now generates
+# the value at run time. Pushed history cannot be rewritten (no force-push).
+1ad76691b59eae21aff23cdd0d4774dc90052c2b:apps/web/src/lib/kiosk/client.spec.ts:generic-api-key:10
