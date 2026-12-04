@@ -236,3 +236,27 @@ controlled testing. In the weekly review:
 - check every `access.escalation_blocked` event with `reason: linked_account_recovery`;
 - check `workforce.person.protected_viewed` events (`view: self_protected_details`) that follow a
   recovery.
+
+## Dependency advisories
+
+| Advisory                                                                                                                                    | Package                                         | Where                                                                                                                                              | Remediation                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m) (critical): command injection on Windows when spawning batch files | `cross-spawn` 7.0.6 (vulnerable >=7.0.0 <7.1.0) | `@iok/api` > `@prisma/client` 7.10.1 > `prisma` 7.10.1 > `@prisma/dev` 0.24.17 > `foreground-child` 3.3.1, and `eslint` 10.15.0 (development only) | Lockfile-only resolution to 7.1.2, within both dependents' `^7.0.6` ranges. No `package.json`, override or Prisma change. |
+
+**Exposure before the fix:**
+
+- Present in the Linux production build image (full `pnpm install --frozen-lockfile`) and in CI (Ubuntu only).
+- Exploitable only through Windows `cmd.exe`, so not exploitable in production or CI.
+
+**Why 7.1.2 rather than the minimum 7.1.0:** 7.1.1–7.1.2 close follow-up bypasses of the same fix (quoted batch names, tabs, `PATHEXT`).
+
+**Review of 7.1.2:**
+
+- Every functional change is in the Windows-only code path.
+- No new dependencies and no install-time scripts.
+- Published by the same maintainer as 7.0.6; the integrity hash matches the reviewed tarball.
+
+**Keep in mind:**
+
+- A dependency that pins `cross-spawn` 7.0.x would reintroduce the advisory. Add a narrow override only if that happens.
+- The CI audit step reports only, so `pnpm audit --prod` must be checked on every dependency change.

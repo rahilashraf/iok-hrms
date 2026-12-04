@@ -289,6 +289,8 @@
 
 **Disposition: resolved (test-fixture issue, with evidence); the refusal itself is expected behaviour.** No product change. **Not a merge blocker** (no product, data or security effect). **Recommended follow-up (test only, outside this authorization):** give the fixture's substitutes the position of `p2`'s assignments (or choose `p2` deterministically), and keep the diagnostic. Until then the S31 measurement can fail in about 5% of runs, and a failure prints the problem body.
 
+**Update (2026-12-02, CI maintenance).** Fixed as recommended: the substitutes now take the covered duties' position, with a precondition and regression assertions. See `docs/perf/PERF-TIMING-POLICY.md` §5. `POSITION_DIFFERENT` coverage stays in `coverage.int-spec.ts` (S13 tier 3).
+
 ### 10.3 Migration ordering (`20261124120000_notifications`)
 
 - **Order:** Prisma applies migration directories in lexicographic order of their names. The directory names are unique (no duplicated timestamp) and already sorted; `20261124120000_notifications` is the last, after `20261123130000_supply_coverage`.
