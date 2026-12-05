@@ -414,9 +414,19 @@ export async function deriveAndStore(
     await supersedeCancelledPrompts(tx, personId, inputs.owners, inputs.segments, ownerHashes, at);
   }
   // Batch 4.4 (4.4-Q1): live presence confirmations are compared with the current published
-  // state in the same transaction as the acknowledgement (only dates that have any).
+  // state in the same transaction as the acknowledgement (only dates that have any). Batch 4.5P
+  // (C1): with the responsibilities the window already computed for the date (every owner date
+  // lies inside the window's presence range; an occurrence's segments share its date).
   for (const d of inputs.owners) {
-    if (loaded.confirmationDates.has(d)) await reconcilePresence(tx, personId, d, at);
+    if (loaded.confirmationDates.has(d)) {
+      await reconcilePresence(
+        tx,
+        personId,
+        d,
+        at,
+        loaded.presence.filter((r) => r.localDate === d),
+      );
+    }
   }
   return { result, owners: inputs.owners };
 }

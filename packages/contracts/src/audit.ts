@@ -23,6 +23,7 @@ export const AUDIT_ACTIONS = [
   'access.role.created',
   'access.role.deactivated',
   'access.role.updated',
+  'attendance.day.protected_viewed',
   'auth.login.blocked',
   'auth.login.failed',
   'auth.login.locked',

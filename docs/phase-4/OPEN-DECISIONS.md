@@ -316,6 +316,165 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
 - **PB13 and PB14 (decided 2026-11-27):** accepted temporarily as documented Low residuals for private development. Not resolved.
 - **PB15 (2026-11-27; accepted 2026-11-28 for the private-development gate):** the controlled re-measurement passed 9 of 9 canonical runs on the final executable code (full derivation 54–57/s, backlog recovery 53–59/s; threshold unchanged at ≥ 50/s; LOCAL-VERIFICATION §1.0c). PB15 stays **open as a headroom observation**. The earlier failed measurements are preserved, and the gate must be re-measured on production-like hardware.
 
+## 0k. Batch 4.5B-2 decisions (2026-11-28)
+
+After the read-only 4.5B-2 reconciliation and its correction, the Owner approved OD-1 to OD-10 and five final confirmations, and authorized **Batch 4.5B-2 only** (from `main` `2d23134`, tree `18c6991`; rahilashraf/iok-hrms#48 merged). **4.6 and later batches are not authorized.** Implementation: BATCH-4.5B2-NOTES.md.
+
+- **OD-1 — Historical reads of ended assignments: approved.** An assignment covers an attendance date when it and its engagement were valid on that date (not CANCELLED, `start_date <= date <= end_date`) and the reader holds current applicable authorization. Ended assignments are not reactivated, and ordinary workforce reads do not widen (`openSql`, `assertMayResolve` and the shared coverage helpers are unchanged).
+- **OD-2 — ASSIGNED_PEOPLE on the date: approved.** Supervision in effect on the attendance date, through the reader's current linked Person and a current active grant. Supervision that began after the date never counts.
+- **OD-3 — Q10 supersedes older descriptions: approved.** CLIPPED readers never receive Person-level totals. The older text of ARCHITECTURE §12, P4-D17 and API-CONTRACTS §6 is corrected.
+- **OD-4 — Hidden Person-level exceptions: approved.** NETWORK_UNEXPECTED, UNSCHEDULED_PRESENCE, UNSCHEDULED_ATTENDANCE and AMBIGUOUS_ALLOCATION are hidden from CLIPPED readers. Session-linked exceptions (MISSING_CLOCK_OUT, BREAK_END_MISSING, LONG_SESSION, REQUIRED_BREAK_NOT_TAKEN) appear minimally (type, severity, status; no times or occurrence) only when their session intersects covered time.
+- **OD-5 — Transfer day and unreliable context fail closed: approved.** For PROGRAM access, an assignment whose context on the date is not a single reliable, non-reconstructed program is not covered. Ambiguous or unknown time is never placed in `otherAssignmentsMs`.
+- **OD-6 — Dates: approved.** Person-day semantics use the session's owner date; assignment-day semantics use the piece's local date, including overnight and DST cases.
+- **OD-7 — Stale exceptions: approved.** Exceptions raised by an earlier derivation of the owner day are hidden while the day is not FULL or PROVISIONAL. **R-B2-1** (the derivation leaves them OPEN on UNDERIVABLE and failure-fallback days) stays open as a derivation residual.
+- **OD-8 — Day-read performance: approved.** p95 ≤ 300 ms (TEST-AND-ACCEPTANCE-PLAN §5 corrected).
+- **OD-9 — No approval fields: approved.** Approval belongs to Batch 4.6.
+- **OD-10 — Protected-read audit: approved.** Action `attendance.day.protected_viewed`, written in a separate transaction after the read-only snapshot.
+
+**Final confirmations (implementation authorization):**
+
+1. **FULL eligibility:** FULL only for authorized SELF and ORGANIZATION readers; PROGRAM and ASSIGNED_PEOPLE readers always receive CLIPPED, even with complete assignment coverage.
+2. **R-B2-2 accepted temporarily (Low).** On a completed, non-protected day, a `null` aggregate tells a CLIPPED reader that another assignment had unreliable context that day (a one-bit inference). The aggregate is never partial or unreliable and never contains ambiguous time.
+3. **Protected reads are audited, SELF included.** An audit failure gives a generic `503` with no attendance data. T2 revalidates the exact route T1 established (SELF stays usable for an eligible Person-day even with no assignment; ORGANIZATION keeps current organization authorization; PROGRAM and ASSIGNED_PEOPLE keep scoped authorization and historical coverage; `workforce.read_minors` stays valid); the recheck never widens the response, and a revocation before the audit transaction completes prevents release. Audit metadata carries no totals, restricted programs or device data.
+4. **CANCELLED assignments** never grant historical access or count as reliable time.
+5. **Documentation conflicts** are corrected in this batch (ARCHITECTURE §12, P4-D17, API-CONTRACTS §5a/§6, TEST-AND-ACCEPTANCE-PLAN AT42 and §5, PERMISSIONS-AND-SCOPES §3).
+
+## 0l. Batch 4.5B-2 Owner decisions after review (2026-11-29)
+
+After reviewing Draft PR #49 (rahilashraf/iok-hrms#49), the independent review and the verification report, the Owner approved three narrow decisions within the Batch 4.5B-2 scope. The PR stays Draft; a separate squash-merge authorization is required.
+
+- **Decision 1 — L3: approved, hide unauthorized information.** For CLIPPED readers:
+  - program identifiers are never exposed outside the reader's authorized program visibility;
+  - overlap status or details that reveal an uncovered assignment or another program are never exposed;
+  - authorized covered intervals, attributed totals and FULL views are preserved;
+  - the redaction is the narrowest consistent with strict contracts, and an unauthorized value is never replaced by a misleading affirmative status.
+
+  **Implementation (BATCH-4.5B2-NOTES §2a):**
+  - `assignments[].programId` appears only within the reader's PROGRAM grants, otherwise `null`.
+  - `allocations[].overlapStatus` is nullable and withheld unless every overlapping scheduled piece (any date) is covered and every cited authorization has both sides covered.
+  - Contiguous pieces of one occurrence are merged when a status is withheld, so split boundaries never reveal an uncovered duty.
+  - An UNAUTHORIZED_OVERLAP exception is hidden from a CLIPPED reader unless every overlapped assignment is covered. **This supersedes Q12 for that case.** Hiding rather than showing it without an interval was chosen because a visible exception would itself reveal the uncovered assignment and contradict the withheld status. The Owner may reverse this.
+  - The rules apply to every CLIPPED reader (PROGRAM readers had the same exposure).
+
+- **Decision 2 — Protected historical attendance: approved, fail closed.** Historical attendance of an ended assignment does not bypass the current `workforce.read_minors` requirement (Q15). Insufficient current coverage returns the identical generic 404; historical authorization is not widened. Regression test: "Decision 2: an ended assignment of a protected Person…".
+- **Decision 3 — L-b: approved, keep conservative suppression.** An unresolved earlier session that prevents reliable completeness keeps `otherAssignmentsMs` `null`. There is no lookback cutoff and no derivation change. **L-b** stays an open Low residual, to be revisited with the future correction workflow.
+- **Presence-performance gate:** still FAILED in the development container. No threshold change, waiver or benchmark-only code change; a controlled investigation is required, and escalation if a mandatory gate keeps failing (BATCH-4.5B2-LOCAL-VERIFICATION §3).
+
+## 0m. Batch 4.5B-2 Owner decisions on L3-x, L1-agg and performance (2026-11-29)
+
+The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy corrections and independent re-review are accepted for the current private-development stage, **subject to the outstanding performance gates**.
+
+- **L3-x — approved: privacy-first.**
+  - For CLIPPED readers, UNAUTHORIZED_OVERLAP exceptions are hidden when the reader cannot see every relevant side of the overlap. No hidden assignment identities, programs, intervals, overlap counts or authorization details are revealed.
+  - This is a **read-layer redaction only**: the stored exception and its approval-blocking semantics are unchanged.
+- **Batch 4.6 approval-safety requirement (recorded; 4.6 is not implemented):** approval checks must use the complete authorized internal exception state, never the redacted read response. A partially authorized user must not be able to approve a blocked day because a blocking exception was hidden from their view.
+- **L1-agg — approved: a narrow exception to L3.**
+  - The Q11 aggregate `otherAssignmentsMs` stays, with all its restrictions: completed day, non-protected Person, reliable attribution, nothing pending.
+  - It is a single duration only: never other program identifiers, assignment identities, intervals, timestamps, locations, devices or overlap relationships.
+  - The inference limitation (R-B2-2, and "non-zero means other scheduled work exists") stays documented.
+- **Performance — no waiver.**
+  - The canonical presence and derivation gates remain mandatory; the latest run is a failure even though `main` fails similarly.
+  - A read-only performance investigation was authorized, with no threshold, fixture, measurement or application-code change. Results: BATCH-4.5B2-LOCAL-VERIFICATION §3.3.
+
+## 0n. Batch 4.5B-2 development-only performance-gate deferral: APPROVED (2026-12-05)
+
+**Status: APPROVED by the Owner on 2026-12-05**, subject to the conditions below. The Owner's words: "This approval is not a waiver or acceptance of the four mandatory performance gates."
+
+- **What it amends:** only §0m's condition "subject to the outstanding performance gates", and only for a development merge of PR #49.
+- **What it does not change:**
+  - every other part of §0m, including "Performance — no waiver";
+  - P4-D26;
+  - PERF-TIMING-POLICY §4.1.
+- **It does not authorize the merge.** A separate squash-merge authorization is still required.
+
+### Governance basis (why this is a deferral, not a waiver)
+
+**These rules stay binding, and the record must not breach them:**
+
+- **P4-D26:** the performance targets are approved (TEST-AND-ACCEPTANCE-PLAN §3) and block 4.9.
+- **§0m:** "Performance — no waiver": the gates remain mandatory.
+- **PERF-TIMING-POLICY §4.1:**
+  - item 3: a reference-environment run in enforce mode must pass before Owner acceptance of a batch performance gate ("Phase 4.5 acceptance is not waived");
+  - item 5: it must also pass before production release.
+- **CLAUDE.md:** "Do not make tests artificially pass."
+
+**What the Owner may decide:**
+
+- **Merge approval is the Owner's gate** (ROADMAP gate pattern, item 6).
+- **Precedent:** earlier Owner decisions accepted known open items for private development while keeping them mandatory for production:
+  - F8 was "accepted for code merge … (not waived)";
+  - the tooling-only `effect` residual was "accepted temporarily for private development only" (§0c).
+
+**So:**
+
+- **Permitted:** a decision that authorizes merging for private development while the gates stay **open and mandatory**.
+- **Not permitted:**
+  - a decision that treats the gates as passed, closes them, changes a threshold, or grants Phase 4.5 performance acceptance;
+  - pilot or production readiness, which this record must not imply.
+- **This record amends one thing only:** §0m's condition, for merging alone.
+
+### Approved record
+
+> **Owner decision (2026-12-05):** Batch 4.5B-2 performance gates: temporary development acceptance.
+>
+> 1. **Scope.**
+>    - **What it covers:** PR #49 (Batch 4.5B-2 with Batch 4.5P), at the head commit named in the merge authorization.
+>    - **What it permits:** squash-merging into `main` for **private development with synthetic data only**, so that dependent development can continue.
+>    - **What it does not authorize:** the merge itself. A separate merge authorization is still required.
+> 2. **Gates that remain open and mandatory, with unchanged thresholds** (TEST-AND-ACCEPTANCE-PLAN §3, P4-D26):
+>    - presence consumer ≥ 50 Person-days/s;
+>    - presence lock hold p95 ≤ 15 ms;
+>    - full derivation ≥ 50 Person-days/s;
+>    - backlog recovery ≥ 50 Person-days/s.
+>      None is waived, passed or closed by this decision.
+> 3. **Evidence relied on.** LOCAL-VERIFICATION §3.6 and §3.7:
+>    - every gate fails on `main` and on PR #49 in the development container;
+>    - in paired runs, PR #49 is equal or better on every gate (consumer +31–40 %, derivation +5–11 %, lock hold unchanged);
+>    - no measurable regression;
+>    - the capture path under the Person lock is unchanged.
+>      This container is not a reference environment (PERF-TIMING-POLICY §4).
+> 4. **Not accepted by this decision:**
+>    - Phase 4.5 performance acceptance;
+>    - AT68;
+>    - pilot readiness, including any use on real premises or with real people;
+>    - production readiness or release.
+>      Each still requires the four gates to pass in enforce mode on a documented reference environment (PERF-TIMING-POLICY §4 and §4.1 items 3 and 5), plus the S31-scale attendance run at 4.9.
+> 5. **Conditions while the exception is open:**
+>    - **(a)** No later change may make any of the four gates measurably worse relative to `main` in a paired local comparison. A batch that touches the capture, presence, derivation or recompute paths must report that comparison.
+>    - **(b)** The status line of every later Phase 4 verification report states that these gates are open.
+>    - **(c)** No threshold, workload, fixture or measurement is changed to make a gate pass.
+>    - **(d)** No real employee or volunteer data and no real premises.
+>    - **(e)** Testing spend stays at $0 unless the Owner separately authorizes an exception (R2).
+> 6. **Expiry.** The exception ends at whichever comes first:
+>    - a passing reference run (the gates close);
+>    - any pilot, production or real-data step (the gates must pass first);
+>    - Phase 4.9 final acceptance;
+>    - revocation by the Owner.
+> 7. **Validation route.** One of these, each separately authorized:
+>    - R2 (Draft PR #50), if a budget exception is ever granted;
+>    - a $0 reference host the Owner already controls, provided it meets PERF-TIMING-POLICY §4: dedicated CPU and storage, recorded hardware, documented PostgreSQL and Node versions, no competing load.
+> 8. **Follow-ups recorded** (BATCH-4.5B2-NOTES §8, FU-1 to FU-5): the short-marker test collision, the `minimatch` development advisory, the missing regression tests, the audit-of-refusals product question, and the performance validation itself.
+>
+> **Approved by:** the Owner, 2026-12-05. This decision is recorded in ROADMAP §3 as production prerequisite **P4-R4**, "Phase 4 performance gates passed on a reference environment", and is not a waiver.
+
+**Recorded on approval (2026-12-05):**
+
+- this section's status is APPROVED;
+- ROADMAP §3 has P4-R4;
+- BATCH-4.5B2-NOTES 4.5P-R1 and FU-5 reference §0n.
+
+There are no code, threshold, workload, fixture or measurement changes.
+
+**Still pending:**
+
+- performance acceptance of the four gates and Phase 4.5;
+- AT68;
+- pilot readiness;
+- production readiness;
+- the S31-scale attendance run (4.9).
+
+**Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
@@ -498,7 +657,7 @@ The Owner approved the Batch 4.5B read-only reconciliation (from `main` `b0f2a89
 - **Approvers:**
   - `attendance.approve` covering the assignment, or ASSIGNED_PEOPLE supervisors;
   - for supervisors, use the relationship **current on the duty's date** (Phase 3 left this "to be confirmed in Phase 4"; recommended for auditability).
-- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs. Session and break times are clipped to the reviewer's covered allocations (review F6).
+- **Visibility across programs:** a reviewer sees only the Person-level totals of other programs, without names. Alternative: nothing about other programs. Session and break times are clipped to the reviewer's covered allocations (review F6). _Superseded for reads by Q10/Q11 and OD-3 (§0j, §0k): a PROGRAM or ASSIGNED_PEOPLE reader never receives Person-level totals; it receives only the covered time and, on completed days of non-protected Persons with fully reliable attribution, one `otherAssignmentsMs` figure without intervals, programs or identities._
 - **Hash per assignment-day** (review F6): each approval binds the hash of its assignment-day, which includes the Person-level inputs (session and break intervals) it depends on. A change to a shared clock-in therefore invalidates every affected program's approval, and none other.
 - **Person-level corrections** (review F6): correcting a shared clock-in, clock-out or break, or resolving a Person-level exception, needs `attendance.manage` covering every affected assignment, or ORG. A single-program manager files a correction request instead.
 - **Partial approval** (review F18): a Person-day is fully approved only when all its assignment-days are; Phase 6 reads `fullyApproved`.
