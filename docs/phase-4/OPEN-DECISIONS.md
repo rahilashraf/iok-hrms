@@ -376,9 +376,16 @@ The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy correc
   - The canonical presence and derivation gates remain mandatory; the latest run is a failure even though `main` fails similarly.
   - A read-only performance investigation was authorized, with no threshold, fixture, measurement or application-code change. Results: BATCH-4.5B2-LOCAL-VERIFICATION §3.3.
 
-## 0n. PROPOSED, NOT APPROVED: Batch 4.5B-2 development-merge performance risk acceptance
+## 0n. Batch 4.5B-2 development-only performance-gate deferral: APPROVED (2026-12-05)
 
-**Status: draft for Owner review (prepared 2026-12-05). Not in effect until the Owner approves it.** Until then §0m applies unchanged: PR #49 is accepted for private development "subject to the outstanding performance gates", and it is not merge-ready.
+**Status: APPROVED by the Owner on 2026-12-05**, subject to the conditions below. The Owner's words: "This approval is not a waiver or acceptance of the four mandatory performance gates."
+
+- **What it amends:** only §0m's condition "subject to the outstanding performance gates", and only for a development merge of PR #49.
+- **What it does not change:**
+  - every other part of §0m, including "Performance — no waiver";
+  - P4-D26;
+  - PERF-TIMING-POLICY §4.1.
+- **It does not authorize the merge.** A separate squash-merge authorization is still required.
 
 ### Governance basis (why this is a deferral, not a waiver)
 
@@ -406,9 +413,9 @@ The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy correc
   - pilot or production readiness, which this record must not imply.
 - **This record amends one thing only:** §0m's condition, for merging alone.
 
-### Proposed record (exact text for approval)
+### Approved record
 
-> **Owner decision (date: [to be completed by the Owner]):** Batch 4.5B-2 performance gates: temporary development acceptance.
+> **Owner decision (2026-12-05):** Batch 4.5B-2 performance gates: temporary development acceptance.
 >
 > 1. **Scope.**
 >    - **What it covers:** PR #49 (Batch 4.5B-2 with Batch 4.5P), at the head commit named in the merge authorization.
@@ -448,15 +455,25 @@ The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy correc
 >    - a $0 reference host the Owner already controls, provided it meets PERF-TIMING-POLICY §4: dedicated CPU and storage, recorded hardware, documented PostgreSQL and Node versions, no competing load.
 > 8. **Follow-ups recorded** (BATCH-4.5B2-NOTES §8, FU-1 to FU-5): the short-marker test collision, the `minimatch` development advisory, the missing regression tests, the audit-of-refusals product question, and the performance validation itself.
 >
-> **Approved by:** [Owner, with date]. This decision is recorded in ROADMAP §3 as production prerequisite **P4-R4**, "Phase 4 performance gates passed on a reference environment", and is not a waiver.
+> **Approved by:** the Owner, 2026-12-05. This decision is recorded in ROADMAP §3 as production prerequisite **P4-R4**, "Phase 4 performance gates passed on a reference environment", and is not a waiver.
 
-**If approved, the follow-up edits are:**
+**Recorded on approval (2026-12-05):**
 
-- this section's status changes to APPROVED with the date;
-- ROADMAP §3 gains P4-R4;
-- BATCH-4.5B2-NOTES 4.5P-R1 references §0n.
+- this section's status is APPROVED;
+- ROADMAP §3 has P4-R4;
+- BATCH-4.5B2-NOTES 4.5P-R1 and FU-5 reference §0n.
 
-No code or threshold changes.
+There are no code, threshold, workload, fixture or measurement changes.
+
+**Still pending:**
+
+- performance acceptance of the four gates and Phase 4.5;
+- AT68;
+- pilot readiness;
+- production readiness;
+- the S31-scale attendance run (4.9).
+
+**Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
 
 ## 1. Decisions
 
