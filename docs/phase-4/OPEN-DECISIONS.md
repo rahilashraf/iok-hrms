@@ -376,6 +376,88 @@ The Owner reviewed Draft PR #49 at `0319dec`. The implementation, privacy correc
   - The canonical presence and derivation gates remain mandatory; the latest run is a failure even though `main` fails similarly.
   - A read-only performance investigation was authorized, with no threshold, fixture, measurement or application-code change. Results: BATCH-4.5B2-LOCAL-VERIFICATION §3.3.
 
+## 0n. PROPOSED, NOT APPROVED: Batch 4.5B-2 development-merge performance risk acceptance
+
+**Status: draft for Owner review (prepared 2026-12-05). Not in effect until the Owner approves it.** Until then §0m applies unchanged: PR #49 is accepted for private development "subject to the outstanding performance gates", and it is not merge-ready.
+
+### Governance basis (why this is a deferral, not a waiver)
+
+**These rules stay binding, and the record must not breach them:**
+
+- **P4-D26:** the performance targets are approved (TEST-AND-ACCEPTANCE-PLAN §3) and block 4.9.
+- **§0m:** "Performance — no waiver": the gates remain mandatory.
+- **PERF-TIMING-POLICY §4.1:**
+  - item 3: a reference-environment run in enforce mode must pass before Owner acceptance of a batch performance gate ("Phase 4.5 acceptance is not waived");
+  - item 5: it must also pass before production release.
+- **CLAUDE.md:** "Do not make tests artificially pass."
+
+**What the Owner may decide:**
+
+- **Merge approval is the Owner's gate** (ROADMAP gate pattern, item 6).
+- **Precedent:** earlier Owner decisions accepted known open items for private development while keeping them mandatory for production:
+  - F8 was "accepted for code merge … (not waived)";
+  - the tooling-only `effect` residual was "accepted temporarily for private development only" (§0c).
+
+**So:**
+
+- **Permitted:** a decision that authorizes merging for private development while the gates stay **open and mandatory**.
+- **Not permitted:**
+  - a decision that treats the gates as passed, closes them, changes a threshold, or grants Phase 4.5 performance acceptance;
+  - pilot or production readiness, which this record must not imply.
+- **This record amends one thing only:** §0m's condition, for merging alone.
+
+### Proposed record (exact text for approval)
+
+> **Owner decision (date: [to be completed by the Owner]):** Batch 4.5B-2 performance gates: temporary development acceptance.
+>
+> 1. **Scope.**
+>    - **What it covers:** PR #49 (Batch 4.5B-2 with Batch 4.5P), at the head commit named in the merge authorization.
+>    - **What it permits:** squash-merging into `main` for **private development with synthetic data only**, so that dependent development can continue.
+>    - **What it does not authorize:** the merge itself. A separate merge authorization is still required.
+> 2. **Gates that remain open and mandatory, with unchanged thresholds** (TEST-AND-ACCEPTANCE-PLAN §3, P4-D26):
+>    - presence consumer ≥ 50 Person-days/s;
+>    - presence lock hold p95 ≤ 15 ms;
+>    - full derivation ≥ 50 Person-days/s;
+>    - backlog recovery ≥ 50 Person-days/s.
+>      None is waived, passed or closed by this decision.
+> 3. **Evidence relied on.** LOCAL-VERIFICATION §3.6 and §3.7:
+>    - every gate fails on `main` and on PR #49 in the development container;
+>    - in paired runs, PR #49 is equal or better on every gate (consumer +31–40 %, derivation +5–11 %, lock hold unchanged);
+>    - no measurable regression;
+>    - the capture path under the Person lock is unchanged.
+>      This container is not a reference environment (PERF-TIMING-POLICY §4).
+> 4. **Not accepted by this decision:**
+>    - Phase 4.5 performance acceptance;
+>    - AT68;
+>    - pilot readiness, including any use on real premises or with real people;
+>    - production readiness or release.
+>      Each still requires the four gates to pass in enforce mode on a documented reference environment (PERF-TIMING-POLICY §4 and §4.1 items 3 and 5), plus the S31-scale attendance run at 4.9.
+> 5. **Conditions while the exception is open:**
+>    - **(a)** No later change may make any of the four gates measurably worse relative to `main` in a paired local comparison. A batch that touches the capture, presence, derivation or recompute paths must report that comparison.
+>    - **(b)** The status line of every later Phase 4 verification report states that these gates are open.
+>    - **(c)** No threshold, workload, fixture or measurement is changed to make a gate pass.
+>    - **(d)** No real employee or volunteer data and no real premises.
+>    - **(e)** Testing spend stays at $0 unless the Owner separately authorizes an exception (R2).
+> 6. **Expiry.** The exception ends at whichever comes first:
+>    - a passing reference run (the gates close);
+>    - any pilot, production or real-data step (the gates must pass first);
+>    - Phase 4.9 final acceptance;
+>    - revocation by the Owner.
+> 7. **Validation route.** One of these, each separately authorized:
+>    - R2 (Draft PR #50), if a budget exception is ever granted;
+>    - a $0 reference host the Owner already controls, provided it meets PERF-TIMING-POLICY §4: dedicated CPU and storage, recorded hardware, documented PostgreSQL and Node versions, no competing load.
+> 8. **Follow-ups recorded** (BATCH-4.5B2-NOTES §8, FU-1 to FU-5): the short-marker test collision, the `minimatch` development advisory, the missing regression tests, the audit-of-refusals product question, and the performance validation itself.
+>
+> **Approved by:** [Owner, with date]. This decision is recorded in ROADMAP §3 as production prerequisite **P4-R4**, "Phase 4 performance gates passed on a reference environment", and is not a waiver.
+
+**If approved, the follow-up edits are:**
+
+- this section's status changes to APPROVED with the date;
+- ROADMAP §3 gains P4-R4;
+- BATCH-4.5B2-NOTES 4.5P-R1 references §0n.
+
+No code or threshold changes.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

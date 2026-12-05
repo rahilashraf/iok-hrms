@@ -431,6 +431,55 @@ Unverified estimates; no infrastructure was created.
 - Presence: consumer 59/s, but lock hold p95 15.7 ms, so **failed**.
 - **Integration: 1,556 passed, 1 failed.** The new C2 equivalence test created a window-edge duty at date − 3, which was already in the past this late in the suite (the duty creation returned 409). Test fix `ac79b01`; integration re-run on a fresh database at `ac79b01`: **1,557 passed, 0 failed**.
 
+## 3.7 Pre-merge performance evidence against current `main` (2026-12-05)
+
+**Purpose:** the Owner asked whether PR #49 introduces a measurable regression relative to `main` and what remains unvalidated. Every threshold below is the approved value (TEST-AND-ACCEPTANCE-PLAN §3, P4-D26); none was changed.
+
+**Commits:** PR #49 `7a12f24` (Batch 4.5B-2, 4.5P and the pre-merge Low-1 fix, with `main` `0509a33` merged in) against `main` `0509a33`.
+
+`0509a33` differs from `2d23134` and `2a42e76` only in web, CI and documentation files: `git diff 2a42e76 0509a33 -- apps/api packages` is empty. The API under test on `main` is therefore unchanged since §3.6.
+
+**Environment:** the same development container as §3.6 (4 vCPU KVM, 16 GB, PostgreSQL 17 in Docker, Node 24), after a container restart. Throughput on both commits was about half that of §3.6, which is why the comparison is paired: same container, same session, consecutive runs. Enforce mode only.
+
+| Gate (approved threshold)              | PR `7a12f24`, 3 rounds | `main` `0509a33`, 2 rounds | Result on both |
+| -------------------------------------- | ---------------------- | -------------------------- | -------------- |
+| Presence consumer, ≥ 50 Person-days/s  | 25.6, 28.0, 28.6       | 18.9, 20.1                 | FAILED         |
+| Presence lock hold p95, ≤ 15 ms        | 24.2, 27.2, 33.5 ms    | 31.2, 32.6 ms              | FAILED         |
+| Full derivation, ≥ 50 Person-days/s    | 23.6, 24.3, 24.9       | 21.6, 22.1                 | FAILED         |
+| Backlog recovery, ≥ 50 Person-days/s   | 24.2, 24.3, 24.9       | 21.3, 22.6                 | FAILED         |
+| Person day detail, p95 ≤ 300 ms (OD-8) | 24–42 ms (3/3)         | not applicable             | PASSED (PR)    |
+
+In the same session, the capture (3/3), kiosk (2/2) and jobs (2/2) performance specs passed on the PR.
+
+**Regression assessment.** Two independent paired sessions agree: §3.6 (10 rounds each, 2026-11-30) and this one.
+
+- **Presence consumer and derivation:** PR #49 is faster than `main`:
+  - consumer, comparing run means: +31 % in §3.6, +40 % here;
+  - full derivation and backlog, comparing run means: +5–6 % in §3.6, +11 % here.
+- **Lock hold:** statistically the same, as expected.
+  - It measures the PRESENCE_CONFIRM capture transaction.
+  - The 4.5P changes add only optional parameters to `loadPolicyFacts` and `reconcilePresence`. Only the derivation passes them, so every capture-path caller runs the same SQL as on `main`.
+  - In §3.6, both commits passed 4/10.
+
+**No measurable performance regression was found.**
+
+**Limitations of this evidence:**
+
+1. A shared, variable development container is not the reference environment that PERF-TIMING-POLICY §4 requires. That means dedicated CPU and storage, recorded hardware, documented versions and no competing load. Absolute numbers here are not acceptance evidence, and they moved by about 2× after a container restart.
+2. The same container cannot show whether the gates pass on production-class hardware. Paired runs show relative behaviour only.
+3. Few rounds: 3 for the PR and 2 for `main` in this session, against 10 each in §3.6.
+4. No production-like network round trip between the API and PostgreSQL. R2 plans RTT matching.
+5. The S31-scale attendance run (TEST-AND-ACCEPTANCE-PLAN §3, "Phase 4 acceptance gate") has not been run. It belongs to 4.9.
+
+**Outstanding validation, unchanged and not waived:**
+
+- **The gates on a reference environment, in enforce mode.** The four gates must pass there before:
+  - Phase 4.5 performance acceptance (PERF-TIMING-POLICY §4.1 item 3; OPEN-DECISIONS §0m);
+  - any pilot on real premises;
+  - production release (PERF-TIMING-POLICY §4.1 item 5).
+- **R2** (KIOSK-PERF-R2-PLAN, Draft PR #50) is the planned route. It is pending Owner authorization under the $0 testing budget.
+- **The S31-scale attendance run** (Phase 4.9).
+
 ## 4. Mutation testing (approved 24 cases, extended)
 
 The script applies each mutant to the source, then runs the day-view unit spec and the day-read integration spec, then restores the source. Final code `3b8c38c` and later tests.

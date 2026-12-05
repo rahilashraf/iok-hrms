@@ -165,4 +165,22 @@ Batch 4.5P is separate from the original 4.5B-2 implementation, whose final exec
 - **4.5P-L1** (open, Low; review): C1 differs from a fresh single-date read only where the window can resolve a segment that starts after midnight of its date (the window's result is the complete one).
 - **4.5P-L3** (open, Low; review): `coverage_assignments` has no B-tree index on `substitute_person_id`, so the watermark's coverage branch is a sequential scan (in both forms). Adding one would be a schema change, out of scope.
 
+**Pre-merge follow-ups (2026-12-05; none blocks development; each needs separate authorization):**
+
+- **FU-1, test reliability (Low).** `people-duplicate-privacy.int-spec.ts`, "directory search, totals and paging exclude hidden Persons", builds its search marker from the a–f letters of a UUID. A 4-letter marker (`ccfb`) matched another visible synthetic Person, so the search correctly returned 1 result.
+  - Seen once in a local full run at `7a12f24`. It passed 3/3 on re-run.
+  - It is a pre-existing test on `main`, unrelated to this batch, and the privacy boundary behaved correctly.
+  - **Fix:** a marker that is guaranteed unique (a full random token, not a letters-only filter).
+- **FU-2, dependency advisory (Low; development tooling only).**
+  - GHSA-3924-r96c-gp9w: `minimatch` 11.0.6–11.0.9, reached through `eslint`.
+  - Present on `main`; this PR changes no dependency.
+  - CI audits production dependencies at `high` and is unaffected.
+  - **Fix:** a dependency update (`minimatch` ≥ 11.0.10), which needs authorization.
+- **FU-3, missing regression tests** (pre-merge review Info-4, SECURITY-REVIEW §7):
+  - OD-2 supervision that ended after D (still covers D) and before D (does not);
+  - Person-level supervision covering assignments outside the reader's programs (CLIPPED, `programId` `null`);
+  - the protected-read audit row's actor, outcome and subject.
+- **FU-4, product decision (Info-3).** Refused reads of protected Persons are not audited, as specified; only the 403 "no reach" is recorded. Whether to audit probes for minors is an Owner decision.
+- **FU-5, performance validation.** The four mandatory gates (4.5P-R1 and LOCAL-VERIFICATION §3.7) stay open with unchanged thresholds until a reference environment run in enforce mode passes. Development acceptance is proposed in OPEN-DECISIONS §0n (not approved).
+
 **Carried (unchanged):** PB2, PB3, PB5–PB7, PB8-8, PB12–PB17, PB15 headroom, N-B1–N-B3, and every earlier residual (BATCH-4.5B1-NOTES §10 and before).
