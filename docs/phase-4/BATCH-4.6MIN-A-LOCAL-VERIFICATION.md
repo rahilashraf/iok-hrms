@@ -135,3 +135,35 @@ Freshly created databases, synthetic data only, $0. Every step passed:
 No migration was added in §0q. Automatic CI on `fee195d`: see the PR.
 
 **A failure found and fixed on the way.** The first push of the review fixes (`f51e9aa`) failed CI lint on an unsafe `any` spread in the relink race test (`@typescript-eslint/no-unsafe-*`). The assertion was rewritten, not suppressed. `fee195d` passes lint locally and in the steps above.
+
+## 7. Final security closure (OPEN-DECISIONS §0r)
+
+### 7.1 Full verification on the final code commit `56cbcbc`
+
+Fresh databases, synthetic data, local PostgreSQL 17, $0. Every step passed.
+
+| Step                                                      | Result                                                                |
+| --------------------------------------------------------- | --------------------------------------------------------------------- |
+| Install (frozen lockfile), format, lint, typecheck, build | Pass                                                                  |
+| Unit tests                                                | contracts 174, web 185, api 637                                       |
+| Migrations: validate, deploy, redeploy, drift, status     | Pass                                                                  |
+| Integration (fresh DB)                                    | 124 files, **1639 tests**, all pass (1627 at `fee195d`; +8 F2, +4 F5) |
+| Perf smoke                                                | 14/14                                                                 |
+| E2E (Playwright, real API)                                | 171 passed                                                            |
+| `pnpm audit --prod --audit-level high`                    | No known vulnerabilities                                              |
+| gitleaks (full history)                                   | 574 commits, no leaks                                                 |
+
+The earlier run on `8369721` passed the same steps up to the audit (integration 1638). Its E2E step was stopped by a local time limit, not by a failure. GitHub CI (automatic only) passed all three jobs on `8369721` and `56cbcbc`.
+
+### 7.2 Mutation checks
+
+| Mutation                                               | Result                                                               |
+| ------------------------------------------------------ | -------------------------------------------------------------------- |
+| PIN administration history reduced to the current link | 5 of the original 7 F2 tests fail                                    |
+| Shared access lock skipped                             | The lock test fails                                                  |
+| Protected rejection audit skipped                      | 3 of 4 F5 tests fail (the revocation test still passes, as expected) |
+| Audit failure swallowed                                | The rollback test fails                                              |
+
+### 7.3 Performance
+
+F2 and F5 change only the identity administration and reject routes, which no gate measures. Kiosk identify, capture, presence, jobs and derivation are unchanged, so no new paired run was made. The manual-entry overhead of the §0q history check stays as measured in §6.1: about +1.5 ms at p50 and +5–8 ms at p95 in development, not gated. The four gates and P4-R4 remain open under the development-only deferral. No threshold was changed, and no reference-hardware acceptance is claimed.
