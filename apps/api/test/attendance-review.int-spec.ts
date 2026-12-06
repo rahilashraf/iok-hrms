@@ -1077,6 +1077,23 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(await auditRows('attendance.correction_request.withdrawn', r.id)).toHaveLength(1);
     });
 
+    it('withdraw: an account later linked to the same Person is not the requester (404)', async () => {
+      const p = await person([{ programId: w.programs.school }]);
+      const first = await actorWith(app, ['EMPLOYEE'], 'Synthetic First Account');
+      await prisma.user.update({ where: { id: first.user.id }, data: { personId: p.id } });
+      const r = corr(await create(first, missing(D, '10:30')), 201);
+      await prisma.user.update({ where: { id: first.user.id }, data: { personId: null } });
+      const second = await actorWith(app, ['EMPLOYEE'], 'Synthetic Second Account');
+      await prisma.user.update({ where: { id: second.user.id }, data: { personId: p.id } });
+      expect(shape(await withdraw(second, r.id, 1))).toEqual(
+        shape(await withdraw(second, randomUUID(), 1)),
+      );
+      problem(await withdraw(second, r.id, 1), 404, 'NOT_FOUND');
+      const rows = await prisma.$queryRaw<{ status: string }[]>`
+        SELECT status::text FROM attendance_correction_requests WHERE id = ${r.id}::uuid`;
+      expect(rows[0]!.status).toBe('SUBMITTED');
+    });
+
     it('at most 10 SUBMITTED requests per Person; withdrawing frees a place', async () => {
       const p = await employee([{ programId: w.programs.school }]);
       const ids: string[] = [];
