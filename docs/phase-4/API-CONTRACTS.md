@@ -115,7 +115,7 @@ All additive except the opaque preview-token format:
   - `from` and `to` (required local dates, at most 31 days inclusive);
   - `status` (default `OPEN`; OPEN, RESOLVED, DISMISSED or SUPERSEDED);
   - `type`, `programId`, `limit` (1–100, default 50) and `cursor` (opaque; issued only from returned rows).
-- **`programId`** matches assignment-owned exceptions owned by that program. It also matches Person-level exceptions of a Person with an assignment whose reliable program on the date is that program.
+- **`programId`** matches assignment-owned exceptions owned by that program. It also matches Person-level exceptions of a Person with an assignment whose reliable program on the date is that program. It is **required** for PROGRAM and ASSIGNED_PEOPLE readers (checkpoint §3.4: one program at a time; `400 VALIDATION_FAILED` otherwise) and optional for ORGANIZATION readers.
 - **Response:** `{items, nextCursor}`, ordered by `(localDate, id)`. There is no total count.
 
 **`GET /attendance/exceptions/:id`** (new, D4): the item, or `404`.
@@ -123,15 +123,17 @@ All additive except the opaque preview-token format:
 **Item visibility.** An item is visible when either:
 
 - the reader's `attendance.read` is ORGANIZATION-scoped; or
-- it covers every affected assignment on every affected date (D1, evaluated with `attendance.read`) and the type is not an OD-4 type.
+- the type is not an OD-4 type, and either
+  - it covers every affected assignment on every affected date (D1, evaluated with `attendance.read`), or
+  - the exception is Person-level, of a session-linked type (`MISSING_CLOCK_OUT`, `BREAK_END_MISSING`, `LONG_SESSION`, `REQUIRED_BREAK_NOT_TAKEN`), and its session holds a derived allocation piece the reader covers (the 4.5B-2 day-view rule, checkpoint §3.4). Such a reader sees it `MINIMAL` and is refused any change with `403` unless D1 also holds (AT77).
 
 `workforce.read_minors` is required for age-protected Persons. Both checks are applied in SQL. Three representations:
 
-| `visibility` | Who | Fields |
-| --- | --- | --- |
-| `FULL` | ORGANIZATION readers | Everything: subject ids, `details`, owner program, the resolution actor and reason |
-| `SCOPED` | PROGRAM or ASSIGNED_PEOPLE readers, assignment-owned exceptions | No `details`, no session, event, break or confirmation ids. Owner program, occurrence and resolution fields are included. |
-| `MINIMAL` | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions | Id, Person, local date, type, severity, status, version and timestamps only |
+| `visibility` | Who                                                             | Fields                                                                                                                    |
+| ------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `FULL`       | ORGANIZATION readers                                            | Everything: subject ids, `details`, owner program, the resolution actor and reason                                        |
+| `SCOPED`     | PROGRAM or ASSIGNED_PEOPLE readers, assignment-owned exceptions | No `details`, no session, event, break or confirmation ids. Owner program, occurrence and resolution fields are included. |
+| `MINIMAL`    | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions     | Id, Person, local date, type, severity, status, version and timestamps only                                               |
 
 **`POST /attendance/exceptions/:id/resolve`**
 
@@ -181,12 +183,12 @@ All additive except the opaque preview-token format:
 
 **Request body.** `localDate` is today or earlier, and the Person must have an assignment in effect on it (`409 ASSIGNMENT_NOT_IN_EFFECT` otherwise). `reason` is 5–500 characters. `kind` and `proposed`:
 
-| `kind` | `proposed` |
-| --- | --- |
-| `MISSING_PUNCH` | `{type: CLOCK_IN, CLOCK_OUT, BREAK_START or BREAK_END, occurredAt}`, an instant with an explicit offset, in the past, on `localDate` |
-| `WRONG_TIME` | `{eventId, correctedOccurredAt}`. The event is one of the requester's own clock or break events on `localDate`; the corrected instant is in the past. |
+| `kind`             | `proposed`                                                                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MISSING_PUNCH`    | `{type: CLOCK_IN, CLOCK_OUT, BREAK_START or BREAK_END, occurredAt}`, an instant with an explicit offset, in the past, on `localDate`                      |
+| `WRONG_TIME`       | `{eventId, correctedOccurredAt}`. The event is one of the requester's own clock or break events on `localDate`; the corrected instant is in the past.     |
 | `WRONG_ASSIGNMENT` | `{assignmentId, eventId?}`. The requester's own assignment in effect on `localDate`, and optionally an own event of the date. Accepting is deferred (D5). |
-| `OTHER` | `{}`. Accepting is deferred (D5). |
+| `OTHER`            | `{}`. Accepting is deferred (D5).                                                                                                                         |
 
 Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a missing one.
 

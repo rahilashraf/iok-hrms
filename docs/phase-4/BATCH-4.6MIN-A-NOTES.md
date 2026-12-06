@@ -1,0 +1,95 @@
+# Phase 4, Batch 4.6-min A — Attendance exception review and correction requests
+
+**Status:** implemented on `feature/phase-4-batch-4.6min-a-exceptions` from `main` `8b9c4a5`, Draft PR, awaiting review and separate merge authorization. **Batch 4.6-min B is not authorized** until its own technical design is approved. 4.6B, 4.8, O3 and R2 are not authorized.
+
+**Decisions:** OPEN-DECISIONS §0o (B1 direction, D1–D5, the split) and BATCH-4.6MIN-DESIGN-CHECKPOINT.md §3. **Contract:** the "Batch 4.6-min A" blocks of API-CONTRACTS §7 and §8. Verification: BATCH-4.6MIN-A-LOCAL-VERIFICATION.md. Review: BATCH-4.6MIN-A-SECURITY-REVIEW.md.
+
+## 1. Scope
+
+**In Batch A:**
+
+1. **Exceptions:** `GET /attendance/exceptions`, `GET /attendance/exceptions/:id`, `POST /attendance/exceptions/:id/resolve` (RESOLVED or DISMISSED), `POST /attendance/exceptions/:id/reopen` and `POST /attendance/exceptions/bulk-dismiss`.
+2. **Correction requests:** the `attendance_correction_requests` table and migration; `POST /me/attendance/correction-requests`, `POST /me/attendance/correction-requests/:id/withdraw`, `GET /attendance/correction-requests` and `POST /attendance/correction-requests/:id/reject`.
+3. The approved D1 authorization, D2 visibility, D3 separation of duties, D5 limit, and the audit records.
+
+**Not in Batch A:** event correction and void, the replacement-session mechanism and correction-request **acceptance** (Batch 4.6-min B, after design approval); approvals, recalculation preview/commit and allocation decisions (4.6B); `linkOccurrenceId` and `allocateToAssignmentId` on resolve (refused unless absent or `null`); any frontend; an employee's own list of requests (4.8). Nothing in Batch A changes evidence, sessions, allocations or the derivation.
+
+## 2. Exceptions
+
+### 2.1 One SQL definition
+
+`apps/api/src/attendance-review/review-scope.ts` builds every predicate. The list, the detail read and each write evaluate the same SQL, so a list never shows what a write would refuse to find, or the reverse.
+
+- **In effect** (`assignmentValidOnDateSql`, the 4.5B-2 rule): an ACTIVE assignment and engagement whose dates include the date. A CANCELLED one never counts.
+- **Covered pair** (assignment, date): PROGRAM — `historicalProgramCoveredSql` (the single reliable, non-reconstructed program on the date is one of the caller's current programs; a transfer day or unknown legacy context fails closed); or ASSIGNED_PEOPLE — the caller's current anchor supervises the assignment or its holder in a relationship in force on the date. ORGANIZATION covers everything.
+- **Affected dates** (`exceptionDatesSql`): the exception's date, every organization-local date its session spans (start date to the date of its end, or of its horizon while it has none; an end exactly at midnight does not touch the next date), and its event's date.
+- **D1** (`exceptionCoveredSql`):
+  - Person-level (`owner_program_id` NULL) and `UNAUTHORIZED_OVERLAP` (its partners are not stored): every assignment in effect on every affected date is covered, and every affected date has one. A date without an assignment needs ORGANIZATION.
+  - Assignment-owned: the Person's assignments in effect on the exception's date whose reliable program on that date is the owner program. There must be at least one, and all must be covered.
+  - The attendance mode, engagement type and evidence of an assignment are not consulted: a PRESENCE-only or volunteer assignment counts like any other.
+
+### 2.2 Visibility (D2)
+
+An item is visible to a reader when age protection allows it (`minorOkSql`, in SQL) and the Person is not MERGED, and:
+
+- the reader's `attendance.read` is ORGANIZATION-scoped (`FULL`); or
+- the type is not an OD-4 type (`HIDDEN_FROM_SCOPED`) and either
+  - D1 holds with `attendance.read` (`SCOPED` for assignment-owned, `MINIMAL` for Person-level), or
+  - the exception is Person-level, of a session-linked type (`MISSING_CLOCK_OUT`, `BREAK_END_MISSING`, `LONG_SESSION`, `REQUIRED_BREAK_NOT_TAKEN`), and its session holds a derived allocation piece the reader covers (`MINIMAL`). This is the 4.5B-2 day-view rule (`CLIPPED_SESSION_LINKED`, `covers`): never an UNSCHEDULED piece; supervision on the piece's date, or PROGRAM history when the piece's frozen program is the assignment's reliable program. Allocations exist only inside CLOSED sessions, so an open or unresolved session never qualifies, as in the day view.
+
+Unit-scoped readers must pass `programId` to the list (checkpoint §3.4). Cursors are built only from returned rows; there are no totals. A hidden, protected, missing or uncovered id is the same `404` body.
+
+### 2.3 Writes
+
+`AccessMutations.run` (shared access lock; MFA and grants re-read), then:
+
+1. `attendance.manage` reaches nothing (or, for reopen, `attendance.reopen` is not ORGANIZATION): `403`, audited.
+2. The caller's linked Person is the exception's Person: `403 SELF_ENTRY`, audited (`where: self_review`). No override, including ORGANIZATION and the Owner (D3). The check reads only the exception's immutable `person_id`, so it precedes the Person lock.
+3. Lock the Person row (`FOR NO KEY UPDATE`, the lock capture, manual entry and the derivation consumer take), then the exception row (`FOR UPDATE`).
+4. Not visible: `404`. Visible but D1 fails with `attendance.manage`: `403 FORBIDDEN`, audited (`where: attendance_exception_all_assignments`) — AT77.
+5. `version` differs: `409 CONFLICT`. Status does not allow it: `409 EXCEPTION_STATE`.
+6. Update and audit in the same transaction: `attendance.exception.resolved` / `.dismissed` (`details: type, localDate, previousStatus, version`, plus `bulk: true`), or `attendance.exception.reopened`, whose details keep the cleared resolution (`previousResolvedById`, `previousResolutionReason`, `previousResolvedAt`), because the database check requires reopen to clear the columns.
+
+**Bulk dismissal** runs in one transaction: it locks the Persons of every found item in ascending id order (`ORDER BY id FOR NO KEY UPDATE`), then decides each item by the single-item rules. Outcomes: DISMISSED, NOT_FOUND, FORBIDDEN, SELF_ENTRY, CONFLICT, EXCEPTION_STATE. FORBIDDEN and SELF_ENTRY items write an `access.denied` audit row in the transaction.
+
+**Reopen** is ORGANIZATION `attendance.reopen` only (P4-D18). The derivation never re-raises a dismissed cause: the dedupe key stays unique across OPEN, RESOLVED and DISMISSED (AT78).
+
+### 2.4 Database (defence in depth)
+
+`attendance_exception_guard` is replaced with its previous body unchanged, plus one rule before the SUPERSEDED block: a change of status to RESOLVED or DISMISSED is refused when the `resolved_by_id` account is linked to the exception's Person. The reopening actor is not stored on the row, so self-reopen is refused by the API only.
+
+## 3. Correction requests
+
+- **Submit** (SELF `attendance.read`, linked non-MERGED Person, `Idempotency-Key` with scope `POST /me/attendance/correction-requests`): the Person row is locked; the date is today or earlier; an assignment must be in effect on it (`409 ASSIGNMENT_NOT_IN_EFFECT`); every id in `proposed` must be the requester's own on that date (otherwise the same `400 VALIDATION_FAILED` as an unknown id); instants must be in the past and on `localDate`; at most 10 SUBMITTED requests (`409 CORRECTION_REQUEST_LIMIT`, checked under the Person lock and again by the insert trigger).
+- **Withdraw:** only the requesting account while linked to the same Person (otherwise `404`); version; SUBMITTED only.
+- **List** (`attendance.manage`): ORGANIZATION sees all; unit-scoped managers see a request only when D1 holds for every assignment in effect on its date. Age protection in SQL. Keyset paging, no totals.
+- **Reject** (`attendance.manage`): refused with `403 SELF_APPROVAL` (audited, `where: self_decision`) when the caller is the requesting account or is linked to the request's Person, whatever the scope (no override). Then the Person lock, D1 and age protection (`404`), version and state.
+- **Requester view:** `decidedByUserId` is always `null` in SELF responses (P4-D19).
+- **Accept** has no route (Batch B). `WRONG_ASSIGNMENT` and `OTHER` remain non-acceptable until the engine exists (D5).
+
+**Migration `20261206120000_attendance_correction_requests`:** two enums; the table (content columns immutable; a CHECK per status; `ACCEPTED` requires `result_event_id`, a correction event of the same Person); indexes for the open count, the status queue and the Person; the guard trigger (insert only SUBMITTED by an account linked to the Person, at most 10 SUBMITTED; a decided or withdrawn request never changes; a decider is never the requester nor linked to the Person); no delete and no truncate. It is additive. Existing rows of other tables are untouched, and the replaced exception guard accepts every transition it accepted before except a self-review.
+
+## 4. Interpretations and deviations (for Owner acknowledgment)
+
+1. **SCOPED items carry no `details` and no subject ids.** Checkpoint §3.4 allows assignment-owned items "with details, times clipped". Clipping the stored `details` would duplicate the day-view clipping in a second place. Batch A shows less instead: clipped times remain available in the 4.5B-2 day view. This is narrower, never wider.
+2. **A partial coverer of a Person-level exception that is not session-linked, or whose session has no covered piece, gets `404`** (not visible), and a visible one gets `403` on write. This follows §3.4 (visibility) and §3.7 (refusal order). §1's summary of the manual-entry precedent ("partial coverage gives 403") applies to manual entry, which has no visibility step.
+3. **`SELF_ENTRY` precedes visibility.** An actor can learn that an id is an exception about themselves; it concerns their own data.
+4. **`programId` is required for unit-scoped exception lists**, including supervisors (§3.4). It is not required for the correction-request list (§3.4 does not ask for it there).
+5. **OD-4 types are effectively ORGANIZATION-only to resolve**, because unit-scoped readers can never see them.
+6. **Resolve, dismiss and reopen** use the optimistic `version`, not an `Idempotency-Key`; a retry of a committed change answers `409`.
+7. **The organization is a singleton** (`organizations_singleton_key`). "Cross-organization" isolation is tested as ids of other Persons and programs, which answer exactly like ids that do not exist.
+
+## 5. Residuals
+
+- **Protected-Person reads of the queue are not audited** (the 4.5B-2 day read audits them, OD-10). The queue shows no times or details to unit-scoped readers; whether to audit them is an Owner decision.
+- **OD-7 stale-derivation filtering is not applied to the queue.** The day view hides derivation exceptions whose owner day is not derived; the queue lists them by status.
+- **No self-list of an employee's requests** (frontend and route are 4.8).
+- **Read-path performance at scale is unmeasured.** Lists are bounded (31 days, 100 rows, a program for unit readers) and indexed by status and date; no performance gate covers these routes.
+- **The four mandatory performance gates remain open** under the approved development-only deferral (§0n); they are not waived. The only change on a measured path is one added condition in `attendance_exception_guard`; see the verification report for the paired comparison.
+
+## 6. Files
+
+- Contracts: `packages/contracts/src/attendance-exceptions.ts`, `attendance-corrections.ts`, `problem.ts` (4 codes), `audit.ts` (6 actions), `index.ts`, tests in `attendance-review.spec.ts`.
+- API: `apps/api/src/attendance-review/` (scope SQL, services, controllers, module), `app.module.ts`, `common/errors/app-exception.ts`; type-only widening of the date parameter (`SqlDate = string | Prisma.Sql`) in `workforce/scope-coverage.ts`, `attendance/assignment-context.ts` and `attendance-read/attendance-read-access.ts` (string callers produce identical SQL).
+- Database: `prisma/schema.prisma`, migration `20261206120000_attendance_correction_requests`.
+- Tests: `test/attendance-review.int-spec.ts` (43 cases), the AT77 parity case at the end of `test/attendance-day-read.int-spec.ts` (real capture, scheduling and derivation), `test/route-protection.int-spec.ts` (9 routes).
