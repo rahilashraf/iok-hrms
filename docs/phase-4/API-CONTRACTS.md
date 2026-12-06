@@ -58,6 +58,8 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 | `POST /attendance/identities/:personId/unlock` | same                                                                                                                                                   | `{reason}`. Audit.                                                                                                                                                                                                            |
 | `POST /me/attendance/pin`                      | SELF, password + TOTP step-up (P4-D4)                                                                                                                  | `{currentPassword, totpCode, newPin}`: step-up verified in the same request (review F15), validated by the PIN rules                                                                                                          |
 
+**Self-administration (OPEN-DECISIONS §0r item 1, review F2).** The administrator routes `number`, `pin`, `unlock`, `suspend` and `restore` refuse, with `403 SELF_ENTRY`, an account that is linked to the Person, was linked to the Person, or whose link history cannot be verified (the D3 assessment of §8). There is no override, including for ORG scope or the Owner. The refusal is audited as `access.denied` with `{where: "self_pin_administration", basis}`. It is checked after coverage, so a caller without coverage gets the existing response and no new information. `GET` is unchanged. A Person sets their own PIN through the SELF route with step-up (`/me/attendance/pin`); anything else is done by another administrator.
+
 **As implemented in Batch 4.2:** BATCH-4.2-NOTES §3 is the authoritative contract. Additions to the tables above: `GET /attendance/kiosk-networks/:workLocationId`; `POST /kiosk/rotate` (4.2-Q1); `POST /attendance/identities/:personId/suspend` and `…/restore` (4.2-Q3); `re-enroll` answers `{enrollmentCode, expiresAt, purpose, device}`; the number route takes an optional chosen `attendanceNumber` (4.2-Q4); `POST /attendance/kiosks` uses the no-store replay; new error codes `DEVICE_SUSPENDED`, `ROTATION_INVALID`, `ATTENDANCE_NUMBER_UNAVAILABLE`, `ATTENDANCE_NUMBER_EXHAUSTED`, `ATTENDANCE_NUMBER_REQUIRED`. Device requests are signed with text **V2**, whose line 6 binds `X-Kiosk-Interaction` by its SHA-256 (closeout); `POST /kiosk/end-interaction` requires the signed header and takes no body. `POST /kiosk/actions` is **not** implemented (4.3); the identify `state` is always NONE/NONE until then.
 
 ## 5. Attendance capture and corrections (web, administrators)
@@ -224,6 +226,7 @@ Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a mi
 
 - The decider must not be the requesting account, nor an account that is or was linked to the request's Person, nor one whose link history cannot be verified: `403 SELF_APPROVAL`, with no override, even for ORGANIZATION scope or the Owner (OPEN-DECISIONS §0p item 3). A database trigger also enforces the requester and current-link part.
 - Then the D1 coverage rule, the version and the state, with the same refusal order as for exceptions.
+- **Protected-Person read audit** (OPEN-DECISIONS §0r item 2): when the request's Person is age-protected today, a successful rejection also writes one `attendance.correction_request.protected_viewed` event (subject the Person, `{view: "attendance_correction_requests", operation: "reject", items: 1}`), in the same transaction, after the revalidation. If it cannot be written, the rejection rolls back and the response is a generic `503 SERVICE_UNAVAILABLE` with no data. The `rejected` event is unchanged.
 
 **The request resource:** `{id, personId, localDate, kind, proposed, reason, status, version, submittedAt, withdrawnAt, decidedAt, decisionReason, decidedByUserId}`. In SELF responses, `decidedByUserId` is always `null` (P4-D19: role, not name).
 
@@ -232,7 +235,7 @@ Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a mi
 - `attendance.correction_request.submitted`;
 - `attendance.correction_request.withdrawn`;
 - `attendance.correction_request.rejected`;
-- `attendance.correction_request.protected_viewed` (reviewer list reads; above).
+- `attendance.correction_request.protected_viewed` (reviewer list reads and protected rejections; above).
 
 **New error codes (D4):**
 

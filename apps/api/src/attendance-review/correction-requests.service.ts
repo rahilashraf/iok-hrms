@@ -528,6 +528,29 @@ export class CorrectionRequestsService {
           },
           tx,
         );
+        // PR #56 final closure, review F5: the response releases the request of the Person, so
+        // when that Person is age-protected today it is also a protected read, recorded
+        // separately (the rejection audit above is unchanged). Same transaction: authorization
+        // (`decidable()`, under the shared access lock and the row locks) is already current.
+        // A failed write rolls the rejection back and is a generic 503: nothing is released.
+        const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+          SELECT ${protectedPersonSql(Prisma.sql`${o.person_id}::uuid`, today)} AS protected`;
+        if (prot[0]?.protected === true) {
+          try {
+            await this.audit.record(
+              {
+                action: 'attendance.correction_request.protected_viewed',
+                outcome: 'SUCCESS',
+                actor: { type: 'USER', userId: auth.user.id },
+                subject: { type: 'person', id: o.person_id },
+                details: { view: 'attendance_correction_requests', operation: 'reject', items: 1 },
+              },
+              tx,
+            );
+          } catch {
+            throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+          }
+        }
         return toRequest(updated[0]!, false);
       },
       { lock: 'shared' },

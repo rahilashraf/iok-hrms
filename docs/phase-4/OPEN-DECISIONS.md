@@ -555,6 +555,14 @@ The Owner reviewed the Batch 4.6-min A security report and decided the following
 6. **Testing:** $0. All relevant suites, tests showing that v7 timestamps cannot be recovered through exposed MINIMAL ids or cursors, a paired comparison against `main`, the original thresholds, and the development-only performance deferral (§0p item 5) unchanged; no performance acceptance claimed. Another independent security review.
 7. **Delivery:** commit to the PR #56 branch; automatic CI only. No merge, deploy, paid infrastructure, PR #50 change, Batch B or Phase 4.8.
 
+## 0r. PR #56 final security closure (2026-12-06)
+
+The Owner approved two security objectives from the §0q review. Implementation: BATCH-4.6MIN-A-NOTES.md §9.
+
+1. **Kiosk PIN and attendance-number administration (review F2):** prevent self-action bypasses through account unlinking or historical account associations. The administrator routes (`number`, `pin`, `unlock`, `suspend`, `restore`) now refuse an account that is, or was, linked to the Person, or whose link history cannot be verified: `403 SELF_ENTRY`, audited. The same D3 assessment is reused. Recovery is preserved: another administrator handles it, and the Person sets their own PIN through the approved step-up route (PERMISSIONS-AND-SCOPES "PIN issuance to oneself"; 4.2-Q3). This enforces an approved contract, so no contract conflict was found. Status: implemented.
+2. **Correction-request rejection (review F5):** when the rejected request's Person is age-protected today, one minimal `attendance.correction_request.protected_viewed` row (`operation: "reject"`) is written in the rejection's transaction, separately from the unchanged `rejected` row. If it cannot be written, the rejection rolls back with a generic `503`. No migration. Status: implemented.
+3. **Testing and delivery:** $0, automatic CI only, the performance gates and deferral unchanged. No merge, deploy, PR #50 change, Batch B or Phase 4.8.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

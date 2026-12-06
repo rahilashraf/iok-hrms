@@ -1776,6 +1776,132 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
         }
         expect(await viewed(minor.id)).toHaveLength(before);
       });
+
+      describe('rejection response (PR #56 F5)', () => {
+        const rejectedRows = (id: string) =>
+          auditRows('attendance.correction_request.rejected', id);
+
+        it('rejecting a protected Person’s request records the rejection and, separately, one minimal protected read', async () => {
+          const m = corr(await create(minor.actor, missing(CD, '10:10')), 201);
+          const before = (await viewed(minor.id)).length;
+          const res = corr(await reject(weekendMinorsRev, m.id));
+          expect(res).toMatchObject({ id: m.id, status: 'REJECTED', version: 2 });
+          // The rejection audit is unchanged.
+          const rejected = await rejectedRows(m.id);
+          expect(rejected).toHaveLength(1);
+          expect(rejected[0]!.details).toMatchObject({ kind: 'MISSING_PUNCH', version: 2 });
+          const rows = await viewed(minor.id);
+          expect(rows).toHaveLength(before + 1);
+          expect(rows.at(-1)).toMatchObject({
+            actorUserId: weekendMinorsRev.user.id,
+            subjectType: 'person',
+            outcome: 'SUCCESS',
+          });
+          expect(rows.at(-1)!.details).toEqual({
+            view: 'attendance_correction_requests',
+            operation: 'reject',
+            items: 1,
+          });
+          const stored = JSON.stringify(rows.at(-1)!.details);
+          for (const leak of [m.id, CD, 'MISSING_PUNCH', m.reason])
+            expect(stored).not.toContain(leak);
+          // The response carries nothing new.
+          expect(Object.keys(res).sort()).toEqual(Object.keys(m).sort());
+        });
+
+        it('an adult’s rejection, and refused or failed rejections, write no protected read', async () => {
+          const a1 = corr(await create(adult.actor, missing(CD, '10:20')), 201);
+          const beforeAdult = (await viewed(adult.id)).length;
+          corr(await reject(weekendMinorsRev, a1.id));
+          expect(await viewed(adult.id)).toHaveLength(beforeAdult);
+
+          const m = corr(await create(minor.actor, missing(CD, '10:30')), 201);
+          const before = (await viewed(minor.id)).length;
+          problem(await reject(weekendRev, m.id), 404, 'NOT_FOUND'); // no read_minors
+          problem(await reject(weekendMinorsRev, m.id, 7), 409, 'CONFLICT'); // stale
+          corr(await reject(weekendMinorsRev, m.id));
+          problem(await reject(weekendMinorsRev, m.id, 2), 409, 'CORRECTION_REQUEST_STATE');
+          // Only the one successful rejection was a protected read.
+          expect(await viewed(minor.id)).toHaveLength(before + 1);
+        });
+
+        it('a failed protected-read audit rolls the rejection back: generic 503, no data, nothing changed', async () => {
+          const m = corr(await create(minor.actor, missing(CD, '10:40')), 201);
+          const before = (await viewed(minor.id)).length;
+          await prisma.$executeRawUnsafe(`
+            CREATE OR REPLACE FUNCTION test_fail_reject_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.action = '${ACTION}' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF;
+              RETURN NEW;
+            END $$`);
+          await prisma.$executeRawUnsafe(
+            `CREATE TRIGGER test_fail_reject_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_fail_reject_audit()`,
+          );
+          try {
+            const res = await reject(weekendMinorsRev, m.id);
+            problem(res, 503, 'SERVICE_UNAVAILABLE');
+            expect(res.text).not.toContain(m.reason);
+            const keys = Object.keys(JSON.parse(res.text) as object);
+            for (const k of ['personId', 'proposed', 'reason', 'localDate'])
+              expect(keys).not.toContain(k);
+          } finally {
+            await prisma.$executeRawUnsafe(`DROP TRIGGER test_fail_reject_audit ON audit_events`);
+            await prisma.$executeRawUnsafe(`DROP FUNCTION test_fail_reject_audit()`);
+          }
+          // One transaction: the rejection and its audit rolled back with the failed read audit.
+          const row = await prisma.$queryRaw<{ status: string; version: number }[]>`
+            SELECT status::text AS status, version FROM attendance_correction_requests
+            WHERE id = ${m.id}::uuid`;
+          expect(row[0]).toEqual({ status: 'SUBMITTED', version: 1 });
+          expect(await rejectedRows(m.id)).toHaveLength(0);
+          expect(await viewed(minor.id)).toHaveLength(before);
+          // And then it works.
+          corr(await reject(weekendMinorsRev, m.id));
+          expect(await viewed(minor.id)).toHaveLength(before + 1);
+        });
+
+        it('authorization is revalidated in the rejecting transaction: a grant revoked while it waits releases nothing', async () => {
+          const m = corr(await create(minor.actor, missing(CD, '10:50')), 201);
+          const before = (await viewed(minor.id)).length;
+          const r = await scopedActor(
+            app,
+            'Revoked Minors Decider',
+            minorsReviewerRole,
+            'PROGRAM',
+            w.programs.weekend,
+          );
+          const holder = await connect(process.env.DATABASE_URL);
+          try {
+            await holder.query('BEGIN');
+            await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+              ACCESS_CONTROL_LOCK_KEY.toString(),
+            ]);
+            const pending = reject(r, m.id).then((x) => x);
+            let waiting = false;
+            for (let i = 0; i < 400 && !waiting; i++) {
+              const n = await prisma.$queryRaw<{ n: bigint }[]>`
+                SELECT count(*) AS n FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+              waiting = Number(n[0]?.n ?? 0) > 0;
+              if (!waiting) await new Promise((r2) => setTimeout(r2, 10));
+            }
+            expect(waiting).toBe(true);
+            await holder.query(
+              "UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE user_id = $1",
+              [r.user.id],
+            );
+            await holder.query('COMMIT');
+            const res = await pending;
+            expect(res.status).toBeGreaterThanOrEqual(400);
+            expect(res.text).not.toContain(m.reason);
+          } finally {
+            await holder.query('ROLLBACK').catch(() => undefined);
+            await holder.end();
+          }
+          expect(await viewed(minor.id)).toHaveLength(before);
+          expect(await rejectedRows(m.id)).toHaveLength(0);
+        });
+      });
     });
 
     it('never decided by the requester: neither the requesting account nor any account linked to the Person', async () => {

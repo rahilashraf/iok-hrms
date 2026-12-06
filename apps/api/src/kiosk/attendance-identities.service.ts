@@ -20,6 +20,13 @@ import { IdempotencyService } from '../common/idempotency/idempotency.service.js
 import { localDate } from '../common/local-date.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import { Prisma } from '../generated/prisma/client.js';
+import {
+  LINK_HISTORY_UNVERIFIED,
+  type SelfBasis,
+  selfBasis,
+  selfLinks,
+  unattributedPersons,
+} from '../attendance-review/self-links.js';
 import { linkedPersonId } from '../notifications/self-link.js';
 import {
   assertReaches,
@@ -37,6 +44,26 @@ type Tx = Prisma.TransactionClient;
 const NOT_FOUND = 'No attendance identity is available for this Person.';
 const STALE = 'The record was changed by someone else. Reload it and try again.';
 const NUMBER_SPACE = 100_000;
+const SELF_PIN =
+  'You cannot manage your own attendance number or PIN. Set your own PIN in My Attendance; another administrator handles anything else.';
+
+/**
+ * PR #56 final closure, review F2 (PERMISSIONS-AND-SCOPES §4: "PIN issuance to oneself —
+ * refused"): administrative number, PIN, unlock, suspend and restore operations are never
+ * performed on a Person the caller's account is, or was, linked to, nor by an account whose link
+ * history cannot be verified (`self-links.ts`, D3 with history). Audited, no override.
+ */
+function selfRefusal(personId: string, basis: SelfBasis): AccessRefusal {
+  return new AccessRefusal(
+    'SELF_ENTRY',
+    basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_PIN,
+    {
+      action: 'access.denied',
+      details: { required: ['attendance.manage_pins'], where: 'self_pin_administration', basis },
+      subject: { type: 'workforce.person', id: personId },
+    },
+  );
+}
 
 interface IdentityRow {
   person_id: string;
@@ -358,6 +385,33 @@ export class AttendanceIdentitiesService {
    * Batch 4.3).
    */
   private async authorize(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    personId: string,
+    mode: 'read' | 'manage',
+  ): Promise<void> {
+    // The current link is refused first (it concerns the caller's own Person: nothing to hide).
+    if (
+      mode === 'manage' &&
+      typeof auth.user.personId === 'string' &&
+      auth.user.personId.toLowerCase() === personId.toLowerCase()
+    ) {
+      throw selfRefusal(personId, 'current');
+    }
+    await this.authorizeCoverage(tx, auth, grants, personId, mode);
+    if (mode === 'read') return;
+    // After the Person is shown reachable and fully covered (a refusal never reveals a Person the
+    // caller cannot see), under the shared access lock that link changes take exclusively.
+    const basis = selfBasis(
+      await selfLinks(tx, auth.user.id),
+      personId,
+      await unattributedPersons(tx, [personId]),
+    );
+    if (basis !== null) throw selfRefusal(personId, basis);
+  }
+
+  private async authorizeCoverage(
     tx: Tx,
     auth: AuthContext,
     grants: readonly EffectiveGrant[],

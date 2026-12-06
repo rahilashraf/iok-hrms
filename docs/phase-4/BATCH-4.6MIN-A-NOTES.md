@@ -257,6 +257,69 @@ The paired comparison and the independent review of these changes: BATCH-4.6MIN-
 ### 8.6 Open items after §0q
 
 1. **Historical UUIDv7 exception rows** (§8.1): decision needed. Recommended: option (a), the guard migration.
-2. **Kiosk identity administration** (review F2): number and PIN issuance have no self or history rule. A formerly linked manager could issue a PIN for their former Person. Recommended: apply `selfBasis` to issuance, unlock and restore. Needs an Owner decision, because it changes a permission outside the authorized routes.
-3. **Reject response of a protected Person** (review F5): it is audited only as `attendance.correction_request.rejected`, with the request as subject. Options: an additional `protected_viewed` row, or the Person in the reject audit. Needs a decision, because it changes the audit contract of a mutation.
+2. **Kiosk identity administration** (review F2): **resolved, §9.1.** Before: number and PIN issuance had no self or history rule. A formerly linked manager could issue a PIN for their former Person. Recommended: apply `selfBasis` to issuance, unlock and restore. Needs an Owner decision, because it changes a permission outside the authorized routes.
+3. **Reject response of a protected Person** (review F5): **resolved, §9.2.** Before: it was audited only as `attendance.correction_request.rejected`, with the request as subject. Options: an additional `protected_viewed` row, or the Person in the reject audit. Needs a decision, because it changes the audit contract of a mutation.
 4. **Link-history table** (PR56-LINK-HISTORY-DESIGN.md) and **remediation procedure** (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md): awaiting approval.
+
+## 9. Final security closure (OPEN-DECISIONS §0r)
+
+### 9.1 Kiosk PIN and attendance-number administration (review F2)
+
+**Contract basis.** PERMISSIONS-AND-SCOPES already says "PIN issuance to oneself: Refused; self-service PIN uses the SELF route with password plus TOTP step-up (review F15)". OPEN-DECISIONS 4.2-Q3 lets employees set or reset their own PIN through the step-up flow, but not restore a suspended credential. The change enforces these and extends them to former and unverifiable links. No approved contract or recovery semantics conflict, so no Owner stop was needed.
+
+**Rule** (`src/kiosk/attendance-identities.service.ts`, `authorize`). It applies to the administrator routes `number`, `pin`, `unlock`, `suspend` and `restore`:
+
+1. Current link (`auth.user.personId`) to the Person: `403 SELF_ENTRY`, checked first. A self request reveals nothing.
+2. The existing coverage check (`attendance.manage_pins`, ORG or every current assignment for writes), unchanged. A caller without coverage gets the existing `404`/`403`, so the history check cannot be used to probe Persons out of scope.
+3. The D3 assessment (`selfBasis(selfLinks, unattributedPersons)`), in the same transaction under the shared access lock taken by link changes. `current`, `history` or `unverified`: `403 SELF_ENTRY`. The detail for `unverified` is the shared "cannot be verified" text.
+
+Every refusal is audited after rollback as `access.denied` with `{required: ["attendance.manage_pins"], where: "self_pin_administration", basis}` and the Person as subject. There is no override, including for ORG scope or the Owner. For `pin`, the check runs before the idempotency record, so a refused issuance stores nothing. `GET` and the SELF route `/me/attendance/pin` are unchanged.
+
+**Recovery preserved (tested):**
+
+- another administrator issues, unlocks, suspends or restores;
+- the Person sets their own PIN with step-up (`SELF_SET`);
+- a formerly linked administrator still administers unrelated Persons.
+
+**Limitations:**
+
+- a sole administrator cannot assign their own attendance number or restore their own credential. A second administrator with `attendance.manage_pins` is required (PERMISSIONS-AND-SCOPES refuses self-issuance; 4.2-Q3 refuses self-restore).
+- An account whose history is unverified is refused PIN administration for **every** Person (fail closed). Remediation follows PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md.
+- A Person with an unattributable link record cannot have PIN administration by anyone until remediated (§5 of that procedure).
+
+**Tests** (`test/kiosk-authentication.int-spec.ts`, "self-administration and account link history"). 7 new tests:
+
+- currently linked (all five routes refused, identity unchanged, recovery by another admin and self-set);
+- formerly linked;
+- relinked;
+- unverifiable (raw link, silent unlink);
+- unattributable record;
+- non-disclosure (out of scope, partial coverage);
+- issuance racing an unlink (three rounds; the PIN is never set).
+
+Existing fixtures now link through `fixtureLink`, which records the audit row the API writes. Raw-SQL links would correctly make those accounts unverified. Mutation check: with the history reduced to the current link, 5 of the 7 tests fail.
+
+### 9.2 Protected correction-request rejection (review F5)
+
+In `CorrectionRequestsService.reject`, after the existing `attendance.correction_request.rejected` row (unchanged), the service evaluates `protectedPersonSql` for the request's Person in the same transaction. That runs after the revalidation (`decidable()` under the shared access lock and the row lock). When the Person is protected, it writes one `attendance.correction_request.protected_viewed` row:
+
+- actor;
+- subject `{type: "person", id}`;
+- details `{view: "attendance_correction_requests", operation: "reject", items: 1}`: no names, dates, reasons or proposals.
+
+If the write fails, the whole rejection rolls back and the response is a generic `503 SERVICE_UNAVAILABLE` with no data. The response shape is unchanged, and no migration was made.
+
+**Tests** (`test/attendance-review.int-spec.ts`, "rejection response (PR #56 F5)"). 4 new tests:
+
+- protected: both rows, minimal details, no leaks;
+- adult, missing coverage, stale version and wrong state: no protected row;
+- audit-failure trigger: `503`, the request stays SUBMITTED v1 with no `rejected` row, and a retry succeeds;
+- grant revoked while waiting on the access lock: refused, and nothing is written.
+
+Mutation checks: with the audit skipped, 3 tests fail; with the failure swallowed, the rollback test fails.
+
+**Remaining gap (not in the §0r scope, recommendation only).** The exception `resolve`, `reopen` and bulk write responses can contain an item of a protected Person. Those reads are audited by the mutation's own event, not by a `protected_viewed` row. Extending the same pattern there needs an Owner decision.
+
+### 9.3 Performance
+
+F2 and F5 change only the identity administration and reject routes, and no gate measures either. Kiosk identify, capture, presence, jobs and derivation are unchanged, so no new paired run was required. The manual-entry overhead of the history check (§0q) is in LOCAL-VERIFICATION §6.1: about +1.5 ms p50 and +5–8 ms p95 in development, not gated. The gates and the development-only deferral are unchanged. No reference-hardware acceptance is claimed.
