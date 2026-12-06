@@ -26,7 +26,7 @@ The full sequence (`install → format → lint → typecheck → unit → migra
 1. **`attendance-day-read.int-spec.ts`, AT77 parity case.** Signing in the same MFA actor twice inside one 30-second TOTP step is refused (one-time code reuse). The test now advances its manual clock 31 s before each sign-in. Test-only; the product behaviour is correct.
 2. **`phase2-acceptance.int-spec.ts`, A18.** The allowlist of attendance-policy tables did not include the new `attendance_correction_requests` table. It was added with a comment. The check itself was not relaxed.
 
-Both specs then passed (40/40). Final full integration run: INTEGRATION_FINAL.
+Both specs then passed (40/40). Final full integration run on a freshly created database (`pnpm test:integration`, including the database guard and `prisma migrate deploy`): **124 files, 1603 tests, all passed.** A rerun on the same database without resetting it gave 3 failures in `people*.int-spec.ts`. Those specs, unchanged from `main`, use fixed synthetic work phone numbers, so the second run's Persons match the first run's as duplicates (`409`). They pass on a fresh database; this is a property of the existing specs, not of Batch A.
 
 ## 3. Paired performance comparison against `main` (§0n(a))
 
