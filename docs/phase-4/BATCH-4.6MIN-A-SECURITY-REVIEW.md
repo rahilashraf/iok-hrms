@@ -56,3 +56,49 @@ gitleaks over the full history of every ref: **563 commits scanned, no leaks fou
 | F9  | Info     | Fixtures record `SYSTEM`/`SEED` link events; random ids could not exercise F1.                                                                                                                                                                                                                                        | Deterministic F1 tests added; the check reads no actor or source field.                                                                                                                                                                                                                                           |
 
 **Mutation checks of the fixes:** removing each of the F1 redaction fix, the unattributable-record rule, the F3 rule and the F4 ordering makes its new test fail (4 of 4).
+
+## 6. Review of the final Owner security decisions (OPEN-DECISIONS §0q), commit `3c4370e`
+
+**Method.** A third independent, read-only review of commit `3c4370e` against `cd64bf2`. The reviewer had the code and the Owner's requirements, not the implementer's conclusions. It covered every exception insert path, MINIMAL fields and cursors, manual-entry ordering, locking and idempotency, other attendance mutation routes, the correction-request audit, the two design documents and the new tests. **No High-severity issue was found.**
+
+**Checked with no issue found:**
+
+- Random ids:
+  - `raiseException` is the only exception insert; no SQL function or trigger inserts exceptions, and no foreign key references the id;
+  - no code orders exception ids as a proxy for time;
+  - MINIMAL items carry no other creation-time channel;
+  - the v7 version-nibble test is correct.
+- Manual entry:
+  - an unreachable Person still gets the generic `404` before any history query;
+  - link changes are exclusive, entry is shared;
+  - a refusal rolls back the idempotency row.
+- Correction-request audit:
+  - revalidation only narrows;
+  - failures are generic `503`s without data;
+  - the response shape is unchanged.
+- Design and procedure documents:
+  - cited routes, audit actions, triggers and indexes exist, and the Postgres features are used correctly;
+  - no step allows self-remediation, history rewriting or an override.
+- Tests are not vacuous: they fail with v7 ids, without the audit, or without the history rule.
+
+| ID  | Severity         | Finding                                                                                                                                                                                                                                                       | Disposition                                                                                                                                                                                                                                        |
+| --- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Medium (design)  | Link-history design §4.2: the `SET LOCAL iok.link_path='api'` marking can be spoofed by any session of the runtime role, which can also write a matching audit row. The claim that a direct change "can neither erase history nor gain trust" was too strong. | **Fixed in the design.** The marking is informational only. A `DIRECT` row is a reliable negative signal. Provenance against the runtime role needs the role separation in §6. The audit-trail cross-check is permanent. No implementation exists. |
+| F2  | Low              | Kiosk identity administration (`/attendance/identities/:personId/number`, `/pin`, …) has no self or history rule. A formerly linked manager can issue a PIN for the former Person and capture attendance for them at a kiosk.                                 | **Not changed** ("do not alter unrelated permissions"). Reported for an Owner decision: apply `selfBasis` to number and PIN issuance (and unlock or restore).                                                                                      |
+| F3  | Info             | The current-link manual-entry refusal is a plain `403` without an audit row (unchanged from `main`); the history and unverified refusals are audited.                                                                                                         | Accepted; documented. Unchanged behaviour on `main`.                                                                                                                                                                                               |
+| F4  | Info             | An `unverified` refusal tells an authorized manager that a reachable Person has an unattributable link record.                                                                                                                                                | Accepted: given only after reachability, and the fact concerns the account-link audit trail, not attendance.                                                                                                                                       |
+| F5  | Low              | The reject response returns the full request of a protected Person. It is audited as `attendance.correction_request.rejected` with the request as subject, so a search of protected-Person reads by Person subject misses it.                                 | **Not changed** (mutation audit contract). Reported: the request row links the event to the Person. A `protected_viewed` row on reject, or the Person in the reject details, needs a decision.                                                     |
+| F6  | Low (design)     | Design §6: "refused by privileges" holds only with the role separation; today the runtime role owns the tables, and `SECURITY DEFINER` adds nothing for the same role.                                                                                        | **Fixed in the design** (the table row qualified).                                                                                                                                                                                                 |
+| F7  | Low (design)     | Design: `now()` is the transaction start, so an unlink that waited for a link could record `unlinked_at < linked_at` and fail its CHECK.                                                                                                                      | **Fixed in the design** (`clock_timestamp()`).                                                                                                                                                                                                     |
+| F8  | Info (design)    | A `P → P` update of `person_id` fires the trigger and its handling was unstated.                                                                                                                                                                              | **Fixed in the design** (no-op).                                                                                                                                                                                                                   |
+| F9  | Info (procedure) | The Owner approval in the remediation procedure is procedural, not enforced; there was no approver when the Owner's own account is affected.                                                                                                                  | **Fixed in the procedure:** an enforcement note (approval checked against the audit trail afterwards) and an approver outside the HRMS when the Owner is affected.                                                                                 |
+| F10 | Low (test)       | The "entry racing a relink" test accepted `401`, so most runs might never exercise the history refusal.                                                                                                                                                       | **Fixed:** after the race, the account signs in again and must be refused for its former Person on the `history` basis, whichever commit came first.                                                                                               |
+
+**Mutation checks (§0q changes):**
+
+| Mutant                                     | Result                                                                                       |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `uuid7(now)` restored                      | The item 1 test fails.                                                                       |
+| Manual entry refuses the current link only | 6 of 8 manual-entry tests fail. The other two are the current-link and non-disclosure cases. |
+| Correction-request audit skipped           | 3 of 3 fail.                                                                                 |
+| Revalidation result ignored                | The revocation test fails.                                                                   |

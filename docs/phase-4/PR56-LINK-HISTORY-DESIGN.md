@@ -62,11 +62,15 @@ The two open-row indexes mirror the existing `users_person_id_key` and the "unli
 ## 4. Maintenance (triggers)
 
 1. **Recording trigger.** An `AFTER INSERT OR UPDATE OF person_id ON users FOR EACH ROW` trigger, owned by the migration role and `SECURITY DEFINER` with a fixed `search_path`:
-   - `NULL → P`: insert an open row (`linked_at = now()`, `link_txid = pg_current_xact_id()`);
-   - `P → NULL`: close the open row for `(user, P)` (`unlinked_at = now()`);
+   - `NULL → P`: insert an open row (`linked_at = clock_timestamp()`, `link_txid = pg_current_xact_id()`);
+   - `P → NULL`: close the open row for `(user, P)` (`unlinked_at = clock_timestamp()`). `clock_timestamp()`, not `now()`: `now()` is the transaction start, so an unlink whose transaction began before the link it waited for (on the lock) would otherwise get `unlinked_at < linked_at` and fail `upl_order` (review F7);
+   - `P → P` (an `UPDATE OF person_id` that does not change the value): no-op (review F8);
    - `P → Q`: the existing guard already refuses this. If it ever happens, the trigger closes P's row and opens Q's;
    - a closing step that finds no open row raises an exception, so the `users` change rolls back. No silent gap is possible.
-2. **Source marking.** `AccountLinkService` sets a transaction-local setting (`SET LOCAL iok.link_path = 'api'`) before it writes. The trigger records `API` when the setting is present and `DIRECT` otherwise. The setting carries no secret: it only marks the approved code path. A direct write is still recorded. D3 treats any `DIRECT` row as **unverified** for that account (§7). So a direct change can neither erase history nor gain trust.
+2. **Source marking (informational only; review F1).** `AccountLinkService` sets a transaction-local setting (`SET LOCAL iok.link_path = 'api'`) before it writes, and the trigger records `API` when it is present and `DIRECT` otherwise. **This cannot prove that the API made the change.** Any session of the runtime role can set the same custom setting, and it can also insert a matching audit row. So a direct write by that role (an operator using its credentials, an injection, a future code path) can look exactly like an API change. Inside the database, no mechanism distinguishes the API from another client of the same role without a secret, and a new server secret is excluded (§0q item 1). Consequences:
+   - a `DIRECT` row is a **reliable negative signal**. It makes the account unverified (§7). A careless or unintentional direct change is caught;
+   - an `API` row is **not** proof of provenance. The guarantee against a deliberate direct change by the runtime role comes only from the role separation in §6;
+   - the audit-trail cross-check (§7) is kept **permanently**, not for one release. A link that is in the table but missing from the audit trail (or the reverse) makes the account unverified.
 3. **Append-only guard.** A `BEFORE UPDATE` trigger on `user_person_links` allows exactly one change: setting `unlinked_at`, `unlink_source` and `unlink_txid` from NULL, and only from inside the recording trigger (checked with `pg_trigger_depth() > 1` together with a transaction-local flag that the recording function sets and clears). `BEFORE DELETE` and `BEFORE TRUNCATE` triggers always raise, the same pattern as `audit_events`.
 4. **Privileges.** `REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON user_person_links, user_link_history_cutover FROM PUBLIC` and from the runtime role. Only the `SECURITY DEFINER` function writes.
 
@@ -84,13 +88,13 @@ Only proven facts are backfilled. Nothing is inferred.
 
 ## 6. Direct database modification
 
-| Path                                                                                                             | Outcome                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| API link/unlink                                                                                                  | Row recorded with source `API`, plus the existing audit event.                                   |
-| Direct `UPDATE users SET person_id` by the runtime role                                                          | Recorded with source `DIRECT`. The account is unverified from then on.                           |
-| Direct write to `user_person_links` by the runtime role                                                          | Refused (privileges and triggers).                                                               |
-| A restore of an older backup                                                                                     | The history goes back with the data. Out of scope; covered by the operational restore procedure. |
-| Owner or superuser disabling triggers (`ALTER TABLE … DISABLE TRIGGER`), or `session_replication_role = replica` | **Not prevented.** Needs a role separation (below) and is outside application control.           |
+| Path                                                                                                             | Outcome                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API link/unlink                                                                                                  | Row recorded with source `API`, plus the existing audit event.                                                                                                                                                                                                                              |
+| Direct `UPDATE users SET person_id` by the runtime role                                                          | Recorded with source `DIRECT`. The account is unverified from then on.                                                                                                                                                                                                                      |
+| Direct write to `user_person_links` by the runtime role                                                          | Refused by the triggers. Refused by privileges **only with the role separation below**: today the runtime role owns the tables, so it can re-grant itself privileges and disable triggers, and `SECURITY DEFINER` adds nothing when the owner and the caller are the same role (review F6). |
+| A restore of an older backup                                                                                     | The history goes back with the data. Out of scope; covered by the operational restore procedure.                                                                                                                                                                                            |
+| Owner or superuser disabling triggers (`ALTER TABLE … DISABLE TRIGGER`), or `session_replication_role = replica` | **Not prevented.** Needs a role separation (below) and is outside application control.                                                                                                                                                                                                      |
 
 **Role separation (infrastructure decision, not part of this design's migration):** run the API as a runtime role that does not own the tables, with migrations applied by a separate owner role. Without it, the runtime role is the owner, so it can disable triggers, and the guarantees above hold only against the application's own code paths. This needs a Railway configuration change. That is a deployment decision; it needs no paid resources but is listed for Owner approval.
 
@@ -106,7 +110,7 @@ Only proven facts are backfilled. Nothing is inferred.
   - the open row disagrees with `users.person_id` (the consistency check stays);
 - `unverified` for a Person that has an unattributable audit record, for everyone (unchanged).
 
-The audit-trail reading is kept as a cross-check during one release. Any disagreement fails closed and is logged, so the switch can be observed before the audit path is retired.
+The audit-trail reading is kept as a **permanent** cross-check (see §4.2: the table alone cannot prove provenance). Any disagreement between the table and the audit trail fails closed and is logged.
 
 ## 8. Concurrency
 
@@ -124,7 +128,7 @@ The audit-trail reading is kept as a cross-check during one release. Any disagre
 
 ## 10. Rollback
 
-- **Code rollback (preferred):** revert the D3 reader to the audit-trail path. Both sources exist for a release (§7), so this is a code-only change. The table keeps recording, and no data is lost.
+- **Code rollback (preferred):** revert the D3 reader to the audit-trail path. Both sources are always read (§7), so this is a code-only change. The table keeps recording, and no data is lost.
 - **Schema rollback:** Prisma has no down migrations. A forward migration would drop the triggers, the function and the tables. The recorded history must first be exported, in an audited way, because it is security evidence. That rollback needs its own Owner approval.
 - The migration is a single transaction: if any backfill or guard step fails, nothing is applied.
 
@@ -143,6 +147,6 @@ The audit-trail reading is kept as a cross-check during one release. Any disagre
 ## 12. Decisions requested
 
 1. Approve the table, triggers and backfill rules (§3–§5).
-2. Approve the source marking and the rule that a `DIRECT` row makes the account unverified (§4.2, §7).
+2. Approve the rule that a `DIRECT` row, or any disagreement with the audit trail, makes the account unverified (§4.2, §7). Note that `API` marking is informational, not proof (review F1).
 3. Note the role separation (§6) as a separate deployment decision.
 4. Approve the rollback approach (§10).

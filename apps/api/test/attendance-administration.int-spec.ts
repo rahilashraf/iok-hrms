@@ -813,11 +813,18 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         await freshOwner();
         // Linking ends the account's sessions: the entry runs first (refused on history) or
         // finds its session gone (401). Either way nothing is recorded.
+        const before = (await bases(p)).length;
         const [, entry] = await Promise.all([lc.link(owner, a.user.id, q), clockIn(a, p)]);
         expect([401, 403]).toContain(entry.status);
         if (entry.status === 403) {
           expect(problemDetailsSchema.parse(JSON.parse(entry.text)).code).toBe('SELF_ENTRY');
+          expect(await bases(p)).toEqual([...Array(before).fill('history'), 'history']);
         }
+        // Whichever committed first, the relinked account (signed in again) is refused for
+        // its former Person on the history basis (review F10: never only the 401 path).
+        a = await lc.signInAgain(a);
+        problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+        expect((await bases(p)).at(-1)).toBe('history');
         expect(await events(p)).toHaveLength(0);
       }
     });

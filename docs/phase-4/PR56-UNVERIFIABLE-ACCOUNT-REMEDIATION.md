@@ -24,11 +24,11 @@ Both are deliberate fail-closed states. They protect separation of duties when t
 
 ## 3. Roles
 
-| Role         | Who                                                                                                  | Does                                    |
-| ------------ | ---------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| Requester    | The affected staff member or their manager                                                           | Reports the refusal. Does nothing else. |
-| Investigator | An Admin with `users.manage`, `audit.read` and the account-link permission, not the affected account | Steps 1–3, 5                            |
-| Approver     | The Owner. Must not be the investigator or the affected account                                      | Step 4                                  |
+| Role         | Who                                                                                                                                                                                                                                                                                | Does                                    |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Requester    | The affected staff member or their manager                                                                                                                                                                                                                                         | Reports the refusal. Does nothing else. |
+| Investigator | An Admin with `users.manage`, `audit.read` and the account-link permission, not the affected account                                                                                                                                                                               | Steps 1–3, 5                            |
+| Approver     | The Owner. Must not be the investigator or the affected account. If the affected account is the Owner's own, approval is given outside the HRMS by the organization's governing body (for example the board chair) and recorded in the ticket; the Owner takes no part (review F9) | Step 4                                  |
 
 ## 4. Procedure for case A (affected account)
 
@@ -45,6 +45,8 @@ Both are deliberate fail-closed states. They protect separation of duties when t
    4. after activation, link it to the correct Person through the normal identity-confirmed link (`POST /people/:personId/account-link`).
 
    Nobody links or unlinks their own account (enforced, `403`). The old account's records remain, so D3 still refuses the old account for that Person, and the new account is refused for its own Person as usual.
+
+**Enforcement note (review F9).** The HRMS does not enforce the Owner approval: an investigator holding the listed permissions can technically perform step 5 without it. The approval is a procedural control, verified afterwards by comparing the ticket with the audit events (step 7). None of the steps can rewrite history or bypass D3, whoever performs them. Making approval technical (a two-person approval record) would need a separate design.
 
 ## 5. Procedure for case B (Person with an unattributable record)
 

@@ -253,3 +253,10 @@ Findings and dispositions: BATCH-4.6MIN-A-SECURITY-REVIEW.md §5. In short: F1 (
 ### 8.5 Performance and review
 
 The paired comparison and the independent review of these changes: BATCH-4.6MIN-A-LOCAL-VERIFICATION §6 and BATCH-4.6MIN-A-SECURITY-REVIEW §6.
+
+### 8.6 Open items after §0q
+
+1. **Historical UUIDv7 exception rows** (§8.1): decision needed. Recommended: option (a), the guard migration.
+2. **Kiosk identity administration** (review F2): number and PIN issuance have no self or history rule. A formerly linked manager could issue a PIN for their former Person. Recommended: apply `selfBasis` to issuance, unlock and restore. Needs an Owner decision, because it changes a permission outside the authorized routes.
+3. **Reject response of a protected Person** (review F5): it is audited only as `attendance.correction_request.rejected`, with the request as subject. Options: an additional `protected_viewed` row, or the Person in the reject audit. Needs a decision, because it changes the audit contract of a mutation.
+4. **Link-history table** (PR56-LINK-HISTORY-DESIGN.md) and **remediation procedure** (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md): awaiting approval.
