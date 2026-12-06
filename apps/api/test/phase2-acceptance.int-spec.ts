@@ -429,6 +429,9 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // scheduled durations, no pay, rate, approval or timesheet table).
       'attendance_allocations',
       'attendance_day_assignments',
+      // Batch 4.6-min A (authorized): employee correction requests (a proposal and a decision;
+      // no duration, pay, approval or timesheet).
+      'attendance_correction_requests',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;

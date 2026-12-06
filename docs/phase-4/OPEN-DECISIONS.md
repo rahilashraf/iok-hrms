@@ -496,6 +496,7 @@ The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged**
   - or ORGANIZATION scope.
 
   A date with no assignment in effect needs ORGANIZATION scope. Coverage uses the historical program on the date (a transfer day or unknown context is never covered) and the supervision in force on the date, checked against current grants.
+
 - **D2: approved.**
   - The four OD-4 types (NETWORK_UNEXPECTED, UNSCHEDULED_PRESENCE, UNSCHEDULED_ATTENDANCE, AMBIGUOUS_ALLOCATION) are never available to PROGRAM or ASSIGNED_PEOPLE readers.
   - Person-level exceptions are visible to such readers only where covered, minimally, with no times, assignments or program information.
@@ -509,6 +510,7 @@ The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged**
   - correction-request payloads and validation.
 
   No unrelated endpoints.
+
 - **D5: approved.**
   - `WRONG_ASSIGNMENT` and `OTHER` can be submitted, withdrawn, listed and rejected. Accepting them is deferred with the correction engine (Batch B or later, separately approved).
   - At most **10** open (SUBMITTED) correction requests per Person. The limit is enforced transactionally and tested under concurrent submission.

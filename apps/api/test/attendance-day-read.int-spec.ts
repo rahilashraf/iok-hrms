@@ -1343,6 +1343,10 @@ describe('attendance day reads (PostgreSQL)', () => {
     it('a Person-level exception on a session holding covered pieces is MINIMAL for a partial reader, who is refused (403) any change; full coverage resolves it', async () => {
       // School 08:30–15:30 and Hifdh 11:00–13:00; one 7 h session with no break: the organization
       // rule (an unpaid 30 min break after 6 h) raises the Person-level REQUIRED_BREAK_NOT_TAKEN.
+      const fresh = async (a: Actor): Promise<Actor> => {
+        clock.advance(31_000); // a fresh TOTP step per MFA sign-in
+        return as(a);
+      };
       const { m, date } = await schoolHifdh();
       await session(m.id, at(date, '08:30'), at(date, '15:30'));
       await drain();
@@ -1380,22 +1384,24 @@ describe('attendance day reads (PostgreSQL)', () => {
       );
 
       // Parity: the day view shows it minimally to the School reader; so does the queue.
-      const view = viewOf(await readDay(schoolReader, m.id, date));
+      const view = viewOf(
+        await call(await fresh(schoolReader))('get', `/attendance/people/${m.id}/day?date=${date}`),
+      );
       expect(view.exceptions.map((e) => e.type)).toContain('REQUIRED_BREAK_NOT_TAKEN');
-      const detail = async (a: Actor, fresh = true) =>
-        call(fresh ? await as(a) : a)('get', `/attendance/exceptions/${id}`);
-      for (const [reader, fresh] of [
+      const detail = async (a: Actor, signIn = true) =>
+        call(signIn ? await fresh(a) : a)('get', `/attendance/exceptions/${id}`);
+      for (const [reader, signIn] of [
         [schoolReader, true],
         [hifdhReader, true],
         [schoolManager, false],
       ] as const) {
-        const x = ok(await detail(reader, fresh), 200, (v) =>
+        const x = ok(await detail(reader, signIn), 200, (v) =>
           attendanceExceptionItemSchema.parse(v),
         );
         expect(x).toMatchObject({ visibility: 'MINIMAL', eventId: null, sessionId: null });
       }
       const listed = ok(
-        await call(await as(schoolReader))(
+        await call(await fresh(schoolReader))(
           'get',
           `/attendance/exceptions?from=${date}&to=${date}&programId=${programs.school}`,
         ),
@@ -1405,8 +1411,7 @@ describe('attendance day reads (PostgreSQL)', () => {
       expect(listed.items.map((i) => i.id)).toContain(id);
       // Review M1: the programId filter never reveals a Person's other programs. The Hifdh
       // reader finds the item under Hifdh, but probing School (or any program) finds nothing.
-      clock.advance(31_000); // a fresh TOTP step for one more MFA sign-in
-      const hifdhSession = await as(hifdhReader);
+      const hifdhSession = await fresh(hifdhReader);
       const probe = async (programId: string) =>
         ok(
           await call(hifdhSession)(
@@ -1422,7 +1427,7 @@ describe('attendance day reads (PostgreSQL)', () => {
       // A reader of an unrelated program cannot tell it exists.
       expect(refusal(await detail(masjidReader))).toEqual(
         refusal(
-          await call(await as(masjidReader))('get', `/attendance/exceptions/${randomUUID()}`),
+          await call(await fresh(masjidReader))('get', `/attendance/exceptions/${randomUUID()}`),
         ),
       );
 
