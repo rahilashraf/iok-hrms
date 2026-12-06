@@ -117,3 +117,21 @@ The capture, jobs, presence and derivation performance specs were therefore run 
 - If it matters, the link-history table design (PR56-LINK-HISTORY-DESIGN.md) replaces the audit scan with an index lookup.
 
 **Verdict:** inconclusive for the gates, as before. There is a small, likely real latency cost on manual entry, which no gate covers. The four gates and P4-R4 remain open; this is not performance acceptance (§0p item 5 deferral unchanged).
+
+### 6.2 Full verification on the final code commit `fee195d`
+
+Freshly created databases, synthetic data only, $0. Every step passed:
+
+- format, lint, typecheck;
+- unit tests: contracts 174, web 185, api 637;
+- migrations: validate, deploy, redeploy (no-op), drift (none), status;
+- **integration: 124 files, 1627 tests**;
+- performance smoke: 14/14;
+- build;
+- `pnpm audit`: no known vulnerabilities;
+- E2E (Playwright, Chromium): 171 passed;
+- gitleaks over the full history: 571 commits, no leaks.
+
+No migration was added in §0q. Automatic CI on `fee195d`: see the PR.
+
+**A failure found and fixed on the way.** The first push of the review fixes (`f51e9aa`) failed CI lint on an unsafe `any` spread in the relink race test (`@typescript-eslint/no-unsafe-*`). The assertion was rewritten, not suppressed. `fee195d` passes lint locally and in the steps above.
