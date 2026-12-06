@@ -33,11 +33,11 @@ import {
 } from './review-scope.js';
 import { DeniedRead, organizationTimeZone, SELF_REVIEW } from './review-shared.js';
 import {
-  isSelf,
   LINK_HISTORY_UNVERIFIED,
   selfBasis,
   type SelfLinks,
   selfLinks,
+  unattributedPersons,
 } from './self-links.js';
 
 type Tx = Prisma.TransactionClient;
@@ -128,7 +128,7 @@ export class AttendanceExceptionsService {
   // -------------------------------------------------------------------------------------
 
   async list(auth: AuthContext, q: AttendanceExceptionListQuery): Promise<AttendanceExceptionList> {
-    const { result, reads } = await this.snapshot(auth, async (tx) => {
+    const { result, reads, full } = await this.snapshot(auth, async (tx) => {
       const { read, minors, tz, today } = await this.readerScope(tx, auth, 'attendance_exceptions');
       // Checkpoint §3.4: a unit-scoped reader lists one program at a time (bounded queries).
       if (!read.org && q.programId === undefined) {
@@ -182,14 +182,15 @@ export class AttendanceExceptionsService {
             rows.length > q.limit && last ? `${fromDbDate(last.local_date)}.${last.id}` : null,
         },
         reads: protectedReads(page),
+        full: read.org,
       };
     });
-    if (reads.length > 0) await this.auditProtected(auth, 'list', reads);
+    if (reads.length > 0) await this.auditProtected(auth, 'list', reads, full);
     return result;
   }
 
   async detail(auth: AuthContext, id: string): Promise<AttendanceExceptionItem> {
-    const { result, reads } = await this.snapshot(auth, async (tx) => {
+    const { result, reads, full } = await this.snapshot(auth, async (tx) => {
       const { read, minors, tz, today } = await this.readerScope(tx, auth, 'attendance_exception');
       const rows = await tx.$queryRaw<ExceptionRow[]>`
           SELECT ${COLUMNS}, ${protectedPersonSql(Prisma.sql`x.person_id`, today)} AS protected
@@ -200,9 +201,9 @@ export class AttendanceExceptionsService {
             AND ${exceptionVisibleSql(read, 'x', tz)}`;
       const row = rows[0];
       if (!row) throw new AppException('NOT_FOUND', { detail: EXCEPTION_NOT_FOUND });
-      return { result: toItem(row, read), reads: protectedReads([row]) };
+      return { result: toItem(row, read), reads: protectedReads([row]), full: read.org };
     });
-    if (reads.length > 0) await this.auditProtected(auth, 'detail', reads);
+    if (reads.length > 0) await this.auditProtected(auth, 'detail', reads, full);
     return result;
   }
 
@@ -211,6 +212,7 @@ export class AttendanceExceptionsService {
    * a successful read that returns an exception of an age-protected Person is audited before
    * the response is released. Under the shared access lock (grant and link changes take it
    * exclusively) the items are revalidated with current grants and the same visibility SQL,
+   * (a `FULL` response also needs ORGANIZATION `attendance.read` still: never wider than now),
    * then one `attendance.exception.protected_viewed` event is written per protected Person:
    * actor, subject Person, `{ view, operation, items }`. No exception ids, dates, types,
    * programs or times. A failed revalidation is the generic `404` (detail) or `503` (list);
@@ -220,6 +222,8 @@ export class AttendanceExceptionsService {
     auth: AuthContext,
     operation: 'list' | 'detail',
     reads: readonly ProtectedRead[],
+    /** The items were built `FULL` (ORGANIZATION `attendance.read` in the read snapshot). */
+    full: boolean,
   ): Promise<void> {
     try {
       await this.mutations.run(
@@ -233,14 +237,16 @@ export class AttendanceExceptionsService {
           const tz = await organizationTimeZone(tx);
           const today = localDate(this.clock.now(), tz);
           const ids = reads.map((r) => r.id);
-          const still = reaches(cov['attendance.read'])
-            ? await tx.$queryRaw<{ id: string }[]>`
+          // Never widens (review F3): FULL items need ORGANIZATION attendance.read still.
+          const still =
+            reaches(cov['attendance.read']) && (!full || cov['attendance.read'].org)
+              ? await tx.$queryRaw<{ id: string }[]>`
                 SELECT x.id FROM attendance_exceptions x
                 JOIN persons p ON p.id = x.person_id AND p.status <> 'MERGED'
                 WHERE x.id = ANY(${ids}::uuid[])
                   AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`x.person_id`, today)}
                   AND ${exceptionVisibleSql(cov['attendance.read'], 'x', tz)}`
-            : [];
+              : [];
           if (still.length !== ids.length) {
             if (operation === 'detail') throw new AccessRefusal('NOT_FOUND', EXCEPTION_NOT_FOUND);
             throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
@@ -406,6 +412,7 @@ export class AttendanceExceptionsService {
           await tx.$queryRaw`
             SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
         }
+        const unattributed = await unattributedPersons(tx, persons);
         const results: AttendanceExceptionBulkResult['results'] = [];
         for (const item of body.items) {
           const id = item.id.toLowerCase();
@@ -415,8 +422,15 @@ export class AttendanceExceptionsService {
             continue;
           }
           // D3: never one's own exception, item by item (a bulk request is no way around it).
-          if (isSelf(s.self, personId)) {
-            await this.denied(tx, auth, id, 'self_review', selfBasis(s.self, personId));
+          const basis = selfBasis(s.self, personId, unattributed);
+          if (basis !== null) {
+            // Review F4: only the current link precedes visibility (the approved order); a
+            // history or unverified refusal never reveals an item the caller cannot see.
+            if (basis !== 'current' && !(await this.decide(tx, s, id)).visible) {
+              results.push({ id, outcome: 'NOT_FOUND', version: null });
+              continue;
+            }
+            await this.denied(tx, auth, id, 'self_review', basis);
             results.push({ id, outcome: 'SELF_ENTRY', version: null });
             continue;
           }
@@ -493,8 +507,13 @@ export class AttendanceExceptionsService {
       SELECT person_id FROM attendance_exceptions WHERE id = ${id}::uuid`;
     const personId = owner[0]?.person_id;
     if (personId === undefined) throw new AccessRefusal('NOT_FOUND', EXCEPTION_NOT_FOUND);
-    if (isSelf(s.self, personId)) {
-      const basis = selfBasis(s.self, personId);
+    const basis = selfBasis(s.self, personId, await unattributedPersons(tx, [personId]));
+    if (basis !== null) {
+      // Review F4: only the current link precedes visibility (the approved order); a history
+      // or unverified refusal never reveals an item the caller cannot see.
+      if (basis !== 'current' && !(await this.decide(tx, s, id)).visible) {
+        throw new AccessRefusal('NOT_FOUND', EXCEPTION_NOT_FOUND);
+      }
       throw new AccessRefusal(
         'SELF_ENTRY',
         basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_REVIEW,

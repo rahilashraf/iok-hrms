@@ -51,3 +51,22 @@ describe('self-links: D3 with account link history', () => {
     }
   });
 });
+
+describe('self-links: unattributable records and id case (review F1)', () => {
+  it('a Person with an unattributable link record is unverified for everyone, only that Person', () => {
+    const s = assess(null, []);
+    const amb = new Set([P]);
+    expect(selfBasis(s, P, amb)).toBe('unverified');
+    expect(isSelf(s, Q, amb)).toBe(false);
+  });
+
+  it('ids compare case-insensitively', () => {
+    const X = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000';
+    const s = assess(X.toUpperCase(), [e(L, X)]);
+    expect(s.verified).toBe(true);
+    expect(selfBasis(s, X)).toBe('current');
+    expect(selfBasis(assess(null, [e(L, X.toUpperCase()), e(U, X)]), X.toUpperCase())).toBe(
+      'history',
+    );
+  });
+});

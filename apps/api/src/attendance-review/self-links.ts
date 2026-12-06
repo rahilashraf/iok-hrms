@@ -32,8 +32,11 @@ export interface SelfLinks {
 export async function selfLinks(reader: Reader, userId: string): Promise<SelfLinks> {
   const current = await reader.$queryRaw<{ person_id: string | null }[]>`
     SELECT person_id FROM users WHERE id = ${userId}::uuid`;
+  // The Person comes from `subject_id` (validated, never redacted), not from the JSON details.
   const events = await reader.$queryRaw<{ action: string; person_id: string | null }[]>`
-    SELECT a.action, a.details->>'personId' AS person_id
+    SELECT a.action,
+           CASE WHEN a.subject_type = 'person' AND a.subject_id ~* ${UUID_RE}
+                THEN lower(a.subject_id) END AS person_id
     FROM audit_events a
     WHERE a.action IN ('workforce.account.linked', 'workforce.account.unlinked')
       AND a.outcome = 'SUCCESS'
@@ -41,11 +44,36 @@ export async function selfLinks(reader: Reader, userId: string): Promise<SelfLin
   return assess(current[0]?.person_id ?? null, events);
 }
 
+const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+
+/**
+ * Persons (of `personIds`) with a recorded link or unlink whose account cannot be read: a
+ * record whose `details.userId` is not a UUID (for example one stored masked by redaction
+ * before review F1 was fixed). Such a record could be the caller's own, so review actions on
+ * those Persons fail closed for everyone (`unverified`). Nothing is guessed.
+ */
+export async function unattributedPersons(
+  reader: Reader,
+  personIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (personIds.length === 0) return new Set();
+  const rows = await reader.$queryRaw<{ person_id: string }[]>`
+    SELECT DISTINCT lower(a.subject_id) AS person_id
+    FROM audit_events a
+    WHERE a.subject_type = 'person'
+      AND lower(a.subject_id) = ANY(${personIds.map((p) => p.toLowerCase())}::text[])
+      AND a.action IN ('workforce.account.linked', 'workforce.account.unlinked')
+      AND a.outcome = 'SUCCESS'
+      AND (a.details->>'userId' IS NULL OR NOT (a.details->>'userId' ~* ${UUID_RE}))`;
+  return new Set(rows.map((r) => r.person_id));
+}
+
 /** Pure assessment of an account's recorded link history (unit-tested). */
 export function assess(
-  current: string | null,
+  currentLink: string | null,
   events: readonly { action: string; person_id: string | null }[],
 ): SelfLinks {
+  const current = currentLink === null ? null : currentLink.toLowerCase();
   const linked = new Map<string, number>();
   const unlinked = new Map<string, number>();
   let malformed = false;
@@ -55,7 +83,8 @@ export function assess(
       continue;
     }
     const m = e.action === 'workforce.account.linked' ? linked : unlinked;
-    m.set(e.person_id, (m.get(e.person_id) ?? 0) + 1);
+    const id = e.person_id.toLowerCase();
+    m.set(id, (m.get(id) ?? 0) + 1);
   }
   const persons = new Set(linked.keys());
   if (current !== null) persons.add(current);
@@ -73,16 +102,33 @@ export function assess(
   return { current, persons, verified: consistent };
 }
 
-/** Whether a review action on this Person counts as self-review (fails closed). */
-export function isSelf(s: SelfLinks, personId: string): boolean {
-  return !s.verified || s.persons.has(personId);
+export type SelfBasis = 'current' | 'history' | 'unverified';
+
+/** Whether a review action on this Person counts as self-review (see {@link selfBasis}). */
+export function isSelf(
+  s: SelfLinks,
+  personId: string,
+  unattributed: ReadonlySet<string> = new Set(),
+): boolean {
+  return selfBasis(s, personId, unattributed) !== null;
 }
 
-/** Why it counts (minimal audit metadata; no Person ids beyond the subject). */
-export function selfBasis(s: SelfLinks, personId: string): 'current' | 'history' | 'unverified' {
-  if (s.current === personId) return 'current';
-  if (s.persons.has(personId)) return 'history';
-  return 'unverified';
+/**
+ * Whether a review action on this Person counts as self-review, and why (fails closed):
+ * `current` (linked now), `history` (a recorded earlier link), `unverified` (the caller's
+ * history does not account for its current link, or the Person has an unattributable link
+ * record). `null` when it is not self-review.
+ */
+export function selfBasis(
+  s: SelfLinks,
+  personId: string,
+  unattributed: ReadonlySet<string> = new Set(),
+): SelfBasis | null {
+  const p = personId.toLowerCase();
+  if (s.current === p) return 'current';
+  if (s.persons.has(p)) return 'history';
+  if (!s.verified || unattributed.has(p)) return 'unverified';
+  return null;
 }
 
 /** Detail text for a refusal on unverifiable history (the code stays SELF_ENTRY / SELF_APPROVAL). */

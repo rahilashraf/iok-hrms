@@ -12,6 +12,7 @@ import {
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
+import { AuditService } from '../src/audit/audit.service.js';
 import { LINK_HISTORY_UNVERIFIED } from '../src/attendance-review/self-links.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
@@ -74,6 +75,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
   let orgRev: Actor; // ORGANIZATION read + manage, no read_minors
   let supS: Actor; // ASSIGNED_PEOPLE anchored on S: read + manage
   let owner: Actor;
+  let minorsReviewerRole: string; // PROGRAM: read + manage + read_minors
 
   const call = (actor: Actor, method: 'get' | 'post', path: string, body?: object, key?: string) =>
     wc.call(actor, method, path, body, key);
@@ -290,12 +292,12 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       ['workforce.read', 'attendance.read'],
       ['PROGRAM'],
     );
-    const minorsReviewer = await customRole(
+    const minorsReviewer = (minorsReviewerRole = await customRole(
       app,
       'Attendance Minors Reviewer',
       ['workforce.read', 'workforce.read_minors', 'attendance.read', 'attendance.manage'],
       ['PROGRAM'],
-    );
+    ));
     schoolRev = await scopedActor(app, 'School Reviewer', reviewer, 'PROGRAM', w.programs.school);
     weekendRev = await scopedActor(
       app,
@@ -698,6 +700,57 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
           await prisma.$executeRawUnsafe(`DROP FUNCTION test_fail_exception_audit()`);
         }
         expect(await viewed(w.people.M)).toHaveLength(before);
+      });
+
+      it('review F3: revalidation never widens; a FULL read needs organization-wide read still', async () => {
+        const mx = await exception(w.people.M, PD, { owner: w.programs.weekend, at: '13:00' });
+        const before = (await viewed(w.people.M)).length;
+        // Two routes: ORGANIZATION read (FULL) and a PROGRAM Weekend grant with read_minors.
+        const r = await scopedActor(
+          app,
+          'Two-route Reader',
+          minorsReviewerRole,
+          'PROGRAM',
+          w.programs.weekend,
+        );
+        const orgRead = await customRole(
+          app,
+          'Organization Minors Reader',
+          ['workforce.read', 'workforce.read_minors', 'attendance.read'],
+          ['ORGANIZATION'],
+        );
+        await grantRole(app, r.user.id, { id: orgRead }, 'ORGANIZATION');
+        expect(item(await detail(r, mx)).visibility).toBe('FULL');
+        const audited = (await viewed(w.people.M)).length;
+        expect(audited).toBe(before + 1);
+        const holder = await connect(process.env.DATABASE_URL);
+        try {
+          await holder.query('BEGIN');
+          await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+            ACCESS_CONTROL_LOCK_KEY.toString(),
+          ]);
+          const pending = detail(r, mx).then((x) => x);
+          for (let i = 0; i < 400; i++) {
+            const n = await prisma.$queryRaw<{ n: bigint }[]>`
+              SELECT count(*) AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            if (Number(n[0]?.n ?? 0) > 0) break;
+            await new Promise((r2) => setTimeout(r2, 10));
+          }
+          await holder.query(
+            "UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE user_id = $1 AND scope_type = 'ORGANIZATION'",
+            [r.user.id],
+          );
+          await holder.query('COMMIT');
+          const res = await pending;
+          expect(shape(res)).toEqual(shape(await detail(owner, randomUUID())));
+        } finally {
+          await holder.query('ROLLBACK').catch(() => undefined);
+          await holder.end();
+        }
+        expect(await viewed(w.people.M)).toHaveLength(audited);
+        // Through the remaining PROGRAM route the item is SCOPED (and audited).
+        expect(item(await detail(r, mx)).visibility).toBe('SCOPED');
       });
 
       it('a grant revoked before the audit transaction completes prevents release (revalidated)', async () => {
@@ -1152,6 +1205,61 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${c.user.id}::uuid`;
       problem(await resolve(c, ex), 403, 'SELF_ENTRY');
       expect(await basisOf(ex)).toEqual(['unverified', 'unverified', 'unverified']);
+    });
+
+    it('review F1: an id whose last groups are all digits is stored intact by the real audit path', async () => {
+      const audit = app.get(AuditService);
+      const userId = '01a24c2e-0fb8-7abc-8123-456789012345';
+      const personId = '01a24c2e-0fb8-7abc-9123-456789012345';
+      const rec = await audit.record({
+        action: 'access.denied',
+        outcome: 'DENIED',
+        actor: { type: 'SYSTEM', label: 'synthetic redaction probe' },
+        subject: { type: 'person', id: personId },
+        details: { userId, personId, where: 'redaction_probe' },
+      });
+      const row = await prisma.auditEvent.findUniqueOrThrow({ where: { id: rec.id } });
+      expect(row.details).toMatchObject({ userId, personId });
+    });
+
+    it('review F1: a link record whose account cannot be read makes that Person unreviewable for everyone', async () => {
+      const p = await person([{ programId: w.programs.masjid }]);
+      const other = await person([{ programId: w.programs.masjid }]);
+      // A record as redaction stored it before the fix: the account id is masked.
+      await prisma.$executeRaw`
+        INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+          subject_type, subject_id, details)
+        VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture', 'workforce.account.linked', 'SUCCESS',
+          'SEED', 'person', ${p.id}, ${JSON.stringify({ userId: '01a24c2e-0fb8-7abc-[REDACTED]', personId: p.id })}::jsonb)`;
+      const a = await reviewer('Unrelated Reviewer');
+      const ex = await exception(p.id, D, { owner: w.programs.masjid });
+      const res = problem(await resolve(a, ex), 403, 'SELF_ENTRY');
+      expect(res.detail).toBe(LINK_HISTORY_UNVERIFIED);
+      expect(await basisOf(ex)).toEqual(['unverified']);
+      const b = attendanceExceptionBulkResultSchema.parse(
+        wc.ok(await bulk(a, [{ id: ex, version: 1 }]), 200).body,
+      );
+      expect(b.results[0]!.outcome).toBe('SELF_ENTRY');
+      // Only that Person: the same reviewer reviews another Person normally.
+      const fine = await exception(other.id, D, { owner: w.programs.masjid });
+      expect(item(await resolve(a, fine)).status).toBe('RESOLVED');
+    });
+
+    it('review F4: a history or unverified refusal never reveals an item the caller cannot see', async () => {
+      // An unverified account (linked outside the API) without workforce.read_minors.
+      const a = await reviewer('Unverified Reviewer Without Minors');
+      const somebody = await person([{ programId: w.programs.masjid }]);
+      await prisma.$executeRaw`UPDATE users SET person_id = ${somebody.id}::uuid WHERE id = ${a.user.id}::uuid`;
+      const hidden = await exception(w.people.M, D, { owner: w.programs.weekend });
+      expect(shape(await resolve(a, hidden))).toEqual(shape(await resolve(a, randomUUID())));
+      const b = attendanceExceptionBulkResultSchema.parse(
+        wc.ok(await bulk(a, [{ id: hidden, version: 1 }]), 200).body,
+      );
+      expect(b.results).toEqual([{ id: hidden, outcome: 'NOT_FOUND', version: null }]);
+      expect(await basisOf(hidden)).toEqual([]);
+      // A visible item is still refused as self-review.
+      const visible = await exception(w.people.I, D, { owner: w.programs.masjid });
+      problem(await resolve(a, visible), 403, 'SELF_ENTRY');
     });
 
     it('a review racing an unlink is refused whichever commits first; nothing changes', async () => {

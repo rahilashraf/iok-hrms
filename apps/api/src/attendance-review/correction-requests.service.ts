@@ -32,7 +32,12 @@ import {
 } from '../workforce/scope-coverage.js';
 import { allAssignmentsCoveredSql, personInProgramOnDateSql } from './review-scope.js';
 import { DeniedRead, organizationTimeZone, SELF_DECISION } from './review-shared.js';
-import { isSelf, LINK_HISTORY_UNVERIFIED, selfBasis, selfLinks } from './self-links.js';
+import {
+  LINK_HISTORY_UNVERIFIED,
+  selfBasis,
+  selfLinks,
+  unattributedPersons,
+} from './self-links.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -382,10 +387,28 @@ export class CorrectionRequestsService {
         // Person (PERMISSIONS-AND-SCOPES §4; no override, whatever the caller's scope).
         // D3 with history: an account ever linked to the Person, or one whose link history
         // cannot be verified, is refused too (self-links.ts).
+        const tz = await organizationTimeZone(tx);
+        const today = localDate(this.clock.now(), tz);
+        const decidable = async (): Promise<boolean> => {
+          const ok = await tx.$queryRaw<{ ok: boolean }[]>`
+            SELECT (p.status <> 'MERGED'
+                    AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`r.person_id`, today)}
+                    AND ${allAssignmentsCoveredSql(manage, Prisma.sql`r.person_id`, requestDates('r'), tz)}) AS ok
+            FROM attendance_correction_requests r JOIN persons p ON p.id = r.person_id
+            WHERE r.id = ${id}::uuid`;
+          return ok[0]?.ok === true;
+        };
         const self = await selfLinks(tx, auth.user.id);
         const requester = o.requested_by_user_id === auth.user.id;
-        if (requester || isSelf(self, o.person_id)) {
-          const basis = requester ? 'requester' : selfBasis(self, o.person_id);
+        const basis = requester
+          ? 'requester'
+          : selfBasis(self, o.person_id, await unattributedPersons(tx, [o.person_id]));
+        if (basis !== null) {
+          // Review F4: the requester and the current link come first (the approved order); a
+          // history or unverified refusal never reveals a request the caller cannot see.
+          if ((basis === 'history' || basis === 'unverified') && !(await decidable())) {
+            throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+          }
           throw new AccessRefusal(
             'SELF_APPROVAL',
             basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_DECISION,
@@ -398,15 +421,7 @@ export class CorrectionRequestsService {
         }
         await tx.$queryRaw`SELECT id FROM persons WHERE id = ${o.person_id}::uuid FOR NO KEY UPDATE`;
         const row = (await lockRow(tx, id))!;
-        const tz = await organizationTimeZone(tx);
-        const today = localDate(this.clock.now(), tz);
-        const ok = await tx.$queryRaw<{ ok: boolean }[]>`
-          SELECT (p.status <> 'MERGED'
-                  AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`r.person_id`, today)}
-                  AND ${allAssignmentsCoveredSql(manage, Prisma.sql`r.person_id`, requestDates('r'), tz)}) AS ok
-          FROM attendance_correction_requests r JOIN persons p ON p.id = r.person_id
-          WHERE r.id = ${id}::uuid`;
-        if (ok[0]?.ok !== true) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+        if (!(await decidable())) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
         if (row.version !== body.version) throw stale();
         if (row.status !== 'SUBMITTED') throw closed();
         const now = this.clock.now();

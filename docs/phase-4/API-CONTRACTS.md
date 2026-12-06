@@ -137,7 +137,7 @@ All additive except the opaque preview-token format:
 
 `MINIMAL` timestamps are `null` by Owner decision (OPEN-DECISIONS §0p item 1). **Open finding:** system-raised exception ids are UUIDv7, so the `id` (and a list cursor) encodes the creation instant; see BATCH-4.6MIN-A-NOTES §7.4, awaiting an Owner decision.
 
-**Protected-Person read audit** (OPEN-DECISIONS §0p item 4). A list or detail response that contains an exception of a Person age-protected today is released only after, under the shared access lock, its items are revalidated with current grants and one `attendance.exception.protected_viewed` event per protected Person is written: actor, subject Person, `{view: "attendance_exceptions", operation: "list" | "detail", items}`. A failed revalidation is the generic `404` (detail) or `503 SERVICE_UNAVAILABLE` (list); a failed audit write is `503`. No exception data accompanies either.
+**Protected-Person read audit** (OPEN-DECISIONS §0p item 4). A list or detail response that contains an exception of a Person age-protected today is released only after, under the shared access lock, its items are revalidated with current grants and one `attendance.exception.protected_viewed` event per protected Person is written: actor, subject Person, `{view: "attendance_exceptions", operation: "list" | "detail", items}`. Revalidation never widens: a `FULL` response needs ORGANIZATION `attendance.read` still. A failed revalidation is the generic `404` (detail) or `503 SERVICE_UNAVAILABLE` (list); a failed audit write is `503`. No exception data accompanies either.
 
 **`POST /attendance/exceptions/:id/resolve`**
 
@@ -156,7 +156,7 @@ All additive except the opaque preview-token format:
 **Write authorization, in order:**
 
 1. `attendance.manage` (or, for reopen, ORGANIZATION `attendance.reopen`) reaches nothing: `403`, before any lookup.
-2. The caller's account is, or was, linked to the exception's Person, or its link history cannot be verified: `403 SELF_ENTRY` (D3, no override; OPEN-DECISIONS §0p item 3). The history is the recorded `workforce.account.linked`/`.unlinked` audit events; when they do not account for the current link, the detail is "Your account link history cannot be verified…" and every review action is refused. The `access.denied` row carries `basis`: `current`, `history` or `unverified`.
+2. The caller's account is, or was, linked to the exception's Person, or its link history cannot be verified: `403 SELF_ENTRY` (D3, no override; OPEN-DECISIONS §0p item 3). The history is the recorded `workforce.account.linked`/`.unlinked` audit events; when they do not account for the current link, the detail is "Your account link history cannot be verified…" and every review action is refused. The `access.denied` row carries `basis`: `current`, `history` or `unverified`. A `history` or `unverified` refusal is given only for an item the caller can see (otherwise step 3's `404`); a Person with a link record whose account cannot be read is `unverified` for every caller.
 3. Not visible to the caller (see above): `404`. The body is identical for a missing, hidden, protected or uncovered exception.
 4. Visible, but `attendance.manage` does not cover every affected assignment on every affected date: `403 FORBIDDEN`, audited as `access.denied`.
 5. `version` differs: `409 CONFLICT`.

@@ -121,6 +121,9 @@ So a **recorded link is reliable positive evidence**. Its **absence is not proof
 - an account is "self" for every Person it is, or was, linked to by a record: resolve, dismiss, reopen, bulk dismiss → `403 SELF_ENTRY`; reject → `403 SELF_APPROVAL`;
 - the history is trusted only if it **accounts for the current state** (links minus unlinks per Person is 0 or 1, the open link is the current one, no unlink without a link, no malformed record). Otherwise it is **unverifiable** and the account is refused for **every** Person (fails closed), with the detail "Your account link history cannot be verified…". Nothing is inferred from names, emails or other data;
 - the `access.denied` audit row carries `basis`: `current`, `history`, `unverified` (or `requester` for a request's own author). No other Person id is recorded.
+- the Person of each record is read from `subject_id` (validated, never redacted), not the JSON details. A Person with a link or unlink record whose `details.userId` is not a readable UUID (independent review F1: before the fix, free-text redaction masked UUIDs whose last two groups were all digits, about 1 in 2,300) is refused to **everyone** (`unverified`), because that record could be the caller's. Redaction now keeps a value that is exactly a UUID;
+- only the **current** link precedes the visibility check (the approved order). A `history` or `unverified` refusal is given only for an item the caller can see; otherwise the generic `404` (review F4);
+- **No remedy for an unverified history exists** (review F5): a later unlink does not make it verified. An affected account is replaced by a new account, or the Owner approves a remediation procedure (for example an audited Owner-only attestation). Proposed, not implemented.
 
 Detected: a link without a record, an unlink without a record, a re-point. **Not detected:** a link and an unlink both made outside the API (net state unchanged, no record). That needs database access that could also bypass the exception guard itself.
 
@@ -133,7 +136,7 @@ Detected: a link without a record, an unlink without a record, a re-point. **Not
 Uses the existing audit model and the day view's OD-10 pattern; no migration, no API contract change. One audit action is added to the registry: `attendance.exception.protected_viewed`.
 
 - A list or detail read whose response contains an exception of a Person age-protected today is audited **before the response is released**: under the shared access lock, the returned items are revalidated with current grants and the same visibility and age-protection SQL, then one event is written **per protected Person**: actor, subject Person, `{ view: "attendance_exceptions", operation: "list" | "detail", items: n }`. No exception ids, dates, types, programs or times.
-- Revalidation fails → detail: the generic `404` (identical to a missing id); list: `503 SERVICE_UNAVAILABLE`. A failed audit write → `503`. No exception data is released in either case. Reads without protected Persons, and refusals, write nothing extra.
+- Revalidation never widens (review F3): a `FULL` response also needs ORGANIZATION `attendance.read` at revalidation. Revalidation fails → detail: the generic `404` (identical to a missing id); list: `503 SERVICE_UNAVAILABLE`. A failed audit write → `503`. No exception data is released in either case. Reads without protected Persons, and refusals, write nothing extra.
 - Cost: one `EXISTS` per returned row in the read, and one short shared-lock transaction only when a protected Person is returned. These routes are not on a measured path.
 
 **Tests:** detail and list rows with exact minimal details; adult reads, `404`s and hidden rows write nothing; a failed audit write is `503` without data (detail and list); a grant revoked while the audit transaction waits for the lock → `404` (detail) / `503` (list), no data, no audit row.
@@ -151,3 +154,7 @@ This conflicts with §0p item 1 ("no equivalent timing through alternate fields"
 1. **Recommended:** random (UUIDv4) ids for new `attendance_exceptions` rows: one line in the exception-raising code. It deviates from the DATA-MODEL uuid7 convention for this table and runs on the capture and derivation paths, so it needs a paired performance comparison against `main`. Existing development rows keep v7 ids; no production data exists.
 2. An opaque per-response handle for `MINIMAL` items (a keyed transformation of the id, reversed on input): a new contract and a server secret; larger.
 3. Accept the millisecond creation time through the id for `MINIMAL` items: contradicts §0p item 1.
+
+### 7.5 Independent review of the §0p changes
+
+Findings and dispositions: BATCH-4.6MIN-A-SECURITY-REVIEW.md §5. In short: F1 (Medium, redaction could mask ids used as evidence) fixed; F3 and F4 (Low) fixed; F5 documented (remedy needs Owner approval); F2 (manual attendance entry checks only the current link, pre-existing, outside Batch A) **reported for an Owner decision**; F6–F9 informational.

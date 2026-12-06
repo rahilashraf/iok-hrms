@@ -129,6 +129,10 @@ function looksSecret(value: string): boolean {
  * permanently. Never truncates: callers validate length before and after.
  */
 export function redactFreeText(value: string): string {
+  // A value that is exactly a UUID is an identifier, never a card or SIN number: a UUID whose
+  // last groups are all digits would otherwise match CARD_NUMBER and be stored masked
+  // (Batch 4.6-min A review F1: audit ids used as authorization evidence must stay intact).
+  if (UUID.test(value)) return value;
   return redactString(value, Number.POSITIVE_INFINITY)
     .replace(STATED_SECRET, (match, word: string, verb: string, _quote: string, secret: string) =>
       looksSecret(secret) ? `${word}${verb}${REDACTED}` : match,
