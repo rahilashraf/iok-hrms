@@ -7,6 +7,13 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 type Reader = Prisma.TransactionClient | PrismaService;
 
 /**
+ * A local date: a `YYYY-MM-DD` string (bound as a parameter), or, from Batch 4.6-min A, an SQL
+ * date expression (for example a column) embedded as a fragment. Type-only widening: string
+ * callers produce exactly the same statement as before.
+ */
+export type SqlDate = string | Prisma.Sql;
+
+/**
  * Scope coverage for workforce reads and assignment changes (Phase 2, Batch 2.8;
  * ARCHITECTURE §8.2–§8.4, decisions P22, P40).
  *
@@ -115,13 +122,13 @@ export async function coverageFor<K extends PermissionKey>(
 // ---------------------------------------------------------------------------
 
 /** SQL: assignment `alias` is ACTIVE and current or upcoming on `today` (P22). */
-export function openSql(alias: string, today: string): Prisma.Sql {
+export function openSql(alias: string, today: SqlDate): Prisma.Sql {
   return Prisma.sql`${Prisma.raw(alias)}.status = 'ACTIVE'
     AND (${Prisma.raw(alias)}.end_date IS NULL OR ${Prisma.raw(alias)}.end_date >= ${today}::date)`;
 }
 
 /** SQL: supervision `alias` is in effect on `today` (started, not ended, ACTIVE). */
-function inEffectSql(alias: string, today: string): Prisma.Sql {
+function inEffectSql(alias: string, today: SqlDate): Prisma.Sql {
   return Prisma.sql`${Prisma.raw(alias)}.status = 'ACTIVE' AND ${Prisma.raw(alias)}.start_date <= ${today}::date
     AND (${Prisma.raw(alias)}.end_date IS NULL OR ${Prisma.raw(alias)}.end_date >= ${today}::date)`;
 }
@@ -154,7 +161,7 @@ export function personCoveredSql(c: Coverage, personId: Prisma.Sql, today: strin
  * current or upcoming and ACTIVE and either in a covered program, or the anchor supervises it,
  * or supervises its holder generally (P40).
  */
-export function assignmentCoveredSql(c: Coverage, alias: string, today: string): Prisma.Sql {
+export function assignmentCoveredSql(c: Coverage, alias: string, today: SqlDate): Prisma.Sql {
   if (c.org) return Prisma.sql`TRUE`;
   const parts: Prisma.Sql[] = [];
   if (c.programs.length > 0) {

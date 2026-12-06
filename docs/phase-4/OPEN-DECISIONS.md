@@ -475,6 +475,56 @@ There are no code, threshold, workload, fixture or measurement changes.
 
 **Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
 
+## 0o. Batch 4.6-min design checkpoint decisions (2026-12-06)
+
+The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged** implementation. **Batch 4.6-min A only** is authorized now, from `main` `8b9c4a5`, on `feature/phase-4-batch-4.6min-a-exceptions`. Implementation notes: BATCH-4.6MIN-A-NOTES.md.
+
+- **B1: option (b) approved as the architectural direction only.** It is a replacement of the affected derived session, not a full historical rebuild.
+  - This is not authorization to change database invariants.
+  - **Batch 4.6-min B** must first present a detailed technical design for separate approval. It must cover:
+    - immutable source events and replacement sessions;
+    - auditability;
+    - how the 4.3A guards are kept or safely amended;
+    - concurrency, idempotency, recomputation, cache invalidation and rollback;
+    - traceability of superseded sessions;
+    - effects on capture, manual entry, authorization and performance;
+    - migrations and compatibility.
+  - Batch B must refuse corrections to OPEN sessions, and changes that create overlaps, cross-date ambiguity or inconsistent history.
+  - Event correct and void, the replacement-session mechanism and correction-request acceptance are **Batch B**. They are not implemented in Batch A.
+- **D1: approved (the stricter rule).** Resolving, dismissing or bulk-dismissing a Person-level exception needs:
+  - `attendance.manage` covering **every assignment of the Person in effect on every affected date**, whatever its engagement type or attendance mode;
+  - or ORGANIZATION scope.
+
+  A date with no assignment in effect needs ORGANIZATION scope. Coverage uses the historical program on the date (a transfer day or unknown context is never covered) and the supervision in force on the date, checked against current grants.
+- **D2: approved.**
+  - The four OD-4 types (NETWORK_UNEXPECTED, UNSCHEDULED_PRESENCE, UNSCHEDULED_ATTENDANCE, AMBIGUOUS_ALLOCATION) are never available to PROGRAM or ASSIGNED_PEOPLE readers.
+  - Person-level exceptions are visible to such readers only where covered, minimally, with no times, assignments or program information.
+  - Requests that are not authorized get indistinguishable `404`s.
+  - `workforce.read_minors` is enforced inside the database query, including counts and paging.
+- **D3: approved.** No actor may resolve, dismiss or reopen an exception about their own Person, including through bulk dismiss. The response is `403 SELF_ENTRY`, with no override.
+- **D4: approved.** The missing contract details may be documented using the existing conventions, after a security and contract-consistency review:
+  - exception detail access;
+  - error codes;
+  - audit actions;
+  - correction-request payloads and validation.
+
+  No unrelated endpoints.
+- **D5: approved.**
+  - `WRONG_ASSIGNMENT` and `OTHER` can be submitted, withdrawn, listed and rejected. Accepting them is deferred with the correction engine (Batch B or later, separately approved).
+  - At most **10** open (SUBMITTED) correction requests per Person. The limit is enforced transactionally and tested under concurrent submission.
+- **Split:**
+  - **4.6-min A:** exceptions (list, detail, resolve, dismiss, reopen, bulk dismiss); the correction-request schema and migration; create, withdraw, list and reject; the approved authorization, privacy, SoD and audit controls.
+  - **4.6-min B:** after its design approval.
+  - **4.6B:** approvals, recalculation preview and commit, and allocation decisions.
+- **Testing:** $0. Local and confirmed-free resources only, synthetic data only. Changes affecting measured recomputation need a paired comparison against `main`. The four gates stay open under §0n; they are not waived.
+- **Boundaries:**
+  - no Batch B implementation, merge or deploy;
+  - no change to PR #50;
+  - no 4.8, O3 or R2;
+  - no paid resources;
+  - no production or pilot use;
+  - no lowered acceptance standards.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

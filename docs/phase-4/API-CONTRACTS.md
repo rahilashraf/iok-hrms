@@ -107,6 +107,67 @@ All additive except the opaque preview-token format:
 | `POST /attendance/exceptions/:id/reopen`                   | `attendance.reopen`                                                                                  |                                                                                                                                                                                                                            |
 | `POST /attendance/exceptions/bulk-dismiss`                 | `attendance.manage`                                                                                  | ≤ 100 ids; each checked individually; partial results reported                                                                                                                                                             |
 
+**Batch 4.6-min A (implemented; OPEN-DECISIONS §0o D1–D4; BATCH-4.6MIN-A-NOTES §2).** Details completing the table above. Schemas are in `packages/contracts/src/attendance-exceptions.ts`. Every route returns `Cache-Control: no-store`.
+
+**`GET /attendance/exceptions`**
+
+- **Query:**
+  - `from` and `to` (required local dates, at most 31 days inclusive);
+  - `status` (default `OPEN`; OPEN, RESOLVED, DISMISSED or SUPERSEDED);
+  - `type`, `programId`, `limit` (1–100, default 50) and `cursor` (opaque; issued only from returned rows).
+- **`programId`** matches assignment-owned exceptions owned by that program. It also matches Person-level exceptions of a Person with an assignment whose reliable program on the date is that program.
+- **Response:** `{items, nextCursor}`, ordered by `(localDate, id)`. There is no total count.
+
+**`GET /attendance/exceptions/:id`** (new, D4): the item, or `404`.
+
+**Item visibility.** An item is visible when either:
+
+- the reader's `attendance.read` is ORGANIZATION-scoped; or
+- it covers every affected assignment on every affected date (D1, evaluated with `attendance.read`) and the type is not an OD-4 type.
+
+`workforce.read_minors` is required for age-protected Persons. Both checks are applied in SQL. Three representations:
+
+| `visibility` | Who | Fields |
+| --- | --- | --- |
+| `FULL` | ORGANIZATION readers | Everything: subject ids, `details`, owner program, the resolution actor and reason |
+| `SCOPED` | PROGRAM or ASSIGNED_PEOPLE readers, assignment-owned exceptions | No `details`, no session, event, break or confirmation ids. Owner program, occurrence and resolution fields are included. |
+| `MINIMAL` | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions | Id, Person, local date, type, severity, status, version and timestamps only |
+
+**`POST /attendance/exceptions/:id/resolve`**
+
+- **Body:** `{version, resolution, reason, linkOccurrenceId?, allocateToAssignmentId?}`. The reason is 5–500 characters.
+- **`linkOccurrenceId` and `allocateToAssignmentId`** must be absent or `null`. Anything else is `400 VALIDATION_FAILED` (Batch B and 4.6B).
+- **Response:** the updated item, as the caller sees it.
+
+**`POST /attendance/exceptions/:id/reopen`:** `{version, reason}`; ORGANIZATION `attendance.reopen` (P4-D18).
+
+**`POST /attendance/exceptions/bulk-dismiss`**
+
+- **Body:** `{items: [{id, version}] (1–100, distinct ids), reason}`.
+- **Processing:** one transaction. Persons are locked in ascending order, and each item is decided by the single-item rules.
+- **Response:** `{results: [{id, outcome, version}]}`, where `outcome` is DISMISSED, NOT_FOUND, FORBIDDEN, SELF_ENTRY, CONFLICT or EXCEPTION_STATE.
+
+**Write authorization, in order:**
+
+1. `attendance.manage` (or, for reopen, ORGANIZATION `attendance.reopen`) reaches nothing: `403`, before any lookup.
+2. The caller is the exception's Person: `403 SELF_ENTRY` (D3, no override).
+3. Not visible to the caller (see above): `404`. The body is identical for a missing, hidden, protected or uncovered exception.
+4. Visible, but `attendance.manage` does not cover every affected assignment on every affected date: `403 FORBIDDEN`, audited as `access.denied`.
+5. `version` differs: `409 CONFLICT`.
+6. Not OPEN (resolve or dismiss), or not RESOLVED or DISMISSED (reopen): `409 EXCEPTION_STATE`.
+
+**Affected dates** are the exception's date plus every local date its session spans. **Affected assignments:**
+
+- a Person-level exception: every assignment in effect on each date;
+- an assignment-owned exception: the assignments whose reliable program on the date is the owner program;
+- `UNAUTHORIZED_OVERLAP`: every assignment in effect on the date.
+
+**Concurrency and audit.** Writes run under the shared access lock, then lock the Person row, then the exception row (`FOR UPDATE`). The audit actions are:
+
+- `attendance.exception.resolved`;
+- `attendance.exception.dismissed`;
+- `attendance.exception.reopened`, which carries the cleared resolution in its details.
+
 ## 8. Correction requests (P4-D19)
 
 | Method and path                                                | Authorization                                                                                                                        | Notes                                                  |
@@ -115,6 +176,59 @@ All additive except the opaque preview-token format:
 | `POST /me/attendance/correction-requests/:id/withdraw`         | SELF                                                                                                                                 |                                                        |
 | `GET /attendance/correction-requests?programId&status`         | `attendance.manage`                                                                                                                  |                                                        |
 | `POST /attendance/correction-requests/:id/accept` / `…/reject` | `attendance.manage` covering (every affected assignment, or ORG, for Person-level evidence); **not** the requester, with no override | Accepting appends the correction events as the decider |
+
+**Batch 4.6-min A (implemented; OPEN-DECISIONS §0o D4, D5; BATCH-4.6MIN-A-NOTES §3).** Accept is **Batch 4.6-min B** and has no route yet. Schemas are in `packages/contracts/src/attendance-corrections.ts`. Every route returns `Cache-Control: no-store`.
+
+**Request body.** `localDate` is today or earlier, and the Person must have an assignment in effect on it (`409 ASSIGNMENT_NOT_IN_EFFECT` otherwise). `reason` is 5–500 characters. `kind` and `proposed`:
+
+| `kind` | `proposed` |
+| --- | --- |
+| `MISSING_PUNCH` | `{type: CLOCK_IN, CLOCK_OUT, BREAK_START or BREAK_END, occurredAt}`, an instant with an explicit offset, in the past, on `localDate` |
+| `WRONG_TIME` | `{eventId, correctedOccurredAt}`. The event is one of the requester's own clock or break events on `localDate`; the corrected instant is in the past. |
+| `WRONG_ASSIGNMENT` | `{assignmentId, eventId?}`. The requester's own assignment in effect on `localDate`, and optionally an own event of the date. Accepting is deferred (D5). |
+| `OTHER` | `{}`. Accepting is deferred (D5). |
+
+Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a missing one.
+
+**Create:** `POST /me/attendance/correction-requests`
+
+- SELF `attendance.read` and a linked Person.
+- `Idempotency-Key` (user scope).
+- At most **10** SUBMITTED requests per Person (D5): `409 CORRECTION_REQUEST_LIMIT`. The limit is checked under the Person row lock and enforced again by a database trigger.
+- `201` with the request.
+
+**Withdraw:** `POST /me/attendance/correction-requests/:id/withdraw`, `{version}`. Only the requesting account linked to the same Person; otherwise `404`. Then:
+
+- `409 CONFLICT` if the version differs;
+- `409 CORRECTION_REQUEST_STATE` if the request is not SUBMITTED.
+
+**List:** `GET /attendance/correction-requests`
+
+- **Query:** `status` (default SUBMITTED), `programId`, `from`, `to`, `limit`, `cursor`.
+- **Who sees what:**
+  - ORGANIZATION `attendance.manage` sees every request;
+  - PROGRAM or ASSIGNED_PEOPLE managers see only requests where they cover every assignment in effect on `localDate` (D1).
+- **Protected Persons** are filtered in SQL.
+
+**Reject:** `POST /attendance/correction-requests/:id/reject`, `{version, reason}`
+
+- The decider's account and linked Person must differ from the requester's: `403 SELF_APPROVAL`, with no override, even for ORGANIZATION scope or the Owner. A database trigger also enforces this.
+- Then the D1 coverage rule, the version and the state, with the same refusal order as for exceptions.
+
+**The request resource:** `{id, personId, localDate, kind, proposed, reason, status, version, submittedAt, withdrawnAt, decidedAt, decisionReason, decidedByUserId}`. In SELF responses, `decidedByUserId` is always `null` (P4-D19: role, not name).
+
+**Audit actions:**
+
+- `attendance.correction_request.submitted`;
+- `attendance.correction_request.withdrawn`;
+- `attendance.correction_request.rejected`.
+
+**New error codes (D4):**
+
+- `409 EXCEPTION_STATE`;
+- `409 CORRECTION_REQUEST_STATE`;
+- `409 CORRECTION_REQUEST_LIMIT`;
+- `403 SELF_APPROVAL`, the code already named in §9, used here for a decision on one's own request.
 
 ## 9. Approvals
 

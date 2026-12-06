@@ -135,6 +135,15 @@ export const ERROR_CODES = [
   'ATTENDANCE_TIME_INVALID',
   /** The entry would precede later evidence or contradict it: a correction (Batch 4.6) is needed. */
   'ATTENDANCE_CHRONOLOGY',
+  // Batch 4.6-min A: exception review and correction requests (OPEN-DECISIONS §0o D3–D5).
+  /** The exception is not in a status that allows this action (nothing was changed). */
+  'EXCEPTION_STATE',
+  /** The correction request is not SUBMITTED (nothing was changed). */
+  'CORRECTION_REQUEST_STATE',
+  /** D5: the Person already has the maximum number of SUBMITTED correction requests. */
+  'CORRECTION_REQUEST_LIMIT',
+  /** Deciding on one's own correction request (PERMISSIONS §4; no override). */
+  'SELF_APPROVAL',
   /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
   /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */

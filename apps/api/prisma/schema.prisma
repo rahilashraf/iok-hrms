@@ -181,8 +181,10 @@ model User {
   attendancePinsSet       AttendanceIdentity[]   @relation("AttendancePinSetter")
   attendancePinsSuspended AttendanceIdentity[]   @relation("AttendancePinSuspender")
 
-  attendanceEventsEntered      AttendanceEvent[]     @relation("AttendanceEventActor")
-  attendanceExceptionsResolved AttendanceException[] @relation("AttendanceExceptionResolver")
+  attendanceEventsEntered        AttendanceEvent[]             @relation("AttendanceEventActor")
+  attendanceExceptionsResolved   AttendanceException[]         @relation("AttendanceExceptionResolver")
+  attendanceCorrectionsRequested AttendanceCorrectionRequest[] @relation("AttendanceCorrectionRequester")
+  attendanceCorrectionsDecided   AttendanceCorrectionRequest[] @relation("AttendanceCorrectionDecider")
 
   @@map("users")
 }
@@ -839,15 +841,16 @@ model Person {
   kioskAuthAttempts      KioskAuthAttempt[]
   kioskSecurityEvents    KioskSecurityEvent[]
 
-  attendanceEvents         AttendanceEvent[]
-  timedSessions            TimedSession[]
-  sessionBreaks            SessionBreak[]
-  attendanceExceptions     AttendanceException[]
-  recomputeRequests        AttendanceRecomputeRequest[]
-  attendanceDays           AttendanceDay[]
-  presenceConfirmations    AttendancePresenceConfirmation[]
-  attendanceAllocations    AttendanceAllocation[]
-  attendanceDayAssignments AttendanceDayAssignment[]
+  attendanceEvents             AttendanceEvent[]
+  timedSessions                TimedSession[]
+  sessionBreaks                SessionBreak[]
+  attendanceExceptions         AttendanceException[]
+  attendanceCorrectionRequests AttendanceCorrectionRequest[]
+  recomputeRequests            AttendanceRecomputeRequest[]
+  attendanceDays               AttendanceDay[]
+  presenceConfirmations        AttendancePresenceConfirmation[]
+  attendanceAllocations        AttendanceAllocation[]
+  attendanceDayAssignments     AttendanceDayAssignment[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -2858,6 +2861,8 @@ model AttendanceEvent {
   exceptions           AttendanceException[]
   presenceConfirmation AttendancePresenceConfirmation?
 
+  correctionRequests AttendanceCorrectionRequest[]
+
   @@index([personId, occurredAt], map: "attendance_events_person_idx")
   @@index([localDate, personId], map: "attendance_events_date_idx")
   @@index([deviceId, occurredAt], map: "attendance_events_device_idx")
@@ -3250,4 +3255,52 @@ model AttendanceRequestKey {
   @@id([scope, key])
   @@index([expiresAt], map: "attendance_request_keys_expires_idx")
   @@map("attendance_request_keys")
+}
+
+enum AttendanceCorrectionKind {
+  MISSING_PUNCH
+  WRONG_TIME
+  WRONG_ASSIGNMENT
+  OTHER
+
+  @@map("attendance_correction_kind")
+}
+
+enum AttendanceCorrectionStatus {
+  SUBMITTED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+
+  @@map("attendance_correction_status")
+}
+
+/// Batch 4.6-min A: an employee's attendance correction request (P4-D19; OPEN-DECISIONS §0o).
+/// Never changes evidence by itself; content immutable; never decided by the requester (trigger).
+model AttendanceCorrectionRequest {
+  id                String                     @id @db.Uuid
+  personId          String                     @map("person_id") @db.Uuid
+  requestedByUserId String                     @map("requested_by_user_id") @db.Uuid
+  localDate         DateTime                   @map("local_date") @db.Date
+  kind              AttendanceCorrectionKind
+  proposed          Json                       @default("{}")
+  reason            String                     @db.VarChar(500)
+  status            AttendanceCorrectionStatus @default(SUBMITTED)
+  decidedById       String?                    @map("decided_by_id") @db.Uuid
+  decisionReason    String?                    @map("decision_reason") @db.VarChar(500)
+  decidedAt         DateTime?                  @map("decided_at") @db.Timestamptz(3)
+  withdrawnAt       DateTime?                  @map("withdrawn_at") @db.Timestamptz(3)
+  resultEventId     String?                    @map("result_event_id") @db.Uuid
+  version           Int                        @default(1)
+  createdAt         DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime                   @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person      Person           @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_person_id_fkey")
+  requestedBy User             @relation("AttendanceCorrectionRequester", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_requested_by_user_id_fkey")
+  decidedBy   User?            @relation("AttendanceCorrectionDecider", fields: [decidedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_decided_by_id_fkey")
+  resultEvent AttendanceEvent? @relation(fields: [resultEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_result_event_id_fkey")
+
+  @@index([status, localDate, id], map: "attendance_correction_requests_status_idx")
+  @@index([personId, localDate], map: "attendance_correction_requests_person_idx")
+  @@map("attendance_correction_requests")
 }

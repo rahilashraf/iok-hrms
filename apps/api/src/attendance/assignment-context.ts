@@ -1,5 +1,6 @@
 import { fromDbDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
+import type { SqlDate } from '../workforce/scope-coverage.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 /**
@@ -116,7 +117,7 @@ export function contextDateSpanSql(alias: string, tz: string): Prisma.Sql {
 }
 
 /** SQL: the history row `alias` touches the organization-local `date`. */
-export function contextTouchesDateSql(alias: string, tz: string, date: string): Prisma.Sql {
+export function contextTouchesDateSql(alias: string, tz: string, date: SqlDate): Prisma.Sql {
   const h = Prisma.raw(alias);
   return Prisma.sql`(
     (${h}.valid_from IS NULL OR (${h}.valid_from AT TIME ZONE ${tz})::date <= ${date}::date)
@@ -136,7 +137,7 @@ export function historicalProgramCoveredSql(
   programs: readonly string[],
   alias: string,
   tz: string,
-  date: string,
+  date: SqlDate,
 ): Prisma.Sql {
   if (programs.length === 0) return Prisma.sql`FALSE`;
   const a = Prisma.raw(alias);
