@@ -28,6 +28,7 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  protectedPersonSql,
   reaches,
 } from '../workforce/scope-coverage.js';
 import { allAssignmentsCoveredSql, personInProgramOnDateSql } from './review-scope.js';
@@ -46,6 +47,7 @@ export const REQUEST_NOT_FOUND = 'No correction request with this ID.';
 const INVALID_SUBJECT =
   'The attendance record named in the request is not one of yours on that date.';
 const PHYSICAL = ['CLOCK_IN', 'CLOCK_OUT', 'BREAK_START', 'BREAK_END'];
+const UNAVAILABLE = 'Attendance is temporarily unavailable. Try again later.';
 
 interface RequestRow {
   id: string;
@@ -62,6 +64,8 @@ interface RequestRow {
   decided_at: Date | null;
   decision_reason: string | null;
   decided_by_id: string | null;
+  /** Age-protected on the reader's today (reviewer list only; never returned). */
+  protected?: boolean;
 }
 
 const COLUMNS = Prisma.sql`r.id, r.person_id, r.requested_by_user_id, r.local_date,
@@ -297,6 +301,15 @@ export class CorrectionRequestsService {
     auth: AuthContext,
     q: AttendanceCorrectionListQuery,
   ): Promise<AttendanceCorrectionList> {
+    const { result, reads } = await this.listSnapshot(auth, q);
+    if (reads.length > 0) await this.auditProtected(auth, reads);
+    return result;
+  }
+
+  private async listSnapshot(
+    auth: AuthContext,
+    q: AttendanceCorrectionListQuery,
+  ): Promise<{ result: AttendanceCorrectionList; reads: { id: string; person_id: string }[] }> {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
@@ -314,7 +327,8 @@ export class CorrectionRequestsService {
           const today = localDate(this.clock.now(), tz);
           const after = q.cursor ? q.cursor.split('.') : null;
           const rows = await tx.$queryRaw<RequestRow[]>`
-            SELECT ${COLUMNS} FROM attendance_correction_requests r
+            SELECT ${COLUMNS}, ${protectedPersonSql(Prisma.sql`r.person_id`, today)} AS protected
+            FROM attendance_correction_requests r
             JOIN persons p ON p.id = r.person_id AND p.status <> 'MERGED'
             WHERE r.status = ${q.status}::attendance_correction_status
               AND ${q.from ? Prisma.sql`r.local_date >= ${q.from}::date` : Prisma.sql`TRUE`}
@@ -342,9 +356,14 @@ export class CorrectionRequestsService {
           const page = rows.slice(0, q.limit);
           const last = page[page.length - 1];
           return {
-            items: page.map((r) => toRequest(r, false)),
-            nextCursor:
-              rows.length > q.limit && last ? `${fromDbDate(last.local_date)}.${last.id}` : null,
+            result: {
+              items: page.map((r) => toRequest(r, false)),
+              nextCursor:
+                rows.length > q.limit && last ? `${fromDbDate(last.local_date)}.${last.id}` : null,
+            },
+            reads: page
+              .filter((r) => r.protected === true)
+              .map((r) => ({ id: r.id, person_id: r.person_id })),
           };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
@@ -360,6 +379,71 @@ export class CorrectionRequestsService {
       throw new AppException('FORBIDDEN', {
         detail: 'You do not have permission to perform this action.',
       });
+    }
+  }
+
+  /**
+   * Owner decision on PR #56, item 5 (the pattern of the exception queue and the day view): a
+   * successful list that returns requests of an age-protected Person is audited before the
+   * response is released. Under the shared access lock (grant and link changes take it
+   * exclusively) the requests are revalidated with current grants and the same SQL as the list
+   * (D1 coverage on the request's date, age protection), then one
+   * `attendance.correction_request.protected_viewed` event is written per protected Person:
+   * actor, subject Person, `{ view, operation, items }`. No request ids, dates, kinds, reasons
+   * or times. A failed revalidation or audit write is a generic `503`; nothing is released.
+   */
+  private async auditProtected(
+    auth: AuthContext,
+    reads: readonly { id: string; person_id: string }[],
+  ): Promise<void> {
+    try {
+      await this.mutations.run(
+        auth,
+        [],
+        async (tx, grants) => {
+          const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+            'attendance.manage',
+            'workforce.read_minors',
+          ] as const);
+          const manage = cov['attendance.manage'];
+          const tz = await organizationTimeZone(tx);
+          const today = localDate(this.clock.now(), tz);
+          const ids = reads.map((r) => r.id);
+          const still = reaches(manage)
+            ? await tx.$queryRaw<{ id: string }[]>`
+                SELECT r.id FROM attendance_correction_requests r
+                JOIN persons p ON p.id = r.person_id AND p.status <> 'MERGED'
+                WHERE r.id = ANY(${ids}::uuid[])
+                  AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`r.person_id`, today)}
+                  AND ${allAssignmentsCoveredSql(manage, Prisma.sql`r.person_id`, requestDates('r'), tz)}`
+            : [];
+          if (still.length !== ids.length) {
+            throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+          }
+          const counts = new Map<string, number>();
+          for (const r of reads) counts.set(r.person_id, (counts.get(r.person_id) ?? 0) + 1);
+          for (const personId of [...counts.keys()].sort()) {
+            await this.audit.record(
+              {
+                action: 'attendance.correction_request.protected_viewed',
+                outcome: 'SUCCESS',
+                actor: { type: 'USER', userId: auth.user.id },
+                subject: { type: 'person', id: personId },
+                details: {
+                  view: 'attendance_correction_requests',
+                  operation: 'list',
+                  items: counts.get(personId)!,
+                },
+              },
+              tx,
+            );
+          }
+        },
+        { lock: 'shared' },
+      );
+    } catch (e) {
+      if (e instanceof AppException || e instanceof AccessRefusal) throw e;
+      throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
     }
   }
 

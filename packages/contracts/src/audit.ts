@@ -24,6 +24,7 @@ export const AUDIT_ACTIONS = [
   'access.role.deactivated',
   'access.role.updated',
   'attendance.correction_request.rejected',
+  'attendance.correction_request.protected_viewed',
   'attendance.correction_request.submitted',
   'attendance.correction_request.withdrawn',
   'attendance.day.protected_viewed',

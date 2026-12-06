@@ -543,6 +543,18 @@ The Owner reviewed the Batch 4.6-min A report (PR #56) and decided the following
 5. **Performance:** the inconclusive local comparison is accepted **only** for continued private development under §0n. It is not performance acceptance and does not declare the branch equivalent to `main`. The four gates and P4-R4 stay. No pilot or production use. Repeat the paired comparison if security changes affect measured paths. $0.
 6. **Boundaries unchanged:** no merge of PR #56 (separate authorization), no deploy, no Batch 4.6-min B, no change to PR #50, no Phase 4.8.
 
+## 0q. PR #56 final Owner security decisions (2026-12-06)
+
+The Owner reviewed the Batch 4.6-min A security report and decided the following. Implementation: BATCH-4.6MIN-A-NOTES.md §8.
+
+1. **Exception identifiers:** random UUIDv4 approved for **newly created** attendance exceptions, subject to a compatibility and security review. Existing ids keep their primary- and foreign-key relations and are not rewritten without a separately approved migration. Historical UUIDv7 rows must not disclose creation times to MINIMAL readers through ids or cursors, and the issue is not to be called fixed while they can. A contract change, migration or opaque-id mechanism stops at a design decision. No new server secret or id-translation architecture. Status: new ids implemented; **historical rows pending the decision in NOTES §8.1 (recommended: the guard migration, option (a)).**
+2. **Historical self-action restriction extended to manual attendance entry,** reusing the existing assessment. The restriction preserves organization isolation and authorization and fails closed when history cannot be attributed. Other attendance mutation routes are verified, and unrelated permissions are not changed. Regression tests cover currently linked, formerly linked, relinked, unattributable and concurrent cases. Status: implemented.
+3. **Database-maintained link history:** a technical design is to be prepared, with no migration. Status: PR56-LINK-HISTORY-DESIGN.md, awaiting approval.
+4. **Unverifiable accounts:** a secure administrative remediation procedure, with no automatic restoration, no discarding, no history rewriting and no unrestricted override. Status: PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md, awaiting approval.
+5. **Correction-request protected-read audit:** objective approved after a review of reuse, with minimal metadata. Stop if a schema or broader contract change is needed. Status: implemented with existing infrastructure (one audit action added to the registry, as in §0p item 4).
+6. **Testing:** $0. All relevant suites, tests showing that v7 timestamps cannot be recovered through exposed MINIMAL ids or cursors, a paired comparison against `main`, the original thresholds, and the development-only performance deferral (§0p item 5) unchanged; no performance acceptance claimed. Another independent security review.
+7. **Delivery:** commit to the PR #56 branch; automatic CI only. No merge, deploy, paid infrastructure, PR #50 change, Batch B or Phase 4.8.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

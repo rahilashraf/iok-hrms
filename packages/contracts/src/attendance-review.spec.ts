@@ -242,6 +242,7 @@ describe('Batch 4.6-min A error codes and audit actions', () => {
       'attendance.exception.dismissed',
       'attendance.exception.reopened',
       'attendance.exception.protected_viewed',
+      'attendance.correction_request.protected_viewed',
       'attendance.correction_request.submitted',
       'attendance.correction_request.withdrawn',
       'attendance.correction_request.rejected',

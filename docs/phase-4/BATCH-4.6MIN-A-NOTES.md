@@ -147,6 +147,8 @@ Derivation, capture, presence and day-view code is unchanged. One shared functio
 
 ### 7.4 Open finding: exception ids encode their creation time (item 1)
 
+_Superseded by §8.1: the Owner approved UUIDv4 for new exceptions (§0q item 1)._
+
 System-raised exceptions get `uuid7(now)` ids (`attendance/attendance-exceptions.ts`, following DATA-MODEL "uuid primary keys generated as uuid7"). A UUIDv7 carries its creation instant to the millisecond, so a `MINIMAL` item's `id`, and a list cursor built from it, expose the same timing that `createdAt` being `null` hides. For `MISSING_CLOCK_OUT` (raised at the horizon) or capture-raised exceptions this can reveal attendance timing. Exception ids created by tests are random (v4), which is why tests did not show it. The 4.5B-2 day view does not return exception ids.
 
 This conflicts with §0p item 1 ("no equivalent timing through alternate fields") and **is not fixed** in this PR, because each fix needs a decision:
@@ -158,3 +160,96 @@ This conflicts with §0p item 1 ("no equivalent timing through alternate fields"
 ### 7.5 Independent review of the §0p changes
 
 Findings and dispositions: BATCH-4.6MIN-A-SECURITY-REVIEW.md §5. In short: F1 (Medium, redaction could mask ids used as evidence) fixed; F3 and F4 (Low) fixed; F5 documented (remedy needs Owner approval); F2 (manual attendance entry checks only the current link, pre-existing, outside Batch A) **reported for an Owner decision**; F6–F9 informational.
+
+## 8. Final Owner security decisions (OPEN-DECISIONS §0q)
+
+### 8.1 Exception identifiers (item 1)
+
+**Implemented.** `raiseException` (`apps/api/src/attendance/attendance-exceptions.ts`) gives every new exception a random UUIDv4 (`node:crypto` `randomUUID`) instead of `uuid7(now)`.
+
+**Compatibility review:**
+
+- **Generation paths:** that function is the only application `INSERT INTO attendance_exceptions`. Capture, missing clock-out detection, manual entry, presence, derivation and reconciliation all call it (search of `apps/api/src`). No SQL function or trigger inserts exceptions. Every test fixture already uses `randomUUID()` (v4).
+- **Constraints:** `id` is a plain `uuid` primary key with no default and no version check. No foreign key references `attendance_exceptions.id`. The guard trigger forbids changing an id but does not constrain its form. The unique `dedupe_key`, the subject check and the indexes do not involve the id.
+- **Ordering and contracts:** the review list orders by `(local_date, id)` and its cursor is `<local_date>.<id>`. The order within a date only needs to be total and stable, which a random id provides. Paging stays exact because the cursor compares the same pair. No code orders or compares exception ids by time. `attendance-read` orders by `created_at, id`. The contract types the id as `z.uuid()`, which accepts any version. The 4.5B-2 day view returns no exception ids.
+- **Externally exposed identifiers:** exception `id` (list and detail, every visibility) and the list `nextCursor`. MINIMAL and SCOPED items expose no other exception-derived id. Audit `subject.id` of review actions is not exposed to MINIMAL readers.
+
+**Historical UUIDv7 rows: not fixed. A decision is needed (§0q item 1 boundary).** Rows created before this change keep their v7 ids. A MINIMAL reader of such a row, and the cursor that follows it, still carries its creation millisecond. Each remedy needs a migration or a contract change:
+
+| Option                                                                                                    | What it does                                                                                                                                                                                                                                                                           | Cost and risk                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **(a) Recommended: a guard migration.** No production deployment exists, so no production row is affected | A migration that **fails** when any `attendance_exceptions.id` has version 7 (`substr(id::text, 15, 1) = '7'`) and otherwise changes nothing. Development databases holding v7 rows are recreated (synthetic data only). After it, every environment provably has no v7 exception ids. | Rewrites nothing; fully reversible (it creates nothing). Blocks deployment onto a database that holds v7 exception rows, which is intended.                  |
+| (b) A rewriting migration                                                                                 | In one transaction: assign a fresh v4 id to every v7 row, with the guard's id rule suspended for that statement only, and record each old→new pair in an ORGANIZATION-only audit event so earlier `attendance_exception` audit subjects stay traceable.                                | Rewrites ids (needs the separately approved migration the Owner reserved). Old ids remain in audit rows (not exposed to MINIMAL readers). More moving parts. |
+| (c) Hide v7 rows from MINIMAL readers                                                                     | No migration; those Person-level rows disappear for unit-scoped readers.                                                                                                                                                                                                               | **Not recommended:** exceptions would silently drop out of a reviewer's queue ("flagged, not silently discarded"). It is also an authorization change.       |
+| (d) Opaque per-response handles                                                                           | A keyed id translation.                                                                                                                                                                                                                                                                | Excluded by §0q item 1 (no new server secret or translation architecture).                                                                                   |
+
+**Tests:**
+
+- `attendance-review.int-spec.ts` "PR #56 item 1" raises three exceptions through `raiseException` with a fixed creation instant. It reads them as a MINIMAL reader (detail, and the list paged one item at a time so that every id also appears in a cursor). It asserts that every exposed id and every cursor id is a well-formed v4 and that the 48-bit prefix a v7 would carry is not within a day of the creation instant.
+- Mutation check: with `uuid7(now)` restored the test fails.
+
+### 8.2 Separation of duties for manual attendance entry (item 2)
+
+**Implemented.** `ManualAttendanceService` (`POST /attendance/events`) applies the same D3 link-history rule as review, reusing `self-links.ts` without changes:
+
+- the current-link check stays first, unchanged (`403 SELF_ENTRY`, before anything);
+- after the Person is shown reachable (Person row, `attendance.manage` coverage, age protection and authority over the event's date), and under the shared access lock that link changes take exclusively, the account's recorded history and the Person's unattributable records are read:
+  - `history` (any Person the account was ever linked to) → `403 SELF_ENTRY` with the usual text;
+  - `unverified` → `403 SELF_ENTRY` with the "link history cannot be verified" text;
+  - both are audited `access.denied` with `{ required: ["attendance.manage"], where: "self_entry", basis }`, with the subject being the Person;
+- a refusal is never given for a Person the caller cannot reach: that stays the generic `404`. Nothing is recorded and no idempotency entry is kept, because the transaction rolls back.
+
+**Other attendance mutation routes:**
+
+| Route                                                                                                | Same bypass?                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /attendance/exceptions/:id/resolve`, `/reopen`, `/bulk-dismiss`                                | No: history rule since §0p.                                                                                                                                                                         |
+| `POST /attendance/correction-requests/:id/reject`                                                    | No: history rule since §0p (`SELF_APPROVAL`).                                                                                                                                                       |
+| `POST /attendance/events` (manual)                                                                   | Fixed here.                                                                                                                                                                                         |
+| `POST /kiosk/actions`, presence confirmation, `POST /me/attendance/correction-requests`, `/withdraw` | Not applicable: these act on the caller's **own** current Person by design (SELF). No other Person can be named.                                                                                    |
+| Policies and bindings (`/attendance/policies*`, `/attendance/policy-bindings*`)                      | Not applicable: not Person records. ORGANIZATION `attendance.policies.manage` only.                                                                                                                 |
+| Kiosk identity administration (`/attendance/identities/:personId/*`)                                 | No self-action restriction exists on these routes (an administrator may issue a number or PIN for any reachable Person). Reported for information. No change: "do not alter unrelated permissions". |
+
+**Tests:**
+
+- `attendance-administration.int-spec.ts`, "manual entry and account link history", uses the real link and unlink API and a working manual-entry path:
+  - currently linked;
+  - formerly linked (refused; the same account records for an unrelated Person, `201`);
+  - relinked to another Person (both refused, an unrelated Person `201`; relinked again, still refused);
+  - unverifiable (a link and, separately, an unlink outside the API → refused for an unrelated Person);
+  - an unattributable record (refused for that Person only, another Person `201`);
+  - no disclosure (an unreachable Person stays identical to a random id);
+  - entry racing an unlink (×3) and entry racing a relink elsewhere (×3): never recorded.
+- Mutation check: with only the current link refused, 6 of the 8 fail. The other two are the current-link and non-disclosure cases, which are not expected to depend on it.
+
+### 8.3 Correction-request protected-read audit (item 5)
+
+**Reuse review:** the existing audit table, `AuditService.record`, the shared access-lock transaction and the exception queue's protected-read pattern (§7.2) all apply unchanged. No schema change, no migration and no API response change. One audit action is added to the registry, as for §7.2: `attendance.correction_request.protected_viewed`. The only reviewer read route is `GET /attendance/correction-requests` (there is no detail route). The requester's own routes are not protected reads by a reviewer.
+
+**Implemented:**
+
+- A list page that returns requests of a Person age-protected today is audited **before the response is released**.
+- Under the shared access lock, the returned requests are revalidated with current grants and the list's own SQL (D1 coverage on the request's date, age protection).
+- One event is then written per protected Person: actor, subject Person, `{ view: "attendance_correction_requests", operation: "list", items: n }`. No request ids, dates, kinds, reasons or times.
+- A failed revalidation or audit write is a generic `503 SERVICE_UNAVAILABLE` without data. The response body and its keys are unchanged otherwise.
+
+**Tests:**
+
+- exact minimal metadata (no ids, date, kind or reason in the row);
+- adult rows, hidden rows and a refused reader write nothing;
+- a failed audit write → `503` without data, then a normal success;
+- a grant revoked while the audit transaction waits for the lock → `503`, no row.
+
+**Mutation checks:**
+
+- with the audit skipped, 3 of 3 fail;
+- with the revalidation result ignored, the revocation test fails.
+
+### 8.4 Design documents (items 3 and 4)
+
+- Database-maintained link history: **PR56-LINK-HISTORY-DESIGN.md** (design only, no migration).
+- Unverifiable accounts: **PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md** (procedure only, existing audited functions; no code).
+
+### 8.5 Performance and review
+
+The paired comparison and the independent review of these changes: BATCH-4.6MIN-A-LOCAL-VERIFICATION §6 and BATCH-4.6MIN-A-SECURITY-REVIEW §6.

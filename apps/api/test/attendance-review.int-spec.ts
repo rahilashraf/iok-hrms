@@ -12,6 +12,7 @@ import {
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
+import { raiseException } from '../src/attendance/attendance-exceptions.js';
 import { AuditService } from '../src/audit/audit.service.js';
 import { LINK_HISTORY_UNVERIFIED } from '../src/attendance-review/self-links.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -438,6 +439,68 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       const all = await listIds(owner, { programId: w.programs.masjid });
       expect(all).toEqual(expect.arrayContaining([iPerson, iMasjid, iHidden, tPerson]));
       expect(all).not.toContain(tSchool);
+    });
+
+    it('PR #56 item 1: exceptions raised by the application get random UUIDv4 ids, so neither a MINIMAL id nor a list cursor encodes the creation time', async () => {
+      // The single application path that creates exceptions (capture, detection, manual entry,
+      // presence, derivation and reconciliation all call it).
+      const created = new Date('2026-11-20T15:04:05.678Z');
+      const raised: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        const eventId = await event(w.people.I, D, `0${i + 6}:15`);
+        const dedupe = `pr56-item1:${eventId}`;
+        expect(
+          await raiseException(prisma, {
+            personId: w.people.I,
+            localDate: D,
+            type: 'MISSING_CLOCK_OUT',
+            dedupe,
+            details: { synthetic: true },
+            now: created,
+            eventId,
+          }),
+        ).toBe(true);
+        const [row] = await prisma.$queryRaw<{ id: string }[]>`
+          SELECT id::text FROM attendance_exceptions WHERE dedupe_key = ${dedupe}`;
+        raised.push(row!.id);
+      }
+      /** The 48-bit Unix-millisecond prefix a UUIDv7 would carry. */
+      const v7Millis = (id: string) => parseInt(id.replace(/-/g, '').slice(0, 12), 16);
+      const timeless = (id: string) => {
+        expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        // Not even approximately the creation time (a v7 id would be exact).
+        expect(Math.abs(v7Millis(id) - created.getTime())).toBeGreaterThan(86_400_000);
+      };
+      for (const id of raised) {
+        timeless(id);
+        expect(item(await detail(masjidRev, id))).toMatchObject({
+          id,
+          visibility: 'MINIMAL',
+          createdAt: null,
+          updatedAt: null,
+        });
+      }
+      // Page one item at a time so that every exposed id is also carried by a cursor.
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      for (let i = 0; i < 200; i++) {
+        const page = await list(masjidRev, {
+          programId: w.programs.masjid,
+          type: 'MISSING_CLOCK_OUT',
+          limit: 1,
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const x of page.items) {
+          timeless(x.id);
+          seen.push(x.id);
+        }
+        cursor = page.nextCursor;
+        if (!cursor) break;
+        const [date, id] = cursor.split('.');
+        expect(date).toBe(D);
+        timeless(id!);
+      }
+      expect(seen).toEqual(expect.arrayContaining(raised));
     });
 
     it('a reader without attendance.read anywhere is refused (403) and audited', async () => {
@@ -1586,6 +1649,133 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
         const next = await listRequests(owner, { limit: 1, cursor: page.nextCursor });
         expect(next.items[0]?.id).not.toBe(page.items[0]?.id);
       }
+    });
+
+    describe('protected-Person read audit (PR #56, item 5)', () => {
+      const ACTION = 'attendance.correction_request.protected_viewed';
+      const viewed = (personId: string) =>
+        prisma.auditEvent.findMany({
+          where: { action: ACTION, subjectId: personId },
+          orderBy: { occurredAt: 'asc' },
+        });
+      let minor: Awaited<ReturnType<typeof employee>>;
+      let adult: Awaited<ReturnType<typeof employee>>;
+      const CD = d(-42); // a date only these tests use
+      beforeAll(async () => {
+        minor = await employee([{ programId: w.programs.weekend }], 'KNOWN_MINOR');
+        adult = await employee([{ programId: w.programs.weekend }]);
+      });
+      const listOn = (a: Actor) =>
+        call(a, 'get', `/attendance/correction-requests?from=${CD}&to=${CD}&limit=100`);
+
+      it('a successful list is audited once per protected Person, with minimal metadata; adult rows, hidden rows and refusals are not', async () => {
+        const m1 = corr(await create(minor.actor, missing(CD, '08:10')), 201);
+        const m2 = corr(await create(minor.actor, missing(CD, '08:20')), 201);
+        const a1 = corr(await create(adult.actor, missing(CD, '08:30')), 201);
+        const before = (await viewed(minor.id)).length;
+        const beforeAdult = (await viewed(adult.id)).length;
+
+        const page = attendanceCorrectionListSchema.parse(
+          wc.ok(await listOn(weekendMinorsRev), 200).body,
+        );
+        expect(page.items.map((x) => x.id)).toEqual(expect.arrayContaining([m1.id, m2.id, a1.id]));
+        const rows = await viewed(minor.id);
+        expect(rows).toHaveLength(before + 1);
+        expect(rows.at(-1)).toMatchObject({
+          actorUserId: weekendMinorsRev.user.id,
+          subjectType: 'person',
+          outcome: 'SUCCESS',
+        });
+        expect(rows.at(-1)!.details).toEqual({
+          view: 'attendance_correction_requests',
+          operation: 'list',
+          items: 2,
+        });
+        const stored = JSON.stringify(rows.at(-1)!.details);
+        for (const leak of [m1.id, m2.id, CD, 'MISSING_PUNCH', m1.reason]) {
+          expect(stored).not.toContain(leak);
+        }
+        // The response is unchanged by auditing: no extra keys, no counts.
+        expect(Object.keys(page)).toEqual(['items', 'nextCursor']);
+
+        // A reader who cannot see the minor writes nothing; nor does a refused reader.
+        const hidden = attendanceCorrectionListSchema.parse(
+          wc.ok(await listOn(weekendRev), 200).body,
+        );
+        expect(hidden.items.map((x) => x.id)).toContain(a1.id);
+        expect(hidden.items.map((x) => x.id)).not.toContain(m1.id);
+        problem(await listOn(masjidReader), 403, 'FORBIDDEN');
+        expect(await viewed(minor.id)).toHaveLength(before + 1);
+        expect(await viewed(adult.id)).toHaveLength(beforeAdult);
+      });
+
+      it('a failed audit write is a generic 503 without request data', async () => {
+        const mx = corr(await create(minor.actor, missing(CD, '09:10')), 201);
+        const before = (await viewed(minor.id)).length;
+        await prisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION test_fail_correction_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action = '${ACTION}' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF;
+            RETURN NEW;
+          END $$`);
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER test_fail_correction_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_fail_correction_audit()`,
+        );
+        try {
+          const res = await listOn(weekendMinorsRev);
+          problem(res, 503, 'SERVICE_UNAVAILABLE');
+          expect(res.text).not.toContain(mx.id);
+          expect(Object.keys(JSON.parse(res.text) as object)).not.toContain('items');
+        } finally {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER test_fail_correction_audit ON audit_events`);
+          await prisma.$executeRawUnsafe(`DROP FUNCTION test_fail_correction_audit()`);
+        }
+        expect(await viewed(minor.id)).toHaveLength(before);
+        // Unaffected otherwise: the same list succeeds again (and is audited).
+        wc.ok(await listOn(weekendMinorsRev), 200);
+        expect(await viewed(minor.id)).toHaveLength(before + 1);
+      });
+
+      it('a grant revoked before the audit transaction completes prevents release (revalidated)', async () => {
+        corr(await create(minor.actor, missing(CD, '09:40')), 201);
+        const before = (await viewed(minor.id)).length;
+        const reader = await scopedActor(
+          app,
+          'Revoked Minors Reviewer',
+          minorsReviewerRole,
+          'PROGRAM',
+          w.programs.weekend,
+        );
+        const holder = await connect(process.env.DATABASE_URL);
+        try {
+          await holder.query('BEGIN');
+          await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+            ACCESS_CONTROL_LOCK_KEY.toString(),
+          ]);
+          const pending = listOn(reader).then((r) => r);
+          let waiting = false;
+          for (let i = 0; i < 400 && !waiting; i++) {
+            const n = await prisma.$queryRaw<{ n: bigint }[]>`
+              SELECT count(*) AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            waiting = Number(n[0]?.n ?? 0) > 0;
+            if (!waiting) await new Promise((r2) => setTimeout(r2, 10));
+          }
+          expect(waiting).toBe(true);
+          await holder.query(
+            "UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE user_id = $1",
+            [reader.user.id],
+          );
+          await holder.query('COMMIT');
+          const res = await pending;
+          problem(res, 503, 'SERVICE_UNAVAILABLE');
+          expect(Object.keys(JSON.parse(res.text) as object)).not.toContain('items');
+        } finally {
+          await holder.query('ROLLBACK').catch(() => undefined);
+          await holder.end();
+        }
+        expect(await viewed(minor.id)).toHaveLength(before);
+      });
     });
 
     it('never decided by the requester: neither the requesting account nor any account linked to the Person', async () => {
