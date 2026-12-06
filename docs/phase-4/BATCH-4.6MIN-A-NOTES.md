@@ -143,7 +143,7 @@ Uses the existing audit model and the day view's OD-10 pattern; no migration, no
 
 ### 7.3 Performance (item 5)
 
-No measured path changed: the derivation, capture, presence and day-view code is untouched; the new code runs only on the exception and correction-request routes, and the fixture change only adds one audit row per fixture link during setup. No paired comparison was therefore repeated. The earlier comparison stands as **inconclusive**, accepted only for continued private development under §0n. It is not performance acceptance. The four gates and P4-R4 remain; no pilot or production use.
+Derivation, capture, presence and day-view code is unchanged. One shared function on those paths changed after the independent review: `redactFreeText` returns early for a whole UUID (F1). The paired comparison against `main` was therefore repeated (BATCH-4.6MIN-A-LOCAL-VERIFICATION §5): **inconclusive**, with no consistent regression shown, and equivalence is not claimed. It is accepted only for continued private development under §0n. It is not performance acceptance. The four gates and P4-R4 remain; no pilot or production use.
 
 ### 7.4 Open finding: exception ids encode their creation time (item 1)
 

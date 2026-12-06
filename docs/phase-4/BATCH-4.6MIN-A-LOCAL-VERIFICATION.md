@@ -54,3 +54,22 @@ Derivation performance spec: two AB pairs, then four in ABBA order, alternating 
 
 - No CI reruns or manual workflow runs; CI runs automatically on the Draft PR only.
 - No deployment, no production or pilot data, no paid resources.
+
+## 5. Re-verification after the Owner review changes (OPEN-DECISIONS §0p), head `b977d98`
+
+Full sequence on freshly created databases, all passing: format, lint, typecheck; unit (contracts 174, web 185, api 637); migrations validate, deploy, redeploy (no-op), drift (none), status; **integration 124 files, 1615 tests**; performance smoke 14/14; build; `pnpm audit` (no known vulnerabilities); E2E 171 passed; gitleaks over the full history (567 commits, no leaks). Automatic CI on `b977d98`: all three checks passed.
+
+**Paired performance comparison (§0p item 5).** The §0p changes touch one function that also runs on measured paths: `redactFreeText` (audit details) now returns early for a value that is exactly a UUID. So the derivation and presence specs were compared again against `main` `8b9c4a5`, in ABBA order, quietly (the machine was slower than in §3; compare within this section only).
+
+| Metric                                      | `main`                 | branch                 |
+| ------------------------------------------- | ---------------------- | ---------------------- |
+| Derivation full / backlog (PD/s), 2 pairs   | 36 / 37, 32 / 26       | 32 / 34, 37 / 34       |
+| Derivation per-Person-day p95 (ms)          | 35.3, 40.3             | 41.8, 33.0             |
+| Presence Person-lock hold p95 (ms), 4 pairs | 20.3, 19.1, 21.9, 24.8 | 22.3, 21.4, 18.2, 18.0 |
+| PRESENCE_CONFIRM capture p95 (ms)           | 44.3, 42.8, 37.9, 42.6 | 59.9, 45.7, 41.2, 59.5 |
+| Presence consumer throughput (/s)           | 39, 38, 45, 37         | 40, 38, 41, 41         |
+
+- Both sides fail the same gate assertions on this machine (presence lock hold ≤ 15 ms, presence consumer throughput, derivation ≥ 50 PD/s): the known open gates.
+- Derivation and lock-hold figures overlap fully. Capture p95 is higher on the branch in two of four runs (59.9, 59.5) while the other two match `main`; a p95 of 200 samples is sensitive to single pauses, and the only branch change on that path is one regular-expression test per audit string.
+
+**Verdict: inconclusive, as before.** No consistent regression is shown, and equivalence is not claimed. The four gates and P4-R4 remain open; this is not performance acceptance (§0p item 5).
