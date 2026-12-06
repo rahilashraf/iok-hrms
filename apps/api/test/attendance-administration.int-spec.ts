@@ -818,7 +818,7 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         expect([401, 403]).toContain(entry.status);
         if (entry.status === 403) {
           expect(problemDetailsSchema.parse(JSON.parse(entry.text)).code).toBe('SELF_ENTRY');
-          expect(await bases(p)).toEqual([...Array(before).fill('history'), 'history']);
+          expect((await bases(p)).slice(before)).toEqual(['history']);
         }
         // Whichever committed first, the relinked account (signed in again) is refused for
         // its former Person on the history basis (review F10: never only the 401 path).

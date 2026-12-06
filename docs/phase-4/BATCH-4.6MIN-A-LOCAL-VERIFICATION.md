@@ -73,3 +73,47 @@ Full sequence on freshly created databases, all passing: format, lint, typecheck
 - Derivation and lock-hold figures overlap fully. Capture p95 is higher on the branch in two of four runs (59.9, 59.5) while the other two match `main`; a p95 of 200 samples is sensitive to single pauses, and the only branch change on that path is one regular-expression test per audit string.
 
 **Verdict: inconclusive, as before.** No consistent regression is shown, and equivalence is not claimed. The four gates and P4-R4 remain open; this is not performance acceptance (§0p item 5).
+
+## 6. Final Owner security decisions (OPEN-DECISIONS §0q)
+
+### 6.1 Paired performance comparison against `main` `8b9c4a5`
+
+The §0q changes touch two measured paths:
+
+- **Exception id generation** (`randomUUID()` instead of `uuid7(now)`), on capture, detection, presence and derivation;
+- **Manual-entry authorization** (two history queries under the shared lock), on `POST /attendance/events`.
+
+The capture, jobs, presence and derivation performance specs were therefore run against `main` in ABBA order (main, branch, branch, main), quietly, on the same machine. No threshold, workload, fixture or measurement was changed. Compare within this section only.
+
+| Metric                                                           | `main` (run 1, run 2)                                 | branch (run 1, run 2)    |
+| ---------------------------------------------------------------- | ----------------------------------------------------- | ------------------------ |
+| Capture Person-lock hold p95 (ms; gate ≤ 15)                     | 23.1, 25.8                                            | 20.1, 15.4               |
+| Capture CLOCK_IN p50 / p95 (ms; gate ≤ 150 / ≤ 400)              | 22.0 / 27.0, 34.8 / 47.1                              | 22.8 / 32.6, 24.8 / 34.2 |
+| Manual entry `POST /attendance/events` p50 / p95 (ms; not gated) | 19.9 / 28.6, 20.7 / 28.4                              | 22.2 / 33.5, 21.6 / 36.4 |
+| Physical recompute (Person-days/s; gate ≥ 50)                    | 50 (49.7), 42                                         | 44, 50                   |
+| Missing clock-out detection, 400 sessions (ms; gate ≤ 5,000)     | not reached (the spec stops at the recompute failure) | not reached, 2,790       |
+| Presence Person-lock hold p95 (ms; gate ≤ 15)                    | 20.3, 20.7                                            | 19.0, 16.8               |
+| PRESENCE_CONFIRM capture p95 (ms)                                | 40.5, 42.4                                            | 38.3, 39.1               |
+| Presence consumer (Person-days/s; gate ≥ 50)                     | 43, 42                                                | 44, 43                   |
+| Derivation full / backlog (Person-days/s; gate ≥ 50)             | 37 / 39, 36 / 37                                      | 36 / 36, 34 / 33         |
+| Derivation per-Person-day p95 (ms)                               | 33.3, 37.1                                            | 37.2, 40.5               |
+
+**Gates:**
+
+- Both sides fail the same gate assertions on this machine: lock hold ≤ 15 ms, throughput ≥ 50. These are the known open gates.
+- One branch jobs run passed every jobs assertion, including recompute at 50/s and detection in 2.8 s, which `main` did not reach in these runs. This is noise, not an improvement.
+
+**Exception ids:**
+
+- Capture, presence and lock-hold figures overlap.
+- Derivation is 1–4 Person-days/s lower on the branch, inside the spread seen in §3 and §5 (33–47).
+- No consistent regression is shown.
+
+**Manual entry:**
+
+- **This is the one consistent difference:** about +1.5 ms at p50 and +5–8 ms at p95 on the branch, in both runs.
+- It is consistent with the two added history queries (the account's link audit rows and the Person's unattributable records).
+- The metric has no threshold and stays far inside every capture-style limit. It is reported, not waived.
+- If it matters, the link-history table design (PR56-LINK-HISTORY-DESIGN.md) replaces the audit scan with an index lookup.
+
+**Verdict:** inconclusive for the gates, as before. There is a small, likely real latency cost on manual entry, which no gate covers. The four gates and P4-R4 remain open; this is not performance acceptance (§0p item 5 deferral unchanged).
