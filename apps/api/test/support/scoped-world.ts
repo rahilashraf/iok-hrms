@@ -96,7 +96,7 @@ export async function scopedActor(
 ): Promise<Actor> {
   const prisma = app.get(PrismaService);
   const user = await createTestUser(app, { displayName });
-  if (linkTo) await prisma.user.update({ where: { id: user.id }, data: { personId: linkTo } });
+  if (linkTo) await fixtureLink(prisma, user.id, linkTo);
   await grantRole(app, user.id, { id: roleId }, scopeType, { scopeId });
   return { user, session: await signIn(app, user) };
 }
@@ -257,10 +257,7 @@ export async function buildScopedWorld(app: INestApplication, today: string): Pr
     ['ASSIGNED_PEOPLE'],
   );
   const coordinatorC = await actorWith(app, ['EMPLOYEE'], 'Synthetic Coordinator');
-  await prisma.user.update({
-    where: { id: coordinatorC.user.id },
-    data: { personId: people.C },
-  });
+  await fixtureLink(prisma, coordinatorC.user.id, people.C);
   return {
     today,
     programs,
@@ -316,4 +313,31 @@ export async function buildScopedWorld(app: INestApplication, today: string): Pr
     },
     roles: { programManager, supervisor: supervisorRole },
   };
+}
+
+/**
+ * Fixture link or unlink of an account (direct update), recorded exactly as the API records it:
+ * the `workforce.account.linked` / `.unlinked` audit event with `details.userId` and
+ * `details.personId` in the same transaction. D3 reads that history (self-links.ts) and fails
+ * closed on a link with no record, so fixtures must leave the same state the API would.
+ */
+export async function fixtureLink(
+  prisma: PrismaService,
+  userId: string,
+  personId: string,
+  operation: 'link' | 'unlink' = 'link',
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: userId },
+      data: { personId: operation === 'link' ? personId : null },
+    });
+    await tx.$executeRaw`
+      INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+        subject_type, subject_id, details)
+      VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture',
+        ${operation === 'link' ? 'workforce.account.linked' : 'workforce.account.unlinked'},
+        'SUCCESS', 'SEED', 'person', ${personId},
+        ${JSON.stringify({ operation, userId, personId })}::jsonb)`;
+  });
 }

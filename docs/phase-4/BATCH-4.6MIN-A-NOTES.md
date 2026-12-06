@@ -69,7 +69,9 @@ Unit-scoped readers must pass `programId` to the list (checkpoint §3.4). Cursor
 
 **Migration `20261206120000_attendance_correction_requests`:** two enums; the table (content columns immutable; a CHECK per status; `ACCEPTED` requires `result_event_id`, a correction event of the same Person); indexes for the open count, the status queue and the Person; the guard trigger (insert only SUBMITTED by an account linked to the Person, at most 10 SUBMITTED; a decided or withdrawn request never changes; a decider is never the requester nor linked to the Person); no delete and no truncate. It is additive. Existing rows of other tables are untouched, and the replaced exception guard accepts every transition it accepted before except a self-review.
 
-## 4. Interpretations and deviations (for Owner acknowledgment)
+## 4. Interpretations and deviations
+
+Items 1–4, 7 and 8 were **approved as Owner decisions** on 2026-12-06 (OPEN-DECISIONS §0p), without broadening permissions.
 
 1. **SCOPED items carry no `details` and no subject ids.** Checkpoint §3.4 allows assignment-owned items "with details, times clipped". Clipping the stored `details` would duplicate the day-view clipping in a second place. Batch A shows less instead: clipped times remain available in the 4.5B-2 day view. This is narrower, never wider.
 2. **A partial coverer of a Person-level exception that is not session-linked, or whose session has no covered piece, gets `404`** (not visible), and a visible one gets `403` on write. This follows §3.4 (visibility) and §3.7 (refusal order). §1's summary of the manual-entry precedent ("partial coverage gives 403") applies to manual entry, which has no visibility step.
@@ -77,15 +79,15 @@ Unit-scoped readers must pass `programId` to the list (checkpoint §3.4). Cursor
 4. **`programId` is required for unit-scoped exception lists**, including supervisors (§3.4). It is not required for the correction-request list (§3.4 does not ask for it there).
 5. **OD-4 types are effectively ORGANIZATION-only to resolve**, because unit-scoped readers can never see them.
 6. **Resolve, dismiss and reopen** use the optimistic `version`, not an `Idempotency-Key`; a retry of a committed change answers `409`.
-7. **MINIMAL items carry no `createdAt`/`updatedAt` (`null`).** API-CONTRACTS first said "timestamps"; OPEN-DECISIONS §0o D2 says "no times", and a session exception's creation instant is often a clock-out. The stricter reading is implemented. **Owner decision requested** (independent review M2): confirm, or allow timestamps.
+7. **MINIMAL items carry no `createdAt`/`updatedAt` (`null`).** API-CONTRACTS first said "timestamps"; OPEN-DECISIONS §0o D2 says "no times", and a session exception's creation instant is often a clock-out. The stricter reading is implemented. **Approved** (§0p item 1): no other field carries equivalent timing.
 8. **Writers need read coverage too.** Visibility for a write is computed from `attendance.read`; an actor with ORGANIZATION `attendance.reopen` or `attendance.manage` but unit-scoped `attendance.read` gets `404` for what they cannot read (fails closed; review L1). Built-in roles hold `attendance.read` at the same scope.
 9. **The organization is a singleton** (`organizations_singleton_key`). "Cross-organization" isolation is tested as ids of other Persons and programs, which answer exactly like ids that do not exist.
 
 ## 5. Residuals
 
-- **Protected-Person reads of the queue are not audited** (the 4.5B-2 day read audits them, OD-10). The queue shows no times or details to unit-scoped readers; whether to audit them is an Owner decision.
+- **Protected-Person reads of the correction-request list are not audited.** Exception list and detail reads now are (§7.2). The correction-request list was outside §0p item 4 ("exception queue reads"); the same pattern applies if the Owner wants it.
 - **OD-7 stale-derivation filtering is not applied to the queue.** The day view hides derivation exceptions whose owner day is not derived; the queue lists them by status.
-- **D3 depends on the current account link** (review L3). An account that an administrator unlinks from a Person could then review that Person's exceptions. Linking runs under the exclusive access lock (no race), and it needs a second actor; correction-request decisions also compare `requested_by_user_id`. A link-history rule would need an Owner decision.
+- **D3 link history rests on the audit trail** (§7.1): a link and unlink written together outside the API, leaving no record and the current state consistent, cannot be detected. A database-maintained link history (§7.1, proposal) would close this; it needs separate approval.
 - **Database backstops are partial** (review L4): the exception guard does not stop an UPDATE that rewrites the resolution columns of an already RESOLVED row (pre-existing), and the request guard does not check who withdraws. The API never does either. The open-request limit trigger now locks the Person row before counting, so it holds outside the API too.
 - **Bulk dismissal audits `access.denied` rows inside its transaction** (review L5): if the whole bulk transaction fails, they roll back with the changes, so nothing happened and nothing is recorded.
 - **The correction-request list has no required range or program** (review L6); it is bounded by status, `limit` and keyset paging. Checkpoint §3.4 sets bounds only for the exception list.
@@ -96,7 +98,56 @@ Unit-scoped readers must pass `programId` to the list (checkpoint §3.4). Cursor
 
 ## 6. Files
 
-- Contracts: `packages/contracts/src/attendance-exceptions.ts`, `attendance-corrections.ts`, `problem.ts` (4 codes), `audit.ts` (6 actions), `index.ts`, tests in `attendance-review.spec.ts`.
+- Contracts: `packages/contracts/src/attendance-exceptions.ts`, `attendance-corrections.ts`, `problem.ts` (4 codes), `audit.ts` (7 actions), `index.ts`, tests in `attendance-review.spec.ts`.
 - API: `apps/api/src/attendance-review/` (scope SQL, services, controllers, module), `app.module.ts`, `common/errors/app-exception.ts`; type-only widening of the date parameter (`SqlDate = string | Prisma.Sql`) in `workforce/scope-coverage.ts`, `attendance/assignment-context.ts` and `attendance-read/attendance-read-access.ts` (string callers produce identical SQL).
 - Database: `prisma/schema.prisma`, migration `20261206120000_attendance_correction_requests`.
-- Tests: `test/attendance-review.int-spec.ts` (43 cases), the AT77 parity case at the end of `test/attendance-day-read.int-spec.ts` (real capture, scheduling and derivation), `test/route-protection.int-spec.ts` (9 routes).
+- API (Owner review): `attendance-review/self-links.ts` (+ unit tests); `test/support/scoped-world.ts` `fixtureLink`.
+- Tests: `test/attendance-review.int-spec.ts` (52 cases), the AT77 parity case at the end of `test/attendance-day-read.int-spec.ts` (real capture, scheduling and derivation), `test/route-protection.int-spec.ts` (9 routes).
+
+## 7. Owner review changes (OPEN-DECISIONS §0p)
+
+### 7.1 D3 with account link history (item 3)
+
+**What the data can prove.** There is no link-history table: `users.person_id` holds the current link only, and `workforce_revisions` records `account_linked`/`account_unlinked` without the account id. The evidence is the audit trail:
+
+- the only writers of `users.person_id` in `apps/api/src` are `AccountLinkService.link` and `.unlink` (checked by search; the bootstrap and invitation paths only read it, and the migration that added the column did no backfill);
+- each writes `workforce.account.linked` / `.unlinked` with `details.userId` and `details.personId` **in the same transaction** (no redaction applies to those keys);
+- `audit_events` rejects UPDATE, DELETE and TRUNCATE for every role (`20261103120000_audit_events`).
+
+So a **recorded link is reliable positive evidence**. Its **absence is not proof**: nothing in the database ties a change of `users.person_id` to an audit row, so a change made outside the API (direct SQL, a restore, a future code path) leaves no record.
+
+**Implemented (no schema change, permissions only narrowed).** `self-links.ts` reads the account's current link and its recorded link and unlink events, under the shared access lock (link changes take it exclusively, so they serialize with every review write):
+
+- an account is "self" for every Person it is, or was, linked to by a record: resolve, dismiss, reopen, bulk dismiss → `403 SELF_ENTRY`; reject → `403 SELF_APPROVAL`;
+- the history is trusted only if it **accounts for the current state** (links minus unlinks per Person is 0 or 1, the open link is the current one, no unlink without a link, no malformed record). Otherwise it is **unverifiable** and the account is refused for **every** Person (fails closed), with the detail "Your account link history cannot be verified…". Nothing is inferred from names, emails or other data;
+- the `access.denied` audit row carries `basis`: `current`, `history`, `unverified` (or `requester` for a request's own author). No other Person id is recorded.
+
+Detected: a link without a record, an unlink without a record, a re-point. **Not detected:** a link and an unlink both made outside the API (net state unchanged, no record). That needs database access that could also bypass the exception guard itself.
+
+**Proposal for separate approval (not implemented).** An append-only `user_person_links` table (`user_id`, `person_id`, `linked_at`, `unlinked_at`), written by an `AFTER INSERT OR UPDATE OF person_id` trigger on `users`, so every path is recorded whatever writes the column; the D3 check would read it instead of the audit trail. Backfill only what is proven: current links (with `linked_at` unknown/null and a `source` of `CURRENT`) and the recorded audit events (`source` `AUDIT`); nothing inferred. One additive migration, no change to existing rows or contracts. Batch A works without it; it would close the residual above and remove the dependency on audit retention (no retention purge exists or is approved).
+
+**Tests** (`attendance-review.int-spec.ts`, "separation of duties with link history"; real link and unlink API): unlinked → resolve, dismiss, reopen and bulk refused (`history`); relinked to another Person → both refused, an unrelated Person allowed, and relinking to the first again stays consistent; a correction request of a formerly linked Person cannot be rejected; a link or an unlink outside the API → every review refused (`unverified`), including bulk and reject; an unlink racing a resolve (3 runs) → the resolve is refused whichever commits first and nothing changes. Unit tests cover the assessment. Test fixtures that link accounts directly now record the same audit event the API writes (`fixtureLink`), so fixture state matches API state.
+
+### 7.2 Protected-Person read audit (item 4)
+
+Uses the existing audit model and the day view's OD-10 pattern; no migration, no API contract change. One audit action is added to the registry: `attendance.exception.protected_viewed`.
+
+- A list or detail read whose response contains an exception of a Person age-protected today is audited **before the response is released**: under the shared access lock, the returned items are revalidated with current grants and the same visibility and age-protection SQL, then one event is written **per protected Person**: actor, subject Person, `{ view: "attendance_exceptions", operation: "list" | "detail", items: n }`. No exception ids, dates, types, programs or times.
+- Revalidation fails → detail: the generic `404` (identical to a missing id); list: `503 SERVICE_UNAVAILABLE`. A failed audit write → `503`. No exception data is released in either case. Reads without protected Persons, and refusals, write nothing extra.
+- Cost: one `EXISTS` per returned row in the read, and one short shared-lock transaction only when a protected Person is returned. These routes are not on a measured path.
+
+**Tests:** detail and list rows with exact minimal details; adult reads, `404`s and hidden rows write nothing; a failed audit write is `503` without data (detail and list); a grant revoked while the audit transaction waits for the lock → `404` (detail) / `503` (list), no data, no audit row.
+
+### 7.3 Performance (item 5)
+
+No measured path changed: the derivation, capture, presence and day-view code is untouched; the new code runs only on the exception and correction-request routes, and the fixture change only adds one audit row per fixture link during setup. No paired comparison was therefore repeated. The earlier comparison stands as **inconclusive**, accepted only for continued private development under §0n. It is not performance acceptance. The four gates and P4-R4 remain; no pilot or production use.
+
+### 7.4 Open finding: exception ids encode their creation time (item 1)
+
+System-raised exceptions get `uuid7(now)` ids (`attendance/attendance-exceptions.ts`, following DATA-MODEL "uuid primary keys generated as uuid7"). A UUIDv7 carries its creation instant to the millisecond, so a `MINIMAL` item's `id`, and a list cursor built from it, expose the same timing that `createdAt` being `null` hides. For `MISSING_CLOCK_OUT` (raised at the horizon) or capture-raised exceptions this can reveal attendance timing. Exception ids created by tests are random (v4), which is why tests did not show it. The 4.5B-2 day view does not return exception ids.
+
+This conflicts with §0p item 1 ("no equivalent timing through alternate fields") and **is not fixed** in this PR, because each fix needs a decision:
+
+1. **Recommended:** random (UUIDv4) ids for new `attendance_exceptions` rows: one line in the exception-raising code. It deviates from the DATA-MODEL uuid7 convention for this table and runs on the capture and derivation paths, so it needs a paired performance comparison against `main`. Existing development rows keep v7 ids; no production data exists.
+2. An opaque per-response handle for `MINIMAL` items (a keyed transformation of the id, reversed on input): a new contract and a server secret; larger.
+3. Accept the millisecond creation time through the id for `MINIMAL` items: contradicts §0p item 1.

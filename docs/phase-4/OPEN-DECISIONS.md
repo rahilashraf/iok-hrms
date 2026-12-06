@@ -527,6 +527,22 @@ The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged**
   - no production or pilot use;
   - no lowered acceptance standards.
 
+## 0p. Batch 4.6-min A Owner review decisions (2026-12-06)
+
+The Owner reviewed the Batch 4.6-min A report (PR #56) and decided the following. Implementation: BATCH-4.6MIN-A-NOTES.md §7.
+
+1. **MINIMAL timestamps: approved (the stricter reading of D2).** For MINIMAL Person-level exception items, `createdAt` and `updatedAt` stay `null` where they could disclose attendance timing. No other field may carry equivalent timing.
+2. **The five interpretations in BATCH-4.6MIN-A-NOTES.md §4 are approved as Owner decisions,** without broadening permissions:
+   - program-scoped (SCOPED) items expose no unauthorized details;
+   - partial coverage of a Person-level exception gives an indistinguishable `404`;
+   - self-action checks precede visibility where the approved contract requires it;
+   - PROGRAM and ASSIGNED_PEOPLE readers must name a program to list exceptions;
+   - an actor changing an exception also needs the required read coverage.
+3. **Historical separation of duties: strengthen D3.** Unlinking an account from a Person must not open a way around the self-action rule. First establish whether link history can be proven from existing data. Do not invent historical associations or silently permit ambiguous actions. If existing data cannot prove the relationship, report the missing data-model requirement and the narrowest safe migration or alternative for separate approval. Add negative tests for historical linkage, relinking, unlinking and concurrent changes.
+4. **Protected-Person read audit: objective approved.** Audit successful protected-Person exception queue reads with minimal metadata. Use the existing audit model only if this adds no privacy leak, no material performance change and no unapproved schema change. A new contract, migration or significant architecture change needs a documented design and separate approval.
+5. **Performance:** the inconclusive local comparison is accepted **only** for continued private development under §0n. It is not performance acceptance and does not declare the branch equivalent to `main`. The four gates and P4-R4 stay. No pilot or production use. Repeat the paired comparison if security changes affect measured paths. $0.
+6. **Boundaries unchanged:** no merge of PR #56 (separate authorization), no deploy, no Batch 4.6-min B, no change to PR #50, no Phase 4.8.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

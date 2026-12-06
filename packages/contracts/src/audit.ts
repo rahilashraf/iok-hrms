@@ -28,6 +28,7 @@ export const AUDIT_ACTIONS = [
   'attendance.correction_request.withdrawn',
   'attendance.day.protected_viewed',
   'attendance.exception.dismissed',
+  'attendance.exception.protected_viewed',
   'attendance.exception.reopened',
   'attendance.exception.resolved',
   'auth.login.blocked',

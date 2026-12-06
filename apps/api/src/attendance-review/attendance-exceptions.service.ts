@@ -16,7 +16,6 @@ import { Clock } from '../common/clock.js';
 import { AppException } from '../common/errors/app-exception.js';
 import { fromDbDate, localDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { linkedPersonId } from '../notifications/self-link.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   assertReaches,
@@ -24,6 +23,7 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  protectedPersonSql,
   reaches,
 } from '../workforce/scope-coverage.js';
 import {
@@ -32,6 +32,13 @@ import {
   personInProgramOnDateSql,
 } from './review-scope.js';
 import { DeniedRead, organizationTimeZone, SELF_REVIEW } from './review-shared.js';
+import {
+  isSelf,
+  LINK_HISTORY_UNVERIFIED,
+  selfBasis,
+  type SelfLinks,
+  selfLinks,
+} from './self-links.js';
 
 type Tx = Prisma.TransactionClient;
 type Grants = Parameters<typeof nonSelf>[0];
@@ -61,7 +68,17 @@ interface ExceptionRow {
   resolved_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  /** Age-protected today (read for the protected-read audit; never returned). */
+  protected?: boolean;
 }
+
+/** A row of a successful read that concerns an age-protected Person. */
+interface ProtectedRead {
+  readonly id: string;
+  readonly person_id: string;
+}
+
+const UNAVAILABLE = 'Attendance is temporarily unavailable. Try again later.';
 
 interface Decision {
   readonly visible: boolean;
@@ -91,7 +108,8 @@ const COLUMNS = Prisma.sql`x.id, x.person_id, x.local_date, x.type::text AS type
  * **Writes** run under the shared access lock (`AccessMutations`, MFA and grants re-read), then
  * lock the Person row (`FOR NO KEY UPDATE`, the lock capture, manual entry and the derivation
  * consumer take) and the exception row (`FOR UPDATE`), and decide everything again inside that
- * transaction. Refusal order: no reach `403`; own Person `403 SELF_ENTRY` (D3, no override);
+ * transaction. Refusal order: no reach `403`; own Person, now or ever linked (or an unverifiable link
+ * history), `403 SELF_ENTRY` (D3, no override; `self-links.ts`);
  * not visible `404`; visible but `attendance.manage` incomplete `403` (audited); version `409
  * CONFLICT`; status `409 EXCEPTION_STATE`. Every change is audited with its reason.
  */
@@ -110,7 +128,7 @@ export class AttendanceExceptionsService {
   // -------------------------------------------------------------------------------------
 
   async list(auth: AuthContext, q: AttendanceExceptionListQuery): Promise<AttendanceExceptionList> {
-    return this.snapshot(auth, async (tx) => {
+    const { result, reads } = await this.snapshot(auth, async (tx) => {
       const { read, minors, tz, today } = await this.readerScope(tx, auth, 'attendance_exceptions');
       // Checkpoint §3.4: a unit-scoped reader lists one program at a time (bounded queries).
       if (!read.org && q.programId === undefined) {
@@ -128,7 +146,8 @@ export class AttendanceExceptionsService {
       }
       const after = q.cursor ? q.cursor.split('.') : null;
       const rows = await tx.$queryRaw<ExceptionRow[]>`
-          SELECT ${COLUMNS} FROM attendance_exceptions x
+          SELECT ${COLUMNS}, ${protectedPersonSql(Prisma.sql`x.person_id`, today)} AS protected
+          FROM attendance_exceptions x
           JOIN persons p ON p.id = x.person_id AND p.status <> 'MERGED'
           WHERE x.local_date BETWEEN ${q.from}::date AND ${q.to}::date
             AND x.status = ${q.status}::attendance_exception_status
@@ -157,26 +176,96 @@ export class AttendanceExceptionsService {
       const page = rows.slice(0, q.limit);
       const last = page[page.length - 1];
       return {
-        items: page.map((r) => toItem(r, read)),
-        nextCursor:
-          rows.length > q.limit && last ? `${fromDbDate(last.local_date)}.${last.id}` : null,
+        result: {
+          items: page.map((r) => toItem(r, read)),
+          nextCursor:
+            rows.length > q.limit && last ? `${fromDbDate(last.local_date)}.${last.id}` : null,
+        },
+        reads: protectedReads(page),
       };
     });
+    if (reads.length > 0) await this.auditProtected(auth, 'list', reads);
+    return result;
   }
 
   async detail(auth: AuthContext, id: string): Promise<AttendanceExceptionItem> {
-    return this.snapshot(auth, async (tx) => {
+    const { result, reads } = await this.snapshot(auth, async (tx) => {
       const { read, minors, tz, today } = await this.readerScope(tx, auth, 'attendance_exception');
       const rows = await tx.$queryRaw<ExceptionRow[]>`
-          SELECT ${COLUMNS} FROM attendance_exceptions x
+          SELECT ${COLUMNS}, ${protectedPersonSql(Prisma.sql`x.person_id`, today)} AS protected
+          FROM attendance_exceptions x
           JOIN persons p ON p.id = x.person_id AND p.status <> 'MERGED'
           WHERE x.id = ${id}::uuid
             AND ${minorOkSql(minors, Prisma.sql`x.person_id`, today)}
             AND ${exceptionVisibleSql(read, 'x', tz)}`;
       const row = rows[0];
       if (!row) throw new AppException('NOT_FOUND', { detail: EXCEPTION_NOT_FOUND });
-      return toItem(row, read);
+      return { result: toItem(row, read), reads: protectedReads([row]) };
     });
+    if (reads.length > 0) await this.auditProtected(auth, 'detail', reads);
+    return result;
+  }
+
+  /**
+   * Owner decision on the Batch 4.6-min A review, item 4 (the OD-10 pattern of the day view):
+   * a successful read that returns an exception of an age-protected Person is audited before
+   * the response is released. Under the shared access lock (grant and link changes take it
+   * exclusively) the items are revalidated with current grants and the same visibility SQL,
+   * then one `attendance.exception.protected_viewed` event is written per protected Person:
+   * actor, subject Person, `{ view, operation, items }`. No exception ids, dates, types,
+   * programs or times. A failed revalidation is the generic `404` (detail) or `503` (list);
+   * a failed audit write is a generic `503`. No attendance data is released in either case.
+   */
+  private async auditProtected(
+    auth: AuthContext,
+    operation: 'list' | 'detail',
+    reads: readonly ProtectedRead[],
+  ): Promise<void> {
+    try {
+      await this.mutations.run(
+        auth,
+        [],
+        async (tx, grants) => {
+          const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+            'attendance.read',
+            'workforce.read_minors',
+          ] as const);
+          const tz = await organizationTimeZone(tx);
+          const today = localDate(this.clock.now(), tz);
+          const ids = reads.map((r) => r.id);
+          const still = reaches(cov['attendance.read'])
+            ? await tx.$queryRaw<{ id: string }[]>`
+                SELECT x.id FROM attendance_exceptions x
+                JOIN persons p ON p.id = x.person_id AND p.status <> 'MERGED'
+                WHERE x.id = ANY(${ids}::uuid[])
+                  AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`x.person_id`, today)}
+                  AND ${exceptionVisibleSql(cov['attendance.read'], 'x', tz)}`
+            : [];
+          if (still.length !== ids.length) {
+            if (operation === 'detail') throw new AccessRefusal('NOT_FOUND', EXCEPTION_NOT_FOUND);
+            throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+          }
+          const counts = new Map<string, number>();
+          for (const r of reads) counts.set(r.person_id, (counts.get(r.person_id) ?? 0) + 1);
+          for (const personId of [...counts.keys()].sort()) {
+            await this.audit.record(
+              {
+                action: 'attendance.exception.protected_viewed',
+                outcome: 'SUCCESS',
+                actor: { type: 'USER', userId: auth.user.id },
+                subject: { type: 'person', id: personId },
+                details: { view: 'attendance_exceptions', operation, items: counts.get(personId)! },
+              },
+              tx,
+            );
+          }
+        },
+        { lock: 'shared' },
+      );
+    } catch (e) {
+      if (e instanceof AppException || e instanceof AccessRefusal) throw e;
+      throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+    }
   }
 
   /** The reader's coverage; {@link DeniedRead} when `attendance.read` reaches nothing. */
@@ -326,8 +415,8 @@ export class AttendanceExceptionsService {
             continue;
           }
           // D3: never one's own exception, item by item (a bulk request is no way around it).
-          if (s.self !== null && s.self === personId) {
-            await this.denied(tx, auth, id, 'self_review');
+          if (isSelf(s.self, personId)) {
+            await this.denied(tx, auth, id, 'self_review', selfBasis(s.self, personId));
             results.push({ id, outcome: 'SELF_ENTRY', version: null });
             continue;
           }
@@ -394,7 +483,7 @@ export class AttendanceExceptionsService {
       minors: cov['workforce.read_minors'],
       tz,
       today: localDate(this.clock.now(), tz),
-      self: await linkedPersonId(tx, auth.user.id),
+      self: await selfLinks(tx, auth.user.id),
     };
   }
 
@@ -404,12 +493,17 @@ export class AttendanceExceptionsService {
       SELECT person_id FROM attendance_exceptions WHERE id = ${id}::uuid`;
     const personId = owner[0]?.person_id;
     if (personId === undefined) throw new AccessRefusal('NOT_FOUND', EXCEPTION_NOT_FOUND);
-    if (s.self !== null && s.self === personId) {
-      throw new AccessRefusal('SELF_ENTRY', SELF_REVIEW, {
-        action: 'access.denied',
-        details: { required: ['attendance.manage'], where: 'self_review' },
-        subject: { type: 'attendance_exception', id },
-      });
+    if (isSelf(s.self, personId)) {
+      const basis = selfBasis(s.self, personId);
+      throw new AccessRefusal(
+        'SELF_ENTRY',
+        basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_REVIEW,
+        {
+          action: 'access.denied',
+          details: { required: ['attendance.manage'], where: 'self_review', basis },
+          subject: { type: 'attendance_exception', id },
+        },
+      );
     }
     await tx.$queryRaw`SELECT id FROM persons WHERE id = ${personId}::uuid FOR NO KEY UPDATE`;
     const row = await lockRow(tx, id);
@@ -465,14 +559,25 @@ export class AttendanceExceptionsService {
     return updated[0]!;
   }
 
-  private async denied(tx: Tx, auth: AuthContext, id: string, where: string): Promise<void> {
+  private async denied(
+    tx: Tx,
+    auth: AuthContext,
+    id: string,
+    where: string,
+    basis?: 'current' | 'history' | 'unverified',
+  ): Promise<void> {
     await this.audit.record(
       {
         action: 'access.denied',
         outcome: 'DENIED',
         actor: { type: 'USER', userId: auth.user.id },
         subject: { type: 'attendance_exception', id },
-        details: { required: ['attendance.manage'], where, bulk: true },
+        details: {
+          required: ['attendance.manage'],
+          where,
+          bulk: true,
+          ...(basis ? { basis } : {}),
+        },
       },
       tx,
     );
@@ -486,8 +591,14 @@ interface WriterScope {
   readonly minors: Coverage;
   readonly tz: string;
   readonly today: string;
-  /** The caller's currently linked Person (D3), whatever its status. */
-  readonly self: string | null;
+  /** The Persons the caller's account is or was linked to (D3 with history; fails closed). */
+  readonly self: SelfLinks;
+}
+
+function protectedReads(rows: readonly ExceptionRow[]): ProtectedRead[] {
+  return rows
+    .filter((r) => r.protected === true)
+    .map((r) => ({ id: r.id, person_id: r.person_id }));
 }
 
 async function lockRow(tx: Tx, id: string): Promise<ExceptionRow | null> {

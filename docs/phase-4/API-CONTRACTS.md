@@ -135,6 +135,10 @@ All additive except the opaque preview-token format:
 | `SCOPED`     | PROGRAM or ASSIGNED_PEOPLE readers, assignment-owned exceptions | No `details`, no session, event, break or confirmation ids. Owner program, occurrence and resolution fields are included. |
 | `MINIMAL`    | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions     | Id, Person, local date, type, severity, status and version only; `createdAt` and `updatedAt` are `null` (D2: no times)    |
 
+`MINIMAL` timestamps are `null` by Owner decision (OPEN-DECISIONS §0p item 1). **Open finding:** system-raised exception ids are UUIDv7, so the `id` (and a list cursor) encodes the creation instant; see BATCH-4.6MIN-A-NOTES §7.4, awaiting an Owner decision.
+
+**Protected-Person read audit** (OPEN-DECISIONS §0p item 4). A list or detail response that contains an exception of a Person age-protected today is released only after, under the shared access lock, its items are revalidated with current grants and one `attendance.exception.protected_viewed` event per protected Person is written: actor, subject Person, `{view: "attendance_exceptions", operation: "list" | "detail", items}`. A failed revalidation is the generic `404` (detail) or `503 SERVICE_UNAVAILABLE` (list); a failed audit write is `503`. No exception data accompanies either.
+
 **`POST /attendance/exceptions/:id/resolve`**
 
 - **Body:** `{version, resolution, reason, linkOccurrenceId?, allocateToAssignmentId?}`. The reason is 5–500 characters.
@@ -152,7 +156,7 @@ All additive except the opaque preview-token format:
 **Write authorization, in order:**
 
 1. `attendance.manage` (or, for reopen, ORGANIZATION `attendance.reopen`) reaches nothing: `403`, before any lookup.
-2. The caller is the exception's Person: `403 SELF_ENTRY` (D3, no override).
+2. The caller's account is, or was, linked to the exception's Person, or its link history cannot be verified: `403 SELF_ENTRY` (D3, no override; OPEN-DECISIONS §0p item 3). The history is the recorded `workforce.account.linked`/`.unlinked` audit events; when they do not account for the current link, the detail is "Your account link history cannot be verified…" and every review action is refused. The `access.denied` row carries `basis`: `current`, `history` or `unverified`.
 3. Not visible to the caller (see above): `404`. The body is identical for a missing, hidden, protected or uncovered exception.
 4. Visible, but `attendance.manage` does not cover every affected assignment on every affected date: `403 FORBIDDEN`, audited as `access.denied`.
 5. `version` differs: `409 CONFLICT`.
@@ -168,7 +172,8 @@ All additive except the opaque preview-token format:
 
 - `attendance.exception.resolved`;
 - `attendance.exception.dismissed`;
-- `attendance.exception.reopened`, which carries the cleared resolution in its details.
+- `attendance.exception.reopened`, which carries the cleared resolution in its details;
+- `attendance.exception.protected_viewed` (reads; above).
 
 ## 8. Correction requests (P4-D19)
 
@@ -214,7 +219,7 @@ Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a mi
 
 **Reject:** `POST /attendance/correction-requests/:id/reject`, `{version, reason}`
 
-- The decider's account and linked Person must differ from the requester's: `403 SELF_APPROVAL`, with no override, even for ORGANIZATION scope or the Owner. A database trigger also enforces this.
+- The decider must not be the requesting account, nor an account that is or was linked to the request's Person, nor one whose link history cannot be verified: `403 SELF_APPROVAL`, with no override, even for ORGANIZATION scope or the Owner (OPEN-DECISIONS §0p item 3). A database trigger also enforces the requester and current-link part.
 - Then the D1 coverage rule, the version and the state, with the same refusal order as for exceptions.
 
 **The request resource:** `{id, personId, localDate, kind, proposed, reason, status, version, submittedAt, withdrawnAt, decidedAt, decisionReason, decidedByUserId}`. In SELF responses, `decidedByUserId` is always `null` (P4-D19: role, not name).

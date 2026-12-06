@@ -32,6 +32,7 @@ import {
 } from '../workforce/scope-coverage.js';
 import { allAssignmentsCoveredSql, personInProgramOnDateSql } from './review-scope.js';
 import { DeniedRead, organizationTimeZone, SELF_DECISION } from './review-shared.js';
+import { isSelf, LINK_HISTORY_UNVERIFIED, selfBasis, selfLinks } from './self-links.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -379,13 +380,21 @@ export class CorrectionRequestsService {
         if (!o) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
         // Never the requester: neither the requesting account nor an account linked to the
         // Person (PERMISSIONS-AND-SCOPES §4; no override, whatever the caller's scope).
-        const self = await linkedPersonId(tx, auth.user.id);
-        if (o.requested_by_user_id === auth.user.id || (self !== null && self === o.person_id)) {
-          throw new AccessRefusal('SELF_APPROVAL', SELF_DECISION, {
-            action: 'access.denied',
-            details: { required: ['attendance.manage'], where: 'self_decision' },
-            subject: { type: 'attendance_correction_request', id },
-          });
+        // D3 with history: an account ever linked to the Person, or one whose link history
+        // cannot be verified, is refused too (self-links.ts).
+        const self = await selfLinks(tx, auth.user.id);
+        const requester = o.requested_by_user_id === auth.user.id;
+        if (requester || isSelf(self, o.person_id)) {
+          const basis = requester ? 'requester' : selfBasis(self, o.person_id);
+          throw new AccessRefusal(
+            'SELF_APPROVAL',
+            basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_DECISION,
+            {
+              action: 'access.denied',
+              details: { required: ['attendance.manage'], where: 'self_decision', basis },
+              subject: { type: 'attendance_correction_request', id },
+            },
+          );
         }
         await tx.$queryRaw`SELECT id FROM persons WHERE id = ${o.person_id}::uuid FOR NO KEY UPDATE`;
         const row = (await lockRow(tx, id))!;

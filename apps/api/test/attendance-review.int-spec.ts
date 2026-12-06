@@ -11,6 +11,8 @@ import {
 } from '@iok/contracts';
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
+import { LINK_HISTORY_UNVERIFIED } from '../src/attendance-review/self-links.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions, grantRole } from './support/access.js';
@@ -18,8 +20,11 @@ import {
   buildScopedWorld,
   customRole,
   type ScopedWorld,
+  fixtureLink,
   scopedActor,
 } from './support/scoped-world.js';
+import { linkClient } from './support/link.js';
+import { connect } from './support/schedule-sql.js';
 import { addDays, torontoToday, workClient } from './support/work.js';
 
 /**
@@ -603,6 +608,148 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(await listIds(weekendMinorsRev, { programId: w.programs.weekend })).toContain(mx);
     });
 
+    describe('protected-Person read audit (Owner review, item 4)', () => {
+      const PD = d(-41); // a date only these tests use
+      const ACTION = 'attendance.exception.protected_viewed';
+      const viewed = (personId: string) =>
+        prisma.auditEvent.findMany({
+          where: { action: ACTION, subjectId: personId },
+          orderBy: { occurredAt: 'asc' },
+        });
+      const minorReader = () =>
+        actorWithPermissions(
+          app,
+          ['workforce.read', 'workforce.read_minors', 'attendance.read'],
+          'Synthetic Protected Reader',
+        );
+
+      it('a successful read is audited once per protected Person, with minimal metadata; adult reads and refusals are not', async () => {
+        const m1 = await exception(w.people.M, PD, { owner: w.programs.weekend });
+        const m2 = await exception(w.people.M, PD, { owner: w.programs.weekend, at: '10:00' });
+        const adult = await exception(w.people.V, PD, { owner: w.programs.weekend });
+        const reader = await minorReader();
+        const before = (await viewed(w.people.M)).length;
+        const beforeV = (await viewed(w.people.V)).length;
+
+        expect(item(await detail(reader, m1)).visibility).toBe('FULL');
+        let rows = await viewed(w.people.M);
+        expect(rows).toHaveLength(before + 1);
+        expect(rows.at(-1)).toMatchObject({
+          actorUserId: reader.user.id,
+          subjectType: 'person',
+          outcome: 'SUCCESS',
+        });
+        expect(rows.at(-1)!.details).toEqual({
+          view: 'attendance_exceptions',
+          operation: 'detail',
+          items: 1,
+        });
+
+        // A list page with two of M's items and one adult item: one row for M (items: 2).
+        const page = await list(reader, { from: PD, to: PD, limit: 100 });
+        const ids = page.items.map((x) => x.id);
+        expect(ids).toEqual(expect.arrayContaining([m1, m2, adult]));
+        rows = await viewed(w.people.M);
+        expect(rows).toHaveLength(before + 2);
+        expect(rows.at(-1)!.details).toEqual({
+          view: 'attendance_exceptions',
+          operation: 'list',
+          items: page.items.filter((x) => x.personId === w.people.M).length,
+        });
+        expect(JSON.stringify(rows.at(-1)!.details)).not.toContain(m1);
+
+        // Adults are not audited; refusals and hidden rows write nothing.
+        item(await detail(reader, adult));
+        problem(await detail(weekendRev, m1), 404, 'NOT_FOUND');
+        expect(
+          await listIds(weekendRev, { from: PD, to: PD, programId: w.programs.weekend }),
+        ).not.toContain(m1);
+        expect(await viewed(w.people.M)).toHaveLength(before + 2);
+        expect(await viewed(w.people.V)).toHaveLength(beforeV);
+      });
+
+      it('a failed audit write is a generic 503 without exception data', async () => {
+        const mx = await exception(w.people.M, PD, { owner: w.programs.weekend, at: '11:00' });
+        const reader = await minorReader();
+        const before = (await viewed(w.people.M)).length;
+        await prisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION test_fail_exception_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action = '${ACTION}' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF;
+            RETURN NEW;
+          END $$`);
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER test_fail_exception_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_fail_exception_audit()`,
+        );
+        try {
+          const one = await detail(reader, mx);
+          problem(one, 503, 'SERVICE_UNAVAILABLE');
+          expect(Object.keys(JSON.parse(one.text) as object)).not.toContain('personId');
+          const many = await call(
+            reader,
+            'get',
+            `/attendance/exceptions?from=${PD}&to=${PD}&limit=100`,
+          );
+          problem(many, 503, 'SERVICE_UNAVAILABLE');
+          expect(many.text).not.toContain(mx);
+          expect(Object.keys(JSON.parse(many.text) as object)).not.toContain('items');
+        } finally {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER test_fail_exception_audit ON audit_events`);
+          await prisma.$executeRawUnsafe(`DROP FUNCTION test_fail_exception_audit()`);
+        }
+        expect(await viewed(w.people.M)).toHaveLength(before);
+      });
+
+      it('a grant revoked before the audit transaction completes prevents release (revalidated)', async () => {
+        const mx = await exception(w.people.M, PD, { owner: w.programs.weekend, at: '12:00' });
+        const before = (await viewed(w.people.M)).length;
+        const holder = await connect(process.env.DATABASE_URL);
+        const waitForLockWaiter = async () => {
+          for (let i = 0; i < 400; i++) {
+            const r = await prisma.$queryRaw<{ n: bigint }[]>`
+              SELECT count(*) AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            if (Number(r[0]?.n ?? 0) > 0) return;
+            await new Promise((r2) => setTimeout(r2, 10));
+          }
+          throw new Error('no lock waiter appeared');
+        };
+        try {
+          for (const op of ['detail', 'list'] as const) {
+            const reader = await minorReader();
+            await holder.query('BEGIN');
+            await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+              ACCESS_CONTROL_LOCK_KEY.toString(),
+            ]);
+            const pending = (
+              op === 'detail'
+                ? detail(reader, mx)
+                : call(reader, 'get', `/attendance/exceptions?from=${PD}&to=${PD}&limit=100`)
+            ).then((r) => r);
+            await waitForLockWaiter();
+            await holder.query(
+              "UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE user_id = $1",
+              [reader.user.id],
+            );
+            await holder.query('COMMIT');
+            const res = await pending;
+            if (op === 'detail') {
+              expect(shape(res)).toEqual(shape(await detail(owner, randomUUID())));
+            } else {
+              problem(res, 503, 'SERVICE_UNAVAILABLE');
+            }
+            const keys = Object.keys(JSON.parse(res.text) as object);
+            expect(keys).not.toContain('personId');
+            expect(keys).not.toContain('items');
+          }
+        } finally {
+          await holder.query('ROLLBACK').catch(() => undefined);
+          await holder.end();
+        }
+        expect(await viewed(w.people.M)).toHaveLength(before);
+      });
+    });
+
     it('unknown-age Persons are protected the same way', async () => {
       const ux = await exception(w.people.U, D, { owner: w.programs.masjid });
       problem(await detail(masjidRev, ux), 404, 'NOT_FOUND');
@@ -813,7 +960,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
         ],
         'Linked Organization Reviewer',
       );
-      await prisma.user.update({ where: { id: reviewer.user.id }, data: { personId: self.id } });
+      await fixtureLink(prisma, reviewer.user.id, self.id);
     });
 
     it('nobody resolves or dismisses their own exception (403 SELF_ENTRY, audited, no override)', async () => {
@@ -864,6 +1011,164 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
             resolution_reason = 'Self (synthetic)', resolved_at = now(), version = version + 1
           WHERE id = ${own}::uuid`,
       ).rejects.toThrow(/own/i);
+    });
+  });
+
+  describe('separation of duties with link history (Owner review, item 3)', () => {
+    let lc: ReturnType<typeof linkClient>;
+    const perms = [
+      'workforce.read',
+      'attendance.read',
+      'attendance.manage',
+      'attendance.approve',
+      'attendance.reopen',
+    ] as const;
+    /** An ORGANIZATION reviewer (no read_minors), never linked. */
+    const reviewer = (name: string) => actorWithPermissions(app, [...perms], name);
+    /** Link through the real API; linking ends the account's sessions (B13-8). */
+    const linkApi = async (a: Actor, personId: string): Promise<Actor> => {
+      await lc.link(owner, a.user.id, personId);
+      return lc.signInAgain(a);
+    };
+    const unlinkApi = async (a: Actor, personId: string) =>
+      wc.ok(await lc.unlinkCall(owner, personId, a.user.id), 200);
+    const basisOf = async (subjectId: string) =>
+      (await auditRows('access.denied', subjectId)).map(
+        (r) => (r.details as { basis?: string } | null)?.basis,
+      );
+    const rejectRequest = (a: Actor, id: string) =>
+      call(a, 'post', `/attendance/correction-requests/${id}/reject`, {
+        version: 1,
+        reason: 'Not supported (synthetic)',
+      });
+    /** A request by the Person's own (fixture-linked) account, as the database requires. */
+    async function request(personId: string): Promise<string> {
+      const requester = await actorWith(app, ['EMPLOYEE'], 'Synthetic Requester');
+      await fixtureLink(prisma, requester.user.id, personId);
+      const id = randomUUID();
+      await prisma.$executeRaw`
+        INSERT INTO attendance_correction_requests (id, person_id, requested_by_user_id, local_date,
+          kind, proposed, reason)
+        VALUES (${id}::uuid, ${personId}::uuid, ${requester.user.id}::uuid, ${D}::date,
+          'OTHER', '{}'::jsonb, 'Synthetic request')`;
+      return id;
+    }
+
+    beforeAll(() => {
+      lc = linkClient(app, wc);
+    });
+
+    it('unlinking does not open a way around D3: resolve, dismiss, reopen and bulk stay SELF_ENTRY', async () => {
+      const p = await person([{ programId: w.programs.masjid }]);
+      const q = await person([{ programId: w.programs.masjid }]);
+      let a = await reviewer('Formerly Linked Reviewer');
+      a = await linkApi(a, p.id);
+      await unlinkApi(a, p.id);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: a.user.id } })).personId).toBe(
+        null,
+      );
+      const own = await exception(p.id, D, { owner: w.programs.masjid });
+      const other = await exception(q.id, D, { owner: w.programs.masjid });
+      const refused = problem(await resolve(a, own), 403, 'SELF_ENTRY');
+      expect(refused.detail).toMatch(/your own attendance/);
+      problem(await dismiss(a, own), 403, 'SELF_ENTRY');
+      const res = attendanceExceptionBulkResultSchema.parse(
+        wc.ok(
+          await bulk(a, [
+            { id: own, version: 1 },
+            { id: other, version: 1 },
+          ]),
+          200,
+        ).body,
+      );
+      expect(res.results).toEqual([
+        { id: own, outcome: 'SELF_ENTRY', version: null },
+        { id: other, outcome: 'DISMISSED', version: 2 },
+      ]);
+      expect(await basisOf(own)).toEqual(['history', 'history', 'history']);
+      // Someone else resolves it; the formerly linked account cannot reopen it.
+      item(await resolve(masjidRev, own));
+      problem(await reopen(a, own, 2), 403, 'SELF_ENTRY');
+      expect(item(await detail(owner, own))).toMatchObject({ status: 'RESOLVED', version: 2 });
+    });
+
+    it('relinking to another Person: both Persons are refused, an unrelated Person is not', async () => {
+      const p = await person([{ programId: w.programs.masjid }]);
+      const q = await person([{ programId: w.programs.masjid }]);
+      const r = await person([{ programId: w.programs.masjid }]);
+      let a = await reviewer('Relinked Reviewer');
+      a = await linkApi(a, p.id);
+      await unlinkApi(a, p.id);
+      a = await linkApi(a, q.id);
+      const exP = await exception(p.id, D, { owner: w.programs.masjid });
+      const exQ = await exception(q.id, D, { owner: w.programs.masjid });
+      const exR = await exception(r.id, D, { owner: w.programs.masjid });
+      problem(await resolve(a, exP), 403, 'SELF_ENTRY');
+      problem(await resolve(a, exQ), 403, 'SELF_ENTRY');
+      expect(await basisOf(exP)).toEqual(['history']);
+      expect(await basisOf(exQ)).toEqual(['current']);
+      expect(item(await resolve(a, exR)).status).toBe('RESOLVED');
+      // Linked to the first Person again: still consistent, still refused for both.
+      await unlinkApi(a, q.id);
+      a = await linkApi(a, p.id);
+      problem(await dismiss(a, exQ), 403, 'SELF_ENTRY');
+      const exR2 = await exception(r.id, D, { owner: w.programs.masjid });
+      expect(item(await dismiss(a, exR2)).status).toBe('DISMISSED');
+    });
+
+    it('correction requests: an account once linked to the Person never rejects them', async () => {
+      const p = await person([{ programId: w.programs.masjid }]);
+      let a = await reviewer('Formerly Linked Decider');
+      a = await linkApi(a, p.id);
+      await unlinkApi(a, p.id);
+      const id = await request(p.id);
+      const res = problem(await rejectRequest(a, id), 403, 'SELF_APPROVAL');
+      expect(res.detail).toMatch(/your own correction request/);
+      expect(await basisOf(id)).toEqual(['history']);
+      expect(corr(await rejectRequest(masjidRev, id)).status).toBe('REJECTED');
+    });
+
+    it('a link with no audited record makes the history unverifiable: every review action fails closed', async () => {
+      const p = await person([{ programId: w.programs.masjid }]);
+      const unrelated = await person([{ programId: w.programs.masjid }]);
+      const a = await reviewer('Unverifiable Reviewer');
+      // Written outside the API: no `workforce.account.linked` record exists.
+      await prisma.$executeRaw`UPDATE users SET person_id = ${p.id}::uuid WHERE id = ${a.user.id}::uuid`;
+      const ex = await exception(unrelated.id, D, { owner: w.programs.masjid });
+      const res = problem(await resolve(a, ex), 403, 'SELF_ENTRY');
+      expect(res.detail).toBe(LINK_HISTORY_UNVERIFIED);
+      expect(await basisOf(ex)).toEqual(['unverified']);
+      const b = attendanceExceptionBulkResultSchema.parse(
+        wc.ok(await bulk(a, [{ id: ex, version: 1 }]), 200).body,
+      );
+      expect(b.results).toEqual([{ id: ex, outcome: 'SELF_ENTRY', version: null }]);
+      const reqId = await request(unrelated.id);
+      problem(await rejectRequest(a, reqId), 403, 'SELF_APPROVAL');
+      expect(item(await detail(owner, ex)).status).toBe('OPEN');
+
+      // An unlink outside the API after an audited link is unverifiable as well.
+      let c = await reviewer('Silently Unlinked Reviewer');
+      c = await linkApi(c, (await person([{ programId: w.programs.masjid }])).id);
+      await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${c.user.id}::uuid`;
+      problem(await resolve(c, ex), 403, 'SELF_ENTRY');
+      expect(await basisOf(ex)).toEqual(['unverified', 'unverified', 'unverified']);
+    });
+
+    it('a review racing an unlink is refused whichever commits first; nothing changes', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person([{ programId: w.programs.masjid }]);
+        let a = await reviewer(`Racing Reviewer ${i}`);
+        a = await linkApi(a, p.id);
+        const ex = await exception(p.id, D, { owner: w.programs.masjid });
+        const [unlinked, resolved] = await Promise.all([
+          lc.unlinkCall(owner, p.id, a.user.id),
+          resolve(a, ex),
+        ]);
+        expect(unlinked.status).toBe(200);
+        problem(resolved, 403, 'SELF_ENTRY');
+        expect(item(await detail(owner, ex))).toMatchObject({ status: 'OPEN', version: 1 });
+        expect(await auditRows('attendance.exception.resolved', ex)).toHaveLength(0);
+      }
     });
   });
 
@@ -953,7 +1258,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     ) {
       const p = await person(programs, age);
       const actor = await actorWith(app, ['EMPLOYEE'], 'Synthetic Employee');
-      await prisma.user.update({ where: { id: actor.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, actor.user.id, p.id);
       return { ...p, actor };
     }
 
@@ -1080,11 +1385,11 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     it('withdraw: an account later linked to the same Person is not the requester (404)', async () => {
       const p = await person([{ programId: w.programs.school }]);
       const first = await actorWith(app, ['EMPLOYEE'], 'Synthetic First Account');
-      await prisma.user.update({ where: { id: first.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, first.user.id, p.id);
       const r = corr(await create(first, missing(D, '10:30')), 201);
-      await prisma.user.update({ where: { id: first.user.id }, data: { personId: null } });
+      await fixtureLink(prisma, first.user.id, p.id, 'unlink');
       const second = await actorWith(app, ['EMPLOYEE'], 'Synthetic Second Account');
-      await prisma.user.update({ where: { id: second.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, second.user.id, p.id);
       expect(shape(await withdraw(second, r.id, 1))).toEqual(
         shape(await withdraw(second, randomUUID(), 1)),
       );
@@ -1178,7 +1483,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     it('never decided by the requester: neither the requesting account nor any account linked to the Person', async () => {
       const p = await person([{ programId: w.programs.school }]);
       const requester = await actorWith(app, ['EMPLOYEE', 'OWNER'], 'Synthetic Owner Employee');
-      await prisma.user.update({ where: { id: requester.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, requester.user.id, p.id);
       const r = corr(await create(requester, missing(D, '13:00')), 201);
       const own = await reject(requester, r.id);
       problem(own, 403, 'SELF_APPROVAL');
@@ -1186,9 +1491,9 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(denied).toHaveLength(1);
       expect(denied[0]!.details).toMatchObject({ where: 'self_decision' });
       // The account is unlinked and another account is linked to the same Person.
-      await prisma.user.update({ where: { id: requester.user.id }, data: { personId: null } });
+      await fixtureLink(prisma, requester.user.id, p.id, 'unlink');
       const linked = await actorWith(app, ['OWNER'], 'Synthetic Second Account');
-      await prisma.user.update({ where: { id: linked.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, linked.user.id, p.id);
       problem(await reject(requester, r.id), 403, 'SELF_APPROVAL');
       problem(await reject(linked, r.id), 403, 'SELF_APPROVAL');
       // The database refuses it as well.
@@ -1250,7 +1555,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     beforeAll(async () => {
       p = await person([{ programId: w.programs.school }]);
       account = await actorWith(app, ['EMPLOYEE'], 'Synthetic Guarded Employee');
-      await prisma.user.update({ where: { id: account.user.id }, data: { personId: p.id } });
+      await fixtureLink(prisma, account.user.id, p.id);
       requestId = randomUUID();
       await prisma.$executeRaw`
         INSERT INTO attendance_correction_requests (id, person_id, requested_by_user_id, local_date,
