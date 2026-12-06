@@ -173,7 +173,9 @@ BEGIN
       RAISE EXCEPTION 'a correction request is made by the Person''s own account'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- D5: at most 10 SUBMITTED requests per Person (the API counts under the Person row lock).
+    -- D5: at most 10 SUBMITTED requests per Person. The Person row lock (the one the API takes
+    -- first, so no new lock order) serializes concurrent inserts even outside the API.
+    PERFORM 1 FROM "persons" WHERE "id" = NEW."person_id" FOR NO KEY UPDATE;
     IF (SELECT count(*) FROM "attendance_correction_requests" r
         WHERE r."person_id" = NEW."person_id" AND r."status" = 'SUBMITTED') >= 10 THEN
       RAISE EXCEPTION 'too many open correction requests' USING ERRCODE = 'check_violation';

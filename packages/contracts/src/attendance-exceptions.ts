@@ -43,7 +43,13 @@ export const ATTENDANCE_EXCEPTION_BULK_MAX = 100;
 /** Opaque keyset cursor: the `(localDate, id)` of the last returned item. */
 const cursorSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  .regex(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  // A real calendar date (2026-02-31 would otherwise reach SQL as a 500; review L2).
+  .refine((c) => {
+    const day = c.slice(0, 10);
+    const t = Date.parse(`${day}T00:00:00Z`);
+    return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === day;
+  });
 
 const dayIndex = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
 
@@ -92,8 +98,9 @@ export const attendanceExceptionItemSchema = z.strictObject({
   resolvedByUserId: nullableUuid,
   resolutionReason: z.string().nullable(),
   resolvedAt: instant.nullable(),
-  createdAt: instant,
-  updatedAt: instant,
+  /** Null for MINIMAL items (D2: no times). */
+  createdAt: instant.nullable(),
+  updatedAt: instant.nullable(),
 });
 export type AttendanceExceptionItem = z.infer<typeof attendanceExceptionItemSchema>;
 

@@ -249,3 +249,19 @@ describe('Batch 4.6-min A error codes and audit actions', () => {
     }
   });
 });
+
+describe('review fixes', () => {
+  it('cursors must carry a real calendar date (L2)', () => {
+    const id = randomUUID();
+    const q = { from: '2027-01-01', to: '2027-01-01' };
+    expect(
+      attendanceExceptionListQuerySchema.safeParse({ ...q, cursor: `2027-02-31.${id}` }).success,
+    ).toBe(false);
+    expect(
+      attendanceCorrectionListQuerySchema.safeParse({ cursor: `2027-13-01.${id}` }).success,
+    ).toBe(false);
+    expect(
+      attendanceCorrectionListQuerySchema.safeParse({ cursor: `2027-02-28.${id}` }).success,
+    ).toBe(true);
+  });
+});

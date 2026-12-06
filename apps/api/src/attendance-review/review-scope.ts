@@ -162,15 +162,20 @@ export function exceptionVisibleSql(read: Coverage, x: string, tz: string): Pris
 
 /**
  * SQL boolean: the Person `personId` had an assignment in effect on `date` whose reliable
- * program on that date is `programId` (the `programId` list filter).
+ * program on that date is `programId` (the `programId` list filter). For a unit-scoped reader
+ * (`cover` not ORGANIZATION) the assignment must also be one the reader covers on that date, so
+ * probing another program's id never reveals which programs a Person held (review M1).
  */
 export function personInProgramOnDateSql(
   personId: Prisma.Sql,
   date: Prisma.Sql,
   programId: string,
   tz: string,
+  cover: Coverage,
 ): Prisma.Sql {
+  const covered = cover.org ? Prisma.sql`TRUE` : pairCoveredSql(cover, 'pa', tz, date);
   return Prisma.sql`EXISTS (SELECT 1 FROM assignments pa
     WHERE pa.person_id = ${personId} AND ${assignmentValidOnDateSql('pa', date)}
-      AND ${reliableProgramSql('pa', tz, date)} = ${programId}::uuid)`;
+      AND ${reliableProgramSql('pa', tz, date)} = ${programId}::uuid
+      AND ${covered})`;
 }

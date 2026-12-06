@@ -320,6 +320,7 @@ export class CorrectionRequestsService {
                       Prisma.sql`r.local_date`,
                       q.programId,
                       tz,
+                      manage,
                     )
                   : Prisma.sql`TRUE`
               }

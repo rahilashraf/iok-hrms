@@ -141,6 +141,7 @@ export class AttendanceExceptionsService {
                       Prisma.sql`x.local_date`,
                       q.programId,
                       tz,
+                      read,
                     )}))`
                 : Prisma.sql`TRUE`
             }
@@ -535,7 +536,8 @@ export function toItem(r: ExceptionRow, read: Coverage): AttendanceExceptionItem
     resolvedByUserId: minimal ? null : r.resolved_by_id,
     resolutionReason: minimal ? null : r.resolution_reason,
     resolvedAt: minimal || r.resolved_at === null ? null : r.resolved_at.toISOString(),
-    createdAt: r.created_at.toISOString(),
-    updatedAt: r.updated_at.toISOString(),
+    // D2 "no times": the creation instant of a session exception is often a clock-out (review M2).
+    createdAt: minimal ? null : r.created_at.toISOString(),
+    updatedAt: minimal ? null : r.updated_at.toISOString(),
   };
 }

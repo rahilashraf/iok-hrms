@@ -61,7 +61,11 @@ export const otherProposalSchema = z.strictObject({});
 const base = { localDate: calendarDateSchema, reason: attendanceReviewReasonSchema };
 
 export const attendanceCorrectionCreateSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...base, kind: z.literal('MISSING_PUNCH'), proposed: missingPunchProposalSchema }),
+  z.strictObject({
+    ...base,
+    kind: z.literal('MISSING_PUNCH'),
+    proposed: missingPunchProposalSchema,
+  }),
   z.strictObject({ ...base, kind: z.literal('WRONG_TIME'), proposed: wrongTimeProposalSchema }),
   z.strictObject({
     ...base,
@@ -85,7 +89,13 @@ export type AttendanceCorrectionReject = z.infer<typeof attendanceCorrectionReje
 
 const cursorSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  .regex(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  // A real calendar date (2026-02-31 would otherwise reach SQL as a 500; review L2).
+  .refine((c) => {
+    const day = c.slice(0, 10);
+    const t = Date.parse(`${day}T00:00:00Z`);
+    return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === day;
+  });
 
 export const attendanceCorrectionListQuerySchema = z
   .strictObject({

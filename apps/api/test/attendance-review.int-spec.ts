@@ -376,6 +376,9 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
         eventId: null,
         details: null,
         resolvedByUserId: null,
+        // D2 "no times" (review M2).
+        createdAt: null,
+        updatedAt: null,
       });
       // T holds School, Weekend, Supply (School) and Masjid assignments: School alone is partial.
       const hidden = await detail(schoolRev, tPerson);
@@ -879,14 +882,15 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(await auditRows('attendance.exception.dismissed', id)).toHaveLength(1);
     });
 
-    it('reopen racing a resolve of the reopened version: the state stays consistent', async () => {
+    it('two reopens of one version: exactly one succeeds and is audited once', async () => {
       const id = await exception(w.people.I, D, { owner: w.programs.masjid });
       item(await dismiss(masjidRev, id));
-      const [r1, r2] = await Promise.all([reopen(owner, id, 2), resolve(masjidRev, id, 2)]);
-      expect(r1.status).toBe(200);
-      expect(r2.status).toBe(409);
-      const x = item(await detail(owner, id));
-      expect(x).toMatchObject({ status: 'OPEN', version: 3, resolvedByUserId: null });
+      const second = await actorWith(app, ['OWNER'], 'Synthetic Second Owner');
+      const [r1, r2] = await Promise.all([reopen(owner, id, 2), reopen(second, id, 2)]);
+      expect([r1.status, r2.status].sort()).toEqual([200, 409]);
+      expect(shape(r1.status === 409 ? r1 : r2).code).toBe('CONFLICT');
+      expect(await auditRows('attendance.exception.reopened', id)).toHaveLength(1);
+      expect(item(await detail(owner, id))).toMatchObject({ status: 'OPEN', version: 3 });
     });
   });
 

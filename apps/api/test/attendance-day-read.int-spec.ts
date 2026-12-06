@@ -1403,6 +1403,22 @@ describe('attendance day reads (PostgreSQL)', () => {
         (v) => attendanceExceptionListSchema.parse(v),
       );
       expect(listed.items.map((i) => i.id)).toContain(id);
+      // Review M1: the programId filter never reveals a Person's other programs. The Hifdh
+      // reader finds the item under Hifdh, but probing School (or any program) finds nothing.
+      clock.advance(31_000); // a fresh TOTP step for one more MFA sign-in
+      const hifdhSession = await as(hifdhReader);
+      const probe = async (programId: string) =>
+        ok(
+          await call(hifdhSession)(
+            'get',
+            `/attendance/exceptions?from=${date}&to=${date}&programId=${programId}`,
+          ),
+          200,
+          (v) => attendanceExceptionListSchema.parse(v),
+        ).items.map((i) => i.id);
+      expect(await probe(programs.hifdh)).toContain(id);
+      expect(await probe(programs.school)).not.toContain(id);
+      expect(await probe(programs.masjid)).not.toContain(id);
       // A reader of an unrelated program cannot tell it exists.
       expect(refusal(await detail(masjidReader))).toEqual(
         refusal(
