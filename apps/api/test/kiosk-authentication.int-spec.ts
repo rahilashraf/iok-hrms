@@ -19,6 +19,7 @@ import {
 } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { ManualClock } from '../src/common/clock.js';
 import { KioskIdentifyService } from '../src/kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -39,6 +40,7 @@ import {
   webSign,
 } from './support/kiosk.js';
 import { linkClient } from './support/link.js';
+import { connect } from './support/schedule-sql.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { customRole, fixtureLink, scopedActor } from './support/scoped-world.js';
 import { addDays, workClient } from './support/work.js';
@@ -1871,12 +1873,12 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     let orgPins: string;
     const OPS = ['number', 'pin', 'unlock', 'suspend', 'restore'] as const;
     type Op = (typeof OPS)[number];
-    const act = (a: Actor, personId: string, op: Op) =>
+    const act = (a: Actor, personId: string, op: Op, key: string = randomUUID()) =>
       call(a)(
         'post',
         `/attendance/identities/${personId}/${op}`,
         { reason: 'Synthetic reason' },
-        op === 'pin' ? randomUUID() : undefined,
+        op === 'pin' ? key : undefined,
       );
     /** An ORGANIZATION PIN administrator (sensitive grant: MFA at sign-in), never linked. */
     async function pinAdmin(name: string): Promise<Actor> {
@@ -1907,11 +1909,14 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     /** Every administrative operation is refused, and nothing about the identity changes. */
     async function refusedAll(a: Actor, personId: string, detail: RegExp) {
       const before = await identityRow(personId);
+      const key = randomUUID();
       for (const op of OPS) {
-        const p = problem(await act(a, personId, op), 403, 'SELF_ENTRY');
+        const p = problem(await act(a, personId, op, key), 403, 'SELF_ENTRY');
         expect(p.detail).toMatch(detail);
       }
       expect(await identityRow(personId)).toEqual(before);
+      // A refused issuance leaves no idempotency record (nothing to replay or to block a retry).
+      expect(await prisma.idempotencyKey.count({ where: { key } })).toBe(0);
     }
     /** A Person with a number and a PIN, suspended (so restore is meaningful). */
     async function suspended(): Promise<string> {
@@ -2052,6 +2057,47 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         problem(await act(a, p, 'pin'), 403, 'SELF_ENTRY');
         expect((await identityRow(p))!.pinHash).toBeNull();
       }
+    });
+
+    it('the history is read under the access lock: a link committed while an issuance waits is seen', async () => {
+      const p = await person([programs.school]);
+      ok(await act(owner, p, 'number'), 200, (v) => v);
+      const a = await pinAdmin('Lock-waiting PIN admin');
+      const holder = await connect(scratch.url);
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+          ACCESS_CONTROL_LOCK_KEY.toString(),
+        ]);
+        const pending = act(a, p, 'pin').then((x) => x);
+        let waiting = false;
+        for (let i = 0; i < 400 && !waiting; i++) {
+          const n = await prisma.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+          waiting = Number(n[0]?.n ?? 0) > 0;
+          if (!waiting) await new Promise((r) => setTimeout(r, 10));
+        }
+        expect(waiting).toBe(true);
+        // A recorded link (as the API writes it) commits while the issuance waits.
+        await holder.query('UPDATE users SET person_id = $1::uuid WHERE id = $2::uuid', [
+          p,
+          a.user.id,
+        ]);
+        await holder.query(
+          `INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+             subject_type, subject_id, details)
+           VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture', 'workforce.account.linked',
+             'SUCCESS', 'SEED', 'person', $1, $2::jsonb)`,
+          [p, JSON.stringify({ operation: 'link', userId: a.user.id, personId: p })],
+        );
+        await holder.query('COMMIT');
+        problem(await pending, 403, 'SELF_ENTRY');
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined);
+        await holder.end();
+      }
+      expect((await identityRow(p))!.pinHash).toBeNull();
     });
   });
 

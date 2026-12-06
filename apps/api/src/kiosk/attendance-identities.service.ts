@@ -21,7 +21,6 @@ import { localDate } from '../common/local-date.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import { Prisma } from '../generated/prisma/client.js';
 import {
-  LINK_HISTORY_UNVERIFIED,
   type SelfBasis,
   selfBasis,
   selfLinks,
@@ -46,6 +45,8 @@ const STALE = 'The record was changed by someone else. Reload it and try again.'
 const NUMBER_SPACE = 100_000;
 const SELF_PIN =
   'You cannot manage your own attendance number or PIN. Set your own PIN in My Attendance; another administrator handles anything else.';
+const SELF_PIN_UNVERIFIED =
+  'Your account link history cannot be verified, so you cannot manage attendance numbers or PINs. An administrator must check the account link.';
 
 /**
  * PR #56 final closure, review F2 (PERMISSIONS-AND-SCOPES §4: "PIN issuance to oneself —
@@ -54,15 +55,11 @@ const SELF_PIN =
  * history cannot be verified (`self-links.ts`, D3 with history). Audited, no override.
  */
 function selfRefusal(personId: string, basis: SelfBasis): AccessRefusal {
-  return new AccessRefusal(
-    'SELF_ENTRY',
-    basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_PIN,
-    {
-      action: 'access.denied',
-      details: { required: ['attendance.manage_pins'], where: 'self_pin_administration', basis },
-      subject: { type: 'workforce.person', id: personId },
-    },
-  );
+  return new AccessRefusal('SELF_ENTRY', basis === 'unverified' ? SELF_PIN_UNVERIFIED : SELF_PIN, {
+    action: 'access.denied',
+    details: { required: ['attendance.manage_pins'], where: 'self_pin_administration', basis },
+    subject: { type: 'workforce.person', id: personId },
+  });
 }
 
 interface IdentityRow {

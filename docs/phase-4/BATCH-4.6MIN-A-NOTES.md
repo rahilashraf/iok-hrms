@@ -271,7 +271,7 @@ The paired comparison and the independent review of these changes: BATCH-4.6MIN-
 
 1. Current link (`auth.user.personId`) to the Person: `403 SELF_ENTRY`, checked first. A self request reveals nothing.
 2. The existing coverage check (`attendance.manage_pins`, ORG or every current assignment for writes), unchanged. A caller without coverage gets the existing `404`/`403`, so the history check cannot be used to probe Persons out of scope.
-3. The D3 assessment (`selfBasis(selfLinks, unattributedPersons)`), in the same transaction under the shared access lock taken by link changes. `current`, `history` or `unverified`: `403 SELF_ENTRY`. The detail for `unverified` is the shared "cannot be verified" text.
+3. The D3 assessment (`selfBasis(selfLinks, unattributedPersons)`), in the same transaction under the shared access lock taken by link changes. `current`, `history` or `unverified`: `403 SELF_ENTRY`. The detail for `unverified` is a PIN-specific "cannot be verified" text (review R1).
 
 Every refusal is audited after rollback as `access.denied` with `{required: ["attendance.manage_pins"], where: "self_pin_administration", basis}` and the Person as subject. There is no override, including for ORG scope or the Owner. For `pin`, the check runs before the idempotency record, so a refused issuance stores nothing. `GET` and the SELF route `/me/attendance/pin` are unchanged.
 
@@ -287,7 +287,7 @@ Every refusal is audited after rollback as `access.denied` with `{required: ["at
 - An account whose history is unverified is refused PIN administration for **every** Person (fail closed). Remediation follows PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md.
 - A Person with an unattributable link record cannot have PIN administration by anyone until remediated (§5 of that procedure).
 
-**Tests** (`test/kiosk-authentication.int-spec.ts`, "self-administration and account link history"). 7 new tests:
+**Tests** (`test/kiosk-authentication.int-spec.ts`, "self-administration and account link history"). 8 new tests:
 
 - currently linked (all five routes refused, identity unchanged, recovery by another admin and self-set);
 - formerly linked;
@@ -296,8 +296,10 @@ Every refusal is audited after rollback as `access.denied` with `{required: ["at
 - unattributable record;
 - non-disclosure (out of scope, partial coverage);
 - issuance racing an unlink (three rounds; the PIN is never set).
+- issuance waiting on the access lock while a recorded link commits (refused; added after review R3);
+- a refused issuance leaves no idempotency record (review R4).
 
-Existing fixtures now link through `fixtureLink`, which records the audit row the API writes. Raw-SQL links would correctly make those accounts unverified. Mutation check: with the history reduced to the current link, 5 of the 7 tests fail.
+Existing fixtures now link through `fixtureLink`, which records the audit row the API writes. Raw-SQL links would correctly make those accounts unverified. Mutation checks: with the history reduced to the current link, 5 of the original 7 tests fail; with the shared access lock skipped, the lock test fails.
 
 ### 9.2 Protected correction-request rejection (review F5)
 

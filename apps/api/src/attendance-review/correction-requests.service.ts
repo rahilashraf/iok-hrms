@@ -533,10 +533,10 @@ export class CorrectionRequestsService {
         // separately (the rejection audit above is unchanged). Same transaction: authorization
         // (`decidable()`, under the shared access lock and the row locks) is already current.
         // A failed write rolls the rejection back and is a generic 503: nothing is released.
-        const prot = await tx.$queryRaw<{ protected: boolean }[]>`
-          SELECT ${protectedPersonSql(Prisma.sql`${o.person_id}::uuid`, today)} AS protected`;
-        if (prot[0]?.protected === true) {
-          try {
+        try {
+          const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+            SELECT ${protectedPersonSql(Prisma.sql`${o.person_id}::uuid`, today)} AS protected`;
+          if (prot[0]?.protected === true) {
             await this.audit.record(
               {
                 action: 'attendance.correction_request.protected_viewed',
@@ -547,9 +547,9 @@ export class CorrectionRequestsService {
               },
               tx,
             );
-          } catch {
-            throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
           }
+        } catch {
+          throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
         }
         return toRequest(updated[0]!, false);
       },

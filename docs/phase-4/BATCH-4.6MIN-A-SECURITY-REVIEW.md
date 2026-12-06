@@ -102,3 +102,26 @@ gitleaks over the full history of every ref: **563 commits scanned, no leaks fou
 | Manual entry refuses the current link only | 6 of 8 manual-entry tests fail. The other two are the current-link and non-disclosure cases. |
 | Correction-request audit skipped           | 3 of 3 fail.                                                                                 |
 | Revalidation result ignored                | The revocation test fails.                                                                   |
+
+## 7. Review of the final security closure (OPEN-DECISIONS §0r), commit `8369721`
+
+An independent, read-only review of F2 (PIN and number administration) and F5 (protected rejection audit). It checked:
+
+- every write route on the identity controller (number, pin, unlock, suspend, restore; no bulk or alternate path), and that the check runs before the idempotency record, PIN generation and number reservation;
+- ordering: the current-link check comes first; the history check comes after coverage, so out-of-scope callers still get `404` and partial coverage `403 FORBIDDEN`;
+- the reads run in the same transaction under the shared access lock (link and unlink take it exclusively);
+- fail-closed behaviour, with no Owner or ORG override; no new route or permission;
+- F5: audit after revalidation, inside the transaction, before the response is built; minimal details; the `rejected` row unchanged; the organization's local date;
+- the `fixtureLink` fixture change, which weakens no test.
+
+**No High or Medium findings.**
+
+| ID  | Severity      | Finding                                                                                                                                                           | Disposition                                                                                                                                                            |
+| --- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1  | Low           | An unverified refusal on a PIN route showed the attendance-review text ("…so you cannot review attendance").                                                      | **Fixed.** A PIN-specific text ("…so you cannot manage attendance numbers or PINs").                                                                                   |
+| R2  | Low           | An unverified sole or Owner PIN administrator loses PIN administration for every Person; a Person with an unattributable record cannot be administered by anyone. | **Accepted** (fail closed by design). Recovery follows PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md, which covers the Owner's own account (§3, review F9).                 |
+| R3  | Info          | The race test cannot detect removal of the access lock (every ordering fails closed).                                                                             | **Fixed.** A deterministic test holds the lock, commits a recorded link while the issuance waits, and expects `403`. Mutation: with the shared lock skipped, it fails. |
+| R4  | Info          | No assertion that a refused issuance leaves no idempotency record.                                                                                                | **Fixed.** `refusedAll` asserts no `idempotency_keys` row for the key.                                                                                                 |
+| R5  | Info          | A failure of the protected-Person query itself (not the audit write) was not mapped to the generic `503`.                                                         | **Fixed.** The query is inside the same `try`/`catch`. It already rolled back and released nothing.                                                                    |
+| R6  | Info          | The refusal audit subject type is `workforce.person`, while link history and `protected_viewed` use `person`.                                                     | **Not changed.** Consistent within the identity module. A search by Person subject must include both types.                                                            |
+| R7  | Info (future) | A future Person merge would need to carry link history to the surviving Person.                                                                                   | **Recorded.** No merge writer exists.                                                                                                                                  |
