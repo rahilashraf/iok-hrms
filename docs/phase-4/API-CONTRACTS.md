@@ -115,7 +115,7 @@ All additive except the opaque preview-token format:
   - `from` and `to` (required local dates, at most 31 days inclusive);
   - `status` (default `OPEN`; OPEN, RESOLVED, DISMISSED or SUPERSEDED);
   - `type`, `programId`, `limit` (1–100, default 50) and `cursor` (opaque; issued only from returned rows).
-- **`programId`** matches assignment-owned exceptions owned by that program. It also matches Person-level exceptions of a Person with an assignment whose reliable program on the date is that program. It is **required** for PROGRAM and ASSIGNED_PEOPLE readers (checkpoint §3.4: one program at a time; `400 VALIDATION_FAILED` otherwise) and optional for ORGANIZATION readers.
+- **`programId`** matches assignment-owned exceptions owned by that program. It also matches Person-level exceptions of a Person with an assignment whose reliable program on the date is that program; for PROGRAM and ASSIGNED_PEOPLE readers, only an assignment they cover on that date (so a filter never reveals a Person's other programs). It is **required** for PROGRAM and ASSIGNED_PEOPLE readers (checkpoint §3.4: one program at a time; `400 VALIDATION_FAILED` otherwise) and optional for ORGANIZATION readers.
 - **Response:** `{items, nextCursor}`, ordered by `(localDate, id)`. There is no total count.
 
 **`GET /attendance/exceptions/:id`** (new, D4): the item, or `404`.
@@ -133,7 +133,7 @@ All additive except the opaque preview-token format:
 | ------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `FULL`       | ORGANIZATION readers                                            | Everything: subject ids, `details`, owner program, the resolution actor and reason                                        |
 | `SCOPED`     | PROGRAM or ASSIGNED_PEOPLE readers, assignment-owned exceptions | No `details`, no session, event, break or confirmation ids. Owner program, occurrence and resolution fields are included. |
-| `MINIMAL`    | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions     | Id, Person, local date, type, severity, status, version and timestamps only                                               |
+| `MINIMAL`    | PROGRAM or ASSIGNED_PEOPLE readers, Person-level exceptions     | Id, Person, local date, type, severity, status and version only; `createdAt` and `updatedAt` are `null` (D2: no times)    |
 
 **`POST /attendance/exceptions/:id/resolve`**
 

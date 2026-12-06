@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
+  type AttendanceCorrectionRequest,
   attendanceCorrectionListSchema,
   attendanceCorrectionRequestSchema,
   attendanceExceptionBulkResultSchema,
@@ -183,8 +184,18 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     expect({ status: res.status, body: res.text.slice(0, 400) }).toMatchObject({ status: 200 });
     return attendanceExceptionListSchema.parse(res.body);
   };
-  const listIds = async (actor: Actor, query: Record<string, string | number> = {}) =>
-    (await list(actor, { limit: 100, ...query })).items.map((i) => i.id);
+  /** Every id the reader may list, page by page (the shared test database accumulates rows). */
+  const listIds = async (actor: Actor, query: Record<string, string | number> = {}) => {
+    const ids: string[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 500; i++) {
+      const page = await list(actor, { limit: 100, ...query, ...(cursor ? { cursor } : {}) });
+      ids.push(...page.items.map((x) => x.id));
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    return ids;
+  };
 
   /** A fresh adult with one engagement and assignments in the given programs. */
   async function person(
@@ -922,6 +933,18 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect({ status: res.status, body: res.text.slice(0, 400) }).toMatchObject({ status: 200 });
       return attendanceCorrectionListSchema.parse(res.body);
     };
+    /** Every request the reviewer may list, page by page. */
+    const allRequests = async (actor: Actor, query: Record<string, string | number> = {}) => {
+      const out: AttendanceCorrectionRequest[] = [];
+      let cursor: string | null = null;
+      for (let i = 0; i < 500; i++) {
+        const page = await listRequests(actor, { ...query, ...(cursor ? { cursor } : {}) });
+        out.push(...page.items);
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      return out;
+    };
 
     /** A Person with the given programs and a linked EMPLOYEE (SELF) account. */
     async function employee(
@@ -984,7 +1007,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(audit).toHaveLength(1);
       expect(audit[0]).toMatchObject({ actorUserId: e.actor.user.id, outcome: 'SUCCESS' });
       // Withdraw the four so the limit tests below start clean.
-      for (const r of (await listRequests(owner)).items.filter((x) => x.personId === e.id)) {
+      for (const r of (await allRequests(owner)).filter((x) => x.personId === e.id)) {
         corr(await withdraw(e.actor, r.id, r.version));
       }
     });
@@ -1101,18 +1124,18 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       const minor = await employee([{ programId: w.programs.weekend }], 'KNOWN_MINOR');
       const minorReq = corr(await create(minor.actor, missing(D, '12:30')), 201);
 
-      const bySchool = (await listRequests(schoolRev)).items.map((x) => x.id);
+      const bySchool = (await allRequests(schoolRev)).map((x) => x.id);
       expect(bySchool).toContain(school.id);
       expect(bySchool).not.toContain(mixedReq.id);
       expect(bySchool).not.toContain(minorReq.id);
-      expect((await listRequests(weekendRev)).items.map((x) => x.id)).not.toContain(minorReq.id);
-      expect((await listRequests(weekendMinorsRev)).items.map((x) => x.id)).toContain(minorReq.id);
-      expect((await listRequests(orgRev)).items.map((x) => x.id)).not.toContain(minorReq.id);
-      const all = (await listRequests(owner)).items.map((x) => x.id);
+      expect((await allRequests(weekendRev)).map((x) => x.id)).not.toContain(minorReq.id);
+      expect((await allRequests(weekendMinorsRev)).map((x) => x.id)).toContain(minorReq.id);
+      expect((await allRequests(orgRev)).map((x) => x.id)).not.toContain(minorReq.id);
+      const all = (await allRequests(owner)).map((x) => x.id);
       expect(all).toEqual(expect.arrayContaining([school.id, mixedReq.id, minorReq.id]));
-      expect(
-        (await listRequests(owner, { programId: w.programs.masjid })).items.map((x) => x.id),
-      ).toEqual(expect.arrayContaining([mixedReq.id]));
+      expect((await allRequests(owner, { programId: w.programs.masjid })).map((x) => x.id)).toEqual(
+        expect.arrayContaining([mixedReq.id]),
+      );
       problem(await reject(schoolRev, mixedReq.id), 404, 'NOT_FOUND');
       problem(await reject(weekendRev, minorReq.id), 404, 'NOT_FOUND');
       problem(await call(masjidReader, 'get', '/attendance/correction-requests'), 403, 'FORBIDDEN');

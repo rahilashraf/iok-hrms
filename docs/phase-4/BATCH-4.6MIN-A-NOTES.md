@@ -77,14 +77,21 @@ Unit-scoped readers must pass `programId` to the list (checkpoint §3.4). Cursor
 4. **`programId` is required for unit-scoped exception lists**, including supervisors (§3.4). It is not required for the correction-request list (§3.4 does not ask for it there).
 5. **OD-4 types are effectively ORGANIZATION-only to resolve**, because unit-scoped readers can never see them.
 6. **Resolve, dismiss and reopen** use the optimistic `version`, not an `Idempotency-Key`; a retry of a committed change answers `409`.
-7. **The organization is a singleton** (`organizations_singleton_key`). "Cross-organization" isolation is tested as ids of other Persons and programs, which answer exactly like ids that do not exist.
+7. **MINIMAL items carry no `createdAt`/`updatedAt` (`null`).** API-CONTRACTS first said "timestamps"; OPEN-DECISIONS §0o D2 says "no times", and a session exception's creation instant is often a clock-out. The stricter reading is implemented. **Owner decision requested** (independent review M2): confirm, or allow timestamps.
+8. **Writers need read coverage too.** Visibility for a write is computed from `attendance.read`; an actor with ORGANIZATION `attendance.reopen` or `attendance.manage` but unit-scoped `attendance.read` gets `404` for what they cannot read (fails closed; review L1). Built-in roles hold `attendance.read` at the same scope.
+9. **The organization is a singleton** (`organizations_singleton_key`). "Cross-organization" isolation is tested as ids of other Persons and programs, which answer exactly like ids that do not exist.
 
 ## 5. Residuals
 
 - **Protected-Person reads of the queue are not audited** (the 4.5B-2 day read audits them, OD-10). The queue shows no times or details to unit-scoped readers; whether to audit them is an Owner decision.
 - **OD-7 stale-derivation filtering is not applied to the queue.** The day view hides derivation exceptions whose owner day is not derived; the queue lists them by status.
+- **D3 depends on the current account link** (review L3). An account that an administrator unlinks from a Person could then review that Person's exceptions. Linking runs under the exclusive access lock (no race), and it needs a second actor; correction-request decisions also compare `requested_by_user_id`. A link-history rule would need an Owner decision.
+- **Database backstops are partial** (review L4): the exception guard does not stop an UPDATE that rewrites the resolution columns of an already RESOLVED row (pre-existing), and the request guard does not check who withdraws. The API never does either. The open-request limit trigger now locks the Person row before counting, so it holds outside the API too.
+- **Bulk dismissal audits `access.denied` rows inside its transaction** (review L5): if the whole bulk transaction fails, they roll back with the changes, so nothing happened and nothing is recorded.
+- **The correction-request list has no required range or program** (review L6); it is bounded by status, `limit` and keyset paging. Checkpoint §3.4 sets bounds only for the exception list.
 - **No self-list of an employee's requests** (frontend and route are 4.8).
 - **Read-path performance at scale is unmeasured.** Lists are bounded (31 days, 100 rows, a program for unit readers) and indexed by status and date; no performance gate covers these routes.
+- **Independent review** (BATCH-4.6MIN-A-SECURITY-REVIEW.md): no critical or high findings. M1 (the `programId` filter could reveal a Person's other programs) and M2 (above) are fixed; L2 (an invalid cursor date gave `500`) is fixed; L4 partly; the rest are listed here.
 - **The four mandatory performance gates remain open** under the approved development-only deferral (§0n); they are not waived. The only change on a measured path is one added condition in `attendance_exception_guard`; see the verification report for the paired comparison.
 
 ## 6. Files
