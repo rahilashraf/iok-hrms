@@ -1,10 +1,11 @@
 # Historical UUIDv7 attendance-exception identifiers — guard-migration design
 
-**Status: approved by the Owner on 2026-12-07 (OPEN-DECISIONS §0s, option (i)) and implemented in PR #56 as `apps/api/prisma/migrations/20261207120000_attendance_exception_id_check/` (§13).** No deployment is authorized.
+**Status: approved by the Owner on 2026-12-07 (OPEN-DECISIONS §0s, option (i)) and implemented on the PR #56 branch as `apps/api/prisma/migrations/20261207120000_attendance_exception_id_check/` (§13).** Not merged, not deployed, and no deployment is authorized.
 
 - §1–§12 are the reviewed design. §9 records the local prototype that validated it (uncommitted, then deleted). §13 records the implementation and its tests.
 - The implementation is the §5 SQL, unchanged apart from explanatory comments.
-- The historical-identifier issue is closed for each database once this migration is applied to it. A database holding incompatible ids cannot be migrated.
+- Once the migration is applied to a database, that database holds and accepts only random UUIDv4 exception ids. A database holding incompatible ids cannot be migrated.
+- Ids already copied outside a database (exports, logs, client caches) are beyond any migration. None exist beyond development, because nothing has been deployed.
 
 ## 1. Problem
 
@@ -139,7 +140,7 @@ ALTER TABLE "attendance_exceptions"
   - a failed guard leaves no constraint;
   - `SET LOCAL lock_timeout` took effect.
 
-  It is not a documented Prisma guarantee. It fails safe: if the statements were ever run separately, `LOCK TABLE` outside a transaction would error, and nothing would change.
+  It is not a documented Prisma guarantee. It fails safe for a runner that stops at the first error: if the statements were ever run separately, `LOCK TABLE` outside a transaction would error, and nothing would change. A runner that continued after errors would still apply the pre-check and the constraint correctly, but without the 5 s lock bound (implementation review F5; recorded, no SQL change).
 
 - **Lock mode:** `ACCESS EXCLUSIVE` is taken up front because `ADD CONSTRAINT … CHECK` needs it anyway, and upgrading from a weaker lock could deadlock.
 - **What waits:** it blocks **readers and writers** of `attendance_exceptions` (review list and detail, day view, capture, presence, manual entry, derivation) for one sequential scan of the table. A queued lock request also makes later readers wait, for at most the timeout.

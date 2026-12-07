@@ -504,13 +504,13 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         }),
       );
       const before = await events(id);
-      await prisma.$executeRawUnsafe(`
-        CREATE FUNCTION test_old_exception_id() RETURNS trigger LANGUAGE plpgsql AS $$
+      try {
+        await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION test_old_exception_id() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN NEW.id := '${old}'::uuid; RETURN NEW; END $$`);
-      await prisma.$executeRawUnsafe(`
+        await prisma.$executeRawUnsafe(`
         CREATE TRIGGER aaa_test_old_exception_id BEFORE INSERT ON attendance_exceptions
         FOR EACH ROW EXECUTE FUNCTION test_old_exception_id()`);
-      try {
         // The clock-out closes the open break and raises BREAK_END_MISSING: refused.
         const res = await manual(owner, {
           personId: id,
@@ -524,9 +524,9 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
           expect(res.text).not.toContain(secret);
       } finally {
         await prisma.$executeRawUnsafe(
-          'DROP TRIGGER aaa_test_old_exception_id ON attendance_exceptions',
+          'DROP TRIGGER IF EXISTS aaa_test_old_exception_id ON attendance_exceptions',
         );
-        await prisma.$executeRawUnsafe('DROP FUNCTION test_old_exception_id()');
+        await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS test_old_exception_id()');
       }
       // The whole clock-out rolled back: no event, the break and the session are still open.
       expect(await events(id)).toEqual(before);

@@ -580,7 +580,9 @@ The Owner approved preparing the narrowest safe guard-migration design for the h
   - before deployment, the operator verifies application compatibility and the actual database state.
   - **No deployment is authorized.**
 - **Required:** the regression tests in the approval, an independent review, the full verification suite, and paired performance comparisons where measured paths change, at $0.
-- **Status: implemented in PR #56** (`20261207120000_attendance_exception_id_check`; BATCH-4.6MIN-A-NOTES §10). The issue is closed for every database the migration is applied to. A database with incompatible ids cannot be migrated.
+- **Status: implemented on the PR #56 branch** (`20261207120000_attendance_exception_id_check`; BATCH-4.6MIN-A-NOTES §10). Not merged, applied anywhere outside disposable test databases, or deployed.
+  - Once applied, the guard ensures that a migrated database holds, and accepts, only random UUIDv4 exception ids, so MINIMAL ids and cursors carry no creation time. A database holding incompatible ids cannot be migrated.
+  - Ids already copied outside the database (exports, logs, client caches) are not affected by any migration. None exist beyond development, because nothing has been deployed.
 - **Design-stage record:** the decision requested was (1) approve or reject design §5 and choose (i) or (ii); (2) confirm the operational rules; (3) note the `personId` observation. All three are answered above.
 
 ## 1. Decisions

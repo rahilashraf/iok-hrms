@@ -23,15 +23,19 @@ describe('attendance exception identifiers', () => {
     text: readFileSync(file, 'utf8'),
   }));
 
+  // Plain, quoted or schema-qualified table names; INSERT and COPY.
+  const writes = /(?:INSERT\s+INTO|COPY)\s+(?:"?public"?\.)?"?attendance_exceptions"?/gi;
   it('exceptions are created in exactly one place, with a random UUIDv4', () => {
-    const inserts = files.filter((f) => /INSERT\s+INTO\s+"?attendance_exceptions"?/i.test(f.text));
+    const inserts = files.filter((f) => f.text.match(writes) !== null);
     expect(inserts.map((f) => f.file)).toEqual(['attendance/attendance-exceptions.ts']);
     const writer = inserts[0]!.text;
-    expect(writer.match(/INSERT\s+INTO\s+"?attendance_exceptions"?/gi)).toHaveLength(1);
+    expect(writer.match(writes)).toHaveLength(1);
     expect(writer).toMatch(/VALUES \(\$\{randomUUID\(\)\}::uuid,/);
     expect(writer).not.toMatch(/\buuid7\s*\(|from '[^']*uuid7[^']*'|uuid\(7\)/);
     const orm = files.filter((f) =>
-      /attendanceException\.(create|createMany|upsert|createManyAndReturn)\b/.test(f.text),
+      /attendanceException(?:\.|\[['"`])(create|createMany|upsert|createManyAndReturn)\b/.test(
+        f.text,
+      ),
     );
     expect(orm.map((f) => f.file)).toEqual([]);
   });

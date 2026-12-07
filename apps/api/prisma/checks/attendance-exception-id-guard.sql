@@ -7,7 +7,7 @@
 SELECT
   EXISTS (
     SELECT 1 FROM pg_constraint c
-    WHERE c.conrelid = 'attendance_exceptions'::regclass
+    WHERE c.conrelid = 'public.attendance_exceptions'::regclass
       AND c.conname = 'attendance_exceptions_id_check'
       AND c.contype = 'c'
       AND c.convalidated
@@ -15,6 +15,6 @@ SELECT
         'CHECK (((substr((id)::text, 15, 1) = ''4''::text) AND (substr((id)::text, 20, 1) = ANY (ARRAY[''8''::text, ''9''::text, ''a''::text, ''b''::text]))))'
   ) AS constraint_ok,
   (
-    SELECT count(*) FROM attendance_exceptions
+    SELECT count(*) FROM public.attendance_exceptions
     WHERE NOT (substr(id::text, 15, 1) = '4' AND substr(id::text, 20, 1) IN ('8', '9', 'a', 'b'))
   ) AS non_v4_rows;
