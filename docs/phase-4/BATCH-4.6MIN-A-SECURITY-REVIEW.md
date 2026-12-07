@@ -125,3 +125,38 @@ An independent, read-only review of F2 (PIN and number administration) and F5 (p
 | R5  | Info          | A failure of the protected-Person query itself (not the audit write) was not mapped to the generic `503`.                                                         | **Fixed.** The query is inside the same `try`/`catch`. It already rolled back and released nothing.                                                                    |
 | R6  | Info          | The refusal audit subject type is `workforce.person`, while link history and `protected_viewed` use `person`.                                                     | **Not changed.** Consistent within the identity module. A search by Person subject must include both types.                                                            |
 | R7  | Info (future) | A future Person merge would need to carry link history to the surviving Person.                                                                                   | **Recorded.** No merge writer exists.                                                                                                                                  |
+
+## 8. Review of the exception identifier guard (OPEN-DECISIONS §0s), commit `c68c014`
+
+An independent, read-only review of the approved guard migration (PR56-EXCEPTION-ID-GUARD-DESIGN.md §13). It checked:
+
+- the migration matches design §5 exactly: lock timeout, table lock, pre-check that counts and never lists rows, then a validated `CHECK`; one implicit transaction;
+- no identifier, foreign key, audit subject, JSON reference or historical row is rewritten (there is no foreign key to `attendance_exceptions.id`; audit `subject_id`, `details.openExceptionIds` and `details.notConfirmedExceptionId` are compared byte for byte before and after);
+- failure handling: a refused or timed-out migration leaves the table unchanged and is recovered with `migrate resolve --rolled-back` only; `--applied` is prohibited and its effect (a missing constraint hidden from Prisma) is caught by the PostgreSQL check;
+- the read-only check (`prisma/checks/attendance-exception-id-guard.sql`) compares the exact constraint definition and `convalidated`, so a dropped, weakened or `NOT VALID` constraint is reported;
+- MINIMAL and cursor privacy: once applied, every exception id is random, so the MINIMAL `id` and cursor no longer carry a creation time;
+- the single creation path (`raiseException`, `randomUUID()`) and the unit guard against a second writer, an ORM create or a time-ordered generator;
+- a constraint violation reaches the client as the generic `500 INTERNAL_ERROR`, with no id, row data, SQLSTATE or constraint name, and rolls the capture back;
+- authorization, scope and separation-of-duties code is unchanged (the diff touches no service, guard or controller);
+- compatibility: current code writes only UUIDv4; Prisma does not stop an older build from running against a migrated database (see below).
+
+**No High findings.**
+
+| ID  | Severity | Finding                                                                                                                                   | Disposition                                                                                                                                          |
+| --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Medium   | The design §13 and batch notes §10 cite LOCAL-VERIFICATION §8 and this §8, which did not exist.                                           | **Fixed.** Both sections written with the final results.                                                                                             |
+| F2  | Medium   | OPEN-DECISIONS §0s and the design status line read as though the guard were in force.                                                     | **Fixed.** "Implemented on the PR #56 branch; not merged, applied outside disposable test databases, or deployed."                                   |
+| F3  | Low      | The temporary test trigger in the administration spec was created outside `try`, so a failure could leave it on the shared test database. | **Fixed.** Created inside `try` with `CREATE OR REPLACE`; dropped in `finally` with `IF EXISTS`.                                                     |
+| F4  | Low      | The source guard matched only `INSERT INTO attendance_exceptions` in one spelling.                                                        | **Fixed.** Quoted and `public.`-qualified names, `COPY`, and bracket-access ORM creates are matched.                                                 |
+| F5  | Low      | The local verification runner continues after a failed step, so a summary must be read in full.                                           | **Documented.** Every step's exit code is reported in §8 of the local verification.                                                                  |
+| F6  | Info     | The check file used unqualified table names.                                                                                              | **Fixed.** `public.` qualified.                                                                                                                      |
+| F7  | Info     | The deployment rollback note did not say that `api` must never be rolled back past PR #56 once the migration is applied.                  | **Fixed.** DEPLOYMENT.md §9.                                                                                                                         |
+| F8  | Info     | The lock-timeout test relies on wall-clock timing (≥ 5 s).                                                                                | **No change.** It asserts SQLSTATE `55P03` and a lower bound only; stable in every run.                                                              |
+| F9  | Info     | Whether the application log of a constraint violation contains row data.                                                                  | **Verified.** The log carries the SQLSTATE and constraint name only, no id or row values (design scenario E and the new administration test output). |
+
+**Residual risks (accepted, documented):**
+
+1. **Old builds are not blocked by Prisma.** `main` (`8b9c4a5`) reports "up to date" against a migrated database, because Prisma ignores unknown applied migrations. Such a build still writes `uuid7` exception ids; PostgreSQL refuses them, so the affected captures fail with a generic `500` (fail closed, nothing stored). PR #50 and every branch cut before this change must be rebased onto PR #56 before use against a migrated database (DEPLOYMENT.md §4, D-15).
+2. A database owner can drop the constraint. The post-deploy PostgreSQL check, not `migrate status`, is the control.
+3. Identifiers already copied out (exports, logs, screenshots, browser history) before the migration are outside its reach.
+4. Person identifiers remain `uuid7`; acknowledged by the Owner and outside this batch.
