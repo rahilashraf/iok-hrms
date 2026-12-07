@@ -1,9 +1,10 @@
 # Historical UUIDv7 attendance-exception identifiers — guard-migration design
 
-**Status: design for Owner approval (OPEN-DECISIONS §0s). Not implemented.**
+**Status: approved by the Owner on 2026-12-07 (OPEN-DECISIONS §0s, option (i)) and implemented in PR #56 as `apps/api/prisma/migrations/20261207120000_attendance_exception_id_check/` (§13).** No deployment is authorized.
 
-- No migration is part of PR #56. The migration in §5 was exercised only as an **uncommitted local prototype** on throwaway databases. The prototype was then deleted, and no migration record of it remains in any kept database (§9).
-- **The historical-identifier issue stays "not fixed"** until an approved migration is merged and applied to every database whose data is kept (§0q item 1).
+- §1–§12 are the reviewed design. §9 records the local prototype that validated it (uncommitted, then deleted). §13 records the implementation and its tests.
+- The implementation is the §5 SQL, unchanged apart from explanatory comments.
+- The historical-identifier issue is closed for each database once this migration is applied to it. A database holding incompatible ids cannot be migrated.
 
 ## 1. Problem
 
@@ -191,6 +192,10 @@ SELECT
 
 - **Schema:** Prisma has no down migrations. A forward migration `ALTER TABLE "attendance_exceptions" DROP CONSTRAINT "attendance_exceptions_id_check";` removes the constraint instantly. No data depends on it, and dropping it needs its own approval.
 - **Ordering:** the migration must never reach `main` without, or before, the v4 code. Code before PR #56, and any branch based on `main` before PR #56 (including PR #50), still generates `uuid7`. Against a migrated database, every exception insert would fail with `23514`, which would stop capture: clients get a generic `500 INTERNAL_ERROR` (scenario E). Such branches must include PR #56 before they run against a migrated database.
+- **Prisma does not stop an older build** (observed after approval). `prisma migrate status` from `main` `8b9c4a5` against a migrated database exits `0`: "Database schema is up to date!". `migrate deploy` reports "No pending migrations to apply". Old code therefore starts, and only its exception inserts fail. The safeguards are:
+  - the constraint, which fails closed and writes nothing (§13, HTTP test);
+  - the operator's compatibility check before deployment (DEPLOYMENT.md §4, exception identifier guard);
+  - the rollback rule in DEPLOYMENT.md §9.
 - **Logs during such an outage** (scenario E):
   - the server error log records the code `23514` and the constraint name only. None of 19 entries contained the failing row or an id;
   - PostgreSQL's own server log would contain its "Failing row contains …" detail. That log is an operator resource. Its retention and access follow the database's log configuration.
@@ -235,7 +240,7 @@ The SQL in §5 was placed in a temporary directory `prisma/migrations/2026120712
 | **E**    | `raiseException` temporarily switched back to `uuid7(input.now)`, with the prototype applied. Specs: capture, presence, derivation | **49 of 99 tests failed**, each with `23514` on the constraint (44 references to the constraint name). The HTTP clients received **500**. The server log `http.unhandled_error` entries (19) contained the code and constraint name, but **no row data and no v7 id**. The source was restored (`git diff` empty)                                                                            |
 | **F**    | A copy of the migrated database, renamed constraint; raw inserts copying an OPEN row with a new id and dedupe key                  | Refused with `23514 attendance_exceptions_id_check`: v7, v1, v6, v8, nil, and v4 with an invalid variant. **Accepted:** `gen_random_uuid()` (v4). **v7 with a conflicting dedupe key under `ON CONFLICT … DO NOTHING`: still refused** (the CHECK is evaluated before conflict handling). **Changing an id:** refused by the guard trigger ("an attendance exception's cause never changes") |
 
-## 10. Regression tests to add with the approved migration
+## 10. Regression tests to add with the approved migration (implemented: §13)
 
 These go in a new `attendance-exception-id-migration.int-spec.ts`, using the existing scratch-database migration harness (the pattern of `attendance-derivation-migration.int-spec.ts`):
 
@@ -272,7 +277,7 @@ The review covered the code inventory, the exposure analysis, the migration SQL,
 | F12 | Low    | Missing test cases                                                                                     | **Added** to §10. Several were exercised in A′, B′ and F                                                                                                                                           |
 | F13 | Info   | State that the status stays "not fixed" until the migration is applied                                 | **Fixed** (status line)                                                                                                                                                                            |
 
-## 12. Owner decision required (OPEN-DECISIONS §0s)
+## 12. Owner decision required (OPEN-DECISIONS §0s): decided 2026-12-07, option (i)
 
 1. **Approve or reject the guard migration in §5 as written.** That covers:
    - the count-only failure;
@@ -292,3 +297,41 @@ The review covered the code inventory, the exposure analysis, the migration SQL,
 3. **Note** the `personId` observation (§8). No change is proposed.
 
 Until item 1 is approved and implemented, the historical-identifier issue remains **open**. Approving this design does not by itself close it.
+
+## 13. Implementation (Owner approval 2026-12-07, option (i))
+
+**Files:**
+
+- `apps/api/prisma/migrations/20261207120000_attendance_exception_id_check/migration.sql`: the §5 SQL verbatim, with comments. The name follows `<timestamp>_<snake_case>`, and the migration is ordered after `20261206120000_attendance_correction_requests`.
+- `apps/api/prisma/checks/attendance-exception-id-guard.sql`: the read-only §6.3 check, committed. The operator runbook (DEPLOYMENT.md §4, checklist D-15) and the regression tests run the same file.
+- `docs/DEPLOYMENT.md`: pre-deployment compatibility and database-state checks, the failure and recovery table, the `resolve --applied` prohibition, D-15, and the rollback exception.
+- No application code changes. `raiseException` already uses `randomUUID()`. Not broadened to other tables or identifier types. Person ids are unchanged.
+
+**Regression tests** (each mapped to the approval):
+
+| Approval item                                                                                                 | Test                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Fresh database migration; repeated deployment                                                                 | `attendance-exception-id-migration.int-spec.ts` "a fresh installation…": the check reports `t`/`0`, one migration record, a second deploy reports "No pending migrations", `migrate status` is clean                                                                                                                                                   |
+| Existing v4 data, no corruption of foreign keys, audit or JSON references                                     | "upgrades a v4-only database…": byte-identical fingerprint of every exception row and of every audit row with an exception subject or `openExceptionIds`, before and after. An exception's `notConfirmedExceptionId` is included                                                                                                                       |
+| Existing UUIDv7 data                                                                                          | "refuses a database holding UUIDv7 exception ids…": `23514`, "holds 2 identifier(s)", HINT. No id, Person, event or row data in the output. Fingerprint unchanged, no constraint, the migration recorded as failed, `P3009` on redeploy                                                                                                                |
+| Lock timeout and recovery                                                                                     | "a lock timeout fails cleanly…": an `ACCESS SHARE` holder; `55P03` after at least 5 s; nothing changed; `P3009`; then `resolve --rolled-back` and a redeploy pass the check                                                                                                                                                                            |
+| Missing-constraint detection                                                                                  | "the PostgreSQL check detects…": dropped, replaced by `CHECK (true)`, and `NOT VALID`. Each time Prisma `migrate status` and `migrate diff` are clean while the check reports `constraint_ok = false`                                                                                                                                                  |
+| Valid v4 insertion; rejection of v1, v6, v7, v8, nil and invalid variants; raw SQL and `INSERT … ON CONFLICT` | "after the migration only random UUIDv4 ids are accepted…": v1, v3, v5, v6, v7, v8, nil, max and four non-RFC variants are refused (`23514`, the named constraint). Node `randomUUID()`, PostgreSQL `gen_random_uuid()` and upper-case input are accepted. A v7 id under `ON CONFLICT … DO NOTHING` is refused; a v4 duplicate is skipped              |
+| Immutable exception identifiers                                                                               | "exception ids stay immutable…": an update to v4 or v7 is refused by the guard trigger; delete is refused                                                                                                                                                                                                                                              |
+| All existing exception creation paths                                                                         | Unit test `src/attendance/attendance-exception-ids.spec.ts`: exactly one `INSERT INTO attendance_exceptions` in `src` (`raiseException`), using `randomUUID()`, no `uuid7`, no ORM create. The full integration suite runs every creation path (capture, presence, manual entry, missing clock-out, derivation, reconciliation) against the constraint |
+| Client responses on failure                                                                                   | `attendance-administration.int-spec.ts` "PR #56 §0s…": an older build is simulated by a temporary trigger that sets a UUIDv7 id. The clock-out returns a generic `500 INTERNAL_ERROR` with no id, Person, constraint, SQLSTATE or row text. Nothing is written. With v4 ids the same request succeeds                                                  |
+| MINIMAL response and cursor privacy                                                                           | Kept: `attendance-review.int-spec.ts` "PR #56 item 1" (every exposed id and cursor id is v4, and the 48-bit prefix is not near the creation instant)                                                                                                                                                                                                   |
+| Compatible review operations                                                                                  | Kept: the review, isolation, D3 and protected-Person suites, run unchanged against the constraint                                                                                                                                                                                                                                                      |
+
+**Mutation checks** (each mutant was run against the spec, then reverted):
+
+| Mutation                             | Result                          |
+| ------------------------------------ | ------------------------------- |
+| No pre-check (`IF false`)            | The v7 test fails               |
+| Variant `c` allowed                  | 4 tests fail                    |
+| Constraint `NOT VALID`               | 4 tests fail                    |
+| Version 7 accepted                   | 4 tests fail                    |
+| No `lock_timeout`                    | The lock test fails (times out) |
+| `uuid7` restored in `raiseException` | The unit test fails             |
+
+Verification, performance, review and CI results: BATCH-4.6MIN-A-LOCAL-VERIFICATION §8 and BATCH-4.6MIN-A-SECURITY-REVIEW §8.

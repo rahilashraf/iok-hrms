@@ -568,11 +568,20 @@ The Owner approved two security objectives from the §0q review. Implementation:
 The Owner approved preparing the narrowest safe guard-migration design for the historical UUIDv7 exception identifiers, but **not** implementing an unreviewed migration. Design: PR56-EXCEPTION-ID-GUARD-DESIGN.md (validated as an uncommitted local prototype only; independent review F1–F13 addressed).
 
 - **Finding:** no deployed database exists, so no historical v7 row has to be kept. A migration that refuses any non-v4 exception id and adds a permanent `attendance_exceptions_id_check` constraint closes the issue without rewriting any id, contract or audit record.
-- **Status: open.** The issue is not fixed until an approved migration is merged and applied.
-- **Decision required:**
-  1. approve or reject the migration in design §5, and choose (i) PR #56 before merge (recommended) or (ii) a follow-up PR;
-  2. confirm the operational rules (§12 item 2): recreate a failing development database, treat kept data as an incident, never `migrate resolve --applied`, never run pre-PR-#56 code against a migrated database;
-  3. note the `personId` observation (design §8).
+- **Owner decision (2026-12-07): APPROVED, option (i).** Implement the guard migration in PR #56 before merge, limited to the documented design. Not broadened to other tables or identifier types. No id, audit subject, JSON reference or historical record is rewritten. Person ids are not changed (the `personId` observation is acknowledged and outside this batch).
+- **Operational rules approved:**
+  - disposable development databases with incompatible ids may be recreated;
+  - any database with retained data and incompatible ids fails closed and is an incident;
+  - retained records are never modified or deleted automatically;
+  - never `prisma migrate resolve --applied` for this migration;
+  - the recovery process is documented (DEPLOYMENT.md §4);
+  - the constraint is verified directly in PostgreSQL (`apps/api/prisma/checks/attendance-exception-id-guard.sql`, checklist D-15), not only through Prisma;
+  - code that generates UUIDv7 exception ids must not run against a migrated database;
+  - before deployment, the operator verifies application compatibility and the actual database state.
+  - **No deployment is authorized.**
+- **Required:** the regression tests in the approval, an independent review, the full verification suite, and paired performance comparisons where measured paths change, at $0.
+- **Status: implemented in PR #56** (`20261207120000_attendance_exception_id_check`; BATCH-4.6MIN-A-NOTES §10). The issue is closed for every database the migration is applied to. A database with incompatible ids cannot be migrated.
+- **Design-stage record:** the decision requested was (1) approve or reject design §5 and choose (i) or (ii); (2) confirm the operational rules; (3) note the `personId` observation. All three are answered above.
 
 ## 1. Decisions
 

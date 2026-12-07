@@ -256,7 +256,7 @@ The paired comparison and the independent review of these changes: BATCH-4.6MIN-
 
 ### 8.6 Open items after §0q
 
-1. **Historical UUIDv7 exception rows** (§8.1): decision needed. Recommended: option (a), the guard migration. **Exact design: PR56-EXCEPTION-ID-GUARD-DESIGN.md (OPEN-DECISIONS §0s); not implemented.**
+1. **Historical UUIDv7 exception rows** (§8.1): decision needed. Recommended: option (a), the guard migration. **Approved (§0s, option (i)) and implemented: §10.**
 2. **Kiosk identity administration** (review F2): **resolved, §9.1.** Before: number and PIN issuance had no self or history rule. A formerly linked manager could issue a PIN for their former Person. Recommended: apply `selfBasis` to issuance, unlock and restore. Needs an Owner decision, because it changes a permission outside the authorized routes.
 3. **Reject response of a protected Person** (review F5): **resolved, §9.2.** Before: it was audited only as `attendance.correction_request.rejected`, with the request as subject. Options: an additional `protected_viewed` row, or the Person in the reject audit. Needs a decision, because it changes the audit contract of a mutation.
 4. **Link-history table** (PR56-LINK-HISTORY-DESIGN.md) and **remediation procedure** (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md): awaiting approval.
@@ -325,3 +325,34 @@ Mutation checks: with the audit skipped, 3 tests fail; with the failure swallowe
 ### 9.3 Performance
 
 F2 and F5 change only the identity administration and reject routes, and no gate measures either. Kiosk identify, capture, presence, jobs and derivation are unchanged, so no new paired run was required. The manual-entry overhead of the history check (§0q) is in LOCAL-VERIFICATION §6.1: about +1.5 ms p50 and +5–8 ms p95 in development, not gated. The gates and the development-only deferral are unchanged. No reference-hardware acceptance is claimed.
+
+## 10. Historical exception identifiers: guard migration (OPEN-DECISIONS §0s)
+
+**Owner decision (2026-12-07):** option (i). Implement the reviewed guard migration in PR #56 before merge, limited to the documented design.
+
+**Migration** `20261207120000_attendance_exception_id_check`. It is PR56-EXCEPTION-ID-GUARD-DESIGN.md §5 verbatim (checked mechanically), with comments.
+
+- **One transaction:** `SET LOCAL lock_timeout = '5s'` and `LOCK TABLE attendance_exceptions IN ACCESS EXCLUSIVE MODE`.
+- **Pre-check:** a count-only `23514` refusal when any id is not an RFC 4122 v4 id.
+- **Constraint:** `ADD CONSTRAINT attendance_exceptions_id_check CHECK (version nibble = 4 AND variant in 8/9/a/b)`.
+- **Scope:** no other table, column, trigger, function, index or row changes. No id, audit subject, JSON reference or historical record is rewritten. The Prisma schema is unchanged (CHECK constraints are not modelled; drift stays clean).
+
+**Supporting changes:**
+
+- `apps/api/prisma/checks/attendance-exception-id-guard.sql`: a read-only PostgreSQL check (`constraint_ok`, `non_v4_rows`), used by the runbook and the tests.
+- DEPLOYMENT.md §4, D-15 and §9 cover:
+  - the pre-deployment checks of application compatibility and database state;
+  - the failure and recovery procedure (`23514`, `55P03`, `P3009`, `resolve --rolled-back`);
+  - the prohibition of `resolve --applied`;
+  - the rule that `api` never rolls back to a build before PR #56.
+
+**Compatibility finding:** Prisma does not stop an older build. `main`'s `migrate status` against a migrated database reports "up to date", and its `deploy` reports "No pending migrations". An older build would start, and every exception insert would fail closed with a generic `500`, writing nothing. The safeguards are the constraint plus the operator checks. **PR #50 and any branch based on `main` before PR #56 must be updated with PR #56 before they run against a migrated database.**
+
+**Tests** (design §13):
+
+- `test/attendance-exception-id-migration.int-spec.ts` (7);
+- `src/attendance/attendance-exception-ids.spec.ts` (1 unit);
+- `test/attendance-administration.int-spec.ts` generic-500 test (1);
+- the existing MINIMAL id and cursor, review, isolation, D3 and protected-Person suites, kept.
+
+Mutation checks are in design §13. Verification: LOCAL-VERIFICATION §8. Review: SECURITY-REVIEW §8.

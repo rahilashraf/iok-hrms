@@ -103,6 +103,33 @@ Node.js 24 LTS (`.nvmrc`), pnpm 10.
 - **Existing data.** The Phase 1 migrations only create objects. One updates a catalogue row
   (`audit.read` → ACTIVE). None deletes data.
 
+### Attendance exception identifier guard (`20261207120000_attendance_exception_id_check`)
+
+Owner decision: OPEN-DECISIONS §0s; design `docs/phase-4/PR56-EXCEPTION-ID-GUARD-DESIGN.md`. **No deployment is authorized by that decision.**
+
+This migration refuses any database holding an attendance exception id that is not a random UUIDv4 (earlier builds created time-ordered UUIDv7 ids). It then adds the permanent constraint `attendance_exceptions_id_check`. It never modifies or deletes a record.
+
+**Before deploying (operator):**
+
+1. **Application compatibility.** The build being deployed, and every build that could run against this database afterwards (including a rollback target), must contain PR #56 or later. Check that the build contains this migration directory and that `raiseException` uses `randomUUID()`.
+   - Older builds, and branches based on `main` before PR #56 (PR #50 included), generate UUIDv7 exception ids. Against a migrated database, every exception insert fails (`23514`): clients get a generic `500` and attendance capture stops for those requests.
+   - **Prisma does not detect this.** An older build's `prisma migrate status` reports "up to date" and its `migrate deploy` reports "No pending migrations" against a migrated database (both observed). Update such branches with PR #56 first.
+2. **Database state.** Take the pre-release backup. Then run the read-only check `apps/api/prisma/checks/attendance-exception-id-guard.sql` (for example `psql "$DATABASE_URL" -f …`).
+   - Before the migration, `non_v4_rows` must be `0`.
+   - If it is not `0`: a **disposable development database** may be recreated. A database with **retained data** must not be migrated. That is an incident: stop and escalate.
+
+**If the migration fails:**
+
+| Failure                                                                          | Meaning                                                                                                                  | Recovery                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `23514` "attendance_exceptions holds N identifier(s) that are not random UUIDv4" | Incompatible ids exist. Nothing was changed. Prisma records the migration as failed, and later deploys stop with `P3009` | **Development database:** drop and recreate it (synthetic data only). **Retained data:** fail closed, keep the API on the previous release, and treat it as an incident. Do not modify, delete or rewrite records. A remedy needs a separate Owner-approved design |
+| `55P03` "canceling statement due to lock timeout" (after about 5 s)              | A long transaction held `attendance_exceptions`. Nothing was changed. Prisma records the migration as failed (`P3009`)   | Wait until the blocking transaction ends. Confirm with the check that `constraint_ok` is `false`. Then `pnpm --filter @iok/api exec prisma migrate resolve --rolled-back 20261207120000_attendance_exception_id_check` and deploy again. Prefer a quiet period     |
+| Anything else                                                                    | The transaction rolled back                                                                                              | Investigate. Use `--rolled-back` only after the check shows `constraint_ok = false`                                                                                                                                                                                |
+
+**Never** run `prisma migrate resolve --applied` for this migration. It records the migration without running it, and Prisma (`migrate status`, `migrate diff`) then reports everything up to date while the constraint is missing.
+
+**After deploying:** run the check again. Expect `constraint_ok = true` and `non_v4_rows = 0` (checklist D-15). Prisma's migration status alone is not sufficient.
+
 ## 5. Deployment order
 
 1. **[operator]** Create the PostgreSQL service with automated backups; note the private URL.
@@ -180,11 +207,13 @@ date and operator for each item.
 | D-13 | Production mode and document gate   | Check `NODE_ENV=production` in the API variables; `curl -s https://<web>/api/v1/people/<any-uuid>/documents` with an Owner session                                                                                                                                                              | `503 SERVICE_UNAVAILABLE` (storage not approved) until P28/P30 are approved and configured                                                                                 |
 | D-14 | Database roles                      | `\du` and `\dp` in a Railway shell                                                                                                                                                                                                                                                              | The runtime role owns nothing and lacks `TRUNCATE` and `TRIGGER` (once B13-5 is adopted)                                                                                   |
 | D-12 | Accessibility on devices            | Screen-reader pass ([`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#manual-accessibility-checks))                                                                                                                                                                                               | No blocking issue                                                                                                                                                          |
+| D-15 | Attendance exception identifiers    | Run `apps/api/prisma/checks/attendance-exception-id-guard.sql` against the database (§4, exception identifier guard)                                                                                                                                                                            | `constraint_ok = true`, `non_v4_rows = 0`. Otherwise stop: do not start the API                                                                                            |
 
 ## 9. Rollback
 
 - **Code.** Redeploy the previous Railway deployment of the affected service. `web` and `api`
   can roll back independently while the database schema is unchanged.
+  - **Exception:** once `20261207120000_attendance_exception_id_check` is applied, never roll `api` back to a build before PR #56. Such a build generates UUIDv7 exception ids, which the database refuses (§4).
 - **Migrations are forward-only.**
   - There are no down-migrations. A schema change is rolled back with a new reviewed migration,
     or by restoring the pre-release backup.

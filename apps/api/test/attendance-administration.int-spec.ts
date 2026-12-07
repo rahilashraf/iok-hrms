@@ -21,6 +21,7 @@ import { PHYSICAL_CLAIM_LEASE_MS } from '../src/attendance-jobs/physical-recompu
 import { AuditService } from '../src/audit/audit.service.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { uuid7 } from '../src/scheduling/uuid7.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
@@ -477,6 +478,73 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       );
       const b = await prisma.sessionBreak.findFirstOrThrow({ where: { personId: id } });
       expect(b).toMatchObject({ autoClosed: true, endAt: new Date(t0 + 2 * HOUR) });
+      expect((await exceptions(id)).map((x) => x.type)).toEqual(['BREAK_END_MISSING']);
+    });
+
+    it('PR #56 §0s: an exception id that is not a random UUIDv4 is refused by PostgreSQL; the client gets a generic error and nothing is written', async () => {
+      // Simulates an older build that still generated time-ordered (UUIDv7) exception ids
+      // against a migrated database: a temporary trigger replaces the id before the CHECK runs.
+      const old = uuid7(clock.now().getTime() - HOUR);
+      const id = await person([programs.school]);
+      const t0 = clock.now().getTime() - 4 * HOUR;
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'CLOCK_IN',
+          occurredAt: isoAt(t0),
+          reason: 'Synthetic reason',
+        }),
+      );
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'BREAK_START',
+          occurredAt: isoAt(t0 + HOUR),
+          reason: 'Synthetic reason',
+        }),
+      );
+      const before = await events(id);
+      await prisma.$executeRawUnsafe(`
+        CREATE FUNCTION test_old_exception_id() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.id := '${old}'::uuid; RETURN NEW; END $$`);
+      await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER aaa_test_old_exception_id BEFORE INSERT ON attendance_exceptions
+        FOR EACH ROW EXECUTE FUNCTION test_old_exception_id()`);
+      try {
+        // The clock-out closes the open break and raises BREAK_END_MISSING: refused.
+        const res = await manual(owner, {
+          personId: id,
+          type: 'CLOCK_OUT',
+          occurredAt: isoAt(t0 + 2 * HOUR),
+          reason: 'Synthetic reason',
+        });
+        const p = problem(res, 500, 'INTERNAL_ERROR');
+        expect(p.detail ?? '').not.toMatch(/attendance_exceptions|constraint|row/i);
+        for (const secret of [old, id, 'Failing row', '23514', 'attendance_exceptions_id_check'])
+          expect(res.text).not.toContain(secret);
+      } finally {
+        await prisma.$executeRawUnsafe(
+          'DROP TRIGGER aaa_test_old_exception_id ON attendance_exceptions',
+        );
+        await prisma.$executeRawUnsafe('DROP FUNCTION test_old_exception_id()');
+      }
+      // The whole clock-out rolled back: no event, the break and the session are still open.
+      expect(await events(id)).toEqual(before);
+      expect(await exceptions(id)).toEqual([]);
+      expect(await prisma.sessionBreak.findFirstOrThrow({ where: { personId: id } })).toMatchObject(
+        {
+          endAt: null,
+        },
+      );
+      // With the build's own (v4) ids the same clock-out succeeds.
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'CLOCK_OUT',
+          occurredAt: isoAt(t0 + 2 * HOUR),
+          reason: 'Synthetic reason',
+        }),
+      );
       expect((await exceptions(id)).map((x) => x.type)).toEqual(['BREAK_END_MISSING']);
     });
 
