@@ -563,6 +563,17 @@ The Owner approved two security objectives from the §0q review. Implementation:
 2. **Correction-request rejection (review F5):** when the rejected request's Person is age-protected today, one minimal `attendance.correction_request.protected_viewed` row (`operation: "reject"`) is written in the rejection's transaction, separately from the unchanged `rejected` row. If it cannot be written, the rejection rolls back with a generic `503`. No migration. Status: implemented.
 3. **Testing and delivery:** $0, automatic CI only, the performance gates and deferral unchanged. No merge, deploy, PR #50 change, Batch B or Phase 4.8.
 
+## 0s. PR #56 historical exception identifiers: guard-migration design (2026-12-07)
+
+The Owner approved preparing the narrowest safe guard-migration design for the historical UUIDv7 exception identifiers, but **not** implementing an unreviewed migration. Design: PR56-EXCEPTION-ID-GUARD-DESIGN.md (validated as an uncommitted local prototype only; independent review F1–F13 addressed).
+
+- **Finding:** no deployed database exists, so no historical v7 row has to be kept. A migration that refuses any non-v4 exception id and adds a permanent `attendance_exceptions_id_check` constraint closes the issue without rewriting any id, contract or audit record.
+- **Status: open.** The issue is not fixed until an approved migration is merged and applied.
+- **Decision required:**
+  1. approve or reject the migration in design §5, and choose (i) PR #56 before merge (recommended) or (ii) a follow-up PR;
+  2. confirm the operational rules (§12 item 2): recreate a failing development database, treat kept data as an incident, never `migrate resolve --applied`, never run pre-PR-#56 code against a migrated database;
+  3. note the `personId` observation (design §8).
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
