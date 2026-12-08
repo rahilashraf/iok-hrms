@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -584,6 +584,43 @@ The Owner approved preparing the narrowest safe guard-migration design for the h
   - Once applied, the guard ensures that a migrated database holds, and accepts, only random UUIDv4 exception ids, so MINIMAL ids and cursors carry no creation time. A database holding incompatible ids cannot be migrated.
   - Ids already copied outside the database (exports, logs, client caches) are not affected by any migration. None exist beyond development, because nothing has been deployed.
 - **Design-stage record:** the decision requested was (1) approve or reject design §5 and choose (i) or (ii); (2) confirm the operational rules; (3) note the `personId` observation. All three are answered above.
+
+## 0t. Batch 4.6-min B Owner decisions on the final design (2026-12-08)
+
+The Owner reviewed BATCH-4.6MIN-B-DESIGN.md §12 (final design and security review, §12.8 and §12.9, prototype v6.4 and the independent reviews). The recommended directions in §12.8 are **approved for D-1 to D-13 and D-15 to D-19**, with the qualifications below. The exact technical qualifications in §12.8 are kept as written there. Full record: BATCH-4.6MIN-B-DESIGN.md §12.11.
+
+- **D-14 is not approved.** This is **not** authorization to implement Batch B. Batch B implementation needs separate Owner authorization.
+- **D-1: approved, (a), with safeguards.** An accepted MISSING_PUNCH CLOCK_OUT may close an abandoned UNRESOLVED session before later evidence only with:
+  - the proposed transaction-marker safeguard (the `SESSION_UNRESOLVED` marker rule, N8-2);
+  - proper historical evidence checks.
+- **D-2: approved.** For Batch B, `MISSING_CLOCK_OUT` is resolved only through accepted correction requests. An administrator's manual CLOCK_OUT keeps 4.3B-D2 until 4.6B.
+- **D-3:** new `409 CORRECTION_REQUEST_STALE`. **D-4:** include `GET /attendance/people/:personId/events` with A18. **D-5:** the residual is accepted and recorded as R-4.6B-1. **D-6:** a `LAST_CORRECTION` revert counts as changed evidence. **D-7:** confirmed. **D-8:** new `409 ATTENDANCE_OVERLAP`. **D-10:** B13-5 role separation is a production prerequisite for Batch B (an operational step). **D-11:** accepted, code `CORRECTION_OUT_OF_RANGE`. **D-12:** enqueue the chain event's recording date. **D-17:** re-raise after a dismissal.
+- **D-9: kiosk capture ordering stays unchanged.** K-B needs separate authorization.
+- **D-13: A1–A32 approved as the intended Batch B contract amendments**, contingent on implementing their verified safeguards. They are **not applied** to the contract documents before their implementation.
+- **D-15: approved, (a).** Voiding a CLOCK_IN with no replacement must atomically void the relevant break pairs in the same transaction. No live orphaned break evidence may remain unflagged.
+- **D-16: conditional.** All existing legitimate MANUAL event flows must be verified before database-level self-entry enforcement is chosen. If compatibility cannot be demonstrated, the specific conflict returns to the Owner for approval.
+- **D-18: approved.** Orphan evidence is preserved. When an orphan crosses a date boundary, the required new exception identity (new root:head key) is enforced.
+- **D-19: approved as a separate database-function security-hardening batch before Batch B**, independent of Batch 4.6-min B. Its scope is §0u.
+- **Pending implementation verification:** B-19's database rule, D-15, D-16, D-18 and the other database rules not yet prototyped (§12.9) stay explicitly pending. They must be implemented and verified before any Batch B PR is ready.
+- **Boundaries:** no Batch B implementation, merge or deploy; no change to PR #50; no 4.8; $0 testing; the four gates and P4-R4 stay open under §0n.
+
+## 0u. Database-function search_path hardening batch: AUTHORIZED (2026-12-08)
+
+Under D-19 (§0t) the Owner authorized a **narrowly scoped database-function hardening batch**, independent of Batch 4.6-min B and before it. Its purpose is to ensure that existing PostgreSQL guard functions cannot silently lose their intended `search_path` protection when recreated. Implementation record: `docs/phase-4/DB-FUNCTION-HARDENING-NOTES.md` on its own branch and Draft PR.
+
+- **Scope:**
+  1. verify current `main` and its merged migrations;
+  2. inventory the application-owned functions and their `search_path` configuration;
+  3. an additive migration that explicitly pins the approved `search_path` on the required existing functions;
+  4. preserve each function's behaviour, signature, privileges and integrity checks;
+  5. a read-only database assertion that detects application functions missing the pin;
+  6. the assertion runs automatically in the migration and database verification tests;
+  7. a test that `CREATE OR REPLACE` of a pinned function without the pin is detected;
+  8. fresh deployment and upgrade of a populated synthetic database are tested;
+  9. a review of function ownership, `SECURITY DEFINER`, schema qualification and privilege escalation.
+- **Out of scope unless separately authorized:** revoking TEMP from the runtime role and broader role separation (B13-5); the Batch B prototype and its session-replacement guards.
+- **Required:** an independent security review, with blocking findings resolved; migration, unit, integration, regression, applicable browser tests, dependency audit and a full-history secret scan; paired performance comparisons if measured paths change. $0. The four gates and P4-R4 stay open under §0n.
+- **Delivery:** one Draft PR from the verified latest `main`. No merge, deploy, change to PR #50, Batch B implementation or 4.8.
 
 ## 1. Decisions
 
