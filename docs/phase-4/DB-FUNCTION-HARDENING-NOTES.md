@@ -136,3 +136,43 @@ An independent reviewer examined the migration, the check, the spec and the docu
 | I-4 | Info     | A later migration adding a pinned function fails the fresh-installation test until the expected counts are updated                                                                                                                             | Intended; documented (§4)                                                                                                                                                                                                           |
 
 **Checked with no issue:** `set_config(…, true)` inside pinned functions still reaches the caller, while a `search_path` change inside them is restored; the six SQL functions return identical results across every enum value, `NULL`, child and adult dates, invalid weekday arrays and time-zone boundaries; the index and CHECK that use functions are unchanged and still used; views, CHECKs and defaults are stored as parsed trees and are unaffected by a caller's `search_path`; odd schema names (`"PG_x"`, a leading space, `pgx_`) are included; `pg_`-prefixed names cannot be created; temporary operators and tables no longer reach pinned functions; no `SECURITY DEFINER`, no ownership or ACL change; the check is a plain read-only `SELECT`. The reviewer's databases were dropped.
+
+## 8. Paired performance comparison
+
+Pinning changes measured paths: every trigger call now saves and restores `search_path`, and the six SQL functions are no longer inlined. All seven attendance, kiosk and scheduling performance specs were therefore run against `main` `9428e70` in ABBA order (main, branch, branch, main), quietly, on the same machine. Capture and kiosk got two further ABBA rounds. No threshold, workload, fixture or measurement was changed. Compare within this section only.
+
+**Direct cost:**
+
+- A pinned PL/pgSQL trigger: about **0.14 µs per call** (200,000 inserts: 135 ms unpinned, 157–167 ms pinned). A capture transaction fires tens of trigger calls: microseconds in all.
+- A non-inlined SQL function: about 1–1.5 µs per call (§3).
+
+| Metric (p50 / p95 ms unless stated)                    | `main`                                                                                 | branch                                                                                 |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Capture CLOCK_IN (6 runs each)                         | 38.6/47.5, 28.4/37.2, 33.3/48.1, 21.9/25.2, 27.0/37.5, 22.3/30.1                       | 27.6/36.6, 28.5/35.9, 23.0/30.6, 25.9/30.5, 22.2/27.8, 23.2/29.8                       |
+| Capture burst, each of 10 concurrent CLOCK_IN (6 runs) | 99.5/189.7, 103.7/167.5, 89.3/216.4, 85.2/152.6, 113.4/188.2, 91.6/180.1               | 115.3/176.1, 119.1/184.5, 77.8/177.0, 103.9/204.8, 90.1/178.0, 89.3/188.9              |
+| Capture Person-lock hold (6 runs; gate ≤ 15 at p95)    | 12.6/21.2, 12.4/15.6, 10.3/14.1, 10.7/15.7, 12.1/14.4, 10.9/14.3                       | 14.2/20.0, 12.2/15.4, 12.6/23.7, 13.3/17.2, 10.7/16.5, 10.7/20.7                       |
+| Kiosk identify, sequential (6 runs)                    | 39/63, 36/50, 33/50, 34/40, 36/44, 35/46                                               | 36/43, 47/62, 34/41, 34/47, 36/45, 37/46                                               |
+| Kiosk identify, burst of 10 (6 runs)                   | 131/197, 127/219, 115/195, 120/225, 139/248, 131/205                                   | 130/209, 190/299, 128/227, 114/191, 132/219, 117/209                                   |
+| Manual entry `POST /attendance/events` CLOCK_IN        | 22.0/30.5, 25.5/30.7                                                                   | 25.1/32.2, 24.7/30.3                                                                   |
+| Physical recompute (Person-days/s; gate ≥ 50)          | 46, 46                                                                                 | 49, 48                                                                                 |
+| Presence identify, one choice                          | 52.7/63.0, 55.1/71.0                                                                   | 52.2/68.9, 52.4/70.0                                                                   |
+| PRESENCE_CONFIRM capture                               | 36.8/47.9, 37.0/48.2                                                                   | 36.5/45.0, 35.7/45.2                                                                   |
+| Presence Person-lock hold (gate ≤ 15 at p95)           | 16.8/20.2, 21.9/37.8                                                                   | 15.7/21.7, 17.5/30.4                                                                   |
+| Presence consumer (Person-days/s; gate ≥ 50)           | 37, 29                                                                                 | 39, 37                                                                                 |
+| Derivation full / backlog (Person-days/s; gate ≥ 50)   | 30 / 29, 32 / 34                                                                       | 35 / 34, 31 / 31                                                                       |
+| Derivation per-Person-day                              | 32.7/40.1, 30.2/38.5                                                                   | 28.7/32.7, 31.9/38.9                                                                   |
+| Day read FULL / CLIPPED / protected / pending          | 22.7/30.3, 25.9/32.8, 27.0/35.0, 20.5/30.8; 23.1/30.2, 22.1/30.9, 24.0/34.5, 21.2/33.7 | 23.4/32.6, 25.1/31.4, 27.3/32.6, 23.7/31.1; 22.9/31.5, 24.3/30.6, 24.3/33.1, 22.6/30.7 |
+| Scheduling smoke (14 assertions)                       | all passed, 2 runs                                                                     | all passed, 2 runs                                                                     |
+
+**Gates:** both sides fail the same assertions in every run on this machine: capture and presence lock hold ≤ 15 ms at p95; recompute, presence consumer and derivation throughput ≥ 50 Person-days/s. These are the known open gates. Day read, kiosk and scheduling pass on both sides.
+
+**Verdict:** no measurable regression. Every metric overlaps across runs. The first round's capture-burst difference (+15 ms at p50) did not recur in two further rounds, and throughput was equal or slightly higher on the branch. The capture lock-hold p50 averages about 0.8 ms higher on the branch (11.5 against 12.3 ms), inside the run-to-run spread and far above the measured direct cost (microseconds). The four gates and P4-R4 remain open under the development-only deferral (§0n). No threshold was changed, and no reference-hardware acceptance is claimed.
+
+## 9. Risks, prerequisites and what this batch does not do
+
+- **Residual (Medium, out of scope):** a role that can `CREATE` in `public` can still add a closer-matching overload that outranks a built-in inside a pinned function (§3, §7 M-1). The check makes such objects visible; B13-5 role separation removes the capability. Revoking `TEMP` from the runtime role is also part of that separate decision.
+- **Application SQL** still runs with the session `search_path` (`"$user", public`). This batch pins functions only.
+- **Later migrations** must add the `SET` clause to every function they create or replace, and update the expected counts (§4). The integration suite fails otherwise, by design.
+- **Connections open during the migration** sort the people list without `persons_display_name_idx` until they reconnect. Restart the API after migrating.
+- **Deployment prerequisites (when separately authorized):** take a backup; run the check before (116 unpinned, the expected extension members) and after (116 pinned, D-16); restart the API. No application build depends on this migration, and every build works with it, so there is no rollback constraint on code. The migration is forward-only; undoing it would need a new reviewed migration and is not recommended.
+- **Not done:** no deployment, no merge, no change to PR #50, no Batch 4.6-min B implementation, no 4.8 work, no paid resources.
