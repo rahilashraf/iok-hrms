@@ -14,7 +14,7 @@
 -- Expected (main 9428e70 plus this migration):
 --   application_functions = 116, unpinned_count = 0, security_definer_count = 0,
 --   other_application_objects = {} (no application operators, aggregates, window functions or casts),
---   extension_functions = 'btree_gist 1.7: 188, citext 1.6: 47, plpgsql 1.0: 3'.
+--   extension_members = 'btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members'.
 -- Anything else: stop; do not start the API. A later migration that adds functions or changes an
 -- extension updates these expectations in the same change (DB-FUNCTION-HARDENING-NOTES.md §4).
 WITH app AS (
@@ -71,13 +71,16 @@ other AS (
                         AND d.objid OPERATOR(pg_catalog.=) c.oid
                         AND d.deptype OPERATOR(pg_catalog.=) 'e')
 ),
--- Extension members are excluded above; their counts expose a function hidden in an extension.
+-- Extension members are excluded above. Their counts, per extension, for functions and for every
+-- member object (operators and casts included), expose an object hidden in an extension.
 extension_members AS (
-  SELECT pg_catalog.format('%s %s: %s', e.extname, e.extversion, pg_catalog.count(*)) AS entry
+  SELECT pg_catalog.format('%s %s: %s functions, %s members', e.extname, e.extversion,
+           pg_catalog.count(*) FILTER (
+             WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass),
+           pg_catalog.count(*)) AS entry
     FROM pg_catalog.pg_depend d
     JOIN pg_catalog.pg_extension e ON e.oid OPERATOR(pg_catalog.=) d.refobjid
-   WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
-     AND d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
+   WHERE d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_extension'::pg_catalog.regclass
      AND d.deptype OPERATOR(pg_catalog.=) 'e'
    GROUP BY e.extname, e.extversion
 )
@@ -89,5 +92,5 @@ SELECT
   (SELECT coalesce(pg_catalog.array_agg(signature ORDER BY signature), '{}') FROM app WHERE prosecdef)
     AS security_definer,
   (SELECT coalesce(pg_catalog.array_agg(object ORDER BY object), '{}') FROM other) AS other_application_objects,
-  (SELECT coalesce(pg_catalog.string_agg(entry, ', ' ORDER BY entry), '') FROM extension_members)
-    AS extension_functions;
+  (SELECT coalesce(pg_catalog.string_agg(entry, '; ' ORDER BY entry), '') FROM extension_members)
+    AS extension_members;

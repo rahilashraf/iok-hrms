@@ -75,11 +75,11 @@ Each needs a database session that can run arbitrary SQL. The application never 
 
 ## 4. Assertion and how it runs
 
-- **`apps/api/prisma/checks/function-search-path.sql`**: a read-only catalog query. It returns `application_functions`, `unpinned_count` and `unpinned` (signatures), `security_definer_count` and `security_definer`, `other_application_objects` (application operators, aggregates, window functions and casts) and `extension_functions` (member-function counts per extension). Application functions: every function or procedure outside `pg_catalog`, `information_schema` and the other `pg_*` schemas that is not an extension member. Expected after the migration: 116 functions, 0 unpinned, 0 `SECURITY DEFINER`, no other application objects, and `btree_gist 1.7: 188, citext 1.6: 47, plpgsql 1.0: 3`.
+- **`apps/api/prisma/checks/function-search-path.sql`**: a read-only catalog query. It returns `application_functions`, `unpinned_count` and `unpinned` (signatures), `security_definer_count` and `security_definer`, `other_application_objects` (application operators, aggregates, window functions and casts) and `extension_members` (per extension, the number of member functions and of all member objects, operators and casts included). Application functions: every function or procedure outside `pg_catalog`, `information_schema` and the other `pg_*` schemas that is not an extension member. Expected after the migration: 116 functions, 0 unpinned, 0 `SECURITY DEFINER`, no other application objects, and `btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members`.
   - It is committed SQL, not a database object, so replacing a function in the database cannot change what it checks.
   - It requires the configuration to be exactly one setting, `search_path=pg_catalog, public, pg_temp`. Any other order, a missing `pg_temp`, `pg_temp` first, an extra schema, `RESET`, `FROM CURRENT`, or any additional setting (such as a guard's bypass flag) is reported.
   - Every operator and function in it is schema-qualified, so a hostile session `search_path` cannot change its result (tested).
-  - A function hidden by `ALTER EXTENSION … ADD FUNCTION` leaves the application list but changes `extension_functions` (tested).
+  - An object hidden by `ALTER EXTENSION … ADD` (a function, operator or cast) leaves the application lists but changes `extension_members` (tested for a function and a cast).
   - It is a configuration check, **not tamper detection**: a replaced body that keeps the pin passes. Body changes are reviewed through the migrations.
   - A `SECURITY DEFINER` function is always reported, pinned or not: it needs its own security review before deployment.
 - **Automatic runs:**

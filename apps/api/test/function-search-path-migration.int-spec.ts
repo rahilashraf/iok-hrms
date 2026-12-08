@@ -22,7 +22,8 @@ const CHECK_SQL = readFile('prisma/checks/function-search-path.sql', 'utf8');
  */
 const INVENTORY = 116;
 /** Extension member functions (citext 1.6, btree_gist 1.7, plpgsql): a hidden function changes them. */
-const EXTENSIONS = 'btree_gist 1.7: 188, citext 1.6: 47, plpgsql 1.0: 3';
+const EXTENSIONS =
+  'btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members';
 const MIGRATION_TIMEOUT = 180_000;
 
 interface Db {
@@ -42,7 +43,7 @@ interface Check {
   security_definer_count: string;
   security_definer: string[];
   other_application_objects: string[];
-  extension_functions: string;
+  extension_members: string;
 }
 
 /**
@@ -114,7 +115,7 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
     security_definer_count: '0',
     security_definer: [],
     other_application_objects: [],
-    extension_functions: EXTENSIONS,
+    extension_members: EXTENSIONS,
   });
   const hardeningRecord = async (db: Db) =>
     (
@@ -497,7 +498,7 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
       expect(await check(db.sql)).toEqual(clean());
 
       // 6. A function hidden as an extension member is excluded from the list but changes the
-      //    extension counts.
+      //    extension's function and member counts.
       await db.sql.query(
         `CREATE FUNCTION public.fsp_hidden() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
       );
@@ -505,10 +506,29 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
       expect(await check(db.sql)).toMatchObject({
         application_functions: String(INVENTORY),
         unpinned_count: '0',
-        extension_functions: 'btree_gist 1.7: 188, citext 1.6: 48, plpgsql 1.0: 3',
+        extension_members: EXTENSIONS.replace(
+          '47 functions, 89 members',
+          '48 functions, 90 members',
+        ),
       });
       await db.sql.query(`ALTER EXTENSION citext DROP FUNCTION public.fsp_hidden()`);
       await db.sql.query(`DROP FUNCTION public.fsp_hidden()`);
+      expect(await check(db.sql)).toEqual(clean());
+      //    A cast hidden the same way: reported while visible, then counted as a member.
+      await db.sql.query(`CREATE CAST (age_category AS int) WITH INOUT`);
+      expect((await check(db.sql)).other_application_objects).toEqual([
+        'cast (age_category AS integer)',
+      ]);
+      await db.sql.query(`ALTER EXTENSION citext ADD CAST (age_category AS int)`);
+      expect(await check(db.sql)).toMatchObject({
+        other_application_objects: [],
+        extension_members: EXTENSIONS.replace(
+          '47 functions, 89 members',
+          '47 functions, 90 members',
+        ),
+      });
+      await db.sql.query(`ALTER EXTENSION citext DROP CAST (age_category AS int)`);
+      await db.sql.query(`DROP CAST (age_category AS int)`);
       expect(await check(db.sql)).toEqual(clean());
 
       // 7. The check does not depend on the session's search_path: with an always-true text
