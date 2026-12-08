@@ -130,6 +130,31 @@ This migration refuses any database holding an attendance exception id that is n
 
 **After deploying:** run the check again. Expect `constraint_ok = true` and `non_v4_rows = 0` (checklist D-15). Prisma's migration status alone is not sufficient.
 
+### Function search_path check (`20261208130000_function_search_path_hardening`)
+
+Owner decision: OPEN-DECISIONS §0u (Batch 4.6-min B design D-19). Record: `docs/phase-4/DB-FUNCTION-HARDENING-NOTES.md`. **No deployment is authorized by that decision.**
+
+This migration pins `search_path = pg_catalog, public, pg_temp` on all 116 application functions (the inventory of `main` `9428e70`). It changes only each function's configuration: no body, signature, owner, privilege, trigger, constraint, index or data changes. It then refuses to finish if any non-extension function outside the system schemas is still unpinned.
+
+**Before deploying (operator):**
+
+1. **Application compatibility.** No application code changes. Every build, older ones included, runs against a migrated database (the application never relies on the caller's search_path inside a function).
+2. **Database state.** Take the pre-release backup. Run the read-only check `apps/api/prisma/checks/function-search-path.sql`. Before the migration, expect `unpinned_count` = `application_functions` = 116 and `security_definer_count` = 0. Any other count means the database differs from the committed migrations: stop and investigate.
+
+**If the migration fails:**
+
+| Failure                                                                 | Meaning                                                                                                                             | Recovery                                                                                                                                           |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `42P13` "application functions without the required search_path pin: …" | A function exists that the committed migrations did not create. Nothing was changed (one transaction). Later deploys stop (`P3009`) | Incident: identify who created it and why. Never pin or drop it blindly. After a reviewed fix, `prisma migrate resolve --rolled-back` and redeploy |
+| `42883` "function … does not exist"                                     | A function the migrations created is missing or has a different signature. Nothing was changed                                      | Incident, as above                                                                                                                                 |
+| Anything else                                                           | Presumed rolled back; confirm with the check                                                                                        | Investigate. Use `--rolled-back` only after confirming nothing was applied                                                                         |
+
+**Never** run `prisma migrate resolve --applied` for this migration. Prisma does not model function configuration: `migrate status` and `migrate diff` report the database as up to date whether or not the pins exist.
+
+**After deploying:** run the check again. Expect `application_functions = 116`, `unpinned_count = 0`, `security_definer_count = 0` (checklist D-16). Connections that were open during the migration keep their cached copy of the `persons_display_name_idx` expression and stop using that index for the people-list sort until they reconnect (observed locally; results stay correct, only slower). New connections use the index. Restarting the API after the migration, the normal release step, clears this.
+
+**Rule for every later migration:** a migration that creates or replaces a function must include `SET search_path = pg_catalog, public, pg_temp`. `CREATE OR REPLACE FUNCTION` without it silently removes the pin; the check and the integration suite detect this.
+
 ## 5. Deployment order
 
 1. **[operator]** Create the PostgreSQL service with automated backups; note the private URL.
@@ -208,12 +233,14 @@ date and operator for each item.
 | D-14 | Database roles                      | `\du` and `\dp` in a Railway shell                                                                                                                                                                                                                                                              | The runtime role owns nothing and lacks `TRUNCATE` and `TRIGGER` (once B13-5 is adopted)                                                                                   |
 | D-12 | Accessibility on devices            | Screen-reader pass ([`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#manual-accessibility-checks))                                                                                                                                                                                               | No blocking issue                                                                                                                                                          |
 | D-15 | Attendance exception identifiers    | Run `apps/api/prisma/checks/attendance-exception-id-guard.sql` against the database (§4, exception identifier guard)                                                                                                                                                                            | `constraint_ok = true`, `non_v4_rows = 0`. Otherwise stop: do not start the API                                                                                            |
+| D-16 | Function search_path pins           | Run `apps/api/prisma/checks/function-search-path.sql` against the database (§4, function search_path check)                                                                                                                                                                                     | `unpinned_count = 0`, `security_definer_count = 0`. Otherwise stop: do not start the API                                                                                   |
 
 ## 9. Rollback
 
 - **Code.** Redeploy the previous Railway deployment of the affected service. `web` and `api`
   can roll back independently while the database schema is unchanged.
   - **Exception:** once `20261207120000_attendance_exception_id_check` is applied, never roll `api` back to a build before PR #56. Such a build generates UUIDv7 exception ids, which the database refuses (§4).
+  - `20261208130000_function_search_path_hardening` needs no code rollback rule: every build works with pinned functions. Reverting the pins themselves would need a new reviewed migration and is not recommended (§4).
 - **Migrations are forward-only.**
   - There are no down-migrations. A schema change is rolled back with a new reviewed migration,
     or by restoring the pre-release backup.
