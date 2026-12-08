@@ -3,7 +3,7 @@ import {
   historicalProgramCoveredSql,
 } from '../attendance/assignment-context.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { assignmentCoveredSql, type Coverage } from '../workforce/scope-coverage.js';
+import { assignmentCoveredSql, type Coverage, type SqlDate } from '../workforce/scope-coverage.js';
 import type { PairFacts } from './attendance-day-view.js';
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
@@ -26,7 +26,7 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
  * - **Reliable program:** the assignment's single reliable, non-reconstructed program on the date
  *   (any program), or NULL: used for the frozen-program check and the aggregate.
  */
-export function assignmentValidOnDateSql(alias: string, date: string): Prisma.Sql {
+export function assignmentValidOnDateSql(alias: string, date: SqlDate): Prisma.Sql {
   const a = Prisma.raw(alias);
   return Prisma.sql`(${a}.status = 'ACTIVE' AND ${a}.start_date <= ${date}::date
     AND (${a}.end_date IS NULL OR ${a}.end_date >= ${date}::date)
@@ -36,7 +36,7 @@ export function assignmentValidOnDateSql(alias: string, date: string): Prisma.Sq
 }
 
 /** SQL scalar: the single reliable, non-reconstructed program of `alias` on `date`, else NULL. */
-export function reliableProgramSql(alias: string, tz: string, date: string): Prisma.Sql {
+export function reliableProgramSql(alias: string, tz: string, date: SqlDate): Prisma.Sql {
   const a = Prisma.raw(alias);
   return Prisma.sql`(SELECT CASE WHEN count(*) > 0
         AND count(*) FILTER (WHERE NOT rp.reliable OR rp.program_id IS NULL

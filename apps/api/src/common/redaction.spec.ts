@@ -259,3 +259,21 @@ describe('redact with a custom text redactor', () => {
     ).toEqual({ note: `SIN ${REDACTED}`, nested: { list: [`card ${REDACTED}`] } });
   });
 });
+
+describe('redactFreeText and identifiers (Batch 4.6-min A review F1)', () => {
+  it('keeps a whole UUID intact even when its last groups are all digits', () => {
+    for (const id of [
+      '01a24c2e-0fb8-7abc-8123-456789012345',
+      '00000000-0000-7000-8000-000000000000',
+      '01a24c2e-0fb8-7abc-a123-456789012345',
+    ]) {
+      expect(redactFreeText(id)).toBe(id);
+      expect(redact({ userId: id }, { redactText: redactFreeText })).toEqual({ userId: id });
+    }
+  });
+
+  it('still masks card-like numbers that are not a whole UUID', () => {
+    expect(redactFreeText('card 4111 1111 1111 1111')).toBe(`card ${REDACTED}`);
+    expect(redactFreeText('8123-456789012345')).toBe(REDACTED);
+  });
+});

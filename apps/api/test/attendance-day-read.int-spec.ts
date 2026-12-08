@@ -5,6 +5,8 @@ import type request from 'supertest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   type AttendanceDayView,
+  attendanceExceptionItemSchema,
+  attendanceExceptionListSchema,
   attendanceDayViewSchema,
   type AttendancePolicyRules,
   attendanceIdentitySchema,
@@ -1332,6 +1334,121 @@ describe('attendance day reads (PostgreSQL)', () => {
         VALUES (${randomUUID()}::uuid, ${m.id}::uuid, ${prev}::date, 'RECALCULATION', now())`;
       await drain();
       expect(viewOf(await readDay(schoolReader, m.id, date)).otherAssignmentsMs).toBe(H);
+    });
+  });
+  // =============================================================================================
+  // Batch 4.6-min A: the exception queue over derived evidence (checkpoint §3.3, §3.4; AT77)
+  // =============================================================================================
+  describe('Batch 4.6-min A: exception review parity with the day view (AT77)', () => {
+    it('a Person-level exception on a session holding covered pieces is MINIMAL for a partial reader, who is refused (403) any change; full coverage resolves it', async () => {
+      // School 08:30–15:30 and Hifdh 11:00–13:00; one 7 h session with no break: the organization
+      // rule (an unpaid 30 min break after 6 h) raises the Person-level REQUIRED_BREAK_NOT_TAKEN.
+      const fresh = async (a: Actor): Promise<Actor> => {
+        clock.advance(31_000); // a fresh TOTP step per MFA sign-in
+        return as(a);
+      };
+      const { m, date } = await schoolHifdh();
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const rows = await prisma.$queryRaw<{ id: string; owner_program_id: string | null }[]>`
+        SELECT id, owner_program_id FROM attendance_exceptions
+        WHERE person_id = ${m.id}::uuid AND type = 'REQUIRED_BREAK_NOT_TAKEN' AND status = 'OPEN'`;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.owner_program_id).toBeNull();
+      const id = rows[0]!.id;
+      // Signed in after the clock moved (attendance managers sign in with MFA once, then reuse it).
+      const reviewer = await customRole(
+        app,
+        'Attendance reviewer',
+        ['attendance.read', 'attendance.manage', 'workforce.read'],
+        ['PROGRAM'],
+      );
+      const schoolManager = await scopedActor(
+        app,
+        'Synthetic School Attendance Manager',
+        reviewer,
+        'PROGRAM',
+        programs.school,
+      );
+      const masjidReader = await scopedActor(
+        app,
+        'Synthetic Masjid Reader',
+        readerRole,
+        'PROGRAM',
+        programs.masjid,
+      );
+      const orgManager = await actorWithPermissions(
+        app,
+        ['attendance.read', 'attendance.manage', 'workforce.read'],
+        'Synthetic Org Attendance Manager',
+      );
+
+      // Parity: the day view shows it minimally to the School reader; so does the queue.
+      const view = viewOf(
+        await call(await fresh(schoolReader))('get', `/attendance/people/${m.id}/day?date=${date}`),
+      );
+      expect(view.exceptions.map((e) => e.type)).toContain('REQUIRED_BREAK_NOT_TAKEN');
+      const detail = async (a: Actor, signIn = true) =>
+        call(signIn ? await fresh(a) : a)('get', `/attendance/exceptions/${id}`);
+      for (const [reader, signIn] of [
+        [schoolReader, true],
+        [hifdhReader, true],
+        [schoolManager, false],
+      ] as const) {
+        const x = ok(await detail(reader, signIn), 200, (v) =>
+          attendanceExceptionItemSchema.parse(v),
+        );
+        expect(x).toMatchObject({ visibility: 'MINIMAL', eventId: null, sessionId: null });
+      }
+      const listed = ok(
+        await call(await fresh(schoolReader))(
+          'get',
+          `/attendance/exceptions?from=${date}&to=${date}&programId=${programs.school}`,
+        ),
+        200,
+        (v) => attendanceExceptionListSchema.parse(v),
+      );
+      expect(listed.items.map((i) => i.id)).toContain(id);
+      // Review M1: the programId filter never reveals a Person's other programs. The Hifdh
+      // reader finds the item under Hifdh, but probing School (or any program) finds nothing.
+      const hifdhSession = await fresh(hifdhReader);
+      const probe = async (programId: string) =>
+        ok(
+          await call(hifdhSession)(
+            'get',
+            `/attendance/exceptions?from=${date}&to=${date}&programId=${programId}`,
+          ),
+          200,
+          (v) => attendanceExceptionListSchema.parse(v),
+        ).items.map((i) => i.id);
+      expect(await probe(programs.hifdh)).toContain(id);
+      expect(await probe(programs.school)).not.toContain(id);
+      expect(await probe(programs.masjid)).not.toContain(id);
+      // A reader of an unrelated program cannot tell it exists.
+      expect(refusal(await detail(masjidReader))).toEqual(
+        refusal(
+          await call(await fresh(masjidReader))('get', `/attendance/exceptions/${randomUUID()}`),
+        ),
+      );
+
+      // AT77: School alone does not cover the Hifdh assignment in effect that day: 403, unchanged.
+      const resolve = async (a: Actor) =>
+        call(a)('post', `/attendance/exceptions/${id}/resolve`, {
+          version: 1,
+          resolution: 'RESOLVED',
+          reason: 'Break taken off the clock (synthetic)',
+        });
+      const refused = await resolve(schoolManager);
+      expect(refused.status).toBe(403);
+      expect((refused.body as { code: string }).code).toBe('FORBIDDEN');
+      expect(JSON.stringify(refused.body)).not.toContain(programs.hifdh);
+      const still = await prisma.$queryRaw<{ status: string; version: number }[]>`
+        SELECT status::text, version FROM attendance_exceptions WHERE id = ${id}::uuid`;
+      expect(still[0]).toEqual({ status: 'OPEN', version: 1 });
+      const resolved = ok(await resolve(orgManager), 200, (v) =>
+        attendanceExceptionItemSchema.parse(v),
+      );
+      expect(resolved).toMatchObject({ status: 'RESOLVED', version: 2, visibility: 'FULL' });
     });
   });
 });

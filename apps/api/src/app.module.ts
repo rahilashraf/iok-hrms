@@ -18,6 +18,7 @@ import { WorkforceModule } from './workforce/workforce.module.js';
 import { SchedulingModule } from './scheduling/scheduling.module.js';
 import { AttendanceModule } from './attendance/attendance.module.js';
 import { AttendanceReadModule } from './attendance-read/attendance-read.module.js';
+import { AttendanceReviewModule } from './attendance-review/attendance-review.module.js';
 import { KioskModule } from './kiosk/kiosk.module.js';
 import { AttendanceCaptureModule } from './attendance-capture/attendance-capture.module.js';
 import { AttendanceJobsModule } from './attendance-jobs/attendance-jobs.module.js';
@@ -69,6 +70,7 @@ export class AppModule {
         SchedulingModule,
         AttendanceModule,
         AttendanceReadModule,
+        AttendanceReviewModule,
         KioskModule,
         AttendanceCaptureModule,
         AttendanceJobsModule,

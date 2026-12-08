@@ -21,9 +21,11 @@ import { PHYSICAL_CLAIM_LEASE_MS } from '../src/attendance-jobs/physical-recompu
 import { AuditService } from '../src/audit/audit.service.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { uuid7 } from '../src/scheduling/uuid7.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
+import { linkClient } from './support/link.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -479,6 +481,73 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect((await exceptions(id)).map((x) => x.type)).toEqual(['BREAK_END_MISSING']);
     });
 
+    it('PR #56 §0s: an exception id that is not a random UUIDv4 is refused by PostgreSQL; the client gets a generic error and nothing is written', async () => {
+      // Simulates an older build that still generated time-ordered (UUIDv7) exception ids
+      // against a migrated database: a temporary trigger replaces the id before the CHECK runs.
+      const old = uuid7(clock.now().getTime() - HOUR);
+      const id = await person([programs.school]);
+      const t0 = clock.now().getTime() - 4 * HOUR;
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'CLOCK_IN',
+          occurredAt: isoAt(t0),
+          reason: 'Synthetic reason',
+        }),
+      );
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'BREAK_START',
+          occurredAt: isoAt(t0 + HOUR),
+          reason: 'Synthetic reason',
+        }),
+      );
+      const before = await events(id);
+      try {
+        await prisma.$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION test_old_exception_id() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.id := '${old}'::uuid; RETURN NEW; END $$`);
+        await prisma.$executeRawUnsafe(`
+        CREATE TRIGGER aaa_test_old_exception_id BEFORE INSERT ON attendance_exceptions
+        FOR EACH ROW EXECUTE FUNCTION test_old_exception_id()`);
+        // The clock-out closes the open break and raises BREAK_END_MISSING: refused.
+        const res = await manual(owner, {
+          personId: id,
+          type: 'CLOCK_OUT',
+          occurredAt: isoAt(t0 + 2 * HOUR),
+          reason: 'Synthetic reason',
+        });
+        const p = problem(res, 500, 'INTERNAL_ERROR');
+        expect(p.detail ?? '').not.toMatch(/attendance_exceptions|constraint|row/i);
+        for (const secret of [old, id, 'Failing row', '23514', 'attendance_exceptions_id_check'])
+          expect(res.text).not.toContain(secret);
+      } finally {
+        await prisma.$executeRawUnsafe(
+          'DROP TRIGGER IF EXISTS aaa_test_old_exception_id ON attendance_exceptions',
+        );
+        await prisma.$executeRawUnsafe('DROP FUNCTION IF EXISTS test_old_exception_id()');
+      }
+      // The whole clock-out rolled back: no event, the break and the session are still open.
+      expect(await events(id)).toEqual(before);
+      expect(await exceptions(id)).toEqual([]);
+      expect(await prisma.sessionBreak.findFirstOrThrow({ where: { personId: id } })).toMatchObject(
+        {
+          endAt: null,
+        },
+      );
+      // With the build's own (v4) ids the same clock-out succeeds.
+      recorded(
+        await manual(owner, {
+          personId: id,
+          type: 'CLOCK_OUT',
+          occurredAt: isoAt(t0 + 2 * HOUR),
+          reason: 'Synthetic reason',
+        }),
+      );
+      expect((await exceptions(id)).map((x) => x.type)).toEqual(['BREAK_END_MISSING']);
+    });
+
     it('authorizes against every affected assignment at the historical date, and age protection', async () => {
       const t = clock.now().getTime() - 3 * HOUR;
       const body = (personId: string) => ({
@@ -641,6 +710,191 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect(again.body).toEqual(first);
       problem(await manual(owner, { ...body, reason: 'A different reason' }, key), 409, 'CONFLICT');
       expect(await events(id)).toHaveLength(1);
+    });
+  });
+
+  /**
+   * Owner decision on PR #56, item 2: the D3 link-history rule (`self-links.ts`) also governs
+   * manual entry. Links and unlinks go through the real API (which records them in the audit
+   * trail); "unverifiable" histories are written around it, as a direct database change would.
+   */
+  describe('manual entry and account link history (PR #56, item 2)', () => {
+    let lc: ReturnType<typeof linkClient>;
+    let role: string;
+    const clockIn = (a: Actor, personId: string) =>
+      manual(a, {
+        personId,
+        type: 'CLOCK_IN',
+        occurredAt: isoAt(clock.now().getTime() - HOUR),
+        reason: 'Synthetic reason',
+      });
+    /** A School attendance manager, never linked. */
+    const manager = (name: string) => scopedActor(app, name, role, 'PROGRAM', programs.school);
+    /** Linking ends the account's sessions (B13-8): sign in again. */
+    const linkApi = async (a: Actor, personId: string): Promise<Actor> => {
+      await freshOwner();
+      await lc.link(owner, a.user.id, personId);
+      return lc.signInAgain(a);
+    };
+    const unlinkApi = async (a: Actor, personId: string) => {
+      await freshOwner();
+      expect((await lc.unlinkCall(owner, personId, a.user.id)).status).toBe(200);
+    };
+    const bases = async (personId: string) =>
+      (
+        await prisma.auditEvent.findMany({
+          where: { action: 'access.denied', subjectType: 'person', subjectId: personId },
+          orderBy: { occurredAt: 'asc' },
+        })
+      ).map((r) => (r.details as { basis?: string } | null)?.basis);
+
+    beforeAll(async () => {
+      lc = linkClient(app, w);
+      role = await customRole(
+        app,
+        'History manager',
+        ['attendance.read', 'attendance.manage', 'workforce.read'],
+        ['PROGRAM'],
+      );
+    });
+
+    it('currently linked: refused before anything else, as before', async () => {
+      const p = await person([programs.school]);
+      let a = await manager('Linked recorder');
+      a = await linkApi(a, p);
+      const res = problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+      expect(res.detail).toMatch(/your own attendance/);
+      expect(await events(p)).toHaveLength(0);
+    });
+
+    it('formerly linked: unlinking does not open a way around SELF_ENTRY', async () => {
+      const p = await person([programs.school]);
+      const r = await person([programs.school]);
+      let a = await manager('Formerly linked recorder');
+      a = await linkApi(a, p);
+      await unlinkApi(a, p);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: a.user.id } })).personId).toBe(
+        null,
+      );
+      const res = problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+      expect(res.detail).toMatch(/your own attendance/);
+      expect(await bases(p)).toEqual(['history']);
+      expect(await events(p)).toHaveLength(0);
+      // The same account records for an unrelated Person.
+      recorded(await clockIn(a, r));
+      expect(await bases(r)).toEqual([]);
+    });
+
+    it('relinked to another Person: both Persons are refused, an unrelated Person is not', async () => {
+      const p = await person([programs.school]);
+      const q = await person([programs.school]);
+      const r = await person([programs.school]);
+      let a = await manager('Relinked recorder');
+      a = await linkApi(a, p);
+      await unlinkApi(a, p);
+      a = await linkApi(a, q);
+      problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+      problem(await clockIn(a, q), 403, 'SELF_ENTRY');
+      expect(await bases(p)).toEqual(['history']);
+      recorded(await clockIn(a, r));
+      // Linked to the first Person again: still refused for both.
+      await unlinkApi(a, q);
+      a = await linkApi(a, p);
+      problem(await clockIn(a, q), 403, 'SELF_ENTRY');
+      problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+      expect(await bases(q)).toEqual(['history']);
+      expect([(await events(p)).length, (await events(q)).length]).toEqual([0, 0]);
+    });
+
+    it('unverifiable history (a link or unlink written outside the API): refused for every Person', async () => {
+      const p = await person([programs.school]);
+      const unrelated = await person([programs.school]);
+      const a = await manager('Unverifiable recorder');
+      await prisma.$executeRaw`UPDATE users SET person_id = ${p}::uuid WHERE id = ${a.user.id}::uuid`;
+      const res = problem(await clockIn(a, unrelated), 403, 'SELF_ENTRY');
+      expect(res.detail).toMatch(/link history cannot be verified/);
+      expect(await bases(unrelated)).toEqual(['unverified']);
+
+      let c = await manager('Silently unlinked recorder');
+      c = await linkApi(c, await person([programs.school]));
+      await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${c.user.id}::uuid`;
+      problem(await clockIn(c, unrelated), 403, 'SELF_ENTRY');
+      expect(await bases(unrelated)).toEqual(['unverified', 'unverified']);
+      expect(await events(unrelated)).toHaveLength(0);
+    });
+
+    it('an unattributable link record makes that Person unrecordable for everyone, only that Person', async () => {
+      const p = await person([programs.school]);
+      const other = await person([programs.school]);
+      // A record whose account cannot be read (as redaction stored one before review F1).
+      await prisma.$executeRaw`
+        INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+          subject_type, subject_id, details)
+        VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture', 'workforce.account.linked', 'SUCCESS',
+          'SEED', 'person', ${p}, ${JSON.stringify({ userId: '[REDACTED]', personId: p })}::jsonb)`;
+      const a = await manager('Unrelated recorder');
+      const res = problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+      expect(res.detail).toMatch(/link history cannot be verified/);
+      expect(await bases(p)).toEqual(['unverified']);
+      expect(await events(p)).toHaveLength(0);
+      recorded(await clockIn(a, other));
+    });
+
+    it('a history or unverified refusal never reveals a Person the caller cannot reach', async () => {
+      const a = await manager('Unverified recorder');
+      await prisma.$executeRaw`UPDATE users SET person_id = ${await person([programs.school])}::uuid
+        WHERE id = ${a.user.id}::uuid`;
+      // Only in another program: indistinguishable from a Person that does not exist.
+      const elsewhere = await person([programs.office]);
+      const shape = (res: request.Response) => {
+        const b = problemDetailsSchema.parse(JSON.parse(res.text));
+        return { status: res.status, code: b.code, detail: b.detail };
+      };
+      expect(shape(await clockIn(a, elsewhere))).toEqual(shape(await clockIn(a, randomUUID())));
+      expect(await bases(elsewhere)).toEqual([]);
+    });
+
+    it('an entry racing an unlink is refused whichever commits first; nothing is recorded', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person([programs.school]);
+        let a = await manager(`Racing recorder ${i}`);
+        a = await linkApi(a, p);
+        await freshOwner();
+        const [unlinked, entry] = await Promise.all([
+          lc.unlinkCall(owner, p, a.user.id),
+          clockIn(a, p),
+        ]);
+        expect(unlinked.status).toBe(200);
+        problem(entry, 403, 'SELF_ENTRY');
+        problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+        expect(await events(p)).toHaveLength(0);
+      }
+    });
+
+    it('an entry racing a relink elsewhere never records for the former Person', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person([programs.school]);
+        const q = await person([programs.school]);
+        let a = await manager(`Relinking recorder ${i}`);
+        a = await linkApi(a, p);
+        await unlinkApi(a, p);
+        await freshOwner();
+        // Linking ends the account's sessions: the entry runs first (refused on history) or
+        // finds its session gone (401). Either way nothing is recorded.
+        const before = (await bases(p)).length;
+        const [, entry] = await Promise.all([lc.link(owner, a.user.id, q), clockIn(a, p)]);
+        expect([401, 403]).toContain(entry.status);
+        if (entry.status === 403) {
+          expect(problemDetailsSchema.parse(JSON.parse(entry.text)).code).toBe('SELF_ENTRY');
+          expect((await bases(p)).slice(before)).toEqual(['history']);
+        }
+        // Whichever committed first, the relinked account (signed in again) is refused for
+        // its former Person on the history basis (review F10: never only the 401 path).
+        a = await lc.signInAgain(a);
+        problem(await clockIn(a, p), 403, 'SELF_ENTRY');
+        expect((await bases(p)).at(-1)).toBe('history');
+        expect(await events(p)).toHaveLength(0);
+      }
     });
   });
 

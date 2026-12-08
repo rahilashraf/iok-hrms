@@ -4,7 +4,7 @@
 
 **Conventions** (existing):
 
-- `uuid` primary keys generated as uuid7;
+- `uuid` primary keys generated as uuid7; **except `attendance_exceptions.id`**: random UUIDv4, enforced by `attendance_exceptions_id_check` (OPEN-DECISIONS §0q item 1, §0s), because MINIMAL readers receive the id but no times;
 - `timestamptz` for instants, `date` for organization-local dates, America/Toronto;
 - `version` int for optimistic concurrency;
 - `created_by_id` and `updated_by_id`;

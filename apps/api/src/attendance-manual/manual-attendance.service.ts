@@ -14,6 +14,12 @@ import {
   resolveFromFacts,
 } from '../attendance/policy-resolution.js';
 import { requestRecompute } from '../attendance/recompute-requests.js';
+import {
+  LINK_HISTORY_UNVERIFIED,
+  selfBasis,
+  selfLinks,
+  unattributedPersons,
+} from '../attendance-review/self-links.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -35,6 +41,7 @@ type Tx = Prisma.TransactionClient;
 type ManualType = ManualAttendanceEventRequest['type'];
 
 const NOT_FOUND = 'Person not found.';
+const SELF_ENTRY_DETAIL = 'You cannot record your own attendance. Use a correction request.';
 const PHYSICAL_TYPES = ['CLOCK_IN', 'CLOCK_OUT', 'BREAK_START', 'BREAK_END'] as const;
 const iso = (d: Date) => d.toISOString();
 const dateOf = (d: Date) => d.toISOString().slice(0, 10);
@@ -60,7 +67,9 @@ interface SessionRow {
  * current physical state, the evidence and its session or break transition, exceptions,
  * recompute requests and the audit row.
  *
- * **Authorization:** never one's own attendance (`403 SELF_ENTRY`); `attendance.manage` covering
+ * **Authorization:** never one's own attendance (`403 SELF_ENTRY`: the Person linked now, any
+ * Person the account was ever linked to, or any Person when the link history is unverifiable —
+ * `self-links.ts`, PR #56 item 2); `attendance.manage` covering
  * every assignment of the Person in effect on every affected local date (PROGRAM scope through the
  * recorded program on that date, conservatively — Batch 4.1A S4; ASSIGNED_PEOPLE through
  * supervision on that date), or ORGANIZATION scope; a Person with no assignment in effect needs
@@ -111,9 +120,7 @@ export class ManualAttendanceService {
   ): Promise<ManualAttendanceEventResponse> {
     const personId = body.personId;
     if (typeof auth.user.personId === 'string' && auth.user.personId === personId) {
-      throw new AppException('SELF_ENTRY', {
-        detail: 'You cannot record your own attendance. Use a correction request.',
-      });
+      throw new AppException('SELF_ENTRY', { detail: SELF_ENTRY_DETAIL });
     }
     const exists = await tx.$queryRaw<{ id: string }[]>`
       SELECT id FROM persons WHERE id = ${personId}::uuid AND status <> 'MERGED'
@@ -138,6 +145,27 @@ export class ManualAttendanceService {
     // Authority over the event's own date first: nothing about the Person's attendance is
     // revealed before it.
     await authorizeDates(tx, manage, personId, tz, [eventDate]);
+    // Owner decision on PR #56, item 2: D3 with link history, as for review. Unlinking (or
+    // relinking elsewhere) never makes a Person one was linked to someone else's attendance,
+    // and an unverifiable history fails closed. Under the shared access lock (link changes
+    // take it exclusively), after the Person is shown reachable: a refusal never reveals a
+    // Person the caller cannot see. The current link was refused above, before anything.
+    const basis = selfBasis(
+      await selfLinks(tx, auth.user.id),
+      personId,
+      await unattributedPersons(tx, [personId]),
+    );
+    if (basis !== null) {
+      throw new AccessRefusal(
+        'SELF_ENTRY',
+        basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_ENTRY_DETAIL,
+        {
+          action: 'access.denied',
+          details: { required: ['attendance.manage'], where: 'self_entry', basis },
+          subject: { type: 'person', id: personId },
+        },
+      );
+    }
     if (at.getTime() >= now.getTime()) {
       throw new AppException('ATTENDANCE_TIME_INVALID', {
         detail: 'A manual attendance time must be in the past.',

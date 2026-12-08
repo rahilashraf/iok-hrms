@@ -108,6 +108,17 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // or CLIPPED decided by the service).
   'GET /api/v1/attendance/people/:id/day': 'resource:attendance.read',
   'GET /api/v1/me/attendance/day': 'resource:attendance.read',
+  // Phase 4, Batch 4.6-min A: exception review and correction requests (resource-scoped; D1/D2
+  // coverage, age protection and separation of duties decided by the services).
+  'GET /api/v1/attendance/exceptions': 'resource:attendance.read',
+  'GET /api/v1/attendance/exceptions/:id': 'resource:attendance.read',
+  'POST /api/v1/attendance/exceptions/:id/resolve': 'resource:attendance.manage',
+  'POST /api/v1/attendance/exceptions/:id/reopen': 'resource:attendance.reopen',
+  'POST /api/v1/attendance/exceptions/bulk-dismiss': 'resource:attendance.manage',
+  'GET /api/v1/attendance/correction-requests': 'resource:attendance.manage',
+  'POST /api/v1/attendance/correction-requests/:id/reject': 'resource:attendance.manage',
+  'POST /api/v1/me/attendance/correction-requests': 'resource:attendance.read',
+  'POST /api/v1/me/attendance/correction-requests/:id/withdraw': 'resource:attendance.read',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -383,6 +394,11 @@ describe('route protection', () => {
     // Phase 4, Batch 4.5B-2 (authorized): exactly the two day-detail reads; no program day list,
     // timesheet, exception, correction, approval or recalculation route.
     const attendanceDay = /^GET \/api\/v1\/(attendance\/people\/:id\/day|me\/attendance\/day)$/;
+    // Phase 4, Batch 4.6-min A (authorized): exception list, detail, resolve, reopen and bulk
+    // dismiss; correction-request submit, withdraw, list and reject. No accept, correction, void,
+    // approval, timesheet or recalculation route (Batch 4.6-min B and 4.6B).
+    const attendanceReview =
+      /^(GET \/api\/v1\/attendance\/exceptions(\/:id)?|POST \/api\/v1\/attendance\/exceptions\/(:id\/(resolve|reopen)|bulk-dismiss)|GET \/api\/v1\/attendance\/correction-requests|POST \/api\/v1\/attendance\/correction-requests\/:id\/reject|POST \/api\/v1\/me\/attendance\/correction-requests(\/:id\/withdraw)?)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -398,7 +414,8 @@ describe('route protection', () => {
             !kioskAuth.test(r) &&
             !kioskCapture.test(r) &&
             !attendanceAdmin.test(r) &&
-            !attendanceDay.test(r),
+            !attendanceDay.test(r) &&
+            !attendanceReview.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

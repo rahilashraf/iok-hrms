@@ -19,6 +19,7 @@ import {
 } from '@iok/contracts';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ACCESS_CONTROL_LOCK_KEY } from '../src/access/delegation.js';
 import { ManualClock } from '../src/common/clock.js';
 import { KioskIdentifyService } from '../src/kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
@@ -38,8 +39,10 @@ import {
   TestKiosk,
   webSign,
 } from './support/kiosk.js';
+import { linkClient } from './support/link.js';
+import { connect } from './support/schedule-sql.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
-import { customRole, scopedActor } from './support/scoped-world.js';
+import { customRole, fixtureLink, scopedActor } from './support/scoped-world.js';
 import { addDays, workClient } from './support/work.js';
 
 /**
@@ -273,7 +276,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     // Owner's account is linked to a Person so notices can be delivered (notifications are
     // addressed to Persons).
     const ownerPerson = await person([]);
-    await prisma.user.update({ where: { id: owner.user.id }, data: { personId: ownerPerson } });
+    await fixtureLink(prisma, owner.user.id, ownerPerson);
     const pinRole = await customRole(
       app,
       'School PIN manager',
@@ -1758,7 +1761,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     it('employees set their own PIN only with password + fresh TOTP; trivial PINs are refused', async () => {
       // A linked account with MFA (ADMIN requires it, so sign-in enrolled an authenticator).
       const user = await createTestUser(app, { displayName: 'Synthetic Self' });
-      await prisma.user.update({ where: { id: user.id }, data: { personId: P.self } });
+      await fixtureLink(prisma, user.id, P.self);
       const { grantRole } = await import('./support/access.js');
       await grantRole(app, user.id, 'ADMIN');
       const self: Actor = { user, session: await signIn(app, user) };
@@ -1842,7 +1845,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       expect((await k.identify('12345', '582914')).status).toBe(200);
       // No MFA enrolled: refused (a session alone is not enough).
       const plain = await createTestUser(app, { displayName: 'Synthetic NoMfa' });
-      await prisma.user.update({ where: { id: plain.id }, data: { personId: other } });
+      await fixtureLink(prisma, plain.id, other);
       await grantRole(app, plain.id, 'EMPLOYEE');
       const plainActor: Actor = { user: plain, session: await signIn(app, plain) };
       problem(
@@ -1855,6 +1858,246 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         'MFA_REQUIRED',
       );
       await freshOwner();
+    });
+  });
+
+  // =============================================================================================
+  /**
+   * PR #56 final closure, review F2 (PERMISSIONS-AND-SCOPES §4: "PIN issuance to oneself —
+   * refused"): number, PIN, unlock, suspend and restore are never performed on a Person the
+   * account is or was linked to, nor by an account whose link history cannot be verified. Links
+   * go through the real API; "unverifiable" histories are written around it.
+   */
+  describe('self-administration and account link history (PR #56 F2)', () => {
+    let lc: ReturnType<typeof linkClient>;
+    let orgPins: string;
+    const OPS = ['number', 'pin', 'unlock', 'suspend', 'restore'] as const;
+    type Op = (typeof OPS)[number];
+    const act = (a: Actor, personId: string, op: Op, key: string = randomUUID()) =>
+      call(a)(
+        'post',
+        `/attendance/identities/${personId}/${op}`,
+        { reason: 'Synthetic reason' },
+        op === 'pin' ? key : undefined,
+      );
+    /** An ORGANIZATION PIN administrator (sensitive grant: MFA at sign-in), never linked. */
+    async function pinAdmin(name: string): Promise<Actor> {
+      const user = await createTestUser(app, { displayName: name });
+      await grantRole(app, user.id, { id: orgPins }, 'ORGANIZATION');
+      return { user, session: await signIn(app, user) };
+    }
+    /** Linking ends the account's sessions (B13-8); a new TOTP step before signing in again. */
+    const linkApi = async (a: Actor, personId: string): Promise<Actor> => {
+      await lc.link(owner, a.user.id, personId);
+      clock.advance(31_000);
+      return lc.signInAgain(a);
+    };
+    const unlinkApi = async (a: Actor, personId: string) =>
+      expect((await lc.unlinkCall(owner, personId, a.user.id)).status).toBe(200);
+    const bases = async (personId: string) =>
+      (
+        await prisma.auditEvent.findMany({
+          where: { action: 'access.denied', subjectId: personId },
+          orderBy: { occurredAt: 'asc' },
+        })
+      )
+        .map((r) => r.details as { where?: string; basis?: string } | null)
+        .filter((x) => x?.where === 'self_pin_administration')
+        .map((x) => x?.basis);
+    const identityRow = (personId: string) =>
+      prisma.attendanceIdentity.findUnique({ where: { personId } });
+    /** Every administrative operation is refused, and nothing about the identity changes. */
+    async function refusedAll(a: Actor, personId: string, detail: RegExp) {
+      const before = await identityRow(personId);
+      const key = randomUUID();
+      for (const op of OPS) {
+        const p = problem(await act(a, personId, op, key), 403, 'SELF_ENTRY');
+        expect(p.detail).toMatch(detail);
+      }
+      expect(await identityRow(personId)).toEqual(before);
+      // A refused issuance leaves no idempotency record (nothing to replay or to block a retry).
+      expect(await prisma.idempotencyKey.count({ where: { key } })).toBe(0);
+    }
+    /** A Person with a number and a PIN, suspended (so restore is meaningful). */
+    async function suspended(): Promise<string> {
+      const p = await person([programs.school]);
+      await credential(p);
+      ok(await act(owner, p, 'suspend'), 200, (v) => v);
+      return p;
+    }
+
+    beforeAll(async () => {
+      lc = linkClient(app, w);
+      orgPins = await customRole(
+        app,
+        'Organization PIN administrator',
+        ['attendance.manage_pins', 'attendance.read', 'workforce.read'],
+        ['ORGANIZATION'],
+      );
+      await freshOwner();
+    });
+
+    it('currently linked: every administrative operation on one’s own Person is refused; reading and self-service still work', async () => {
+      const p = await suspended();
+      let a = await pinAdmin('Linked PIN admin');
+      a = await linkApi(a, p);
+      await refusedAll(a, p, /your own attendance number or PIN/);
+      expect(await bases(p)).toEqual(['current', 'current', 'current', 'current', 'current']);
+      // Reading one's own identity is not an administrative change.
+      ok(await call(a)('get', `/attendance/identities?personId=${p}`), 200, (v) => v);
+      // Recovery stays available: another administrator acts; the Person sets their own PIN.
+      ok(await act(owner, p, 'restore'), 200, (v) => v);
+      clock.advance(31_000);
+      const res = await call(a)('post', '/me/attendance/pin', {
+        currentPassword: TEST_PASSWORD,
+        totpCode: nextCode(app, a.user.email)!,
+        newPin: '582914',
+      });
+      expect(res.status).toBe(200);
+      expect((await identityRow(p))!.pinSetMethod).toBe('SELF_SET');
+    });
+
+    it('formerly linked: unlinking does not open a way around the rule; an unrelated Person is managed normally', async () => {
+      const p = await suspended();
+      const r = await suspended();
+      let a = await pinAdmin('Formerly linked PIN admin');
+      a = await linkApi(a, p);
+      await unlinkApi(a, p);
+      await refusedAll(a, p, /your own attendance number or PIN/);
+      expect(await bases(p)).toEqual(['history', 'history', 'history', 'history', 'history']);
+      for (const op of ['restore', 'unlock', 'pin'] as const) {
+        expect((await act(a, r, op)).status).toBe(200);
+      }
+      expect(await bases(r)).toEqual([]);
+    });
+
+    it('relinked to another Person: both Persons are refused, an unrelated Person is not', async () => {
+      const p = await suspended();
+      const q = await suspended();
+      const r = await suspended();
+      let a = await pinAdmin('Relinked PIN admin');
+      a = await linkApi(a, p);
+      await unlinkApi(a, p);
+      a = await linkApi(a, q);
+      problem(await act(a, p, 'restore'), 403, 'SELF_ENTRY');
+      problem(await act(a, q, 'restore'), 403, 'SELF_ENTRY');
+      expect([await bases(p), await bases(q)]).toEqual([['history'], ['current']]);
+      ok(await act(a, r, 'restore'), 200, (v) => v);
+    });
+
+    it('unverifiable history (a link or unlink outside the API): refused for every Person', async () => {
+      const p = await suspended();
+      const unrelated = await suspended();
+      const a = await pinAdmin('Unverifiable PIN admin');
+      await prisma.$executeRaw`UPDATE users SET person_id = ${p}::uuid WHERE id = ${a.user.id}::uuid`;
+      await refusedAll(a, unrelated, /link history cannot be verified/);
+      expect(new Set(await bases(unrelated))).toEqual(new Set(['unverified']));
+
+      let c = await pinAdmin('Silently unlinked PIN admin');
+      c = await linkApi(c, await person([]));
+      await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${c.user.id}::uuid`;
+      problem(await act(c, unrelated, 'pin'), 403, 'SELF_ENTRY');
+    });
+
+    it('an unattributable link record makes that Person’s identity unmanageable for everyone, only that Person', async () => {
+      const p = await suspended();
+      const other = await suspended();
+      await prisma.$executeRaw`
+        INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+          subject_type, subject_id, details)
+        VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture', 'workforce.account.linked', 'SUCCESS',
+          'SEED', 'person', ${p}, ${JSON.stringify({ userId: '[REDACTED]', personId: p })}::jsonb)`;
+      await refusedAll(owner, p, /link history cannot be verified/);
+      ok(await act(owner, other, 'restore'), 200, (v) => v);
+    });
+
+    it('a refusal never reveals a Person the caller cannot reach; partial coverage keeps its own answer', async () => {
+      // A PROGRAM (School) PIN manager whose account history is unverifiable.
+      const role = await customRole(
+        app,
+        'School PIN manager (F2)',
+        ['attendance.manage_pins', 'attendance.read', 'workforce.read'],
+        ['PROGRAM'],
+      );
+      const m = await scopedActor(
+        app,
+        'Unverified School PIN manager',
+        role,
+        'PROGRAM',
+        programs.school,
+      );
+      await prisma.$executeRaw`UPDATE users SET person_id = ${await person([])}::uuid WHERE id = ${m.user.id}::uuid`;
+      const shape = (res: request.Response) => {
+        const b = problemDetailsSchema.parse(JSON.parse(res.text));
+        return { status: res.status, code: b.code, detail: b.detail };
+      };
+      const elsewhere = await person([programs.hifdh]);
+      expect(shape(await act(m, elsewhere, 'number'))).toEqual(
+        shape(await act(m, randomUUID(), 'number')),
+      );
+      expect(await bases(elsewhere)).toEqual([]);
+      // Both programs: the existing all-assignments refusal (403 FORBIDDEN) comes first.
+      const both = await person([programs.school, programs.hifdh]);
+      problem(await act(m, both, 'number'), 403, 'FORBIDDEN');
+      expect(await bases(both)).toEqual([]);
+    });
+
+    it('a PIN issue racing an unlink is refused whichever commits first; no PIN is stored', async () => {
+      for (let i = 0; i < 3; i++) {
+        const p = await person([programs.school]);
+        ok(await act(owner, p, 'number'), 200, (v) => v);
+        let a = await pinAdmin(`Racing PIN admin ${i}`);
+        a = await linkApi(a, p);
+        const [unlinked, issued] = await Promise.all([
+          lc.unlinkCall(owner, p, a.user.id),
+          act(a, p, 'pin'),
+        ]);
+        expect(unlinked.status).toBe(200);
+        problem(issued, 403, 'SELF_ENTRY');
+        problem(await act(a, p, 'pin'), 403, 'SELF_ENTRY');
+        expect((await identityRow(p))!.pinHash).toBeNull();
+      }
+    });
+
+    it('the history is read under the access lock: a link committed while an issuance waits is seen', async () => {
+      const p = await person([programs.school]);
+      ok(await act(owner, p, 'number'), 200, (v) => v);
+      const a = await pinAdmin('Lock-waiting PIN admin');
+      const holder = await connect(scratch.url);
+      try {
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+          ACCESS_CONTROL_LOCK_KEY.toString(),
+        ]);
+        const pending = act(a, p, 'pin').then((x) => x);
+        let waiting = false;
+        for (let i = 0; i < 400 && !waiting; i++) {
+          const n = await prisma.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+          waiting = Number(n[0]?.n ?? 0) > 0;
+          if (!waiting) await new Promise((r) => setTimeout(r, 10));
+        }
+        expect(waiting).toBe(true);
+        // A recorded link (as the API writes it) commits while the issuance waits.
+        await holder.query('UPDATE users SET person_id = $1::uuid WHERE id = $2::uuid', [
+          p,
+          a.user.id,
+        ]);
+        await holder.query(
+          `INSERT INTO audit_events (id, actor_type, actor_label, action, outcome, source,
+             subject_type, subject_id, details)
+           VALUES (gen_random_uuid(), 'SYSTEM', 'test fixture', 'workforce.account.linked',
+             'SUCCESS', 'SEED', 'person', $1, $2::jsonb)`,
+          [p, JSON.stringify({ operation: 'link', userId: a.user.id, personId: p })],
+        );
+        await holder.query('COMMIT');
+        problem(await pending, 403, 'SELF_ENTRY');
+      } finally {
+        await holder.query('ROLLBACK').catch(() => undefined);
+        await holder.end();
+      }
+      expect((await identityRow(p))!.pinHash).toBeNull();
     });
   });
 
@@ -2117,7 +2360,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       );
       const pinUser = await createTestUser(app, { displayName: 'Synthetic org PIN manager' });
       const pinPerson = await person([]);
-      await prisma.user.update({ where: { id: pinUser.id }, data: { personId: pinPerson } });
+      await fixtureLink(prisma, pinUser.id, pinPerson);
       await grantRole(app, pinUser.id, 'EMPLOYEE');
       const grantId = await grantRole(app, pinUser.id, { id: orgPinRole }, 'ORGANIZATION');
       const orgPins: Actor = { user: pinUser, session: await signIn(app, pinUser) };

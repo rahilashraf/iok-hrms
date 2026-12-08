@@ -475,6 +475,116 @@ There are no code, threshold, workload, fixture or measurement changes.
 
 **Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
 
+## 0o. Batch 4.6-min design checkpoint decisions (2026-12-06)
+
+The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged** implementation. **Batch 4.6-min A only** is authorized now, from `main` `8b9c4a5`, on `feature/phase-4-batch-4.6min-a-exceptions`. Implementation notes: BATCH-4.6MIN-A-NOTES.md.
+
+- **B1: option (b) approved as the architectural direction only.** It is a replacement of the affected derived session, not a full historical rebuild.
+  - This is not authorization to change database invariants.
+  - **Batch 4.6-min B** must first present a detailed technical design for separate approval. It must cover:
+    - immutable source events and replacement sessions;
+    - auditability;
+    - how the 4.3A guards are kept or safely amended;
+    - concurrency, idempotency, recomputation, cache invalidation and rollback;
+    - traceability of superseded sessions;
+    - effects on capture, manual entry, authorization and performance;
+    - migrations and compatibility.
+  - Batch B must refuse corrections to OPEN sessions, and changes that create overlaps, cross-date ambiguity or inconsistent history.
+  - Event correct and void, the replacement-session mechanism and correction-request acceptance are **Batch B**. They are not implemented in Batch A.
+- **D1: approved (the stricter rule).** Resolving, dismissing or bulk-dismissing a Person-level exception needs:
+  - `attendance.manage` covering **every assignment of the Person in effect on every affected date**, whatever its engagement type or attendance mode;
+  - or ORGANIZATION scope.
+
+  A date with no assignment in effect needs ORGANIZATION scope. Coverage uses the historical program on the date (a transfer day or unknown context is never covered) and the supervision in force on the date, checked against current grants.
+
+- **D2: approved.**
+  - The four OD-4 types (NETWORK_UNEXPECTED, UNSCHEDULED_PRESENCE, UNSCHEDULED_ATTENDANCE, AMBIGUOUS_ALLOCATION) are never available to PROGRAM or ASSIGNED_PEOPLE readers.
+  - Person-level exceptions are visible to such readers only where covered, minimally, with no times, assignments or program information.
+  - Requests that are not authorized get indistinguishable `404`s.
+  - `workforce.read_minors` is enforced inside the database query, including counts and paging.
+- **D3: approved.** No actor may resolve, dismiss or reopen an exception about their own Person, including through bulk dismiss. The response is `403 SELF_ENTRY`, with no override.
+- **D4: approved.** The missing contract details may be documented using the existing conventions, after a security and contract-consistency review:
+  - exception detail access;
+  - error codes;
+  - audit actions;
+  - correction-request payloads and validation.
+
+  No unrelated endpoints.
+
+- **D5: approved.**
+  - `WRONG_ASSIGNMENT` and `OTHER` can be submitted, withdrawn, listed and rejected. Accepting them is deferred with the correction engine (Batch B or later, separately approved).
+  - At most **10** open (SUBMITTED) correction requests per Person. The limit is enforced transactionally and tested under concurrent submission.
+- **Split:**
+  - **4.6-min A:** exceptions (list, detail, resolve, dismiss, reopen, bulk dismiss); the correction-request schema and migration; create, withdraw, list and reject; the approved authorization, privacy, SoD and audit controls.
+  - **4.6-min B:** after its design approval.
+  - **4.6B:** approvals, recalculation preview and commit, and allocation decisions.
+- **Testing:** $0. Local and confirmed-free resources only, synthetic data only. Changes affecting measured recomputation need a paired comparison against `main`. The four gates stay open under §0n; they are not waived.
+- **Boundaries:**
+  - no Batch B implementation, merge or deploy;
+  - no change to PR #50;
+  - no 4.8, O3 or R2;
+  - no paid resources;
+  - no production or pilot use;
+  - no lowered acceptance standards.
+
+## 0p. Batch 4.6-min A Owner review decisions (2026-12-06)
+
+The Owner reviewed the Batch 4.6-min A report (PR #56) and decided the following. Implementation: BATCH-4.6MIN-A-NOTES.md §7.
+
+1. **MINIMAL timestamps: approved (the stricter reading of D2).** For MINIMAL Person-level exception items, `createdAt` and `updatedAt` stay `null` where they could disclose attendance timing. No other field may carry equivalent timing.
+2. **The five interpretations in BATCH-4.6MIN-A-NOTES.md §4 are approved as Owner decisions,** without broadening permissions:
+   - program-scoped (SCOPED) items expose no unauthorized details;
+   - partial coverage of a Person-level exception gives an indistinguishable `404`;
+   - self-action checks precede visibility where the approved contract requires it;
+   - PROGRAM and ASSIGNED_PEOPLE readers must name a program to list exceptions;
+   - an actor changing an exception also needs the required read coverage.
+3. **Historical separation of duties: strengthen D3.** Unlinking an account from a Person must not open a way around the self-action rule. First establish whether link history can be proven from existing data. Do not invent historical associations or silently permit ambiguous actions. If existing data cannot prove the relationship, report the missing data-model requirement and the narrowest safe migration or alternative for separate approval. Add negative tests for historical linkage, relinking, unlinking and concurrent changes.
+4. **Protected-Person read audit: objective approved.** Audit successful protected-Person exception queue reads with minimal metadata. Use the existing audit model only if this adds no privacy leak, no material performance change and no unapproved schema change. A new contract, migration or significant architecture change needs a documented design and separate approval.
+5. **Performance:** the inconclusive local comparison is accepted **only** for continued private development under §0n. It is not performance acceptance and does not declare the branch equivalent to `main`. The four gates and P4-R4 stay. No pilot or production use. Repeat the paired comparison if security changes affect measured paths. $0.
+6. **Boundaries unchanged:** no merge of PR #56 (separate authorization), no deploy, no Batch 4.6-min B, no change to PR #50, no Phase 4.8.
+
+## 0q. PR #56 final Owner security decisions (2026-12-06)
+
+The Owner reviewed the Batch 4.6-min A security report and decided the following. Implementation: BATCH-4.6MIN-A-NOTES.md §8.
+
+1. **Exception identifiers:** random UUIDv4 approved for **newly created** attendance exceptions, subject to a compatibility and security review. Existing ids keep their primary- and foreign-key relations and are not rewritten without a separately approved migration. Historical UUIDv7 rows must not disclose creation times to MINIMAL readers through ids or cursors, and the issue is not to be called fixed while they can. A contract change, migration or opaque-id mechanism stops at a design decision. No new server secret or id-translation architecture. Status: new ids implemented; **historical rows pending the decision in NOTES §8.1 (recommended: the guard migration, option (a)).**
+2. **Historical self-action restriction extended to manual attendance entry,** reusing the existing assessment. The restriction preserves organization isolation and authorization and fails closed when history cannot be attributed. Other attendance mutation routes are verified, and unrelated permissions are not changed. Regression tests cover currently linked, formerly linked, relinked, unattributable and concurrent cases. Status: implemented.
+3. **Database-maintained link history:** a technical design is to be prepared, with no migration. Status: PR56-LINK-HISTORY-DESIGN.md, awaiting approval.
+4. **Unverifiable accounts:** a secure administrative remediation procedure, with no automatic restoration, no discarding, no history rewriting and no unrestricted override. Status: PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md, awaiting approval.
+5. **Correction-request protected-read audit:** objective approved after a review of reuse, with minimal metadata. Stop if a schema or broader contract change is needed. Status: implemented with existing infrastructure (one audit action added to the registry, as in §0p item 4).
+6. **Testing:** $0. All relevant suites, tests showing that v7 timestamps cannot be recovered through exposed MINIMAL ids or cursors, a paired comparison against `main`, the original thresholds, and the development-only performance deferral (§0p item 5) unchanged; no performance acceptance claimed. Another independent security review.
+7. **Delivery:** commit to the PR #56 branch; automatic CI only. No merge, deploy, paid infrastructure, PR #50 change, Batch B or Phase 4.8.
+
+## 0r. PR #56 final security closure (2026-12-06)
+
+The Owner approved two security objectives from the §0q review. Implementation: BATCH-4.6MIN-A-NOTES.md §9.
+
+1. **Kiosk PIN and attendance-number administration (review F2):** prevent self-action bypasses through account unlinking or historical account associations. The administrator routes (`number`, `pin`, `unlock`, `suspend`, `restore`) now refuse an account that is, or was, linked to the Person, or whose link history cannot be verified: `403 SELF_ENTRY`, audited. The same D3 assessment is reused. Recovery is preserved: another administrator handles it, and the Person sets their own PIN through the approved step-up route (PERMISSIONS-AND-SCOPES "PIN issuance to oneself"; 4.2-Q3). This enforces an approved contract, so no contract conflict was found. Status: implemented.
+2. **Correction-request rejection (review F5):** when the rejected request's Person is age-protected today, one minimal `attendance.correction_request.protected_viewed` row (`operation: "reject"`) is written in the rejection's transaction, separately from the unchanged `rejected` row. If it cannot be written, the rejection rolls back with a generic `503`. No migration. Status: implemented.
+3. **Testing and delivery:** $0, automatic CI only, the performance gates and deferral unchanged. No merge, deploy, PR #50 change, Batch B or Phase 4.8.
+
+## 0s. PR #56 historical exception identifiers: guard-migration design (2026-12-07)
+
+The Owner approved preparing the narrowest safe guard-migration design for the historical UUIDv7 exception identifiers, but **not** implementing an unreviewed migration. Design: PR56-EXCEPTION-ID-GUARD-DESIGN.md (validated as an uncommitted local prototype only; independent review F1–F13 addressed).
+
+- **Finding:** no deployed database exists, so no historical v7 row has to be kept. A migration that refuses any non-v4 exception id and adds a permanent `attendance_exceptions_id_check` constraint closes the issue without rewriting any id, contract or audit record.
+- **Owner decision (2026-12-07): APPROVED, option (i).** Implement the guard migration in PR #56 before merge, limited to the documented design. Not broadened to other tables or identifier types. No id, audit subject, JSON reference or historical record is rewritten. Person ids are not changed (the `personId` observation is acknowledged and outside this batch).
+- **Operational rules approved:**
+  - disposable development databases with incompatible ids may be recreated;
+  - any database with retained data and incompatible ids fails closed and is an incident;
+  - retained records are never modified or deleted automatically;
+  - never `prisma migrate resolve --applied` for this migration;
+  - the recovery process is documented (DEPLOYMENT.md §4);
+  - the constraint is verified directly in PostgreSQL (`apps/api/prisma/checks/attendance-exception-id-guard.sql`, checklist D-15), not only through Prisma;
+  - code that generates UUIDv7 exception ids must not run against a migrated database;
+  - before deployment, the operator verifies application compatibility and the actual database state.
+  - **No deployment is authorized.**
+- **Required:** the regression tests in the approval, an independent review, the full verification suite, and paired performance comparisons where measured paths change, at $0.
+- **Status: implemented on the PR #56 branch** (`20261207120000_attendance_exception_id_check`; BATCH-4.6MIN-A-NOTES §10). Not merged, applied anywhere outside disposable test databases, or deployed.
+  - Once applied, the guard ensures that a migrated database holds, and accepts, only random UUIDv4 exception ids, so MINIMAL ids and cursors carry no creation time. A database holding incompatible ids cannot be migrated.
+  - Ids already copied outside the database (exports, logs, client caches) are not affected by any migration. None exist beyond development, because nothing has been deployed.
+- **Design-stage record:** the decision requested was (1) approve or reject design §5 and choose (i) or (ii); (2) confirm the operational rules; (3) note the `personId` observation. All three are answered above.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
