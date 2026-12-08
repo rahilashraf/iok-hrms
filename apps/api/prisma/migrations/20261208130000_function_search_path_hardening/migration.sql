@@ -6,7 +6,9 @@
 -- guard read or write a different object than intended. This migration pins the approved
 -- search_path on each existing application function:
 --
---   pg_catalog first  - built-in functions and operators cannot be shadowed;
+--   pg_catalog first  - a same-signature object elsewhere cannot shadow a built-in function or
+--                       operator (a closer-matching overload created in public still can: only
+--                       role separation, B13-5, removes CREATE on public; see the notes §3);
 --   public            - the application schema (and the citext and btree_gist extensions);
 --   pg_temp last      - temporary objects can never shadow an application relation.
 --
@@ -18,8 +20,9 @@
 --   migration. Extension functions (citext, btree_gist) are not application functions and are
 --   not altered.
 -- * The final block refuses to finish if any non-extension function in a non-system schema lacks
---   the exact pin (for example one created out of band on a drifted database). That is an
---   incident: investigate; never `prisma migrate resolve --applied` this migration.
+--   exactly the pin or carries any other setting, for example one created out of band on a
+--   drifted database. That is an incident: investigate; never `prisma migrate resolve --applied`
+--   this migration.
 -- * CREATE OR REPLACE FUNCTION without the SET clause silently drops the pin. Every later
 --   migration that creates or replaces a function must include
 --   `SET search_path = pg_catalog, public, pg_temp`; the committed read-only check
@@ -150,20 +153,26 @@ DO $$
 DECLARE
   missing text;
 BEGIN
-  SELECT string_agg(format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)),
-                    ', ' ORDER BY n.nspname, p.proname)
+  -- Exactly one setting, the pin: a function carrying any other setting (for example a guard's
+  -- bypass flag) is refused too. Operators are schema-qualified so the session's search_path
+  -- cannot change the result.
+  SELECT pg_catalog.string_agg(pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                                                 pg_catalog.pg_get_function_identity_arguments(p.oid)),
+                               ', ' ORDER BY n.nspname, p.proname)
     INTO missing
     FROM pg_catalog.pg_proc p
-    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-   WHERE p.prokind IN ('f', 'p')
-     AND n.nspname <> 'information_schema'
-     AND n.nspname NOT LIKE 'pg\_%'
+    JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+   WHERE p.prokind OPERATOR(pg_catalog.=) ANY (ARRAY['f', 'p']::pg_catalog."char"[])
+     AND n.nspname OPERATOR(pg_catalog.<>) 'information_schema'
+     AND pg_catalog.left(n.nspname::pg_catalog.text, 3) OPERATOR(pg_catalog.<>) 'pg_'
      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
-                      WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                        AND d.objid = p.oid AND d.deptype = 'e')
-     AND NOT ('search_path=pg_catalog, public, pg_temp' = ANY (coalesce(p.proconfig, '{}')));
+                      WHERE d.classid OPERATOR(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+                        AND d.objid OPERATOR(pg_catalog.=) p.oid
+                        AND d.deptype OPERATOR(pg_catalog.=) 'e')
+     AND NOT coalesce(p.proconfig OPERATOR(pg_catalog.=)
+                      ARRAY['search_path=pg_catalog, public, pg_temp']::pg_catalog.text[], false);
   IF missing IS NOT NULL THEN
-    RAISE EXCEPTION 'application functions without the required search_path pin: %', missing
+    RAISE EXCEPTION 'application functions without exactly the required search_path pin: %', missing
       USING ERRCODE = 'invalid_function_definition',
             HINT = 'The database differs from the committed migrations. Investigate before deploying (DEPLOYMENT.md, function search_path check).';
   END IF;

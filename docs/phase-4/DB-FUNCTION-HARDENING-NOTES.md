@@ -56,10 +56,12 @@ Each needs a database session that can run arbitrary SQL. The application never 
 
 1. `SET LOCAL lock_timeout = '5s'` (no table lock is taken; this bounds any catalog wait).
 2. 116 explicit statements, one per function, with fully schema-qualified signatures: `ALTER FUNCTION public.<name>(<argument types>) SET search_path = pg_catalog, public, pg_temp;`
-   - `pg_catalog` first: built-in functions and operators cannot be shadowed, even by an exact-type overload in `public`;
+   - `pg_catalog` first: an object with the **same signature** as a built-in function or operator, in any other schema, cannot shadow it;
    - `public`: the application schema, and the extensions' types and operators (`citext`);
    - `pg_temp` last: a temporary object can never shadow an application relation.
-3. A closing check that refuses to finish (`42P13`, listing signatures only) if any non-extension function outside the system schemas lacks the exact pin, for example one created out of band on a drifted database.
+3. A closing check that refuses to finish (`42P13`, listing signatures only) if any non-extension function outside the system schemas does not carry **exactly** the pin and no other setting, for example one created out of band, or a known guard given a bypass flag with `ALTER FUNCTION … SET "iok.allow_…"`, on a drifted database. Its operators and functions are schema-qualified.
+
+**What the pin does not stop (residual, out of scope):** PostgreSQL prefers an overload whose argument types match exactly over a built-in that needs an implicit cast. Anyone who can `CREATE` in `public` can therefore still add, for example, `public.<> (age_category, age_category)` or `public.|| (varchar, varchar)` and change what `person_age_protected` or `person_display_name` returns, pin or no pin (reproduced by the independent review, §7 M-1). Today only the database owner, which is also the migration and runtime role, can create in `public`. The check reports any application operator, aggregate, window function or cast, so such an object is visible at deployment, but only the approved role separation (B13-5: the runtime role owns nothing and has no `CREATE` on `public`) removes the capability. That, and revoking `TEMP`, stay outside this batch (§0u).
 
 **Why an explicit list:** it is reviewable, it changes only functions the committed migrations created, and a missing or renamed function fails the migration (`42883`) instead of being skipped. A catalog loop would also pin unknown functions on a drifted database and hide the drift.
 
@@ -73,15 +75,18 @@ Each needs a database session that can run arbitrary SQL. The application never 
 
 ## 4. Assertion and how it runs
 
-- **`apps/api/prisma/checks/function-search-path.sql`**: a read-only catalog query. It returns `application_functions`, `unpinned_count` and `unpinned` (signatures), and `security_definer_count` and `security_definer`. Application functions: every function or procedure outside `pg_catalog`, `information_schema` and the other `pg_*` schemas that is not an extension member. Expected after the migration: 116 functions, 0 unpinned, 0 `SECURITY DEFINER`.
+- **`apps/api/prisma/checks/function-search-path.sql`**: a read-only catalog query. It returns `application_functions`, `unpinned_count` and `unpinned` (signatures), `security_definer_count` and `security_definer`, `other_application_objects` (application operators, aggregates, window functions and casts) and `extension_functions` (member-function counts per extension). Application functions: every function or procedure outside `pg_catalog`, `information_schema` and the other `pg_*` schemas that is not an extension member. Expected after the migration: 116 functions, 0 unpinned, 0 `SECURITY DEFINER`, no other application objects, and `btree_gist 1.7: 188, citext 1.6: 47, plpgsql 1.0: 3`.
   - It is committed SQL, not a database object, so replacing a function in the database cannot change what it checks.
-  - It requires the exact configured value (`search_path=pg_catalog, public, pg_temp`). Any other order, a missing `pg_temp`, `pg_temp` first, an extra schema, `RESET` or `FROM CURRENT` is reported.
+  - It requires the configuration to be exactly one setting, `search_path=pg_catalog, public, pg_temp`. Any other order, a missing `pg_temp`, `pg_temp` first, an extra schema, `RESET`, `FROM CURRENT`, or any additional setting (such as a guard's bypass flag) is reported.
+  - Every operator and function in it is schema-qualified, so a hostile session `search_path` cannot change its result (tested).
+  - A function hidden by `ALTER EXTENSION … ADD FUNCTION` leaves the application list but changes `extension_functions` (tested).
+  - It is a configuration check, **not tamper detection**: a replaced body that keeps the pin passes. Body changes are reviewed through the migrations.
   - A `SECURITY DEFINER` function is always reported, pinned or not: it needs its own security review before deployment.
 - **Automatic runs:**
   - the migration's own closing check, on every deploy (CI included);
   - `test/function-search-path-migration.int-spec.ts`, part of `pnpm test:integration` (and CI). It also runs the check against the shared, fully migrated test database, so **any later migration that creates or replaces a function without the pin fails the suite**;
   - deployment checklist D-16 (DEPLOYMENT.md).
-- **Rule for later migrations** (Batch 4.6-min B included): every `CREATE [OR REPLACE] FUNCTION` must carry `SET search_path = pg_catalog, public, pg_temp`. `CREATE OR REPLACE` without it silently drops the pin; the check detects this, Prisma does not.
+- **Rule for later migrations** (Batch 4.6-min B included): every `CREATE [OR REPLACE] FUNCTION` must carry `SET search_path = pg_catalog, public, pg_temp`. `CREATE OR REPLACE` without it silently drops the pin; the check detects this, Prisma does not. A migration that adds a function, or changes an extension, also updates the expected counts in the check header, DEPLOYMENT D-16 and the spec's `INVENTORY` / `EXTENSIONS` in the same change: the fresh-installation test fails until it does, on purpose.
 
 ## 5. Tests
 
@@ -90,5 +95,6 @@ Each needs a database session that can run arbitrary SQL. The application never 
 1. **Fresh installation:** all 116 pinned with exactly one configuration; extension functions untouched; a repeated deploy is a no-op; the shared test database passes the check.
 2. **Upgrade of a populated previous-release database:** definitions (every `pg_proc` attribute except configuration), triggers, constraints, indexes and every table's rows are identical before and after; `migrate status` is clean; the append-only and date guards still refuse.
 3. **Redirection probes:** on the previous release the temporary-table, leading-schema and built-in-shadow probes each redirect the function (and the forged event is accepted). After the migration none does, and the forged event is refused.
-4. **Detection:** `CREATE OR REPLACE` of `timed_session_guard()` from its exact definition minus the `SET` line; `RESET search_path`; `RESET ALL`; a different order; no `pg_temp`; `pg_temp` first; an extra schema; `SET … FROM CURRENT`; a new unpinned function in `public`; an unpinned procedure in another schema; `SECURITY DEFINER`. Each is reported by the check while `prisma migrate status` and `migrate diff` report the database as up to date.
+4. **Detection:** `CREATE OR REPLACE` of `timed_session_guard()` from its exact definition minus the `SET` line; `RESET search_path`; `RESET ALL`; a different order; no `pg_temp`; `pg_temp` first; an extra schema; `SET … FROM CURRENT`; a new unpinned function in `public`; an unpinned procedure in another schema; `SECURITY DEFINER`; a guard bypass flag attached as a function setting; an application operator and aggregate; a function hidden as an extension member; and a hostile session `search_path` with an always-true `public.=(text, text)`. Each is reported by the check while `prisma migrate status` and `migrate diff` report the database as up to date.
 5. **Drifted database:** an out-of-band unpinned function makes the migration fail (`42P13`) with nothing applied; later deploys stop with `P3009`.
+6. **Flagged guard:** a known function given a bypass flag out of band makes the migration fail (`42P13`), nothing applied.

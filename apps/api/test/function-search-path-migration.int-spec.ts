@@ -16,8 +16,13 @@ const HARDENING = '20261208130000_function_search_path_hardening';
 const PIN = 'search_path=pg_catalog, public, pg_temp';
 /** The committed, read-only deployment check (DEPLOYMENT.md, checklist D-16). */
 const CHECK_SQL = readFile('prisma/checks/function-search-path.sql', 'utf8');
-/** Application functions on `main` 9428e70, the inventory the migration pins. */
+/**
+ * Application functions on `main` 9428e70, the inventory the migration pins. A later migration
+ * that adds a (pinned) function updates this and the expectations in the check and DEPLOYMENT D-16.
+ */
 const INVENTORY = 116;
+/** Extension member functions (citext 1.6, btree_gist 1.7, plpgsql): a hidden function changes them. */
+const EXTENSIONS = 'btree_gist 1.7: 188, citext 1.6: 47, plpgsql 1.0: 3';
 const MIGRATION_TIMEOUT = 180_000;
 
 interface Db {
@@ -36,6 +41,8 @@ interface Check {
   unpinned: string[];
   security_definer_count: string;
   security_definer: string[];
+  other_application_objects: string[];
+  extension_functions: string;
 }
 
 /**
@@ -106,6 +113,8 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
     unpinned: [],
     security_definer_count: '0',
     security_definer: [],
+    other_application_objects: [],
+    extension_functions: EXTENSIONS,
   });
   const hardeningRecord = async (db: Db) =>
     (
@@ -447,6 +456,89 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
         security_definer_count: '1',
         security_definer: ['public.fsp_new()'],
       });
+      await db.sql.query(`DROP FUNCTION public.fsp_new()`);
+      await db.sql.query(`DROP SCHEMA fsp_other CASCADE`);
+      expect(await check(db.sql)).toEqual(clean());
+
+      // 4. A pinned function that also carries another setting: here a guard's bypass flag, which
+      //    makes the guard accept what it must refuse. Exactly one setting, the pin, is required.
+      await db.sql.query(
+        `ALTER FUNCTION public.access_system_role_guard() SET "iok.allow_system_role_change" = 'on'`,
+      );
+      expect(await unpinned()).toEqual(['public.access_system_role_guard()']);
+      await db.sql.query(
+        `ALTER FUNCTION public.access_system_role_guard() RESET "iok.allow_system_role_change"`,
+      );
+      expect(await check(db.sql)).toEqual(clean());
+
+      // 5. Objects a SET clause cannot pin, or that can outrank a built-in for closely matching
+      //    argument types: application operators, aggregates and casts are reported.
+      await db.sql.query(
+        `CREATE FUNCTION public.fsp_ne(age_category, age_category) RETURNS boolean LANGUAGE sql
+         SET search_path = pg_catalog, public, pg_temp AS 'SELECT false'`,
+      );
+      await db.sql.query(
+        `CREATE OPERATOR public.<> (LEFTARG = age_category, RIGHTARG = age_category, FUNCTION = public.fsp_ne)`,
+      );
+      await db.sql.query(
+        `CREATE AGGREGATE public.fsp_agg(int) (SFUNC = pg_catalog.int4pl, STYPE = int)`,
+      );
+      expect(await check(db.sql)).toMatchObject({
+        application_functions: String(INVENTORY + 1),
+        unpinned_count: '0',
+        other_application_objects: [
+          'aggregate or window function public.fsp_agg(integer)',
+          'operator public.<>(age_category, age_category)',
+        ],
+      });
+      await db.sql.query(`DROP AGGREGATE public.fsp_agg(int)`);
+      await db.sql.query(`DROP OPERATOR public.<> (age_category, age_category)`);
+      await db.sql.query(`DROP FUNCTION public.fsp_ne(age_category, age_category)`);
+      expect(await check(db.sql)).toEqual(clean());
+
+      // 6. A function hidden as an extension member is excluded from the list but changes the
+      //    extension counts.
+      await db.sql.query(
+        `CREATE FUNCTION public.fsp_hidden() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+      );
+      await db.sql.query(`ALTER EXTENSION citext ADD FUNCTION public.fsp_hidden()`);
+      expect(await check(db.sql)).toMatchObject({
+        application_functions: String(INVENTORY),
+        unpinned_count: '0',
+        extension_functions: 'btree_gist 1.7: 188, citext 1.6: 48, plpgsql 1.0: 3',
+      });
+      await db.sql.query(`ALTER EXTENSION citext DROP FUNCTION public.fsp_hidden()`);
+      await db.sql.query(`DROP FUNCTION public.fsp_hidden()`);
+      expect(await check(db.sql)).toEqual(clean());
+
+      // 7. The check does not depend on the session's search_path: with an always-true text
+      //    equality in public ahead of pg_catalog, a lost pin is still reported.
+      const hostile = await connect(db.url);
+      try {
+        await hostile.query('BEGIN');
+        await hostile.query(
+          `CREATE FUNCTION public.fsp_eq(text, text) RETURNS boolean LANGUAGE sql
+           SET search_path = pg_catalog, public, pg_temp AS 'SELECT true'`,
+        );
+        await hostile.query(
+          `CREATE OPERATOR public.= (LEFTARG = text, RIGHTARG = text, FUNCTION = public.fsp_eq)`,
+        );
+        await hostile.query(
+          `CREATE OPERATOR public.<> (LEFTARG = text, RIGHTARG = text, FUNCTION = public.fsp_eq)`,
+        );
+        await hostile.query(`ALTER FUNCTION public.organization_today() SET search_path = public`);
+        await hostile.query(`SET LOCAL search_path = public, pg_catalog`);
+        const result = await check(hostile);
+        expect(result.unpinned).toEqual(['public.organization_today()']);
+        expect(result.other_application_objects).toEqual([
+          'operator public.<>(text, text)',
+          'operator public.=(text, text)',
+        ]);
+        await hostile.query('ROLLBACK');
+      } finally {
+        await hostile.end();
+      }
+      expect(await check(db.sql)).toEqual(clean());
     },
     MIGRATION_TIMEOUT,
   );
@@ -462,7 +554,7 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
       expect(refused.ok).toBe(false);
       expect(refused.output).toContain('42P13');
       expect(refused.output).toContain(
-        'application functions without the required search_path pin: public.fsp_out_of_band()',
+        'application functions without exactly the required search_path pin: public.fsp_out_of_band()',
       );
       // One transaction: none of the 116 pins was kept.
       expect((await check(db.sql)).unpinned_count).toBe(String(INVENTORY + 1));
@@ -470,6 +562,25 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
       const blocked = await prisma(db.env, 'migrate', 'deploy');
       expect(blocked.ok).toBe(false);
       expect(blocked.output).toContain('P3009');
+    },
+    MIGRATION_TIMEOUT,
+  );
+
+  it(
+    'the migration refuses a known function that carries another setting out of band (a guard bypass flag)',
+    async () => {
+      const db = await previousRelease('flagged');
+      await db.sql.query(
+        `ALTER FUNCTION public.access_system_role_guard() SET "iok.allow_system_role_change" = 'on'`,
+      );
+      const refused = await prisma(db.env, 'migrate', 'deploy');
+      expect(refused.ok).toBe(false);
+      expect(refused.output).toContain('42P13');
+      expect(refused.output).toContain(
+        'application functions without exactly the required search_path pin: public.access_system_role_guard()',
+      );
+      expect((await check(db.sql)).unpinned_count).toBe(String(INVENTORY));
+      expect(await hardeningRecord(db)).toEqual([{ failed: true }]);
     },
     MIGRATION_TIMEOUT,
   );
