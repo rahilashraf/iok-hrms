@@ -1,7 +1,7 @@
 # Batch 4.6-min B — Technical design checkpoint: event correction, void and session replacement
 
-- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open.
-- **Baseline:** `main` `9428e70` (rahilashraf/iok-hrms#56 merged), verified 2026-12-08.
+- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open. **The final implementation-readiness gate (2026-12-09) is in §13:** D-16 is compatible; B-19, D-15 (a), D-18 and the remaining commit-time safeguards were prototyped (v7.4) and tested; three independent review passes are recorded, with every Critical, High and Medium finding fixed in the prototype. The recommendation is **NO-GO for D-14 until decisions R-1 to R-3 (§13.10) are made**, then GO on the conditions in §13.11.
+- **Baseline:** `main` `9428e70` (rahilashraf/iok-hrms#56 merged), verified 2026-12-08; §13 re-verified against `main` `b9287d1` (rahilashraf/iok-hrms#57 merged) on 2026-12-09.
 - **Authorization:** the Owner's 4.6-min B technical-design authorization of 2026-12-08, and OPEN-DECISIONS §0o (B1 option (b) approved **as a direction only**; "not authorization to change database invariants").
 - **Governing sources:** ARCHITECTURE §3.2a, §4; API-CONTRACTS §5, §8; DATA-MODEL §2, AI list; CONCURRENCY-AND-INVARIANTS; TEST-AND-ACCEPTANCE-PLAN (AT13, AT34, AT35, AT38, AT39, AT55, AT73, AT77, AT78, AT82, AT84, AT85); OPEN-DECISIONS §0g (4.3B-D1–D7), §0n, §0o–§0s; BATCH-4.6MIN-DESIGN-CHECKPOINT §2; the code and migrations on `main`.
 - **Validation:** the proposed database invariants (§4) were exercised as an **uncommitted SQL prototype** on a disposable local PostgreSQL 17 database built from `main`'s migrations, with synthetic data only ($0). Results are in §9.1 (prototype v1, then v2 after the independent review in §11) and §12.4 (v3 to v6.4 after the second to seventh reviews). The prototype is not part of this branch, and its results are design evidence, not implementation acceptance.
@@ -911,3 +911,535 @@ The Owner approved the recommended directions in §12.8 for **D-1 to D-13 and D-
 | D-14 | **Not approved.** Separate Owner authorization is required.                                                                                                                                                                                                                                                 |
 
 **Explicitly pending implementation verification:** B-19's database rule, D-15, D-16, D-18 and the other database rules not yet prototyped (§12.9: N6-2 as a service rule, N7-6, and Batch B's own drift assertion). Each must be implemented and verified before a Batch B PR can be ready. The approved directions do not change the v6.4 prototype, which stays outside the repository.
+
+## 13. Final implementation readiness gate (2026-12-09)
+
+**Scope.** This section records the Owner-authorized final readiness checkpoint for Batch 4.6-min B. It is documentation only:
+
+- No application code, committed migration, endpoint or implementation pull request was produced.
+- **D-14 is not approved; implementation is not authorized.**
+- All prototype work used synthetic data on disposable local databases, at no cost.
+- The prototype (**v7.4**) stays outside the repository.
+- The four performance thresholds are unchanged, and P4-R4 is not claimed complete.
+
+### 13.1 Main baseline
+
+| Item                       | Value                                                                                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `main`                     | `b9287d15e1f26a2e779415afc6f421fd3e387c15`: the merge of rahilashraf/iok-hrms#57 (2026-12-09T02:56:22Z), on top of rahilashraf/iok-hrms#56. Its tree is identical to the reviewed PR head `9efadf2`.                                              |
+| Function hardening on main | `20261208130000_function_search_path_hardening`: 116 application functions pinned to `search_path = pg_catalog, public, pg_temp`; closing assertion (exact `proconfig`, error `42P13`); read-only check `prisma/checks/function-search-path.sql`. |
+| Local baseline             | The attendance and kiosk integration files plus the function-hardening test (22 files), on a fresh database migrated from `main`: **22 files, 402 tests passed**.                                                                                 |
+
+### 13.2 PR #57 post-merge CI
+
+The automatic `push` run on the merge commit, [CI run 48217019962](https://github.com/rahilashraf/iok-hrms/actions/runs/48217019962), finished **success**. Nothing was triggered manually.
+
+| Job                                   | Result  | Completed (UTC)      |
+| ------------------------------------- | ------- | -------------------- |
+| Secret scan (gitleaks)                | success | 2026-12-09T02:56:44Z |
+| Browser tests (Playwright, real API)  | success | 2026-12-09T03:07:28Z |
+| Lint, typecheck, test, migrate, build | success | 2026-12-09T03:38:59Z |
+
+Every step of the last job succeeded:
+
+- format check, lint and typecheck;
+- unit tests and Prisma validate;
+- migrations applied to the guarded test database, and the schema-drift check;
+- integration tests and the scheduling performance smoke;
+- the API and web builds, and the dependency audit (report only).
+
+### 13.3 Reconciliation with the merged hardening
+
+The prototype was rebuilt on `main` as **v7.4**:
+
+- the earlier layers v1, v2, v3 and v6.4;
+- the v7 rules (§13.5);
+- the fixes for the findings of three independent review passes (§13.6).
+
+**Pinning**
+
+- Every `CREATE [OR REPLACE] FUNCTION` in the prototype (30 statements) now carries `SET search_path = pg_catalog, public, pg_temp` in its own definition.
+- The v6.3 `DO` block that pinned functions after the fact, and the v6.4 assertion function `attendance_unpinned_functions()`, are removed. The merged hardening and its committed check supersede both.
+
+**Function inventory (main + v7.4)**
+
+- 16 new functions:
+  - `attendance_event_root`, `attendance_event_effective`, `attendance_reconstructing`;
+  - `attendance_reconstruction_person_lock`, `attendance_missing_clock_in_applies`, `attendance_evidence_matches`;
+  - `attendance_person_reconstruction_check`, `attendance_reconstruction_check_trigger`;
+  - `attendance_break_auto_close_check`, `attendance_exception_xid_stamp`, `attendance_account_ever_linked`;
+  - `user_person_link_record`, `user_person_link_history_append_only`, `audit_event_xid_stamp`, `users_id_immutable`, `persons_id_immutable`.
+- 5 replaced guards:
+  - `attendance_event_insert_guard`, `timed_session_guard`, `session_break_guard`;
+  - `attendance_exception_guard`, `attendance_correction_request_guard`.
+
+**Committed check results**
+
+- **main + v7.4:**
+  - `application_functions` 132, `unpinned_count` 0;
+  - `security_definer_count` 0;
+  - `other_application_objects` empty;
+  - extension members unchanged (btree_gist 188/264, citext 47/89, plpgsql 3/4).
+- **With the optional D-16 rule (§13.4) or the strict B-19 rule (§13.5.1):** 133, still 0 unpinned and 0 SECURITY DEFINER.
+
+**Drift detection, verified.** Re-creating a Batch B function with `CREATE OR REPLACE` but without the `SET` clause silently clears its pin (`proconfig` becomes NULL). The check reports it: `unpinned_count` 1, naming the function.
+
+**Binding implementation rules**
+
+1. Every function definition in the Batch B migration carries the `SET` clause.
+2. The migration ends with the same closing assertion as `20261208130000` (exact `proconfig`).
+3. The same change also:
+   - moves `INVENTORY` in `test/function-search-path-migration.int-spec.ts` from 116 to 132 (133 with D-16 or strict B-19);
+   - updates the check file's header;
+   - updates DEPLOYMENT's D-16 expected values.
+
+   Until then, the hardening test's fresh-install case fails by design: it is the drift alarm.
+
+4. `schema.prisma` gains the new columns, and the drift check must stay clean. Further columns and tables, listed in §13.7, are added as well.
+5. Stamping triggers run last, or their logic is folded into the guards. The prototype relies on trigger-name order (`…_z_xid_stamp`); the implementation must not.
+
+**Residual risk M-1 (unchanged).** A closer-matching function overload or **operator** created in `public` still wins resolution. The review demonstrated this with `CREATE OPERATOR public.=` on an enum. Pinning cannot close it; only B13-5 can, by removing `CREATE` on `public` from the application role. **B13-5 role separation is not complete and remains a separate production prerequisite (D-10).**
+
+### 13.4 D-16 compatibility assessment (MANUAL self-entry)
+
+Every writer of `attendance_events` on `main`, plus those Batch B adds:
+
+| Writer                                                                       | Source          | Types                                             | Actor                     | Can the Person's own account write it?                                                                                                                             | Effect of D-16 (a)                                                                   |
+| ---------------------------------------------------------------------------- | --------------- | ------------------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| 4.3B manual entry `POST /attendance/events` (`manual-attendance.service.ts`) | `MANUAL`        | CLOCK_IN/OUT, BREAK_START/END                     | the calling administrator | **No.** `403 SELF_ENTRY`, no override; the API checks the current link and the recorded link history (4.6A D3), and fails closed when that history is unverifiable | refuses a strict subset of what the API already refuses: compatible                  |
+| Kiosk capture `POST /kiosk/actions` (incl. presence confirmation)            | `KIOSK`         | clock, break, PRESENCE_CONFIRM, SESSION_ABANDONED | none                      | impossible: the source CHECK requires `actor_user_id IS NULL`, a device, an idempotency key and a request hash                                                     | none                                                                                 |
+| Missing-clock-out job                                                        | `SYSTEM`        | SESSION_UNRESOLVED                                | none                      | impossible (CHECK)                                                                                                                                                 | none                                                                                 |
+| Batch B correction or void (proposed)                                        | `MANUAL`        | CORRECTION, VOID                                  | administrator             | already refused (v4 N7)                                                                                                                                            | outside D-16's types; already enforced                                               |
+| Batch B accepted MISSING_PUNCH result (proposed)                             | `MANUAL`        | CLOCK_IN/OUT, BREAK_END                           | the decider               | no: the request guard refuses a decider linked to the Person                                                                                                       | compatible                                                                           |
+| `VOLUNTEER_MANUAL`                                                           | enum value only | —                                                 | —                         | no writer exists, and the source CHECK has no branch for it, so no row can be stored                                                                               | none; a future volunteer flow must be designed against D-16                          |
+| Web self-service clocking                                                    | —               | —                                                 | —                         | does not exist on `main`; capture is `/kiosk` only                                                                                                                 | none                                                                                 |
+| Seeds, E2E and integration fixtures                                          | —               | —                                                 | —                         | no seed writes attendance events; for the fixtures, see §13.5.5                                                                                                    | No regression failure: the D-16 variant fails exactly the tests v7.4 fails (§13.5.5) |
+
+**Result: compatible, with no conflict found.**
+
+D-16 option (a) was prototyped as `v7-d16.sql`, a BEFORE INSERT trigger. It refuses a `MANUAL` CLOCK_IN, CLOCK_OUT, BREAK_START or BREAK_END whose actor **is or was** linked to the event's Person (`attendance_account_ever_linked`, §13.6 F2). Results:
+
+- All four types are refused when recorded by the linked account (D16-N-*).
+- These are allowed:
+  - administrator entry;
+  - an account linked to another Person;
+  - SYSTEM markers.
+- CORRECTION by the linked account is still refused by the v4 N7 rule.
+- The full scenario suite on the D-16 variant is unchanged. The one exception is B19-N8, which is now refused one step earlier, by D-16 itself.
+
+Residual: links that changed **before** the migration are known only to the API's audit-based history (4.6A D3), because the database backfills current links only.
+
+**Recommendation:** adopt D-16 (a).
+
+### 13.5 B-19, D-15, D-18 and the remaining commit-time safeguards
+
+**Harness** (session scratchpad, not in the repository):
+
+- Each case runs in a fresh copy of a synthetic template: main + v7.4 + fixtures.
+- After every case, an invariant audit runs, plus the T2/T4/T5 rows of the invariant view. The audit checks for:
+  - live sessions or breaks that differ from the effective evidence;
+  - an OPEN capture exception on a VOID session;
+  - an OPEN MISSING_CLOCK_IN on a clock-out that is not an orphan;
+  - live break evidence outside every live session;
+  - an OPEN MISSING_CLOCK_OUT on a session closed by an accepted request.
+- A case passes only when all of these hold:
+  - the outcome matches;
+  - the refusal names the expected rule;
+  - the audit is empty;
+  - any post-state query matches.
+
+**Results on v7.4:**
+
+| Suite                                                                                              | Result                                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Readiness-gate scenarios (B-19, D-15, D-18, N7-6, markers, bypass, rollback)                       | **63/63**                                                                                                                                                                                                                                                                                                     |
+| Savepoint and subtransaction cases                                                                 | **5/5**                                                                                                                                                                                                                                                                                                       |
+| Review-finding regressions F1–F5, F4-b, N1 (reopen and insert), N2 (accounts and Persons)          | **20/20**                                                                                                                                                                                                                                                                                                     |
+| Deterministic concurrency (barrier; the second transaction is observed blocked on the Person lock) | **7/7**                                                                                                                                                                                                                                                                                                       |
+| D-16 cases (D-16 variant)                                                                          | **8/8**                                                                                                                                                                                                                                                                                                       |
+| v6.4 attack replay                                                                                 | **30/31 identical**. N4c's old setup corrects an orphan CLOCK_OUT that has no MISSING_CLOCK_IN, a state view T4 already flags; v7 now refuses that state at the correction (D-18 ii). The attack itself, a capture close at a corrected orphan, was re-run with a valid setup (D18-N15) and is still refused. |
+
+#### 13.5.1 B-19 (D-2)
+
+**The rule.** When an accepted MISSING_PUNCH CLOCK_OUT closes its UNRESOLVED session in the same transaction, then at commit:
+
+- no OPEN MISSING_CLOCK_OUT remains on that session;
+- every MISSING_CLOCK_OUT of the session whose status this transaction changed (detected through the stamped `status_xid`) is RESOLVED, with:
+  - `resolved_by_id` = the decider;
+  - `resolution_reason` = the decision reason;
+  - an `attendance.exception.resolved` audit row written **in this transaction** (stamped `created_xid`) by the decider, with `details.basis = 'correction_request_accepted'` and `details.correctionRequestId` = the request.
+
+| Verified                                                                                                                                                                                                                            | Cases                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Acceptance + close + resolution + audit commits; RESOLVED by the decider with the decision reason; one audit row                                                                                                                    | B19-P1                 |
+| Atomicity: an exception left OPEN refuses the whole transaction (the request stays SUBMITTED, the session stays UNRESOLVED)                                                                                                         | B19-N1                 |
+| Missing audit; wrong basis; audit naming another request; DISMISSED; another reason; another resolver                                                                                                                               | B19-N2 … N7            |
+| Authorization: the Person's own account can never decide or resolve (no override), including through a transient unlink (F2)                                                                                                        | B19-N8, N9, F2         |
+| `SET CONSTRAINTS ALL IMMEDIATE` then reopening in the same transaction is refused (since v7.3 already at the reopen, by F4-b); resolution in a later transaction is refused                                                         | B19-N10, N11           |
+| Rollback leaves no trace (fingerprint of events, sessions, breaks, exceptions, requests and the audit-row count is unchanged)                                                                                                       | B19-R                  |
+| WRONG_TIME correction of an UNRESOLVED session: the replacement stays UNRESOLVED; MISSING_CLOCK_OUT is superseded and re-raised (AI31)                                                                                              | B19-W                  |
+| A 4.3B manual CLOCK_OUT close keeps the exception OPEN (D-2, 4.3B-D2)                                                                                                                                                               | B19-D2                 |
+| Savepoint and PL/pgSQL-exception-block bypasses refused; an audit row from an earlier transaction refused                                                                                                                           | SP-1, F1, F5           |
+| Durability: a later reopen of the request-resolved MISSING_CLOCK_OUT, or a fresh one inserted on that session, is refused (N1); a MISSING_CLOCK_OUT must name its session; reopen-and-redecide in one transaction is refused (F4-b) | N1-a, N1-b, N1-c, F4-b |
+| Concurrency: acceptance vs. a 4.6A dismissal in either order; two acceptances; a rollback while a reviewer waits                                                                                                                    | K1, K2, K3, K6         |
+
+**Exact conflict (decision R-1).** On `main`, the approved 4.6A review API (`AttendanceExceptionsService.resolve`) lets an authorized reviewer RESOLVE any OPEN exception with a reason, MISSING_CLOCK_OUT included. Under v7.4's positive B-19 rule this keeps working: B19-A1, A2 and A3 commit.
+
+The literal wording, "resolved **only** when an authorized accepted correction request … closes the unresolved session", was prototyped as a strict variant (`v7-strict-b19.sql`). It refuses every other OPEN→RESOLVED transition of MISSING_CLOCK_OUT:
+
+- **Refused (removed existing functionality):**
+  - B19-A1: a 4.6A reviewer RESOLVED on an UNRESOLVED session;
+  - B19-A2: a reviewer RESOLVED after a 4.3B manual close.
+- **Unchanged:** DISMISSED (B19-A3) and every B-19 case. B19-N7 and N9 are still refused, now by the strict rule first.
+- **Regression:** one more failure than v7.4 in the attendance and kiosk files: the 4.6A "overnight sessions" review test, which resolves a MISSING_CLOCK_OUT, receives HTTP 500 (§13.5.5).
+
+As instructed, existing functionality is not weakened without an explicit Owner decision.
+
+#### 13.5.2 D-15 (a)
+
+**The rule.** When a CLOCK_IN void voids its session with no replacement (`EVIDENCE_VOIDED`), every break of that session must, at commit, do one of two things:
+
+- have its BREAK_START and its own BREAK_END voided; or
+- be carried, with identical evidence, by the session that the same transaction recovers at the same orphan CLOCK_OUT (D-18 i).
+
+The end of an auto-closed break is the orphan CLOCK_OUT itself. That event stays live with its OPEN MISSING_CLOCK_IN.
+
+| Outcome     | Cases                                                                                                                                                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Committed   | D15-P1: the CLOCK_IN and its pair voided together, the orphan flagged; D15-P2: an auto-closed break                                                                                                                    |
+| Refused     | D15-N1: the CLOCK_IN alone; D15-N2: plus the BREAK_START only; D15-N3: plus the BREAK_END only; D15-N4: the pair voided in a later transaction; D15-N5: an auto-closed break left live; D15-N6: the orphan not flagged |
+| Rollback    | D15-R: no trace                                                                                                                                                                                                        |
+| Concurrency | K4: a concurrent correction of the voided BREAK_START is refused                                                                                                                                                       |
+
+- **Immutable history:** every voided event stays in the table, and the chain is append-only.
+- **Shadowing:** `pg_temp` shadows of the helper functions are ignored (X-N4).
+
+#### 13.5.3 D-18
+
+**(i) Recovery after voided evidence.**
+
+Same transaction: void the CLOCK_IN, accept the MISSING_PUNCH CLOCK_IN, and build the recovered session at the orphan CLOCK_OUT, carrying the live pair.
+
+- Commits, and no MISSING_CLOCK_IN remains (D18-P1).
+- Dropping the pair is refused (D18-N1).
+- Giving the pair an invented end is refused (D18-N2).
+
+Later transaction, after a D-15 void:
+
+- Commits without breaks (D18-P2): the voided pair stays in history, and the orphan's MISSING_CLOCK_IN is superseded.
+- Re-attaching the voided pair is refused (D18-N3).
+- Leaving the MISSING_CLOCK_IN OPEN is refused (D18-N4).
+
+**Consistency with D-15 (decision R-2).** Under D-15 (a), "carry the live pairs" is achievable only when the void and the recovery are **one** transaction. That requires an acceptance operation that also voids the superseded CLOCK_IN, and no such operation is in §12.9's route list. As separate operations, the breaks are already voided when the recovery runs:
+
+- un-voiding is excluded (B-4);
+- no MISSING_PUNCH BREAK_START kind exists;
+- so the recovered session has **no breaks**, and the Person's recorded unpaid break time would no longer be deducted (a payroll-relevant overstatement).
+
+**(ii) Cross-midnight orphan CLOCK_OUT.**
+
+At commit, each corrected **or reverted** orphan (F3) has exactly one OPEN MISSING_CLOCK_IN, dated by its effective instant. That date is also checked when the exception is raised.
+
+- An exception re-raised by this transaction uses the key `MISSING_CLOCK_IN:<root>:<head>`, checked through the stamped `created_xid`.
+- A partial unique index allows at most one OPEN MISSING_CLOCK_IN per clock-out.
+- Supersession (`EVIDENCE_CORRECTED`) is allowed only when this transaction's correction or void moved the orphan to another organization date.
+
+| Outcome     | Cases                                                                                                                                                                                                                                                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Committed   | D18-P3: a crossing; D18-P4: a same-date correction keeps the exception; D18-P5: two crossings, each with its own identity; D18-P6: after a dismissal a crossing re-raises (D-17) and the dismissal is kept; D18-P7: the orphan voided; F3-P: a revert re-dates under a new key       |
+| Refused     | D18-N5 to N9: no re-raise, wrong key, old date, duplicate OPEN; D18-N10, N11: supersession without a correction or without the marker; D18-N12: superseding on a same-date correction; D18-N13; D18-N14; F3-a: a revert left on the wrong date; SP-3: a wrong key inside a savepoint |
+| Concurrency | K5: a concurrent second crossing fails on the linear-chain key; exactly one OPEN remains                                                                                                                                                                                             |
+
+#### 13.5.4 Remaining commit-time safeguards
+
+- **N7-6.** A break auto-closed by a CLOCK_OUT must end, at commit, at its own session's clock-out. This is a deferred constraint trigger and applies to capture too.
+  - Committed: N76-P1, the capture shape (break and session closed in one transaction).
+  - Refused: N76-N1, an auto-close at a CLOCK_OUT that closes no session; N76-N2, the close at another CLOCK_OUT; N76-N3, the two writes in separate transactions.
+  - The old synthetic fixture performed N76-N3's split across autocommit statements, so it was rebuilt as one transaction. The capture service already writes both in one transaction; see the kiosk regressions in §13.5.5.
+- **Transaction-bound markers.**
+  - OPEN→UNRESOLVED needs a marker recorded in the same transaction: M-P1 commits, also inside a savepoint (SP-5); a marker from an earlier transaction is refused (M-N1).
+  - A forged reconstruction flag from another xid, or a session-level flag left by an earlier transaction, cannot insert a RECONSTRUCTED session (M-N2, M-N3).
+  - A void cause recorded in an earlier transaction is refused (M-N4).
+- **Function pins and drift:** §13.3.
+- **Direct SQL bypass.** Refused:
+  - an UPDATE of an event, a DELETE of an exception, an UPDATE of an audit row (X-N1 to N3);
+  - a SERIALIZABLE writer (X-N5);
+  - a DELETE from the link history (F2-d);
+  - rewriting a decided resolution (F4-a), or reopening and re-deciding it in one transaction (F4-b);
+  - reopening a MISSING_CLOCK_OUT resolved by an accepted request, or inserting a new one on that session (N1-a, N1-b);
+  - changing `users.id` or `persons.id` (N2-a, N2-b);
+  - a supplied audit `created_xid` (F5-b: it is overwritten).
+- **Rollback.** B19-R and D15-R leave no trace. K6: a waiting reviewer proceeds after a rolled-back acceptance.
+
+#### 13.5.5 Regression runs
+
+Prototype-drift failures are separated from genuine failures. Each run uses a fresh database migrated from `main`, with the prototype as a **temporary, uncommitted** migration directory (`20261209120000_proto_r7_do_not_commit`) that is removed after the run. The worktree was verified clean afterwards.
+
+| Run (v7.4)                                                     | Files          | Tests                             | Genuine failures                                                                                                                       |
+| -------------------------------------------------------------- | -------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Baseline, unmodified `main` (22 attendance and kiosk files)    | 22/22 passed   | 402 passed                        | none                                                                                                                                   |
+| `main` + v7.4 (22 files)                                       | 19/22 passed   | 355 passed, 39 failed, 8 skipped  | **none**: every failure is classified below                                                                                            |
+| `main` + v7.4 + D-16 (22 files)                                | 19/22 passed   | 355 passed, 39 failed, 8 skipped  | **none**: identical to v7.4, so D-16 adds no failure                                                                                   |
+| `main` + v7.4 + strict B-19 (22 files)                         | 19/22 passed   | 354 passed, 40 failed, 8 skipped  | **1, the R-1 conflict:** the 4.6A "overnight sessions" review test resolves a MISSING_CLOCK_OUT and gets HTTP 500 from the strict rule |
+| `main` + v7.4, full integration suite                          | 120/126 passed | 1598 passed, 46 failed, 9 skipped | **none**: 41 classified below, plus 5 pre-existing environment failures                                                                |
+| Diagnostic: v7.4 without the two fixture-shape rules (3 files) | 1/3 passed     | 76 passed, 8 failed               | **none**: all 84 tests of `attendance-review.int-spec.ts` pass; the rest are drift or environment                                      |
+
+**Classification of every failure** (the same tests in every run):
+
+| Tests | File                                                                            | Cause                                                                                                                                                                                                                                                                                                                                                                                                             | Class                                                                                                                                       |
+| ----- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 33    | `attendance-review.int-spec.ts`                                                 | The 4.6A test helper (line 148) inserts a MISSING_CLOCK_OUT with an `event_id` but **no `session_id`**, a shape the v7.4 rule N1-c refuses. Neither `main` writer (capture, the missing-clock-out job) ever produces it. With N1-c removed (diagnostic run), the whole file passes, including every reopen, resolve, dismiss, bulk, concurrency and self-review test, so F4-b and N1 break no approved 4.6A path. | **Fixture shape**: the implementation changes the helper to give MISSING_CLOCK_OUT a session (a fixture correction, not a weaker assertion) |
+| 2     | `attendance-exception-id-migration.int-spec.ts` (v4-only upgrade; UUIDv4 paths) | The fixtures create **two OPEN MISSING_CLOCK_IN on one clock-out** (different dedupe keys), which the new unique index refuses. On `main` the only writer uses the unique key `MISSING_CLOCK_IN:<eventId>`, so the application cannot produce this state.                                                                                                                                                         | **Fixture shape**, plus a migration pre-check (§13.7) for direct-SQL data                                                                   |
+| 2     | same file (lock timeout; check detects a missing constraint)                    | The row fingerprint now includes the two new nullable columns (`created_xid`, `status_xid`), and `prisma migrate diff` reports the prototype's columns, table and indexes missing from `schema.prisma`                                                                                                                                                                                                            | **Prototype schema drift**                                                                                                                  |
+| 3     | `function-search-path-migration.int-spec.ts`                                    | `INVENTORY` is 116 and the prototype has 132; `migrate diff` drift                                                                                                                                                                                                                                                                                                                                                | **Prototype schema drift** (the designed drift alarm, §13.3)                                                                                |
+| 1     | `account-link-migration.int-spec.ts`                                            | `migrate diff --exit-code` reports the prototype's objects missing from `schema.prisma`                                                                                                                                                                                                                                                                                                                           | **Prototype schema drift**                                                                                                                  |
+| 1     | `migrations.int-spec.ts`                                                        | The audit table has the extra `audit_events_xid_stamp` trigger                                                                                                                                                                                                                                                                                                                                                    | **Prototype schema drift**                                                                                                                  |
+| 5     | `identity-bootstrap.int-spec.ts`                                                | The test runs `dist/cli/iok-cli.js`, which is not built in the local worktree. **The same 5 tests fail on unmodified `main`**; CI builds it first and passes                                                                                                                                                                                                                                                      | **Pre-existing local environment**, unrelated to the prototype                                                                              |
+| 1     | `attendance-review.int-spec.ts` (strict variant only)                           | Strict B-19 refuses a 4.6A reviewer RESOLVED of MISSING_CLOCK_OUT                                                                                                                                                                                                                                                                                                                                                 | **Genuine: decision R-1**                                                                                                                   |
+
+Vitest counts one `attendance-review` hook failure as a suite error, not as a test, so the 22-file runs report 39 failed tests for 40 listed failures.
+
+### 13.6 Final invariants and independent review
+
+**Final database invariants (v7.4):**
+
+1. **Immutable event chains.**
+   - Events are append-only.
+   - CORRECTION and VOID are MANUAL, stamped in their own transaction (`created_xid`), linear per root (unique `supersedes_event_id`), and never applied to a voided event (no un-voiding, B-4).
+   - The 24-hour bound applies (D-11).
+   - They are never recorded by an account that is or was linked to the Person.
+2. **Replacement-session integrity.** A session voided for a correction is replaced in the same transaction. The replacement:
+   - matches the live effective evidence at commit;
+   - keeps its end evidence;
+   - carries exactly the live breaks;
+   - absorbs no other live evidence.
+
+   A VOID session and its breaks never change. A recovered session (D-18 i) starts at evidence accepted in its transaction, closes at an existing orphan, and carries only the voided session's live pairs.
+
+3. **Transaction-bound markers.** Each of these is valid only in the transaction that created it:
+   - the reconstruction flag (= current top-level xid);
+   - the UNRESOLVED marker;
+   - void causes, acceptance results, exception status changes and B-19 audit rows.
+
+   All of them are stamped from `pg_current_xact_id()`, never from `xmin` (F1).
+
+4. **Function resolution.** All 132 application functions (133 with D-16) are pinned, and the closing assertion plus the committed check detect drift. Residual M-1 (public overloads or operators) depends on B13-5.
+5. **Separation of duties.** Each of these is refused for an account that **is or was** linked to the Person, using a database-maintained, append-only link history (F2):
+   - deciding a request;
+   - resolving or dismissing an exception;
+   - recording a correction or void;
+   - recording MANUAL clock or break evidence (D-16);
+   - using back-dated evidence in a reconstruction.
+
+   A resolution never changes without its status transition, and an exception's status changes at most once per transaction (F4). Account and Person ids never change (N2).
+
+6. **Concurrency.** Every guarded write takes the Person row lock in the database before reading, and writers must use READ COMMITTED. Kiosk capture ordering is unchanged (D-9).
+7. **Cross-day.** An orphan's MISSING_CLOCK_IN is dated by its effective instant, with one OPEN at most, re-raised under `root:head` when the orphan crosses a date through a correction or revert.
+8. **Exception lifecycle.**
+   - AI31 supersession and re-raise.
+   - B-19 resolution, atomic, audited and durable (N1).
+   - No capture exception on a VOID session.
+   - A MISSING_CLOCK_IN only on a live orphan.
+   - N7-6.
+
+**Independent review findings (first pass, on v7 and v7.1):**
+
+| ID  | Severity   | Finding                                                                                                                                                                                                        | Status after v7.4                                                                                                                                                                                                                     |
+| --- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | High       | B-19 and D-18 (ii) commit checks used `xmin`; a SAVEPOINT or PL/pgSQL exception block (subtransaction) bypassed them (DISMISSED without audit; forged re-raise key). Also found by the author (V7-1)           | **Fixed** (v7.1): `created_xid`/`status_xid` on exceptions stamped from `pg_current_xact_id()`; SP-1, SP-3, F1-a, F1-b refused                                                                                                        |
+| F2  | Medium     | A transient unlink (`users.person_id` NULL → act → relink, in one transaction) defeated every database separation-of-duties check. **Reproduced on unmodified `main`** (4.6A guard): not introduced by Batch B | **Fixed** in the prototype: append-only `user_person_link_history` written by a trigger on `users`; guards use `attendance_account_ever_linked`; F2-a to F2-d refused, F2-P (unrelated administrator) commits                         |
+| F3  | Medium     | A VOID LAST_CORRECTION across midnight left a wrongly dated MISSING_CLOCK_IN, and the repair was refused                                                                                                       | **Fixed**: the D-18 rule and supersession cover VOID; F3-a refused, F3-P commits                                                                                                                                                      |
+| F4  | Low/Medium | A decided exception's `resolved_by_id`, reason and time could be rewritten without a status change. **Reproduced on unmodified `main`** (4.6A guard)                                                           | **Fixed in v7.3** (v7.2 was partial; see F4-b below): refused unless the status changes, and the status changes at most once per transaction; F4-a and F4-b refused, F4-P (reopen and dismiss again in separate transactions) commits |
+| F5  | Low        | The B-19 audit row was not bound to the transaction once `xmin` was removed                                                                                                                                    | **Fixed**: `audit_events.created_xid` is stamped by a trigger and must equal the current xid; F5-a refused, F5-b (forged value overwritten)                                                                                           |
+| F6  | Info       | The function-count expectation moves                                                                                                                                                                           | 132 (133 with D-16); §13.3                                                                                                                                                                                                            |
+
+**Not reproduced by the reviewer:**
+
+- a `pg_temp` operator hijack (ignored);
+- REPEATABLE READ or SERIALIZABLE writers (refused);
+- a race committing a broken state.
+
+**Noted, outside this batch:** `iok.attendance_derivation='on'` (4.5A) is not bound to the transaction id. Recorded as a follow-up for the derivation code (Low; flag only, not a privilege).
+
+**Production-role assumptions (B13-5, not complete).** The application role must be neither superuser nor table owner, so it cannot do any of the following:
+
+- `CREATE` in `public` (the review showed a public `=` operator defeating B-19 when that is possible);
+- `ALTER TABLE … DISABLE TRIGGER`;
+- `ALTER FUNCTION … SET` or replacing guard functions;
+- `SET session_replication_role` (which also bypasses the link-history trigger).
+
+Actor ids, flags and KIOSK `received_at` are supplied by the application. The database binds them to the transaction but cannot authenticate them, so **the API remains the authorization boundary**.
+
+**Second review pass (of v7.2's fixes).** A separate reviewer re-attacked the fixes on fresh copies of the template.
+
+| ID   | Severity | Finding                                                                                                                                                                        | Status                                                                                                                      |
+| ---- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| —    | —        | F1, F3 and F5 verified fixed. F2 verified for the transient-unlink path. The `users` link-history trigger is safe on every API path                                            | —                                                                                                                           |
+| F4-b | Medium   | F4 was only partly fixed: reopening and re-deciding **in one transaction** still rewrote the resolver, reason and time of a decided exception                                  | **Fixed (v7.3):** an exception's status changes at most once per transaction (`status_xid`); F4-b refused                   |
+| N1   | Medium   | A later transaction could reopen the MISSING_CLOCK_OUT that B-19 resolved, leaving an OPEN exception on a session closed by an accepted request                                | **Fixed (v7.3):** that reopen is refused; N1-a refused, N1-P (reopen after a 4.6A dismissal) commits                        |
+| N2   | Low      | Changing `users.id` escaped the link history                                                                                                                                   | **Fixed (v7.3):** `users.id` is immutable; N2-a refused                                                                     |
+| N3   | Low/Info | The merged non-attendance guards (`overlap_authorization_guard`, `document_verifications_guard`, `qualification_verifications_guard`) still check the **current** link only    | **Pre-existing residual, outside Batch B.** Recommended for a later hardening batch, using `attendance_account_ever_linked` |
+| —    | Info     | F3 caveat: after an orphan's MISSING_CLOCK_IN is DISMISSED, a VOID of its LAST_CORRECTION must re-raise it; the service must do so (the database refuses the commit otherwise) | Service requirement (§13.8)                                                                                                 |
+| —    | Info     | The application role needs INSERT on `user_person_link_history`. Forged rows can only block an account (fail closed), never unblock one                                        | Consider a SECURITY DEFINER recorder owned by the migration role, under B13-5                                               |
+
+**Third review pass (of v7.3's fixes).** Another reviewer tried savepoints, trigger ordering, client-supplied stamps, bulk updates, upserts, `MERGE`, DELETE then INSERT, and changes to `type` or `session_id`.
+
+- **Verdict:** F4-b, N1 and N2 hold for the paths they cover, with no false refusal on any legitimate path tested:
+  - an insert followed by one status change in the same transaction;
+  - bulk updates;
+  - a rollback to a savepoint followed by a decision;
+  - a reopen in one transaction and a decision in the next.
+- **Pins:** every function's pin is intact.
+
+| ID   | Severity | Finding                                                                                                                                              | Status                                                                                                                                         |
+| ---- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| N1-b | Medium   | N1 covered reopening only. **Inserting** a new OPEN MISSING_CLOCK_OUT on a session closed by an accepted request (with a fresh dedupe key) committed | **Fixed (v7.4):** that insert is refused; N1-b refused                                                                                         |
+| N1-c | Low      | A MISSING_CLOCK_OUT could be inserted with no `session_id`, out of reach of every session check                                                      | **Fixed (v7.4):** a MISSING_CLOCK_OUT must name its session. Both `main` writers (capture, the missing-clock-out job) already do; N1-c refused |
+| N2-b | Low      | `persons.id` could change for a Person with no restricting references, detaching the link history on the Person side                                 | **Fixed (v7.4):** `persons.id` is immutable; N2-b refused                                                                                      |
+| —    | Info     | If derivation ever supersedes an exception in the same transaction as an API reopen of it, F4-b refuses the transaction                              | Implementation must keep a reopen and a derivation in separate transactions; covered by the regression runs (§13.5.5)                          |
+| —    | Info     | A MISSING_CLOCK_OUT DISMISSED **before** the acceptance stays DISMISSED (not RESOLVED, no B-19 audit row), and N1 then blocks reopening it           | Consistent with D-17 (a dismissal is kept). Recorded for the B-19 service tests                                                                |
+| —    | Info     | An unlinked account can be deleted, and a new account for the same human has no link history                                                         | Outside the database's reach: only the API and identity process can tie two accounts to one human                                              |
+
+**v7.4's fixes are verified by the author's regression cases only (N1-b, N1-c, N2-b), not yet by an independent pass.** Acceptance criterion 5 (§13.9) requires an independent review of the real migration in any case.
+
+### 13.7 Proposed migration ordering
+
+1. **Prerequisite (merged):** `20261208130000_function_search_path_hardening`.
+2. **One forward-only Batch B migration**, `<timestamp>_attendance_session_replacement`, in a single transaction, in this order:
+   1. **Pre-check (fail closed).** Confirm all of the following:
+      - no live session with an auto-closed break ends elsewhere (N7-6);
+      - at most one OPEN MISSING_CLOCK_IN per clock-out, each dated by its clock-out;
+      - no VOID or RECONSTRUCTED rows;
+      - no MISSING_CLOCK_OUT without a session (N1-c), and no two OPEN MISSING_CLOCK_IN on one clock-out (both unreachable through the application, §13.5.5);
+      - every function pinned.
+   2. **Columns and tables:**
+      - `created_xid` on `attendance_events`, `timed_sessions` and `attendance_exceptions`, plus `status_xid` on exceptions;
+      - session `origin`, `replaces_session_id` and the void columns;
+      - exception supersession reasons;
+      - `basis_head_event_id` on requests;
+      - `audit_events.created_xid`;
+      - `user_person_link_history`, with a backfill of current links.
+
+      All new columns are nullable with no default: metadata-only, with brief ACCESS EXCLUSIVE locks.
+
+   3. **Indexes:**
+      - live-only uniqueness and the chain index;
+      - the partial reconstruction indexes;
+      - the unique `result_event_id`;
+      - the unique OPEN MISSING_CLOCK_IN per clock-out.
+   4. **Helper functions:**
+      - `attendance_event_root`, `attendance_event_effective`, `attendance_reconstructing`;
+      - `attendance_missing_clock_in_applies`, `attendance_evidence_matches`;
+      - `attendance_account_ever_linked`.
+   5. **Stamping and history triggers** (events, sessions, exceptions, audit rows, the link history), with stamping folded into the guards or ordered explicitly.
+   6. **Guards rebuilt** from their latest bodies: event, session, break, exception (F4, D-18 ii), correction request.
+   7. **Database Person-lock triggers** on events, sessions, breaks and exceptions.
+   8. **The Person-level commit check** with its five constraint triggers, plus the N7-6 constraint trigger.
+   9. **The D-16 trigger** (if adopted) and the R-1 outcome.
+   10. **View amendments** (T2, T4).
+   11. **Closing assertion:** every application function pinned exactly, and the expected inventory count.
+3. **In the same PR:**
+   - `schema.prisma` updated;
+   - the drift check clean;
+   - the function check header and DEPLOYMENT D-16 values;
+   - `INVENTORY` = 132 or 133.
+
+   No data backfill beyond the current links, so it is safe on existing rows: v6.4's existing-data run showed no rejected pre-existing row. It must be re-run on the real migration.
+
+### 13.8 Exact implementation scope (only if D-14 is approved)
+
+Everything in §12.9, plus the following:
+
+- **Migration additions:**
+  - B-19's commit rule;
+  - D-15 (a) and D-18 (i) carry;
+  - D-18 (ii), with its unique index and the date rule;
+  - N7-6;
+  - the transaction stamps (`created_xid` and `status_xid` on exceptions, `created_xid` on audit rows);
+  - the account-link history and `attendance_account_ever_linked`, used by every database separation-of-duties check (F2);
+  - resolution immutability and once-per-transaction status changes (F4);
+  - durable B-19 resolution on reopen and on insert, and a MISSING_CLOCK_OUT always names its session (N1);
+  - immutable `users.id` and `persons.id` (N2);
+  - D-16 (a) (recommended).
+- **Services:**
+  - acceptance of MISSING_PUNCH CLOCK_OUT: closes the session, then resolves its OPEN MISSING_CLOCK_OUT and writes the audit row with `basis` and `correctionRequestId`, in one transaction;
+  - the CLOCK_IN void voids the session's break pairs in one transaction and raises the orphan's MISSING_CLOCK_IN;
+  - a cross-midnight correction or revert supersedes and re-raises under `root:head`;
+  - if R-2 is approved: an acceptance of MISSING_PUNCH CLOCK_IN that also voids the superseded CLOCK_IN and carries the live pairs.
+- **Unchanged and excluded** (as §12.9): K-B (D-9), frontend (4.8), 4.6B, B-3, B-4, B-10, B-11, B13-5 (an operational prerequisite, not code), and any deployment.
+
+### 13.9 Acceptance criteria and regression-test plan
+
+A Batch B PR is ready only when all of the following hold:
+
+1. **Every case of this checkpoint is an integration test** against the real migration, through the API where a route exists:
+   - the readiness scenarios (63);
+   - the savepoint cases (5);
+   - the review findings (20);
+   - D-16 (8);
+   - the barrier concurrency cases K1–K7;
+   - the §12.4 attacks;
+   - the kiosk cases K1–K8b.
+2. **Existing suites pass with no prototype drift left:**
+   - the 22 attendance and kiosk files, with only the two fixture-shape corrections of §13.5.5 (the 4.6A helper gives MISSING_CLOCK_OUT a session; the exception-id migration fixtures use one clock-out per OPEN MISSING_CLOCK_IN), each named in the PR;
+   - the full integration suite;
+   - unit tests, `pnpm verify` and E2E;
+   - `db:drift` is clean, and the function-hardening test uses the new `INVENTORY`.
+3. **The committed check** reports 0 unpinned, 0 SECURITY DEFINER and no other application objects, and the closing assertion passes on a fresh install and on an upgrade from `main`.
+4. **Paired ABBA performance** against the four unchanged thresholds, with differences reported. P4-R4 is not claimed.
+5. **An independent review of the real migration and services** finds no open Critical, High or Medium finding.
+6. **The existing-data run** (the v6.4 harness) shows no rejected pre-existing row, and the migration is reversible only by restore (documented).
+7. **The approved A1–A32 contract amendments** are applied with the implementation (D-13).
+
+### 13.10 Unresolved blocking decisions
+
+| #   | Decision                                                                                                                                                                                                                                                                                                                                       | Options                                                                                                                                                                                                                                                                                       | Recommendation                                                                                                                                  |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1 | **B-19 scope versus the approved 4.6A review API.** Is MISSING_CLOCK_OUT "resolved only" through accepted requests in the strict sense?                                                                                                                                                                                                        | (a) Positive rule only (v7.4): an accepted close must resolve, and reviewers keep 4.6A resolve and dismiss. (b) Strict: reviewer RESOLVED of MISSING_CLOCK_OUT is refused, DISMISSED stays (removes B19-A1/A2 behaviour). (c) Reviewer RESOLVED only once the session is no longer UNRESOLVED | **(a)** for Batch B: no approved behaviour is removed; revisit (c) with 4.6B approvals                                                          |
+| R-2 | **D-18 (i) under D-15 (a).** Carrying the live pairs requires the void and the recovery in one transaction                                                                                                                                                                                                                                     | (a) Add an acceptance option: accept MISSING_PUNCH CLOCK_IN together with the void of the superseded CLOCK_IN; the database already supports this (D18-P1). (b) Separate operations only: the recovered session has no breaks (unpaid breaks are not deducted), flagged for payroll review    | **(a)**                                                                                                                                         |
+| R-3 | **Scope additions from the review.** F2 (account-link history), F4 (resolution immutability, once-per-transaction status changes), N1 (durable B-19 resolution) and N2 (immutable `users.id` and `persons.id`) change the database behaviour of the merged 4.6A guard and add triggers on `users` and `persons` and a column on `audit_events` | Include in Batch B, or a separate hardening batch before it                                                                                                                                                                                                                                   | **Include in Batch B.** Batch B rebuilds these guards anyway; without F2, B-19, D-16 and every self-decision rule stay bypassable by direct SQL |
+
+Not blocking: D-16 (a), which is compatible (§13.4). B13-5 is an operational production prerequisite (D-10), not a code item, and it is not complete.
+
+### 13.11 Cleanup and recommendation
+
+- **Databases.** Every disposable database of this checkpoint was dropped. That covers:
+  - the prototype and fixture templates (`iok_r7_*`);
+  - the regression and full-suite databases;
+  - the reviewers' databases (`iok_r7_rv*`, `iok_r7_rv2*`, `iok_r7_rv3*`), which the reviewers dropped themselves;
+  - five randomly named test databases that integration files had left behind (two of them from regression runs this checkpoint stopped early).
+
+  Only the three standing local test databases (`iok_hrms_test`, `iok_hrms_e2e_test`, `iok_hrms_p46_e2e_test`) remain, and they contain no prototype object.
+
+- **Migrations.** The temporary migration directory `20261209120000_proto_r7_do_not_commit` was removed after every run and is absent. No prototype SQL was committed or deployed.
+- **Worktree.** The `main` worktree is clean at `b9287d15e1f26a2e779415afc6f421fd3e387c15`.
+- **This branch.** It changes documentation only.
+- **Not done:** no pull request, merge, deployment, manually triggered workflow, or change to rahilashraf/iok-hrms#50 or to `claude/nifty-volta-0qn5za`; no dependency change; no paid service. All data was synthetic.
+
+**Recommendation for D-14: NO-GO today; GO once the conditions below are met.**
+
+What the database design has achieved:
+
+- All three safeguards are prototyped against `main` with the merged hardening:
+  - B-19, atomic and audited;
+  - D-15 (a);
+  - D-18 (i) and (ii).
+- So are N7-6, the transaction-bound markers and the function pins.
+- Every Critical, High and Medium finding from three review passes is fixed in v7.4 and covered by a regression case.
+- No regression failure is genuine except the R-1 conflict, which appears only in the strict variant.
+
+Why it is not yet ready to implement:
+
+1. **R-1, R-2 and R-3 (§13.10) are open Owner decisions** that change the implementation scope.
+2. **The v7.4 fix for the third pass's Medium (N1-b) is verified by the author's regression cases only.** It needs a short independent check, which can be the first step of the implementation's independent review (§13.9 criterion 5). Until then, it is not presented as independently verified.
+
+**Proposed conditions for approving D-14:**
+
+- (a) The Owner decides R-1 to R-3. The recommendations are R-1 (a), R-2 (a) and R-3 include.
+- (b) The Owner adopts D-16 (a), which is compatible.
+- (c) The implementation follows §13.7 to §13.9 exactly, including the two named fixture corrections, the pre-checks and the independent verification of v7.4's fixes.
+
+**Separate production prerequisites, not implementation blockers:**
+
+- **B13-5 role separation is not complete.** It remains a separate production prerequisite (D-10), together with the residual M-1 and the production-role assumptions in §13.6.
+- **P4-R4 is not claimed complete**, and the four performance thresholds are unchanged.

@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v, with D-14 still not approved); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -621,6 +621,34 @@ Under D-19 (§0t) the Owner authorized a **narrowly scoped database-function har
 - **Out of scope unless separately authorized:** revoking TEMP from the runtime role and broader role separation (B13-5); the Batch B prototype and its session-replacement guards.
 - **Required:** an independent security review, with blocking findings resolved; migration, unit, integration, regression, applicable browser tests, dependency audit and a full-history secret scan; paired performance comparisons if measured paths change. $0. The four gates and P4-R4 stay open under §0n.
 - **Delivery:** one Draft PR from the verified latest `main`. No merge, deploy, change to PR #50, Batch B implementation or 4.8.
+
+## 0v. Batch 4.6-min B final implementation-readiness gate (2026-12-09)
+
+The Owner authorized only the readiness checkpoint: verification, prototype tests, a security review and documentation. **D-14 is not approved, and no implementation is authorized.** The full record is BATCH-4.6MIN-B-DESIGN §13 (on the design branch).
+
+- **Baseline:** `main` is `b9287d1` (rahilashraf/iok-hrms#57 merged). Its automatic post-merge CI succeeded on every job. Every prototype function is pinned and complies with the merged closing assertion.
+- **D-16:** compatible. No legitimate MANUAL flow on `main` records clock or break evidence with the Person's own account. Option (a) was prototyped, with no regression failure. **Recommended: adopt (a).**
+- **Prototyped and tested (v7.4, synthetic data, disposable databases, not committed):**
+  - B-19, D-15 (a) and D-18 (i) and (ii);
+  - N7-6, the transaction-bound markers, and function pins with drift detection.
+  - Results: 63 scenarios, 5 savepoint cases, 20 review-finding cases, 7 concurrency cases and 8 D-16 cases.
+  - The attendance and kiosk regressions and the full integration suite show no genuine failure besides R-1's strict variant. Drift, fixture-shape and pre-existing environment failures are classified separately.
+- **Review:** three independent review passes. Every Critical, High and Medium finding is fixed in the prototype, among them:
+  - F1, a savepoint bypass;
+  - F2, a transient unlink, which also affects `main`;
+  - F3;
+  - F4-b;
+  - N1 and N1-b, the durability of the B-19 resolution.
+
+  The v7.4 fix for N1-b still needs an independent check.
+
+- **Open decisions (blocking D-14):**
+  - **R-1: B-19 scope against the approved 4.6A reviewer RESOLVE.** Recommended: (a) the positive rule only, with no approved behaviour removed.
+  - **R-2: D-18 (i) under D-15 (a)** needs the CLOCK_IN void and the recovery in one transaction. Recommended: (a) a combined acceptance option.
+  - **R-3: include the review hardening in Batch B.** That is F2's link history and F4/N1/N2's exception and id rules, which alter the merged 4.6A guard and add triggers on `users` and `persons` and a column on `audit_events`. Recommended: include.
+- **Recommendation:** NO-GO for D-14 until R-1 to R-3 are decided. Then GO on the conditions in BATCH-4.6MIN-B-DESIGN §13.11.
+- **Not complete:** B13-5 role separation, which remains a separate production prerequisite (D-10), and P4-R4. The four performance gates are unchanged.
+- **Boundaries:** no implementation PR, merge or deploy; no change to PR #50; no 4.8; $0.
 
 ## 1. Decisions
 
