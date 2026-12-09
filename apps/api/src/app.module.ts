@@ -22,6 +22,7 @@ import { AttendanceReviewModule } from './attendance-review/attendance-review.mo
 import { KioskModule } from './kiosk/kiosk.module.js';
 import { AttendanceCaptureModule } from './attendance-capture/attendance-capture.module.js';
 import { AttendanceJobsModule } from './attendance-jobs/attendance-jobs.module.js';
+import { AttendanceCorrectionModule } from './attendance-correction/attendance-correction.module.js';
 import { ManualAttendanceModule } from './attendance-manual/manual-attendance.module.js';
 import { NotificationsModule } from './notifications/notifications.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -75,6 +76,7 @@ export class AppModule {
         AttendanceCaptureModule,
         AttendanceJobsModule,
         ManualAttendanceModule,
+        AttendanceCorrectionModule,
         NotificationsModule,
         DocumentsModule.forRoot(
           options.documentStore !== undefined ? { store: options.documentStore } : {},

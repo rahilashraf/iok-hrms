@@ -17,6 +17,7 @@ export const ATTENDANCE_CORRECTION_ROUTES = {
   withdraw: (id: string) => `/me/attendance/correction-requests/${id}/withdraw`,
   list: '/attendance/correction-requests',
   reject: (id: string) => `/attendance/correction-requests/${id}/reject`,
+  accept: (id: string) => `/attendance/correction-requests/${id}/accept`,
 } as const;
 
 export const ATTENDANCE_CORRECTION_KINDS = [
@@ -87,6 +88,24 @@ export const attendanceCorrectionRejectSchema = z.strictObject({
 });
 export type AttendanceCorrectionReject = z.infer<typeof attendanceCorrectionRejectSchema>;
 
+/**
+ * Batch 4.6-min B: `POST /attendance/correction-requests/:id/accept` (BATCH-4.6MIN-B-DESIGN §3.6,
+ * §14.3). `voidClockIn` is only for a `MISSING_PUNCH` `CLOCK_IN` request: it voids the CLOCK_IN
+ * chain rooted at `eventId` (which starts the live CLOSED session at `sessionVersion`) and
+ * recovers the session from the accepted instant in the same transaction, carrying its breaks.
+ */
+export const attendanceCorrectionAcceptSchema = z.strictObject({
+  version: z.number().int().min(1),
+  reason: attendanceReviewReasonSchema,
+  voidClockIn: z
+    .strictObject({
+      eventId: z.uuid(),
+      sessionVersion: z.number().int().min(1),
+    })
+    .optional(),
+});
+export type AttendanceCorrectionAccept = z.infer<typeof attendanceCorrectionAcceptSchema>;
+
 const cursorSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
@@ -142,3 +161,21 @@ export const attendanceCorrectionListSchema = z.strictObject({
   nextCursor: cursorSchema.nullable(),
 });
 export type AttendanceCorrectionList = z.infer<typeof attendanceCorrectionListSchema>;
+
+/** The accept response (§3.6; the combined fields of §14.3 are null without `voidClockIn`). */
+export const attendanceCorrectionAcceptResponseSchema = z.strictObject({
+  request: attendanceCorrectionRequestSchema,
+  /** The decider's CORRECTION (WRONG_TIME) or new MANUAL evidence (MISSING_PUNCH). */
+  resultEventId: z.uuid(),
+  /** The session made VOID, if any (a replacement, or the combined CLOCK_IN void). */
+  voidedSessionId: z.uuid().nullable(),
+  /** The RECONSTRUCTED session (replacement or recovery), or the session closed in place. */
+  sessionId: z.uuid().nullable(),
+  /** Combined operation only (§14.3). */
+  voidEventId: z.uuid().nullable(),
+  recoveredSessionId: z.uuid().nullable(),
+  carriedBreakCount: z.number().int().nonnegative().nullable(),
+});
+export type AttendanceCorrectionAcceptResponse = z.infer<
+  typeof attendanceCorrectionAcceptResponseSchema
+>;

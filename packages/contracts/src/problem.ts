@@ -144,6 +144,38 @@ export const ERROR_CODES = [
   'CORRECTION_REQUEST_LIMIT',
   /** Deciding on one's own correction request (PERMISSIONS §4; no override). */
   'SELF_APPROVAL',
+  // Batch 4.6-min B: event correction, void and session replacement (BATCH-4.6MIN-B-DESIGN §5.6,
+  // §12.2 A19, §14.5). Nothing is written on any of these refusals.
+  /** The named event is not the current head of its chain (correct or void the head). */
+  'ALREADY_SUPERSEDED',
+  /** The evidence belongs to an OPEN session: close the session first. */
+  'ATTENDANCE_SESSION_OPEN',
+  /** The evidence was voided; un-voiding is not supported (B-4). */
+  'EVENT_VOIDED',
+  /** This void is not supported (a CLOCK_OUT or BREAK_END of a session; B-3). */
+  'VOID_NOT_SUPPORTED',
+  /** A LAST_CORRECTION void with no correction to revert. */
+  'NO_CORRECTION_TO_REVERT',
+  /** The evidence belongs to no live session (it was left by a void). */
+  'EVENT_NOT_IN_SESSION',
+  /** The change would move a session's start to another date (B-9). */
+  'ATTENDANCE_DATE_CHANGE',
+  /** The result would overlap another session of the Person (D-8). */
+  'ATTENDANCE_OVERLAP',
+  /** More than one session or orphan could be the target of an accepted missing punch. */
+  'ATTENDANCE_CORRECTION_AMBIGUOUS',
+  /** The request or evidence has no supported correction in this batch. */
+  'CORRECTION_NOT_APPLICABLE',
+  /** The evidence named in the request changed after it was submitted (D-3). */
+  'CORRECTION_REQUEST_STALE',
+  /** A corrected or accepted instant is more than 24 hours from the original (B-15, D-11). */
+  'CORRECTION_OUT_OF_RANGE',
+  /** The session changed since it was read (version), or the derivation changed (approvals). */
+  'ATTENDANCE_CHANGED',
+  /** The policy revisions at the recovered start differ from the voided session's (C-1). */
+  'ATTENDANCE_POLICY_CHANGED',
+  /** A standalone recovery would drop break pairs that a CLOCK_IN void voided (C-2). */
+  'RECOVERY_BREAKS_VOIDED',
   /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
   /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */

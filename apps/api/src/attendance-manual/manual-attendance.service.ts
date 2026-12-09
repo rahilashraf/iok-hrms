@@ -5,14 +5,8 @@ import {
   manualAttendanceEventResponseSchema,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
-import { historicalProgramCoveredSql } from '../attendance/assignment-context.js';
 import { raiseException } from '../attendance/attendance-exceptions.js';
-import {
-  datesBetween,
-  loadPolicyFacts,
-  organizationRevisionFromFacts,
-  resolveFromFacts,
-} from '../attendance/policy-resolution.js';
+import { datesBetween } from '../attendance/policy-resolution.js';
 import { requestRecompute } from '../attendance/recompute-requests.js';
 import {
   LINK_HISTORY_UNVERIFIED,
@@ -28,21 +22,26 @@ import { IdempotencyService } from '../common/idempotency/idempotency.service.js
 import { localDate } from '../common/local-date.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { uuid7 } from '../scheduling/uuid7.js';
+import { latestEffectiveInstant } from '../attendance-correction/evidence.js';
 import {
   assertReaches,
-  assignmentCoveredSql,
   type Coverage,
   coverageFor,
   minorOkSql,
   nonSelf,
 } from '../workforce/scope-coverage.js';
+import {
+  authorizeDates,
+  manualEligibility,
+  NOT_FOUND,
+  sessionRules,
+  timeZone,
+} from './manual-authority.js';
 
 type Tx = Prisma.TransactionClient;
 type ManualType = ManualAttendanceEventRequest['type'];
 
-const NOT_FOUND = 'Person not found.';
 const SELF_ENTRY_DETAIL = 'You cannot record your own attendance. Use a correction request.';
-const PHYSICAL_TYPES = ['CLOCK_IN', 'CLOCK_OUT', 'BREAK_START', 'BREAK_END'] as const;
 const iso = (d: Date) => d.toISOString();
 const dateOf = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -53,6 +52,8 @@ interface SessionRow {
   start_at: Date;
   horizon_at: Date;
   long_session_minutes: number | null;
+  /** Batch 4.6-min B: CAPTURE, or RECONSTRUCTED by a correction (absent on the OPEN query). */
+  origin?: string;
 }
 
 /**
@@ -76,10 +77,11 @@ interface SessionRow {
  * ORGANIZATION scope; an age-protected Person also needs `workforce.read_minors`. A Person the
  * caller cannot reach is `404`, whatever the reason.
  *
- * **Chronology (4.3-Q6, 4.3B-D1):** the instant must be in the past and strictly after the
- * Person's latest PHYSICAL evidence (clock and break events; the `SESSION_ABANDONED` and
- * `SESSION_UNRESOLVED` markers are not physical punches); nothing is ever inserted before later
- * evidence (`409 ATTENDANCE_CHRONOLOGY`, a correction is Batch 4.6). A CLOCK_OUT closes the OPEN
+ * **Chronology (4.3-Q6, 4.3B-D1; Batch 4.6-min B decision B-8):** the instant must be in the past
+ * and strictly after the latest **effective instant of live** PHYSICAL evidence (clock and break
+ * events after their corrections and voids; the `SESSION_ABANDONED` and `SESSION_UNRESOLVED`
+ * markers are not physical punches); nothing is ever inserted before later evidence
+ * (`409 ATTENDANCE_CHRONOLOGY`; back-dated evidence only through an accepted correction request). A CLOCK_OUT closes the OPEN
  * session or, failing one, the latest UNRESOLVED session, at or before its recorded horizon; an
  * abandoned session followed by a later clock-in can therefore never be closed here.
  */
@@ -175,10 +177,7 @@ export class ManualAttendanceService {
     const open = await tx.$queryRaw<SessionRow[]>`
       SELECT id, status::text AS status, local_date, start_at, horizon_at, long_session_minutes
       FROM timed_sessions WHERE person_id = ${personId}::uuid AND status = 'OPEN' FOR UPDATE`;
-    const latest = await tx.$queryRaw<{ at: Date | null }[]>`
-      SELECT max(occurred_at) AS at FROM attendance_events
-      WHERE person_id = ${personId}::uuid AND type = ANY(${[...PHYSICAL_TYPES]}::attendance_event_type[])`;
-    const latestPhysical = latest[0]?.at ?? null;
+    const latestPhysical = await latestEffectiveInstant(tx, personId);
     const chronology = () =>
       new AppException('ATTENDANCE_CHRONOLOGY', {
         detail:
@@ -267,7 +266,8 @@ export class ManualAttendanceService {
     let session = open;
     if (!session) {
       const rows = await c.tx.$queryRaw<SessionRow[]>`
-        SELECT id, status::text AS status, local_date, start_at, horizon_at, long_session_minutes
+        SELECT id, status::text AS status, local_date, start_at, horizon_at, long_session_minutes,
+               origin
         FROM timed_sessions WHERE person_id = ${c.personId}::uuid AND status <> 'VOID'
         ORDER BY start_at DESC LIMIT 1 FOR UPDATE`;
       const last = rows[0];
@@ -286,6 +286,14 @@ export class ManualAttendanceService {
       datesBetween(dateOf(session.local_date), c.eventDate),
     );
     if (c.at.getTime() <= session.start_at.getTime()) throw chronology();
+    // Batch 4.6-min B (v5 V4-9, enforced by the database): a session rebuilt by a correction is
+    // closed only by an accepted MISSING_PUNCH CLOCK_OUT request, never by manual entry.
+    if (session.origin === 'RECONSTRUCTED') {
+      throw new AppException('ATTENDANCE_CHRONOLOGY', {
+        detail:
+          'This session was rebuilt by a correction. Only an accepted correction request can close it.',
+      });
+    }
     if (c.at.getTime() > session.horizon_at.getTime()) {
       throw new AppException('SESSION_MAX_EXCEEDED', {
         detail: 'This time is after the latest end this session can have (its maximum length).',
@@ -483,119 +491,6 @@ function response(
     localDate: c.eventDate,
     sessionId,
     sessionStatus,
-  };
-}
-
-async function timeZone(tx: Tx): Promise<string> {
-  const org = await tx.$queryRaw<{ tz: string }[]>`
-    SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-  return org[0]?.tz ?? 'America/Toronto';
-}
-
-/**
- * `attendance.manage` over every assignment of the Person in effect on each date, or
- * ORGANIZATION scope (4.3-Q6). PROGRAM scope counts through the program recorded on that date
- * (exactly one reliable program; Batch 4.1A S4, conservative); ASSIGNED_PEOPLE through
- * supervision on that date. No assignment in effect: ORGANIZATION only. Nothing covered: 404
- * (nothing is revealed); partly covered: 403.
- */
-async function authorizeDates(
-  tx: Tx,
-  manage: Coverage,
-  personId: string,
-  tz: string,
-  dates: readonly string[],
-): Promise<void> {
-  if (manage.org) return;
-  let total = 0;
-  let covered = 0;
-  // A date with no assignment in effect needs ORGANIZATION scope (4.3-Q6).
-  let unassignedDate = false;
-  for (const d of new Set(dates)) {
-    const rows = await tx.$queryRaw<{ covered: boolean }[]>`
-      SELECT (${assignmentCoveredSql({ ...manage, programs: [] }, 'a', d)}
-              OR ${historicalProgramCoveredSql(manage.programs, 'a', tz, d)}) AS covered
-      FROM assignments a JOIN engagements e ON e.id = a.engagement_id
-      WHERE a.person_id = ${personId}::uuid AND a.status = 'ACTIVE' AND e.status = 'ACTIVE'
-        AND a.start_date <= ${d}::date AND (a.end_date IS NULL OR a.end_date >= ${d}::date)
-        AND e.start_date <= ${d}::date AND (e.end_date IS NULL OR e.end_date >= ${d}::date)`;
-    if (rows.length === 0) unassignedDate = true;
-    total += rows.length;
-    covered += rows.filter((r) => r.covered).length;
-  }
-  if (covered === 0) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
-  if (covered < total || unassignedDate) {
-    throw new AccessRefusal(
-      'FORBIDDEN',
-      'This entry affects assignments outside your authority. It needs attendance authority over every affected assignment, or organization-wide.',
-      {
-        action: 'access.denied',
-        details: { required: ['attendance.manage'], where: 'attendance_event_all_assignments' },
-        subject: { type: 'workforce.person', id: personId },
-      },
-    );
-  }
-}
-
-/**
- * The Person may have manual TIMED evidence at that instant: at least one assignment in effect
- * on its date whose policy (resolved with the assignment's context at the instant) is TIMED and
- * lists MANUAL among its recording methods. Returns those policy revisions.
- */
-async function manualEligibility(
-  tx: Tx,
-  personId: string,
-  date: string,
-  at: Date,
-): Promise<string[]> {
-  const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT a.id FROM assignments a JOIN engagements e ON e.id = a.engagement_id
-    WHERE a.person_id = ${personId}::uuid AND a.status = 'ACTIVE' AND e.status = 'ACTIVE'
-      AND a.start_date <= ${date}::date AND (a.end_date IS NULL OR a.end_date >= ${date}::date)
-      AND e.start_date <= ${date}::date AND (e.end_date IS NULL OR e.end_date >= ${date}::date)
-    ORDER BY a.id`;
-  const revisions = new Set<string>();
-  if (rows.length > 0) {
-    const facts = await loadPolicyFacts(tx, {
-      assignmentIds: rows.map((r) => r.id),
-      from: date,
-      to: date,
-    });
-    for (const { id } of rows) {
-      const outcome = resolveFromFacts(facts, id, date, at);
-      if (!outcome.ok) continue;
-      const { mode, rules } = outcome.resolution;
-      if (mode === 'TIMED' && rules.recordingMethods.includes('MANUAL')) {
-        revisions.add(outcome.resolution.revisionId);
-      }
-    }
-  }
-  if (revisions.size === 0) {
-    throw new AppException('ACTION_NOT_PERMITTED', {
-      detail:
-        'No assignment of this Person allowed manually recorded timed attendance at that time.',
-    });
-  }
-  return [...revisions].sort();
-}
-
-/** P4-D29 / 4.3-Q3: ORGANIZATION session rules on the start date; fail closed. */
-async function sessionRules(
-  tx: Tx,
-  date: string,
-): Promise<{ revisionId: string; maxSessionMinutes: number; longSessionMinutes: number | null }> {
-  const facts = await loadPolicyFacts(tx, { assignmentIds: [], from: date, to: date });
-  const outcome = organizationRevisionFromFacts(facts, date);
-  const session = outcome.ok ? outcome.revision?.rules.session : undefined;
-  if (!outcome.ok || !outcome.revision || !session) {
-    throw new AppException('SESSION_RULES_UNAVAILABLE', {
-      detail: 'The organization attendance policy for that date has no session rules.',
-    });
-  }
-  return {
-    revisionId: outcome.revision.id,
-    maxSessionMinutes: session.maxSessionMinutes,
-    longSessionMinutes: session.longSessionMinutes,
   };
 }
 
