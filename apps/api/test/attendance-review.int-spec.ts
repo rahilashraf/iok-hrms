@@ -1983,7 +1983,7 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       expect(corr(await reject(owner, r.id)).status).toBe('REJECTED');
     });
 
-    it('rejection of WRONG_ASSIGNMENT and OTHER is allowed; there is no accept route (D5)', async () => {
+    it('rejection of WRONG_ASSIGNMENT and OTHER is allowed; accepting them is refused (D5, B-11)', async () => {
       const r = corr(
         await create(e.actor, {
           kind: 'OTHER',
@@ -1993,10 +1993,17 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
         }),
         201,
       );
+      // Batch 4.6-min B added the accept route; OTHER stays non-acceptable and nothing changes.
       problem(
-        await call(owner, 'post', `/attendance/correction-requests/${r.id}/accept`, { version: 1 }),
-        404,
-        'ROUTE_NOT_FOUND',
+        await call(
+          owner,
+          'post',
+          `/attendance/correction-requests/${r.id}/accept`,
+          { version: 1, reason: 'Synthetic decision' },
+          randomUUID(),
+        ),
+        409,
+        'CORRECTION_NOT_APPLICABLE',
       );
       expect(corr(await reject(schoolRev, r.id)).status).toBe('REJECTED');
     });

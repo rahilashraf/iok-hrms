@@ -25,6 +25,7 @@ import { uuid7 } from '../scheduling/uuid7.js';
 import { assignmentValidOnDateSql } from '../attendance-read/attendance-read-access.js';
 import {
   assertReaches,
+  type Coverage,
   coverageFor,
   minorOkSql,
   nonSelf,
@@ -49,7 +50,7 @@ const INVALID_SUBJECT =
 const PHYSICAL = ['CLOCK_IN', 'CLOCK_OUT', 'BREAK_START', 'BREAK_END'];
 const UNAVAILABLE = 'Attendance is temporarily unavailable. Try again later.';
 
-interface RequestRow {
+export interface RequestRow {
   id: string;
   person_id: string;
   requested_by_user_id: string;
@@ -64,13 +65,14 @@ interface RequestRow {
   decided_at: Date | null;
   decision_reason: string | null;
   decided_by_id: string | null;
+  basis_head_event_id: string | null;
   /** Age-protected on the reader's today (reviewer list only; never returned). */
   protected?: boolean;
 }
 
 const COLUMNS = Prisma.sql`r.id, r.person_id, r.requested_by_user_id, r.local_date,
   r.kind::text AS kind, r.proposed, r.reason, r.status::text AS status, r.version, r.created_at,
-  r.withdrawn_at, r.decided_at, r.decision_reason, r.decided_by_id`;
+  r.withdrawn_at, r.decided_at, r.decision_reason, r.decided_by_id, r.basis_head_event_id`;
 
 /** The dates whose assignments a request concerns (its date; D1 on that date). */
 const requestDates = (r: string) => Prisma.sql`SELECT ${Prisma.raw(r)}.local_date AS d`;
@@ -90,7 +92,8 @@ const requestDates = (r: string) => Prisma.sql`SELECT ${Prisma.raw(r)}.local_dat
  * - **Never the requester** (no override, not even ORGANIZATION or the Owner): the deciding
  *   account must differ from the requesting one and must not be linked to the Person
  *   (`403 SELF_APPROVAL`, audited); a trigger refuses the same.
- * - **Accept** is Batch 4.6-min B (no route).
+ * - **Accept** is Batch 4.6-min B (correction-acceptance.service.ts); it shares
+ *   {@link lockDecision} with reject.
  */
 @Injectable()
 export class CorrectionRequestsService {
@@ -162,12 +165,18 @@ export class CorrectionRequestsService {
         `You already have ${ATTENDANCE_CORRECTION_OPEN_MAX} open correction requests. Withdraw one or wait for a decision.`,
       );
     }
+    // B-6 (A10, A11): a WRONG_TIME request records the chain head it was made against; accept
+    // refuses it once the head has changed (`409 CORRECTION_REQUEST_STALE`).
+    const basis =
+      body.kind === 'WRONG_TIME'
+        ? Prisma.sql`(attendance_event_effective(${body.proposed.eventId}::uuid)).head_id`
+        : Prisma.sql`NULL::uuid`;
     const rows = await tx.$queryRaw<RequestRow[]>`
       INSERT INTO attendance_correction_requests AS r (id, person_id, requested_by_user_id,
-        local_date, kind, proposed, reason, created_at, updated_at)
+        local_date, kind, proposed, reason, basis_head_event_id, created_at, updated_at)
       VALUES (${uuid7(now.getTime())}::uuid, ${personId}::uuid, ${auth.user.id}::uuid, ${body.localDate}::date,
         ${body.kind}::attendance_correction_kind, ${JSON.stringify(body.proposed)}::jsonb,
-        ${body.reason}, ${now}::timestamptz, ${now}::timestamptz)
+        ${body.reason}, ${basis}, ${now}::timestamptz, ${now}::timestamptz)
       RETURNING ${COLUMNS}`;
     const row = rows[0]!;
     await this.audit.record(
@@ -275,10 +284,17 @@ export class CorrectionRequestsService {
       case 'MISSING_PUNCH':
         pastOnDate('occurredAt', body.proposed.occurredAt);
         return;
-      case 'WRONG_TIME':
+      case 'WRONG_TIME': {
         await ownEvent(body.proposed.eventId, true);
+        // Batch 4.6-min B: voided evidence has nothing to correct (its basis would be the VOID).
+        const live = await tx.$queryRaw<{ voided: boolean }[]>`
+          SELECT (attendance_event_effective(${body.proposed.eventId}::uuid)).voided AS voided`;
+        if (live[0]?.voided !== false) {
+          throw new AccessRefusal('EVENT_VOIDED', 'This attendance record was voided.');
+        }
         pastOnDate('correctedOccurredAt', body.proposed.correctedOccurredAt);
         return;
+      }
       case 'WRONG_ASSIGNMENT': {
         const rows = await tx.$queryRaw<{ ok: boolean }[]>`
           SELECT EXISTS (SELECT 1 FROM assignments a
@@ -456,58 +472,14 @@ export class CorrectionRequestsService {
       auth,
       [],
       async (tx, grants) => {
-        const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
-          'attendance.manage',
-          'workforce.read_minors',
-        ] as const);
-        const manage = cov['attendance.manage'];
-        assertReaches(manage, 'attendance.manage', 'attendance_correction_request');
-        const owner = await tx.$queryRaw<{ person_id: string; requested_by_user_id: string }[]>`
-          SELECT person_id, requested_by_user_id FROM attendance_correction_requests
-          WHERE id = ${id}::uuid`;
-        const o = owner[0];
-        if (!o) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
-        // Never the requester: neither the requesting account nor an account linked to the
-        // Person (PERMISSIONS-AND-SCOPES §4; no override, whatever the caller's scope).
-        // D3 with history: an account ever linked to the Person, or one whose link history
-        // cannot be verified, is refused too (self-links.ts).
-        const tz = await organizationTimeZone(tx);
-        const today = localDate(this.clock.now(), tz);
-        const decidable = async (): Promise<boolean> => {
-          const ok = await tx.$queryRaw<{ ok: boolean }[]>`
-            SELECT (p.status <> 'MERGED'
-                    AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`r.person_id`, today)}
-                    AND ${allAssignmentsCoveredSql(manage, Prisma.sql`r.person_id`, requestDates('r'), tz)}) AS ok
-            FROM attendance_correction_requests r JOIN persons p ON p.id = r.person_id
-            WHERE r.id = ${id}::uuid`;
-          return ok[0]?.ok === true;
-        };
-        const self = await selfLinks(tx, auth.user.id);
-        const requester = o.requested_by_user_id === auth.user.id;
-        const basis = requester
-          ? 'requester'
-          : selfBasis(self, o.person_id, await unattributedPersons(tx, [o.person_id]));
-        if (basis !== null) {
-          // Review F4: the requester and the current link come first (the approved order); a
-          // history or unverified refusal never reveals a request the caller cannot see.
-          if ((basis === 'history' || basis === 'unverified') && !(await decidable())) {
-            throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
-          }
-          throw new AccessRefusal(
-            'SELF_APPROVAL',
-            basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_DECISION,
-            {
-              action: 'access.denied',
-              details: { required: ['attendance.manage'], where: 'self_decision', basis },
-              subject: { type: 'attendance_correction_request', id },
-            },
-          );
-        }
-        await tx.$queryRaw`SELECT id FROM persons WHERE id = ${o.person_id}::uuid FOR NO KEY UPDATE`;
-        const row = (await lockRow(tx, id))!;
-        if (!(await decidable())) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
-        if (row.version !== body.version) throw stale();
-        if (row.status !== 'SUBMITTED') throw closed();
+        const { row, personId, today } = await lockDecision(
+          tx,
+          auth,
+          grants,
+          id,
+          body.version,
+          this.clock.now(),
+        );
         const now = this.clock.now();
         const updated = await tx.$queryRaw<RequestRow[]>`
           UPDATE attendance_correction_requests r SET status = 'REJECTED',
@@ -535,14 +507,14 @@ export class CorrectionRequestsService {
         // A failed write rolls the rejection back and is a generic 503: nothing is released.
         try {
           const prot = await tx.$queryRaw<{ protected: boolean }[]>`
-            SELECT ${protectedPersonSql(Prisma.sql`${o.person_id}::uuid`, today)} AS protected`;
+            SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, today)} AS protected`;
           if (prot[0]?.protected === true) {
             await this.audit.record(
               {
                 action: 'attendance.correction_request.protected_viewed',
                 outcome: 'SUCCESS',
                 actor: { type: 'USER', userId: auth.user.id },
-                subject: { type: 'person', id: o.person_id },
+                subject: { type: 'person', id: personId },
                 details: { view: 'attendance_correction_requests', operation: 'reject', items: 1 },
               },
               tx,
@@ -556,6 +528,86 @@ export class CorrectionRequestsService {
       { lock: 'shared' },
     );
   }
+}
+
+/** What a decider may act on: the locked request and the decider's coverage (reject and accept). */
+export interface Decision {
+  readonly row: RequestRow;
+  readonly personId: string;
+  readonly manage: Coverage;
+  readonly tz: string;
+  readonly today: string;
+}
+
+/**
+ * The decision preamble shared by reject and accept (the Batch A order, review F4): `attendance.manage`
+ * reaching anything, the request (`404`), never the requester or an account ever linked to the Person
+ * (`403 SELF_APPROVAL`, audited; history and unverifiable links fail closed and never reveal a request
+ * the caller cannot see), the Person row (`FOR NO KEY UPDATE`) and the request row (`FOR UPDATE`), D1
+ * coverage and age protection (`404`), the version (`409 CONFLICT`) and the state
+ * (`409 CORRECTION_REQUEST_STATE`).
+ */
+export async function lockDecision(
+  tx: Tx,
+  auth: AuthContext,
+  grants: readonly EffectiveGrant[],
+  id: string,
+  version: number,
+  now: Date,
+): Promise<Decision> {
+  const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
+    'attendance.manage',
+    'workforce.read_minors',
+  ] as const);
+  const manage = cov['attendance.manage'];
+  assertReaches(manage, 'attendance.manage', 'attendance_correction_request');
+  const owner = await tx.$queryRaw<{ person_id: string; requested_by_user_id: string }[]>`
+    SELECT person_id, requested_by_user_id FROM attendance_correction_requests
+    WHERE id = ${id}::uuid`;
+  const o = owner[0];
+  if (!o) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+  // Never the requester: neither the requesting account nor an account linked to the
+  // Person (PERMISSIONS-AND-SCOPES §4; no override, whatever the caller's scope).
+  // D3 with history: an account ever linked to the Person, or one whose link history
+  // cannot be verified, is refused too (self-links.ts).
+  const tz = await organizationTimeZone(tx);
+  const today = localDate(now, tz);
+  const decidable = async (): Promise<boolean> => {
+    const ok = await tx.$queryRaw<{ ok: boolean }[]>`
+      SELECT (p.status <> 'MERGED'
+              AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`r.person_id`, today)}
+              AND ${allAssignmentsCoveredSql(manage, Prisma.sql`r.person_id`, requestDates('r'), tz)}) AS ok
+      FROM attendance_correction_requests r JOIN persons p ON p.id = r.person_id
+      WHERE r.id = ${id}::uuid`;
+    return ok[0]?.ok === true;
+  };
+  const self = await selfLinks(tx, auth.user.id);
+  const requester = o.requested_by_user_id === auth.user.id;
+  const basis = requester
+    ? 'requester'
+    : selfBasis(self, o.person_id, await unattributedPersons(tx, [o.person_id]));
+  if (basis !== null) {
+    // Review F4: the requester and the current link come first (the approved order); a
+    // history or unverified refusal never reveals a request the caller cannot see.
+    if ((basis === 'history' || basis === 'unverified') && !(await decidable())) {
+      throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+    }
+    throw new AccessRefusal(
+      'SELF_APPROVAL',
+      basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_DECISION,
+      {
+        action: 'access.denied',
+        details: { required: ['attendance.manage'], where: 'self_decision', basis },
+        subject: { type: 'attendance_correction_request', id },
+      },
+    );
+  }
+  await tx.$queryRaw`SELECT id FROM persons WHERE id = ${o.person_id}::uuid FOR NO KEY UPDATE`;
+  const row = (await lockRow(tx, id))!;
+  if (!(await decidable())) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+  if (row.version !== version) throw stale();
+  if (row.status !== 'SUBMITTED') throw closed();
+  return { row, personId: o.person_id, manage, tz, today };
 }
 
 async function lockRow(tx: Tx, id: string): Promise<RequestRow | null> {

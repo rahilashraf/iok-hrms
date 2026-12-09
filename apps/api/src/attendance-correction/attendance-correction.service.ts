@@ -70,13 +70,13 @@ const SELF_ENTRY_DETAIL =
 const iso = (d: Date) => d.toISOString();
 
 /** What the caller asked for, normalized. */
-type Change =
+export type Change =
   | { readonly kind: 'CORRECT'; readonly at: Date; readonly reason: string }
   | { readonly kind: 'REVERT'; readonly reason: string }
   | { readonly kind: 'VOID'; readonly reason: string };
 
 /** The target and where it lives, read under the Person lock. */
-interface Target {
+export interface Target {
   readonly chain: Chain;
   readonly session: SessionRow | null;
   readonly breaks: readonly BreakRow[];
@@ -200,13 +200,9 @@ export class AttendanceCorrectionService {
       SELECT ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`${personId}::uuid`, localDate(now, tz))} AS ok`;
     if (minors[0]?.ok !== true) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
 
-    // Read under the Person lock: the chain, its live session and that session's breaks.
-    const chain = await loadChain(tx, eventId);
-    if (!chain) throw new AccessRefusal('NOT_FOUND', EVENT_NOT_FOUND);
-    const physical = (PHYSICAL_TYPES as readonly string[]).includes(chain.rootType);
-    const session = physical ? await liveSessionOfRoot(tx, chain.rootId) : null;
-    const breaks = session ? await breaksOf(tx, session.id) : [];
-    const target: Target = { chain, session, breaks };
+    const target = await this.loadTarget(tx, eventId);
+    if (!target) throw new AccessRefusal('NOT_FOUND', EVENT_NOT_FOUND);
+    const { chain } = target;
 
     // §3.3 order (review R9): authority over every affected date of the old and the proposed
     // session first, so no refusal reveals evidence on a date the caller does not cover.
@@ -241,12 +237,22 @@ export class AttendanceCorrectionService {
     return this.moveEvent(ctx, at);
   }
 
+  /** Read under the Person lock: the chain, its live session and that session's breaks. */
+  async loadTarget(tx: Tx, eventId: string): Promise<Target | null> {
+    const chain = await loadChain(tx, eventId);
+    if (!chain) return null;
+    const physical = (PHYSICAL_TYPES as readonly string[]).includes(chain.rootType);
+    const session = physical ? await liveSessionOfRoot(tx, chain.rootId) : null;
+    const breaks = session ? await breaksOf(tx, session.id) : [];
+    return { chain, session, breaks };
+  }
+
   /**
    * The dates to authorize (§2.5): the old session from its start to its end (or horizon), and the
    * proposed one, computed from the proposed instants without validating them; for evidence with
    * no live session, its own date and the proposed one.
    */
-  private async affectedDates(tx: Tx, t: Target, change: Change, tz: string): Promise<string[]> {
+  async affectedDates(tx: Tx, t: Target, change: Change, tz: string): Promise<string[]> {
     const proposed =
       change.kind === 'CORRECT'
         ? change.at
@@ -282,7 +288,7 @@ export class AttendanceCorrectionService {
   }
 
   /** §2.2 / §2.4 refusals that depend only on the chain and its session. */
-  private validateTarget(t: Target, eventId: string, change: Change, now: Date): void {
+  validateTarget(t: Target, eventId: string, change: Change, now: Date): void {
     const { chain, session } = t;
     if (!(PHYSICAL_TYPES as readonly string[]).includes(chain.rootType)) {
       throw new AppException('CORRECTION_NOT_APPLICABLE', {
@@ -349,7 +355,7 @@ export class AttendanceCorrectionService {
   }
 
   /** CORRECT or LAST_CORRECTION: the root moves to `at` (§3). */
-  private async moveEvent(c: Ctx, at: Date): Promise<AttendanceEventChangeResponse> {
+  async moveEvent(c: Ctx, at: Date): Promise<AttendanceEventChangeResponse> {
     const { tx, target, personId, tz, now } = c;
     const { chain, session } = target;
     if (c.change.kind === 'CORRECT') {
@@ -656,7 +662,7 @@ export class AttendanceCorrectionService {
   }
 }
 
-interface Ctx {
+export interface Ctx {
   readonly tx: Tx;
   readonly auth: AuthContext;
   readonly personId: string;

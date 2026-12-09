@@ -9,5 +9,6 @@ import { AttendanceCorrectionService } from './attendance-correction.service.js'
   imports: [AccessModule, IdempotencyModule],
   controllers: [AttendanceCorrectionController],
   providers: [AttendanceCorrectionService],
+  exports: [AttendanceCorrectionService],
 })
 export class AttendanceCorrectionModule {}
