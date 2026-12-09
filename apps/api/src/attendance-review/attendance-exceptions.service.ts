@@ -377,6 +377,17 @@ export class AttendanceExceptionsService {
             JOIN timed_sessions s ON s.id = x.session_id
             JOIN attendance_correction_requests q ON q.result_event_id = s.end_event_id
             WHERE x.id = ${row.id}::uuid AND x.type = 'MISSING_CLOCK_OUT' AND q.status = 'ACCEPTED'
+            UNION ALL
+            -- Review finding 2 (F3): a MISSING_CLOCK_IN reopens only while its clock-out is still
+            -- a live orphan, on the date of its effective instant, with no other flag OPEN for it.
+            SELECT 1 FROM attendance_exceptions x
+            WHERE x.id = ${row.id}::uuid AND x.type = 'MISSING_CLOCK_IN' AND (
+              NOT attendance_missing_clock_in_applies(x.event_id)
+              OR x.local_date <> attendance_local_date(
+                   (attendance_event_effective(x.event_id)).effective_at)
+              OR EXISTS (SELECT 1 FROM attendance_exceptions o
+                         WHERE o.event_id = x.event_id AND o.type = 'MISSING_CLOCK_IN'
+                           AND o.status = 'OPEN' AND o.id <> x.id))
           ) AS fixed`;
         if (fixed[0]?.fixed === true) {
           throw new AccessRefusal(

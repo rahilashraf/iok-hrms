@@ -609,6 +609,43 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       expect(open2.map((x) => x.id)).toEqual([open[0]!.id]);
       expect(again.voidedSessionId).toBeNull();
     });
+
+    it('a MISSING_CLOCK_IN reopens only on its orphan’s effective date (review finding 2, F3)', async () => {
+      const p = await person([programs.school]);
+      const day = d(-6);
+      const s = await closedSession(p, day, '09:00', '23:30');
+      changed(await voidEvent(owner, s.in));
+      const review = (id: string, action: 'resolve' | 'reopen', version: number) =>
+        call(owner)(
+          'post',
+          `/attendance/exceptions/${id}/${action}`,
+          action === 'resolve'
+            ? { version, resolution: 'DISMISSED', reason: 'Not an issue (synthetic)' }
+            : { version, reason: 'Reopened for review (synthetic)' },
+        );
+      const ok = (res: request.Response) =>
+        expect({ status: res.status, body: res.text.slice(0, 500) }).toMatchObject({ status: 200 });
+      const [first] = (await exceptionsOf(p)).filter((x) => x.type === 'MISSING_CLOCK_IN');
+      ok(await review(first!.id, 'resolve', first!.version));
+      // The orphan moves to the next date: a new flag there; the dismissed one stays on `day`.
+      changed(await correct(owner, s.out, await at(d(-5), '00:20')));
+      const second = (await exceptionsOf(p)).find(
+        (x) => x.type === 'MISSING_CLOCK_IN' && x.status === 'OPEN',
+      )!;
+      expect(second.localDate.toISOString().slice(0, 10)).toBe(d(-5));
+      // While the new flag is OPEN, and after it is dismissed, the old one cannot reopen: it
+      // would flag the orphan on a date it no longer has. 409, not a database error.
+      const stale = (await exceptionsOf(p)).find((x) => x.id === first!.id)!;
+      problem(await review(first!.id, 'reopen', stale.version), 409, 'EXCEPTION_STATE');
+      ok(await review(second.id, 'resolve', second.version));
+      problem(await review(first!.id, 'reopen', stale.version), 409, 'EXCEPTION_STATE');
+      // Both dismissed, the orphan live: the database refuses the wrong-date reopening itself.
+      await expect(prisma.$executeRaw`
+        UPDATE attendance_exceptions SET status = 'OPEN', resolved_by_id = NULL,
+          resolution_reason = NULL, resolved_at = NULL, version = version + 1
+        WHERE id = ${first!.id}::uuid`).rejects.toThrow(/effective instant/);
+      ok(await review(second.id, 'reopen', second.version + 1));
+    });
   });
 
   // =============================================================================================
@@ -749,6 +786,26 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
 
   // =============================================================================================
   describe('idempotency, atomicity and concurrency (§5.4, §6)', () => {
+    it('every correct, void and accept needs an Idempotency-Key (400, nothing written)', async () => {
+      const p = await person([programs.school]);
+      const day = d(-6);
+      const s = await closedSession(p, day, '09:00', '17:00');
+      const before = await prisma.attendanceEvent.count({ where: { personId: p } });
+      const when = (await at(day, '16:30')).toISOString();
+      for (const [path, body] of [
+        [`/attendance/events/${s.out}/correct`, { correctedOccurredAt: when, reason: 'Synthetic' }],
+        [`/attendance/events/${s.out}/void`, { voidScope: 'EVENT', reason: 'Synthetic' }],
+        [
+          `/attendance/correction-requests/${randomUUID()}/accept`,
+          { version: 1, reason: 'Synthetic decision reason' },
+        ],
+      ] as const) {
+        const p400 = problem(await call(owner)('post', path, body), 400, 'VALIDATION_FAILED');
+        expect(p400.detail).toMatch(/Idempotency-Key/);
+      }
+      expect(await prisma.attendanceEvent.count({ where: { personId: p } })).toBe(before);
+    });
+
     it('a same-key retry replays; a different body under the key is a conflict', async () => {
       const p = await person([programs.school]);
       const day = d(-6);

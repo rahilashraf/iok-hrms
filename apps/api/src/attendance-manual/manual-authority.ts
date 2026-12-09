@@ -90,6 +90,29 @@ export async function manualEligibility(
   date: string,
   at: Date,
 ): Promise<string[]> {
+  const revisions = await resolvedRevisions(tx, personId, date, at, 'MANUAL');
+  if (revisions.length === 0) {
+    throw new AppException('ACTION_NOT_PERMITTED', {
+      detail:
+        'No assignment of this Person allowed manually recorded timed attendance at that time.',
+    });
+  }
+  return revisions;
+}
+
+/**
+ * The policy revisions a session captured by `method` would record at that instant, resolved
+ * as its capture resolves them: MANUAL keeps TIMED revisions listing MANUAL (manual entry);
+ * KIOSK keeps every non-NONE revision listing KIOSK (kiosk eligibility, KIOSK-SECURITY §4).
+ * Never throws; the caller decides what an empty set means.
+ */
+export async function resolvedRevisions(
+  tx: Tx,
+  personId: string,
+  date: string,
+  at: Date,
+  method: 'MANUAL' | 'KIOSK',
+): Promise<string[]> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT a.id FROM assignments a JOIN engagements e ON e.id = a.engagement_id
     WHERE a.person_id = ${personId}::uuid AND a.status = 'ACTIVE' AND e.status = 'ACTIVE'
@@ -107,16 +130,12 @@ export async function manualEligibility(
       const outcome = resolveFromFacts(facts, id, date, at);
       if (!outcome.ok) continue;
       const { mode, rules } = outcome.resolution;
-      if (mode === 'TIMED' && rules.recordingMethods.includes('MANUAL')) {
-        revisions.add(outcome.resolution.revisionId);
-      }
+      const keep =
+        method === 'MANUAL'
+          ? mode === 'TIMED' && rules.recordingMethods.includes('MANUAL')
+          : mode !== 'NONE' && rules.recordingMethods.includes('KIOSK');
+      if (keep) revisions.add(outcome.resolution.revisionId);
     }
-  }
-  if (revisions.size === 0) {
-    throw new AppException('ACTION_NOT_PERMITTED', {
-      detail:
-        'No assignment of this Person allowed manually recorded timed attendance at that time.',
-    });
   }
   return [...revisions].sort();
 }

@@ -5,6 +5,10 @@ import {
   attendanceCorrectionAcceptResponseSchema,
   type AttendancePolicyRules,
   attendanceCorrectionRequestSchema,
+  attendanceIdentitySchema,
+  createKioskDeviceResponseSchema,
+  issuePinResponseSchema,
+  kioskIdentifyResponseSchema,
   manualAttendanceEventResponseSchema,
   problemDetailsSchema,
 } from '@iok/contracts';
@@ -18,6 +22,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
+import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { customRole, fixtureLink, scopedActor } from './support/scoped-world.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, workClient } from './support/work.js';
@@ -42,7 +47,7 @@ describe('correction-request acceptance (PostgreSQL)', () => {
   let w: ReturnType<typeof workClient>;
   let owner: Actor;
   let schoolManager: Actor;
-  const programs = { school: '', office: '' };
+  const programs = { school: '', office: '', kioskOnly: '' };
   let position: string;
   const TODAY = localDate(new Date(), TZ);
   const d = (n: number) => addDays(TODAY, n);
@@ -265,6 +270,71 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     return JSON.stringify({ events, sessions, breaks, exceptions, requests, audit });
   }
 
+  /** A session captured at a real (synthetic) kiosk on d(-6), 09:00–17:00 with a 12:00 break. */
+  let kioskCase: {
+    e: Employee;
+    sessionId: string;
+    in: string;
+    out: string;
+  };
+  async function kioskSessionSetup() {
+    const e = await employee([programs.school, programs.kioskOnly]);
+    const numbered = await call(owner)('post', `/attendance/identities/${e.id}/number`, {
+      reason: 'Synthetic',
+    });
+    expect({ status: numbered.status, body: numbered.text.slice(0, 500) }).toMatchObject({
+      status: 200,
+    });
+    const number = attendanceIdentitySchema.parse(numbered.body).attendanceNumber as string;
+    const pinRes = await call(owner)(
+      'post',
+      `/attendance/identities/${e.id}/pin`,
+      { reason: 'Synthetic' },
+      randomUUID(),
+    );
+    expect({ status: pinRes.status, body: pinRes.text.slice(0, 500) }).toMatchObject({
+      status: 200,
+    });
+    const pin = issuePinResponseSchema.parse(pinRes.body).pin;
+    const created = await call(owner)(
+      'post',
+      '/attendance/kiosks',
+      {
+        name: `Acceptance kiosk ${w.letters()}`,
+        workLocationId: await w.location(owner),
+        permittedActions: ['CLOCK', 'BREAK'],
+      },
+      randomUUID(),
+    );
+    expect({ status: created.status, body: created.text.slice(0, 500) }).toMatchObject({
+      status: 201,
+    });
+    const device = createKioskDeviceResponseSchema.parse(created.body);
+    const key = await newKioskKey();
+    const enrolled = await enrollRequest(app, device.enrollmentCode, key, {
+      'x-forwarded-for': '198.51.100.77',
+    });
+    expect(enrolled.status).toBe(200);
+    const k = new TestKiosk(app, device.device.id, key, 1);
+    k.tick = () => clock.advance(1);
+    const day = d(-6);
+    const act = async (hhmm: string, action: string) => {
+      clock.advance((await at(day, hhmm)).getTime() - clock.now().getTime());
+      const who = kioskIdentifyResponseSchema.parse(
+        (await k.identify(number, pin)).body as unknown,
+      );
+      const res = await k.capture(who.interactionToken, action);
+      expect({ status: res.status, body: res.text.slice(0, 500) }).toMatchObject({ status: 201 });
+      return (res.body as { eventId: string }).eventId;
+    };
+    const clockIn = await act('09:00', 'CLOCK_IN');
+    await act('12:00', 'BREAK_START');
+    await act('12:30', 'BREAK_END');
+    const clockOut = await act('17:00', 'CLOCK_OUT');
+    const [s] = await prisma.timedSession.findMany({ where: { startEventId: clockIn } });
+    kioskCase = { e, sessionId: s!.id, in: clockIn, out: clockOut };
+  }
+
   beforeAll(async () => {
     scratch = await createScratchDatabase('attaccept');
     app = await startApp(
@@ -273,6 +343,7 @@ describe('correction-request acceptance (PostgreSQL)', () => {
         LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
         LOGIN_RATE_LIMIT_PER_IP: '10000',
         RATE_LIMIT_MAX: '100000',
+        TRUST_PROXY_HOPS: '1',
       }),
       { clock },
     );
@@ -304,6 +375,12 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     const timedPolicy = await policy('TIMED', timedRules);
     await bind(timedPolicy.id, 'PROGRAM', programs.school);
     await bind(timedPolicy.id, 'PROGRAM', programs.office);
+    // Review finding 1: a KIOSK-only TIMED policy, so a kiosk session's revision set (every
+    // KIOSK-eligible revision) differs from the MANUAL-eligible set at the same instant.
+    programs.kioskOnly = await w.program(owner, `Kiosk site ${w.letters()}`);
+    const kioskOnly = await policy('TIMED', { ...timedRules, recordingMethods: ['KIOSK'] });
+    await bind(kioskOnly.id, 'PROGRAM', programs.kioskOnly);
+    await kioskSessionSetup();
     const managerRole = await customRole(
       app,
       'School attendance manager',
@@ -320,6 +397,10 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     clock.advance(Date.now() + 60_000 - clock.now().getTime());
     owner = { user: owner.user, session: await signIn(app, owner.user) };
     schoolManager = { user: schoolManager.user, session: await signIn(app, schoolManager.user) };
+    kioskCase.e = {
+      ...kioskCase.e,
+      actor: { user: kioskCase.e.actor.user, session: await signIn(app, kioskCase.e.actor.user) },
+    };
   }, 300_000);
 
   afterAll(async () => {
@@ -792,6 +873,29 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       expect(await voided(s.in)).toBe(false);
     });
 
+    it('C-1 resolves the set as the session was captured: a kiosk session is recovered when nothing changed', async () => {
+      const { e, sessionId, in: clockIn, out } = kioskCase;
+      const original = await session(sessionId);
+      expect(original.status).toBe('CLOSED');
+      // The kiosk set holds both TIMED revisions; only one of them allows MANUAL entry, so a
+      // comparison with the MANUAL-eligible set would refuse although no policy changed.
+      expect(original.policyRevisionIds).toHaveLength(2);
+      const id = await missingPunch(e, 'CLOCK_IN', await at(d(-6), '08:30'));
+      const res = accepted(
+        await accept(owner, id, {
+          voidClockIn: { eventId: clockIn, sessionVersion: original.version },
+        }),
+      );
+      expect(res).toMatchObject({ voidedSessionId: sessionId, carriedBreakCount: 1 });
+      expect(await session(res.recoveredSessionId!)).toMatchObject({
+        origin: 'RECONSTRUCTED',
+        startEventId: res.resultEventId,
+        endEventId: out,
+        sessionRulesRevisionId: original.sessionRulesRevisionId,
+        policyRevisionIds: original.policyRevisionIds,
+      });
+    });
+
     it('a failed audit write rolls the whole combined operation back (503)', async () => {
       const e = await employee();
       const day = d(-5);
@@ -909,6 +1013,39 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       const id = await wrongTime(both, s.out, day, await at(day, '16:30'));
       problem(await accept(schoolManager, id), 404, 'NOT_FOUND');
       accepted(await accept(owner, id));
+    });
+
+    it('a refusal never reveals evidence on a date the decider does not cover (§3.3 R9)', async () => {
+      // School throughout; an office assignment (not covered by the school manager) from d(-3).
+      const id = await w.person(owner, 'KNOWN_ADULT');
+      const eng = await w.engagement(owner, id, { kind: 'EMPLOYMENT', startDate: d(-50) });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.school,
+        startDate: d(-50),
+      });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: d(-3),
+      });
+      const actor = await actorWith(app, ['EMPLOYEE'], 'Synthetic Employee');
+      await fixtureLink(prisma, actor.user.id, id);
+      const e = { id, actor };
+      // No orphan after 20:00 on d(-4): the manager covers d(-4) only, so the search window
+      // (into d(-3)) is not covered and the refusal is the audited 403, not NOT_APPLICABLE.
+      const none = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '20:00'));
+      problem(await accept(schoolManager, none), 403, 'FORBIDDEN');
+      expect((await audits('access.denied', id)).map((a) => a.details)).toEqual([
+        expect.objectContaining({ where: 'attendance_event_all_assignments' }),
+      ]);
+      problem(await accept(owner, none), 409, 'CORRECTION_NOT_APPLICABLE');
+      // An orphan on d(-3) gives the manager the same 403: the two cases are indistinguishable.
+      const s = await closedSession(id, d(-3), '01:00', '02:00');
+      await voidEvent(s.in);
+      const some = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '21:00'));
+      problem(await accept(schoolManager, some), 403, 'FORBIDDEN');
+      accepted(await accept(owner, some));
     });
 
     it('a protected Person: accept needs workforce.read_minors and records the protected view', async () => {

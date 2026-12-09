@@ -83,7 +83,7 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 
 - **`POST /attendance/events/:id/correct`** `{correctedOccurredAt, reason}` and **`POST /attendance/events/:id/void`** `{voidScope: EVENT or LAST_CORRECTION, reason}`:
   - `201` with `attendanceEventChangeResponseSchema` (`result`, the appended `eventId`, `rootEventId`, `supersededEventId`, `recordedAt`, `effectiveOccurredAt`, `voidedSessionId`, `replacementSessionId`, `orphanedEventIds`, `breakPairsVoided`, `affectedDates`);
-  - `Idempotency-Key` (user scope); `attendance.manage` (sensitive: the existing MFA rule) covering **every** assignment on **every** affected date of the old and the resulting session; `403 SELF_ENTRY` as for manual entry (link history, fail closed);
+  - `Idempotency-Key` (user scope, **required**: `400 VALIDATION_FAILED` without it); `attendance.manage` (sensitive: the existing MFA rule) covering **every** assignment on **every** affected date of the old and the resulting session; `403 SELF_ENTRY` as for manual entry (link history, fail closed);
   - `:id` must be the head of a clock or break chain (`409 ALREADY_SUPERSEDED`); a `PRESENCE_CONFIRM` or `SESSION_*` root is `409 CORRECTION_NOT_APPLICABLE`; nothing is written on any refusal;
   - a CLOSED or UNRESOLVED session whose evidence changes becomes VOID and, for a correction, is replaced by exactly one RECONSTRUCTED session; a VOID `EVENT` of a CLOCK_IN voids its session with no replacement and voids its break pairs in the same transaction (D-15 a; `breakPairsVoided`), leaving its CLOCK_OUT an orphan with an OPEN `MISSING_CLOCK_IN`.
 - **New error codes (A19, D-3, D-8, D-11; `packages/contracts/src/problem.ts`):** `409 ALREADY_SUPERSEDED`, `ATTENDANCE_SESSION_OPEN`, `EVENT_VOIDED`, `VOID_NOT_SUPPORTED`, `NO_CORRECTION_TO_REVERT`, `EVENT_NOT_IN_SESSION`, `ATTENDANCE_DATE_CHANGE`, `ATTENDANCE_OVERLAP`, `ATTENDANCE_CORRECTION_AMBIGUOUS`, `CORRECTION_NOT_APPLICABLE`, `CORRECTION_REQUEST_STALE`, `CORRECTION_OUT_OF_RANGE`, `ATTENDANCE_CHANGED`, and (§14.3, C-1, C-2) `ATTENDANCE_POLICY_CHANGED` and `RECOVERY_BREAKS_VOIDED`.
@@ -177,7 +177,7 @@ All additive except the opaque preview-token format:
 3. Not visible to the caller (see above): `404`. The body is identical for a missing, hidden, protected or uncovered exception.
 4. Visible, but `attendance.manage` does not cover every affected assignment on every affected date: `403 FORBIDDEN`, audited as `access.denied`.
 5. `version` differs: `409 CONFLICT`.
-6. Not OPEN (resolve or dismiss), or not RESOLVED or DISMISSED (reopen): `409 EXCEPTION_STATE`. Batch 4.6-min B: reopen of an exception whose session is VOID, or of a `MISSING_CLOCK_OUT` resolved by an accepted correction request (N1), is also `409 EXCEPTION_STATE` (A13).
+6. Not OPEN (resolve or dismiss), or not RESOLVED or DISMISSED (reopen): `409 EXCEPTION_STATE`. Batch 4.6-min B: reopen of an exception whose session is VOID, or of a `MISSING_CLOCK_OUT` resolved by an accepted correction request (N1), is also `409 EXCEPTION_STATE` (A13); so is reopening a `MISSING_CLOCK_IN` whose CLOCK_OUT is no longer a live orphan, whose date is no longer that of the CLOCK_OUT's effective instant, or for which another `MISSING_CLOCK_IN` is OPEN (F3).
 
 **Affected dates** are the exception's date plus every local date its session spans. **Affected assignments:**
 
@@ -261,7 +261,7 @@ Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a mi
 
 **Submit** (A11, B-6): a `WRONG_TIME` request records the current head of the named event's chain (`basis_head_event_id`, immutable). Naming voided evidence is `409 EVENT_VOIDED`.
 
-**Accept:** `POST /attendance/correction-requests/:id/accept`, `{version, reason, voidClockIn?: {eventId, sessionVersion}}`, `Idempotency-Key` (user scope).
+**Accept:** `POST /attendance/correction-requests/:id/accept`, `{version, reason, voidClockIn?: {eventId, sessionVersion}}`, `Idempotency-Key` (user scope, **required**: `400 VALIDATION_FAILED` without it). A refusal because no candidate, or more than one, was found near the accepted instant needs coverage of every date that search could reach; otherwise the audited `403` (§3.3 R9; BATCH-4.6MIN-B-NOTES §4 item 11).
 
 - **Response `200`:** `attendanceCorrectionAcceptResponseSchema` (`packages/contracts/src/attendance-corrections.ts`): the request (ACCEPTED), `resultEventId`, `voidedSessionId`, `sessionId`, and the combined-operation fields `voidEventId`, `recoveredSessionId` and `carriedBreakCount` (null without `voidClockIn`).
 - **Authorization:** the reject preamble (`404`; `403 SELF_APPROVAL` for the requester, any account ever linked to the Person, unverifiable history or an unattributable link record, with no override; D1 coverage; version and state), then `attendance.manage` covering every assignment on every affected date, protected-Person rules and the existing sensitive-action MFA rule.

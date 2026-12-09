@@ -38,10 +38,14 @@ import {
   supersedeSessionExceptions,
   voidSession,
 } from '../attendance-correction/evidence.js';
-import { sessionRoots } from '../attendance-correction/attendance-correction.service.js';
+import {
+  idempotencyKeyRequired,
+  sessionRoots,
+} from '../attendance-correction/attendance-correction.service.js';
 import {
   authorizeDates,
   manualEligibility,
+  resolvedRevisions,
   sessionRules,
 } from '../attendance-manual/manual-authority.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -69,6 +73,8 @@ const COLUMNS = Prisma.sql`r.id, r.person_id, r.requested_by_user_id, r.local_da
   r.kind::text AS kind, r.proposed, r.reason, r.status::text AS status, r.version, r.created_at,
   r.withdrawn_at, r.decided_at, r.decision_reason, r.decided_by_id, r.basis_head_event_id`;
 
+/** The longest any session can be (the contract's `maxSessionMinutes` bound): the search window. */
+const SEARCH_MS = 1440 * 60_000;
 const notApplicable = (detail: string) => new AppException('CORRECTION_NOT_APPLICABLE', { detail });
 
 /** What one acceptance did, for the response and the audit. */
@@ -133,6 +139,7 @@ export class CorrectionAcceptanceService {
     body: AttendanceCorrectionAccept,
     key: string | null,
   ): Promise<{ status: number; body: Response; replayed: boolean }> {
+    if (key === null) return Promise.reject(idempotencyKeyRequired());
     return this.mutations.run(
       auth,
       [],
@@ -258,6 +265,9 @@ export class CorrectionAcceptanceService {
       WHERE person_id = ${d.personId}::uuid AND status = 'UNRESOLVED'
         AND start_at < ${at}::timestamptz AND horizon_at >= ${at}::timestamptz
       ORDER BY start_at FOR UPDATE`;
+    if (candidates.length !== 1) {
+      await this.searched(c, new Date(at.getTime() - SEARCH_MS), at);
+    }
     if (candidates.length === 0) {
       throw notApplicable('No unresolved session of this Person can end at this time.');
     }
@@ -461,12 +471,14 @@ export class CorrectionAcceptanceService {
         });
       }
       if (orphans.length > 0) {
+        await this.searched(c, at, new Date(at.getTime() + maxMs));
         throw new AppException('ATTENDANCE_CORRECTION_AMBIGUOUS', {
           detail: 'Another clock-out without a clock-in could pair with this time.',
         });
       }
       target = o;
     } else {
+      if (orphans.length !== 1) await this.searched(c, at, new Date(at.getTime() + maxMs));
       if (orphans.length === 0) {
         throw notApplicable('No clock-out without a clock-in follows this time.');
       }
@@ -501,11 +513,21 @@ export class CorrectionAcceptanceService {
     if (combined) {
       // C-1: classification is derived from the evidence and these revisions; refuse rather than
       // reclassify any break as paid or unpaid.
+      // The set is resolved at the new start the way S's own capture resolved it (a kiosk
+      // session records its KIOSK-eligible revisions, a manual one its MANUAL-eligible ones), so
+      // only a real revision change refuses.
+      const [origin] = await tx.$queryRaw<{ source: string }[]>`
+        SELECT source::text AS source FROM attendance_events
+        WHERE id = ${combined.session.start_event_id}::uuid`;
+      const resolved =
+        origin?.source === 'KIOSK'
+          ? await resolvedRevisions(tx, d.personId, date, at, 'KIOSK')
+          : revisionIds;
       const same = (a: readonly string[], b: readonly string[]) =>
         a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
       if (
         rules.revisionId !== combined.session.session_rules_revision_id ||
-        !same(revisionIds, combined.session.policy_revision_ids)
+        !same(resolved, combined.session.policy_revision_ids)
       ) {
         throw new AppException('ATTENDANCE_POLICY_CHANGED', {
           detail:
@@ -535,7 +557,8 @@ export class CorrectionAcceptanceService {
       rulesRevisionId: rules.revisionId,
       maxMinutes: rules.maxSessionMinutes,
       longMinutes: rules.longSessionMinutes,
-      policyRevisionIds: revisionIds,
+      // Combined: equal to S's set (C-1 above), recorded as S recorded it.
+      policyRevisionIds: combined ? [...combined.session.policy_revision_ids] : revisionIds,
       breaks: (combined?.breaks ?? []).map((b) => ({
         startEventId: b.start_event_id,
         endEventId: b.end_event_id,
@@ -629,6 +652,19 @@ export class CorrectionAcceptanceService {
   }
 
   /** Live orphan clock-outs of the Person whose effective instant is in `(at, at + max]`. */
+  /**
+   * Review finding 3 (§3.3 R9): a refusal shaped by what a search found, or did not find, near the
+   * accepted instant is given only to a caller covering every date that search could reach;
+   * anyone else gets the audited `403`, whatever the evidence, so no refusal reveals evidence on
+   * a date the caller does not cover. A successful acceptance is never refused by this.
+   */
+  private async searched(c: AcceptCtx, from: Date, to: Date): Promise<void> {
+    const { tx, d } = c;
+    await authorizeDates(tx, d.manage, d.personId, d.tz, [
+      ...datesBetween(localDate(from, d.tz), localDate(to, d.tz)),
+    ]);
+  }
+
   private async orphansAfter(tx: Tx, personId: string, at: Date, maxMs: number): Promise<Orphan[]> {
     const hi = new Date(at.getTime() + maxMs);
     return tx.$queryRaw<Orphan[]>`
@@ -654,6 +690,9 @@ export class CorrectionAcceptanceService {
       WHERE person_id = ${d.personId}::uuid AND status <> 'VOID'
         AND start_at <= ${at}::timestamptz AND coalesce(end_at, horizon_at) >= ${at}::timestamptz
       ORDER BY start_at FOR UPDATE`;
+    if (candidates.length !== 1) {
+      await this.searched(c, new Date(at.getTime() - SEARCH_MS), at);
+    }
     if (candidates.length === 0) {
       throw notApplicable('No session of this Person holds this time.');
     }

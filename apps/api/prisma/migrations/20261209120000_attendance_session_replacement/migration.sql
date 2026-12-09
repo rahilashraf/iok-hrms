@@ -832,6 +832,11 @@ BEGIN
      AND NOT attendance_missing_clock_in_applies(NEW."event_id") THEN  -- v6 N5-5
     RAISE EXCEPTION 'MISSING_CLOCK_IN concerns a live clock-out outside any live session' USING ERRCODE = 'check_violation';
   END IF;
+  -- Review finding 2 (F3): a reopened MISSING_CLOCK_IN is on its orphan's effective date, as at insert.
+  IF OLD."status" IN ('RESOLVED', 'DISMISSED') AND NEW."status" = 'OPEN' AND NEW."type" = 'MISSING_CLOCK_IN'
+     AND NEW."local_date" <> "attendance_local_date"((attendance_event_effective(NEW."event_id")).effective_at) THEN
+    RAISE EXCEPTION 'MISSING_CLOCK_IN is dated by its clock-out''s effective instant' USING ERRCODE = 'check_violation';
+  END IF;
   -- Batch 4.6-min B (AI18): the reconstruction supersedes capture-state exceptions whose cause it
   -- replaced: those of a VOID session or its breaks, and MISSING_CLOCK_IN of a CLOCK_OUT that is
   -- no longer an orphan or no longer live. Never security or capture-fact exceptions.

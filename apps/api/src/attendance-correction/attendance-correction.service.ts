@@ -82,6 +82,12 @@ export interface Target {
   readonly breaks: readonly BreakRow[];
 }
 
+/** §5.4, §14.3: every correct, void and accept carries an `Idempotency-Key` (review finding 4). */
+export const idempotencyKeyRequired = () =>
+  new AppException('VALIDATION_FAILED', {
+    detail: 'An Idempotency-Key header (a UUID) is required for this change.',
+  });
+
 /**
  * Batch 4.6-min B: `POST /attendance/events/:id/correct` and `…/void`
  * (BATCH-4.6MIN-B-DESIGN §2–§5; Owner decisions B-1–B-21, D-1–D-19, R-1–R-3, D-14).
@@ -150,6 +156,7 @@ export class AttendanceCorrectionService {
     body: AttendanceEventCorrectRequest | AttendanceEventVoidRequest,
     change: Change,
   ): Promise<{ status: number; body: AttendanceEventChangeResponse; replayed: boolean }> {
+    if (key === null) return Promise.reject(idempotencyKeyRequired());
     return this.mutations.run(
       auth,
       [],
