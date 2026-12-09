@@ -1,6 +1,6 @@
 # Batch 4.6-min B — Technical design checkpoint: event correction, void and session replacement
 
-- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open. **The final implementation-readiness gate (2026-12-09) is in §13:** D-16 is compatible; B-19, D-15 (a), D-18 and the remaining commit-time safeguards were prototyped (v7.4) and tested; three independent review passes are recorded, with every Critical, High and Medium finding fixed in the prototype. The recommendation is **NO-GO for D-14 until decisions R-1 to R-3 (§13.10) are made**, then GO on the conditions in §13.11.
+- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open. **The final implementation-readiness gate (2026-12-09) is in §13:** D-16 is compatible; B-19, D-15 (a), D-18 and the remaining commit-time safeguards were prototyped (v7.4) and tested; three independent review passes are recorded, with every Critical, High and Medium finding fixed in the prototype. The recommendation is **NO-GO for D-14 until decisions R-1 to R-3 (§13.10) are made**, then GO on the conditions in §13.11. **The Owner decided R-1 (a), R-2 (a), R-3 and D-16 (a) on 2026-12-09 (§14), which also specifies the combined void-and-recovery contract and the updated scope; D-14 is still not approved.**
 - **Baseline:** `main` `9428e70` (rahilashraf/iok-hrms#56 merged), verified 2026-12-08; §13 re-verified against `main` `b9287d1` (rahilashraf/iok-hrms#57 merged) on 2026-12-09.
 - **Authorization:** the Owner's 4.6-min B technical-design authorization of 2026-12-08, and OPEN-DECISIONS §0o (B1 option (b) approved **as a direction only**; "not authorization to change database invariants").
 - **Governing sources:** ARCHITECTURE §3.2a, §4; API-CONTRACTS §5, §8; DATA-MODEL §2, AI list; CONCURRENCY-AND-INVARIANTS; TEST-AND-ACCEPTANCE-PLAN (AT13, AT34, AT35, AT38, AT39, AT55, AT73, AT77, AT78, AT82, AT84, AT85); OPEN-DECISIONS §0g (4.3B-D1–D7), §0n, §0o–§0s; BATCH-4.6MIN-DESIGN-CHECKPOINT §2; the code and migrations on `main`.
@@ -1393,6 +1393,8 @@ A Batch B PR is ready only when all of the following hold:
 
 ### 13.10 Unresolved blocking decisions
 
+**Decided by the Owner on 2026-12-09: R-1 (a), R-2 (a), R-3 (include) and D-16 (a). See §14.** The table below is kept as the record of the question.
+
 | #   | Decision                                                                                                                                                                                                                                                                                                                                       | Options                                                                                                                                                                                                                                                                                       | Recommendation                                                                                                                                  |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | R-1 | **B-19 scope versus the approved 4.6A review API.** Is MISSING_CLOCK_OUT "resolved only" through accepted requests in the strict sense?                                                                                                                                                                                                        | (a) Positive rule only (v7.4): an accepted close must resolve, and reviewers keep 4.6A resolve and dismiss. (b) Strict: reviewer RESOLVED of MISSING_CLOCK_OUT is refused, DISMISSED stays (removes B19-A1/A2 behaviour). (c) Reviewer RESOLVED only once the session is no longer UNRESOLVED | **(a)** for Batch B: no approved behaviour is removed; revisit (c) with 4.6B approvals                                                          |
@@ -1443,3 +1445,252 @@ Why it is not yet ready to implement:
 
 - **B13-5 role separation is not complete.** It remains a separate production prerequisite (D-10), together with the residual M-1 and the production-role assumptions in §13.6.
 - **P4-R4 is not claimed complete**, and the four performance thresholds are unchanged.
+
+## 14. Owner decisions on the readiness gate (2026-12-09)
+
+**Status.** The Owner reviewed §13 and decided R-1, R-2, R-3 and D-16 (OPEN-DECISIONS §0w).
+
+- These are design decisions. **D-14 is still not approved: implementation is not authorized.**
+- This section is documentation only. It does not change the v7.4 prototype, which stays outside the repository.
+- Where this section and §12.9 or §13.8 differ, this section governs.
+
+### 14.1 Decisions
+
+| #    | Owner decision                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R-1  | **Approved, (a).** The positive B-19 rule is kept, and the approved 4.6A reviewer resolution is not prohibited. Two things stay distinct: an authorized reviewer **resolving an exception administratively**, and an accepted correction request **repairing the attendance evidence**. Administrative resolution must not fabricate an attendance event, falsely close an unresolved session, or bypass existing authorization and audit controls (§14.2). |
+| R-2  | **Approved, (a).** Batch B introduces the **minimum combined operation** that atomically voids the superseded CLOCK_IN and accepts the missing-punch recovery. Valid break evidence and its paid or unpaid classification are preserved, and worked time never increases because recorded unpaid breaks were discarded. The exact contract is in §14.3, specified before any coding of this portion.                                                        |
+| R-3  | **Approved.** The v7.4 integrity and security safeguards are part of Batch B: the amended attendance guards, the account-link history, `users.id` and `persons.id` immutability, and transaction-bound audit integrity. The Owner's seven requirements are mapped in §14.4.                                                                                                                                                                                 |
+| D-16 | **Approved, (a).** The database prohibits a Person from recording MANUAL clock or break evidence for themselves, through any account that is **or was** linked to them. Future volunteer and self-service workflows must respect this invariant unless separately redesigned and approved.                                                                                                                                                                  |
+| D-14 | **Not approved.** Separate Owner authorization is required.                                                                                                                                                                                                                                                                                                                                                                                                 |
+
+### 14.2 R-1: administrative resolution versus evidence repair
+
+| Path                                                                                                   | What it changes                                                                                                                                                                                                                                                                                                                                                                     | What it never changes                                                                                                         |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **Administrative resolution**: `POST /attendance/exceptions/:id/resolve` (4.6A, unchanged)             | Only the exception row: status, resolver, reason and time, under its existing authorization, self-review history, protected-Person rules, version check and audit (`attendance.exception.resolved`, `.dismissed`). The audit details gain `basis: 'administrative_review'`, an additive field                                                                                       | No attendance event is written. No session changes: an UNRESOLVED session stays UNRESOLVED, with no clock-out and no end time |
+| **Evidence repair**: `POST /attendance/correction-requests/:id/accept` (MISSING_PUNCH CLOCK_OUT, B-19) | One transaction does all of the following: <br>• appends the decider's CLOCK_OUT; <br>• closes the UNRESOLVED session; <br>• resolves its OPEN MISSING_CLOCK_OUT by the decider, with the decision reason; <br>• audits `basis: 'correction_request_accepted'` and `correctionRequestId`. <br>The database refuses a commit that does part of this and not the rest (positive rule) | —                                                                                                                             |
+
+**Binding consequences**
+
+- A reviewer-RESOLVED MISSING_CLOCK_OUT on an UNRESOLVED session does **not** make the session complete. Readers, the derivation and payroll preparation use the session status, never the exception status, as the evidence of a clock-out. 4.6B approvals must treat an UNRESOLVED session as unresolved, whatever its exceptions say (recorded for 4.6B).
+- The strict B-19 variant (`v7-strict-b19.sql`) is **not** adopted.
+- N1 applies only to an exception that an accepted request resolved. A reviewer's resolution can still be reopened under the 4.6A rules.
+
+### 14.3 R-2: combined void-and-recovery contract (proposed; no code until D-14)
+
+**Situation it serves.** A session `S` (CLOSED, live CLOCK_IN `I`, live CLOCK_OUT `O`, live break pairs `P1…Pn`) began at the wrong instant. The Person's correct start is the instant `t` of a SUBMITTED `MISSING_PUNCH CLOCK_IN` request `Q`.
+
+- **Today's path:** a separate VOID of `I` (D-15 voids the pairs), followed by the recovery. That would rebuild the session without its breaks.
+- **The combined operation:** voids `I` and accepts `Q` in one transaction, and the recovered session `R` carries the pairs.
+
+**Route: the existing accept route, with one optional field.** There is no new permission and no new route.
+
+```
+POST /attendance/correction-requests/:id/accept
+Idempotency-Key: <key>            (required, as for every accept; §5.4)
+{
+  "version": 7,                    // request version (existing)
+  "reason": "…",                   // decision reason, 1–500 chars (existing)
+  "voidClockIn": {                 // NEW, optional; only for MISSING_PUNCH CLOCK_IN
+    "eventId": "<uuid>",           // root id of the CLOCK_IN chain to void (I)
+    "sessionVersion": 3            // version of the live session S that I starts
+  }
+}
+```
+
+**Validation, before anything is written.** The order is that of §3.6, and every refusal writes nothing.
+
+1. **Shape (`400 VALIDATION_FAILED`):**
+   - `voidClockIn` is accepted only for a `MISSING_PUNCH` request of kind `CLOCK_IN`;
+   - otherwise `409 CORRECTION_NOT_APPLICABLE`;
+   - unknown fields are refused.
+2. **Authorization: exactly the existing accept authorization (§5.2):**
+   - `404` when the request is not visible;
+   - `403 SELF_APPROVAL`: the requester, any account ever linked to the Person (current link, database link history, audit history), unverifiable history, or a Person with an unattributable link record; no override;
+   - `attendance.manage` coverage of **every assignment on every affected date** (`S`'s date and `R`'s date; partial coverage `403`, audited);
+   - protected Persons (`workforce.read_minors`, plus the protected-view audit);
+   - the existing sensitive-action MFA rule.
+
+   The void portion needs nothing beyond this, because accept already requires the void route's `attendance.manage` coverage.
+
+3. **State:**
+   - request version (`409 CONFLICT`) and SUBMITTED state (`409 CORRECTION_REQUEST_STATE`);
+   - `eventId` must be the root of a live CLOCK_IN chain of the **same Person** that starts a live CLOSED session `S` (`404` if not visible; otherwise `409 CORRECTION_NOT_APPLICABLE`);
+   - `sessionVersion` must equal `S.version` (`409 ATTENDANCE_CHANGED`);
+   - an UNRESOLVED or OPEN `S` is refused (`409 ATTENDANCE_SESSION_OPEN`).
+4. **Target:** `O`, the live CLOCK_OUT of `S`, must be the single orphan that `Q` targets once `I` is voided (§3.6 rules: after `t`, on `Q.localDate`, within the maximum length).
+   - Otherwise `409 ATTENDANCE_CORRECTION_AMBIGUOUS` or `CORRECTION_NOT_APPLICABLE`.
+   - D-11 (24 hours) applies to both the void and the accepted evidence: `409 CORRECTION_OUT_OF_RANGE`.
+5. **Break preservation (no silent discard):**
+   - Every live pair of `S` must start at or after `t`; otherwise `409 ATTENDANCE_CHRONOLOGY`. A break cannot be carried outside the session, and it is never dropped.
+   - An open or UNRESOLVED break cannot occur, because `S` is CLOSED.
+6. **Classification preservation:**
+   - The rules for `R` resolve at `t`, exactly as for a manual CLOCK_IN (B-18).
+   - The resolved `session_rules_revision_id` and the set of `policy_revision_ids` must **equal** those recorded on `S`. Otherwise `409 ATTENDANCE_POLICY_CHANGED` (proposed new code): the operation refuses rather than reclassifying any break as paid or unpaid.
+   - Breaks carry no stored classification. It is derived from the break evidence and these revisions, so identical evidence and revisions give an identical classification.
+7. **Overlap and reconstruction validation (§3.3):** `R` = [`t`, `O`] overlaps no other live session (`409 ATTENDANCE_OVERLAP`), and the maximum length holds.
+
+**Writes: one transaction, under the Person lock, in this order.**
+
+1. Append **VOID** of the head of `I`'s chain: MANUAL, actor = the decider, reason = the decision reason.
+2. `S` → VOID (`EVIDENCE_VOIDED`, `voided_by_event_id`). `S` and its break rows are never modified again (history).
+3. Append the accepted **CLOCK_IN** at `t`: MANUAL, actor = the decider; it becomes the request's `result_event_id`.
+4. Insert `R`:
+   - RECONSTRUCTED, CLOSED, from the accepted CLOCK_IN to `O`;
+   - `replaces_session_id` NULL (a recovery, D-18 i);
+   - rules resolved as in validation step 6.
+5. **Carry the breaks.** For each live pair of `S`, insert one break on `R` with:
+   - the same `start_event_id` and `end_event_id`;
+   - the same `start_at`, `end_at` and `auto_closed`.
+
+   **The pair events are not voided.** The database's D-15 rule admits exactly this carry: same transaction, same orphan, identical evidence.
+
+6. **Exceptions:**
+   - `S`'s capture exceptions → SUPERSEDED (`EVIDENCE_VOIDED`);
+   - conditions still true on `R` are re-raised under new keys (AI31; D-17 after a dismissal);
+   - no MISSING_CLOCK_IN is left on `O`.
+7. `Q` → ACCEPTED (`decided_by`, `decided_at`, `result_event_id`).
+8. **Audit, in the same transaction:**
+   - `attendance.event.voided`, with `{rootId, voidedSessionId, combinedWithRequestId, carriedBreakCount}`;
+   - `attendance.correction_request.accepted`, with `{requestId, resultEventId, voidEventId, voidedSessionId, recoveredSessionId, carriedBreakIds}`;
+   - the protected-view audit when applicable.
+
+   A failed audit rolls everything back (`503`).
+
+9. Enqueue a recompute for `S`'s date, `R`'s date and the recording date (D-12).
+
+**Response `200`:**
+
+```
+{ "request": { …, "status": "ACCEPTED", "version": 8 },
+  "resultEventId": "<uuid>", "voidEventId": "<uuid>",
+  "voidedSessionId": "<uuid>", "recoveredSessionId": "<uuid>", "carriedBreakCount": 2 }
+```
+
+Without `voidClockIn`, the response is unchanged from §3.6.
+
+**Guarantees**
+
+| Guarantee                                | How it is enforced                                                                                                                                                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fully transactional; complete rollback   | One database transaction. The deferred commit checks (D-15, D-18 i, B-19 shape, N7-6) and the audit write run before commit; any refusal rolls back everything (prototype D18-P1, D18-N1, D18-N2; rollback fingerprint) |
+| Immutable history                        | Events are append-only. `S`, its breaks and `I`'s chain stay in place; only the VOID is appended                                                                                                                        |
+| Existing approval authorization          | The accept route and its checks only (§5.2)                                                                                                                                                                             |
+| Separation of duties and link history    | `SELF_APPROVAL` in the API (audit history, fail closed), plus the database's `attendance_account_ever_linked` on the request decision, the VOID and the CLOCK_IN (F2)                                                   |
+| No duplicate sessions or breaks          | Live-only unique start and end events, a unique `result_event_id`, one acceptance per request (state and version), and idempotent retries (§5.4: same key, same body → replay; different body → `409`)                  |
+| No worked-time increase from lost breaks | The pairs are carried (step 5), never discarded; a pair that cannot be carried refuses the operation (validation step 5); a policy change refuses it (step 6)                                                           |
+
+**Standalone paths after this decision**
+
+- A standalone VOID of a CLOCK_IN stays as approved (D-15 voids the pairs; the orphan is flagged). Its response gains `breakPairsVoided` (a count).
+- **A standalone accept of a `MISSING_PUNCH CLOCK_IN` is refused** (`409 RECOVERY_BREAKS_VOIDED`, proposed new code) when its target orphan was orphaned by a CLOCK_IN void that also voided break pairs. Without the refusal it would build a session with no breaks and overstate worked time.
+  - The decider rejects the request instead.
+  - The orphan's MISSING_CLOCK_IN stays OPEN, so the time is **under**-recorded and visibly flagged, never over-recorded.
+  - Its later correction belongs to 4.6B or B-10 administrator back-dated entry.
+  - This is a service rule with integration tests. Database enforcement is not part of v7.4.
+- This consequence follows from R-2's requirement and is listed for confirmation in §14.8 (C-2).
+
+### 14.4 R-3: requirements mapped to the design
+
+| #   | Owner requirement                                       | Design                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Preserve legitimate Phase 1–4.6A workflows              | Every existing integration and E2E suite passes **on the committed implementation**. The §13.5.5 run already shows that the 4.6A review file passes in full once the fixture shapes are corrected (§14.6)                                                                                                                                                                                                                                                                                                             |
+| 2   | Do not rewrite historical account-link evidence         | `user_person_link_history` is append-only: UPDATE, DELETE and TRUNCATE are refused. `audit_events` is only read by the backfill, never changed. `users.id` and `persons.id` are immutable                                                                                                                                                                                                                                                                                                                             |
+| 3   | Account for links predating the history table           | The migration backfills, in its transaction:<br>(i) every current link, `source = 'CURRENT_AT_MIGRATION'`;<br>(ii) every SUCCESS `workforce.account.linked` and `.unlinked` audit record whose `details.userId` is a UUID and whose subject is a Person, as a linked or unlinked row with the audit time, `source = 'AUDIT_BACKFILL'`.<br>`attendance_account_ever_linked` counts any linked row. Unlike the v7.4 prototype, which backfilled current links only, this must be verified on the real migration         |
+| 4   | Fail closed where self-action status cannot be verified | **The API stays authoritative and fail-closed** (4.6A D3: `verified` history and `unattributedPersons`). The database also fails closed: a Person with an **unattributable** link audit record (non-UUID `userId`) is recorded at migration in `user_person_link_history` as unattributable, and `attendance_account_ever_linked` then returns true for **every** account on that Person, mirroring the API. Inconsistent per-account histories stay an API-only check, and the database never relaxes an API refusal |
+| 5   | Preserve authorization and protected-Person privacy     | No route, scope or permission changes except §14.5. The existing `workforce.read_minors` and protected-view audit rules apply to the combined operation. The link-history table is never exposed through the API                                                                                                                                                                                                                                                                                                      |
+| 6   | Migration safety and rollback documentation             | The PR adds to DEPLOYMENT and the migration header:<br>• forward-only, in one transaction;<br>• fail-closed pre-checks (§13.7, including the N1-c and duplicate OPEN MISSING_CLOCK_IN checks);<br>• a failed apply leaves nothing behind (`migrate resolve --rolled-back`, then redeploy);<br>• rollback after success is **restore from the pre-migration backup** only;<br>• expected lock durations;<br>• the function-check `INVENTORY` and the D-16 expected values                                              |
+| 7   | No unrelated workforce or authentication changes        | The only changes outside attendance are:<br>• on `users`: the link-history trigger and the id-immutability trigger;<br>• on `persons`: the id-immutability trigger;<br>• on `audit_events`: `created_xid` with its stamp.<br>**Out of scope:** N3 (the non-attendance guards' current-link-only checks), any account-link service change, and authentication flows                                                                                                                                                    |
+
+### 14.5 Proposed API contracts for Batch B
+
+| Route                                                              | Change in Batch B                                                                                                                                                                                                                                                     |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /attendance/events/:id/correct`                              | New (§3, §5.1)                                                                                                                                                                                                                                                        |
+| `POST /attendance/events/:id/void`                                 | New (§3, §5.1, D-15 a). Response gains `breakPairsVoided`                                                                                                                                                                                                             |
+| `POST /attendance/correction-requests/:id/accept`                  | New for WRONG_TIME and for MISSING_PUNCH CLOCK_OUT, CLOCK_IN and BREAK_END (§3.6). Adds the optional `voidClockIn` (§14.3). B-19 applies to CLOCK_OUT                                                                                                                 |
+| `POST /attendance/correction-requests` (submit)                    | Records `basis_head_event_id` (B-6)                                                                                                                                                                                                                                   |
+| `GET /attendance/people/:personId/events`                          | New (D-4, A18)                                                                                                                                                                                                                                                        |
+| `POST /attendance/exceptions/:id/resolve`, `…/dismiss`, `…/reopen` | Behaviour unchanged (R-1). The audit gains `basis: 'administrative_review'`. Reopening an exception resolved by an accepted request is refused (`409 EXCEPTION_STATE`, N1). Reopen and re-decide must use separate transactions (F4-b; the existing API already does) |
+| `POST /attendance/events` (4.3B manual entry)                      | Unchanged; the API's `403 SELF_ENTRY` continues. The database now refuses the same case through any ever-linked account (D-16 a)                                                                                                                                      |
+
+**Error codes**
+
+- Already approved (A19, D-3, D-8, D-11): `ATTENDANCE_SESSION_OPEN`, `EVENT_VOIDED`, `VOID_NOT_SUPPORTED`, `NO_CORRECTION_TO_REVERT`, `EVENT_NOT_IN_SESSION`, `ATTENDANCE_DATE_CHANGE`, `ATTENDANCE_OVERLAP`, `ATTENDANCE_CORRECTION_AMBIGUOUS`, `CORRECTION_NOT_APPLICABLE`, `ALREADY_SUPERSEDED`, `ATTENDANCE_CHANGED`, `CORRECTION_REQUEST_STALE`, `CORRECTION_OUT_OF_RANGE`.
+- **Proposed by §14.3:** `ATTENDANCE_POLICY_CHANGED` and `RECOVERY_BREAKS_VOIDED`.
+
+**Audit actions.** The §5.5 actions, with the detail fields of §14.3 and `basis` on exception resolution.
+
+### 14.6 Exact implementation scope (only if D-14 is approved)
+
+Everything in §12.9 and §13.8, with these decisions applied:
+
+1. **Migration** (§13.7 order). It includes:
+   - the v7.4 rules: B-19 positive, D-15 (a) with the D-18 (i) carry, D-18 (ii), N7-6, the transaction stamps, F4/F4-b, N1/N1-b/N1-c, and N2 for `users` and `persons`;
+   - the link history with the **audit backfill and the unattributable-Person rule** (§14.4 items 3–4);
+   - D-16 (a);
+   - every function pinned, the closing assertion, and `INVENTORY` updated.
+2. **Services:**
+   - the reconstruction;
+   - correct and void, with the pair void and `breakPairsVoided`;
+   - accept, for all kinds, with the B-19 resolution;
+   - **the combined void-and-recovery operation (§14.3)**;
+   - the standalone-recovery refusal (`RECOVERY_BREAKS_VOIDED`);
+   - the re-raise and supersession;
+   - the `administrative_review` audit basis;
+   - recompute enqueueing, idempotency and the error codes.
+3. **Contracts package:** the schemas (including `voidClockIn` and the extended responses), the error codes and the audit actions.
+4. **Fixture corrections.** Only obsolete synthetic fixture shapes are corrected, without weakening any assertion, and each is named in the PR:
+   - the 4.6A review helper gives MISSING_CLOCK_OUT a session;
+   - the exception-id migration fixtures use one clock-out per OPEN MISSING_CLOCK_IN;
+   - the row-fingerprint and schema-diff expectations take the new columns from `schema.prisma`;
+   - `INVENTORY` and the audit trigger list are updated.
+5. **Documentation:**
+   - the A1–A32 amendments (D-13), plus R-1's binding consequences;
+   - the §14.3 contract;
+   - DEPLOYMENT's migration safety and rollback notes (§14.4 item 6).
+6. **Excluded:** as in §12.9, plus the strict B-19 variant, N3, and any database role separation (B13-5).
+
+### 14.7 Acceptance criteria and required independent verification
+
+All of §13.9 applies, plus the following:
+
+1. **Final suites on the committed implementation.** Every final verification suite passes on the committed implementation (unit, integration, E2E, `pnpm verify`, drift, the function check, and migration fresh install and upgrade).
+   - **No prototype-specific failure is accepted as a final result.**
+   - Fixture corrections are limited to §14.6 item 4.
+2. **An independent verification of the real implementation** covers each of these, with reproducible tests:
+   - **(a)** the v7.4 N1-b fix (no OPEN MISSING_CLOCK_OUT inserted on a request-closed session; N1-c);
+   - **(b)** the savepoint and transaction-marker safeguards (F1, F5, the markers, PL/pgSQL exception blocks);
+   - **(c)** the transient account-unlink bypass fix (F2), including links that predate the migration (audit backfill) and unattributable records;
+   - **(d)** the positive B-19 rule **and** the unchanged reviewer resolution (R-1). A reviewer RESOLVED on an UNRESOLVED session writes no event and leaves the session UNRESOLVED;
+   - **(e)** the combined void-and-recovery operation: every §14.3 refusal, the full rollback on each injected failure (audit outage included), idempotent replay, and concurrency with capture, review and a second acceptance;
+   - **(f)** the preservation of unpaid break deductions. The derived net working time of `R` equals its span minus the same unpaid-break deductions `S` had. The standalone path never yields a session without the voided breaks (`RECOVERY_BREAKS_VOIDED`);
+   - **(g)** cross-midnight orphan recovery (D-18 ii, F3, the date checks, a single OPEN MISSING_CLOCK_IN);
+   - **(h)** historical account-link integrity (append-only history, immutable ids, the backfill);
+   - **(i)** PostgreSQL function `search_path` protection (the closing assertion, the committed check, drift detection);
+   - **(j)** existing application compatibility (Phase 1–4.6A suites, the kiosk K1–K8b, the D-16 manual-entry flows).
+3. **Performance gates.** The four Phase 4 performance gates and P4-R4 remain open, with their thresholds unchanged. Paired measurements are reported and not claimed as closure.
+
+### 14.8 Blockers for authorizing D-14
+
+**No unresolved Owner decision blocks D-14.** R-1, R-2, R-3 and D-16 are decided.
+
+Two details inside the approved R-2 are proposed in §14.3. They follow from the Owner's requirements; they are not new policy. They are listed so that a D-14 authorization can confirm them explicitly:
+
+| #   | Detail                                                                                                                                                                                                                                                                                 | Proposed             |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| C-1 | If the policy revisions resolved at `t` differ from those on `S`, the combined operation refuses (`409 ATTENDANCE_POLICY_CHANGED`) rather than reclassifying carried breaks                                                                                                            | Refuse (fail closed) |
+| C-2 | After a standalone CLOCK_IN void has voided break pairs, a standalone MISSING_PUNCH CLOCK_IN recovery at that orphan is refused (`409 RECOVERY_BREAKS_VOIDED`). The time stays flagged and under-recorded until 4.6B or B-10, instead of being over-recorded without its unpaid breaks | Refuse (fail closed) |
+
+**Unprototyped items, verified only in the implementation (§14.7):**
+
+- the audit-history backfill and the unattributable-Person rule (§14.4);
+- the combined operation's service validation (§14.3; its database behaviour is the prototyped D18-P1);
+- the `RECOVERY_BREAKS_VOIDED` refusal.
+
+**Still required, and not implementation blockers:**
+
+- the independent verification of v7.4's fixes, now acceptance criterion 2 (a);
+- **B13-5 role separation (not complete; a production prerequisite, D-10)**;
+- P4-R4 and the four gates, which stay open.

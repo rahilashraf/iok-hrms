@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v, with D-14 still not approved); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v and the Owner decisions on it §0w, with D-14 still not approved); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -649,6 +649,51 @@ The Owner authorized only the readiness checkpoint: verification, prototype test
 - **Recommendation:** NO-GO for D-14 until R-1 to R-3 are decided. Then GO on the conditions in BATCH-4.6MIN-B-DESIGN §13.11.
 - **Not complete:** B13-5 role separation, which remains a separate production prerequisite (D-10), and P4-R4. The four performance gates are unchanged.
 - **Boundaries:** no implementation PR, merge or deploy; no change to PR #50; no 4.8; $0.
+
+## 0w. Batch 4.6-min B Owner decisions on the readiness gate (2026-12-09)
+
+The Owner reviewed the v7.4 readiness checkpoint (§0v; BATCH-4.6MIN-B-DESIGN §13) and approved the following **design decisions**. **D-14 is not approved: implementation is not authorized.** The full specification is BATCH-4.6MIN-B-DESIGN §14.
+
+- **R-1: approved, (a).** The positive B-19 rule is kept, and the approved 4.6A reviewer resolution is not prohibited.
+  - Administrative resolution of an exception stays distinct from an accepted correction request that repairs attendance evidence.
+  - Administrative resolution never fabricates an attendance event, never closes an unresolved session, and never bypasses the existing authorization and audit controls.
+  - An UNRESOLVED session stays unresolved whatever its exceptions say, including for 4.6B approvals. The strict variant is not adopted.
+- **R-2: approved, (a).** Batch B adds the minimum combined operation, the optional `voidClockIn` on `POST /attendance/correction-requests/:id/accept`, that atomically voids the superseded CLOCK_IN and accepts the MISSING_PUNCH CLOCK_IN recovery. The operation:
+  - preserves the valid break pairs and their paid or unpaid classification;
+  - never increases worked time by discarding recorded unpaid breaks;
+  - is fully transactional and preserves immutable history;
+  - uses the existing approval authorization, separation of duties and historical account-link safeguards;
+  - prevents duplicate sessions and breaks, and rolls back completely on failure.
+
+  The exact contract is specified before coding (§14.3). Two fail-closed details are proposed for confirmation with D-14 (§14.8):
+  - **C-1:** refuse when the policy revisions differ;
+  - **C-2:** refuse a standalone recovery after a pair-voiding void.
+
+- **R-3: approved.** The v7.4 integrity and security safeguards are included in Batch B: the amended attendance guards, the account-link history, `users.id` and `persons.id` immutability, and transaction-bound audit integrity. The Owner's requirements apply (mapped in §14.4):
+  1. preserve the Phase 1–4.6A workflows;
+  2. never rewrite link evidence;
+  3. account for pre-existing links, through an audit backfill;
+  4. fail closed when history is unverifiable;
+  5. preserve authorization and protected-Person privacy;
+  6. document migration safety and rollback;
+  7. make no unrelated workforce or authentication changes.
+- **D-16: approved, (a).** The database prohibits MANUAL clock or break evidence recorded by an account that is or was linked to the Person. Future volunteer and self-service workflows must respect this invariant unless separately redesigned and approved.
+- **Required independent verification of the final implementation:**
+  - the v7.4 N1-b fix;
+  - the savepoint and transaction markers;
+  - the transient-unlink fix;
+  - the positive B-19 rule with the existing reviewer resolution;
+  - the combined operation;
+  - unpaid-break preservation;
+  - cross-midnight recovery;
+  - link-history integrity;
+  - function `search_path` protection;
+  - existing application compatibility (§14.7).
+
+  Obsolete synthetic fixtures are corrected without weakening valid assertions. All final suites must pass on the committed implementation, and prototype-specific failures are not accepted as final results.
+
+- **Unchanged:** the four Phase 4 performance gates and P4-R4 stay open, with their thresholds unchanged. B13-5 role separation remains a separate production prerequisite (D-10).
+- **Boundaries:** documentation only; no merge, deploy, change to PR #50 or 4.8; $0.
 
 ## 1. Decisions
 
