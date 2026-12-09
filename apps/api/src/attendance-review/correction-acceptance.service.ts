@@ -497,8 +497,11 @@ export class CorrectionAcceptanceService {
       FROM timed_sessions t
       WHERE t.end_event_id = ${target.id}::uuid AND t.status = 'VOID'
       ORDER BY t.voided_at DESC NULLS LAST LIMIT 1`;
-    // The C-2 refusal below concerns the prior session, so its dates are authorized too.
-    const priorStart = orphanSession[0]?.start_date.toISOString().slice(0, 10);
+    // A standalone recovery's outcome depends on the prior voided session (C-2 below: refused
+    // when it had breaks, accepted otherwise), so its dates are authorized too, refused or not.
+    // The combined operation never applies C-2; its own session's dates were authorized above.
+    const priorStart =
+      !combined && orphanSession[0] ? fromDbDate(orphanSession[0].start_date) : null;
     await authorizeDates(tx, d.manage, d.personId, d.tz, [
       ...new Set([
         ...datesBetween(date, localDate(target.at, d.tz)),

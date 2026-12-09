@@ -653,7 +653,16 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       )!;
       expect(third.id).not.toBe(first!.id);
       expect(third.localDate.toISOString().slice(0, 10)).toBe(day);
-      problem(await review(first!.id, 'reopen', stale.version), 409, 'EXCEPTION_STATE');
+      const refused = problem(
+        await review(first!.id, 'reopen', stale.version),
+        409,
+        'EXCEPTION_STATE',
+      );
+      expect(refused.detail).toMatch(/evidence has since been corrected/);
+      expect((await exceptionsOf(p)).find((x) => x.id === first!.id)).toMatchObject({
+        status: 'DISMISSED',
+        version: stale.version,
+      });
     });
   });
 

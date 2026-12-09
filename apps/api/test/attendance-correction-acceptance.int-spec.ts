@@ -1147,6 +1147,51 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       problem(await accept(owner, out), 409, 'CORRECTION_NOT_APPLICABLE');
     });
 
+    it('a combined recovery needs only its own session’s dates, not those of an earlier void', async () => {
+      // School throughout; an office assignment (not the manager's) that ended on d(-5).
+      const id = await w.person(owner, 'KNOWN_ADULT');
+      const eng = await w.engagement(owner, id, { kind: 'EMPLOYMENT', startDate: d(-50) });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.school,
+        startDate: d(-50),
+      });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: d(-50),
+        endDate: d(-5),
+      });
+      const actor = await actorWith(app, ['EMPLOYEE'], 'Synthetic Employee');
+      await fixtureLink(prisma, actor.user.id, id);
+      const e = { id, actor };
+      const clockIn = await manual(id, 'CLOCK_IN', await at(d(-5), '23:00'));
+      await manual(id, 'CLOCK_OUT', await at(d(-4), '06:00'));
+      // The owner recovers it from d(-4) 00:30: the voided session (on d(-5)) is history.
+      const first = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '00:30'));
+      const r1 = accepted(
+        await accept(owner, first, {
+          voidClockIn: {
+            eventId: clockIn.eventId,
+            sessionVersion: (await session(clockIn.sessionId)).version,
+          },
+        }),
+      );
+      // The manager covers d(-4), all the recovered session and the new one touch.
+      const second = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '01:00'));
+      const r2 = accepted(
+        await accept(schoolManager, second, {
+          voidClockIn: {
+            eventId: r1.resultEventId,
+            sessionVersion: (await session(r1.recoveredSessionId!)).version,
+          },
+        }),
+      );
+      expect(await session(r2.recoveredSessionId!)).toMatchObject({
+        startAt: await at(d(-4), '01:00'),
+      });
+    });
+
     it('a protected Person: accept needs workforce.read_minors and records the protected view', async () => {
       const minor = await employee([programs.school], 'KNOWN_MINOR');
       const day = d(-6);
