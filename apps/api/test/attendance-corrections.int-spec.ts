@@ -628,7 +628,7 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       const [first] = (await exceptionsOf(p)).filter((x) => x.type === 'MISSING_CLOCK_IN');
       ok(await review(first!.id, 'resolve', first!.version));
       // The orphan moves to the next date: a new flag there; the dismissed one stays on `day`.
-      changed(await correct(owner, s.out, await at(d(-5), '00:20')));
+      const moved = changed(await correct(owner, s.out, await at(d(-5), '00:20')));
       const second = (await exceptionsOf(p)).find(
         (x) => x.type === 'MISSING_CLOCK_IN' && x.status === 'OPEN',
       )!;
@@ -645,6 +645,15 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
           resolution_reason = NULL, resolved_at = NULL, version = version + 1
         WHERE id = ${first!.id}::uuid`).rejects.toThrow(/effective instant/);
       ok(await review(second.id, 'reopen', second.version + 1));
+      // Back on `day`: the date now matches the first flag, but a newer flag for the same orphan
+      // is OPEN there, so the first still cannot reopen.
+      changed(await correct(owner, moved.eventId, await at(day, '23:40')));
+      const third = (await exceptionsOf(p)).find(
+        (x) => x.type === 'MISSING_CLOCK_IN' && x.status === 'OPEN',
+      )!;
+      expect(third.id).not.toBe(first!.id);
+      expect(third.localDate.toISOString().slice(0, 10)).toBe(day);
+      problem(await review(first!.id, 'reopen', stale.version), 409, 'EXCEPTION_STATE');
     });
   });
 

@@ -270,13 +270,19 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     return JSON.stringify({ events, sessions, breaks, exceptions, requests, audit });
   }
 
-  /** A session captured at a real (synthetic) kiosk on d(-6), 09:00–17:00 with a 12:00 break. */
+  /**
+   * Sessions captured at a real (synthetic) kiosk: d(-6) 09:00–17:00 with a 12:00 break, and
+   * d(KIOSK_BOUNDARY) 00:30–08:00 just after the kiosk-only policy's second revision.
+   */
   let kioskCase: {
     e: Employee;
     sessionId: string;
     in: string;
     out: string;
+    boundary: { sessionId: string; in: string };
   };
+  /** The kiosk-only policy's second revision starts here (a real KIOSK-set change). */
+  const KIOSK_BOUNDARY = -8;
   async function kioskSessionSetup() {
     const e = await employee([programs.school, programs.kioskOnly]);
     const numbered = await call(owner)('post', `/attendance/identities/${e.id}/number`, {
@@ -317,8 +323,7 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     expect(enrolled.status).toBe(200);
     const k = new TestKiosk(app, device.device.id, key, 1);
     k.tick = () => clock.advance(1);
-    const day = d(-6);
-    const act = async (hhmm: string, action: string) => {
+    const act = async (day: string, hhmm: string, action: string) => {
       clock.advance((await at(day, hhmm)).getTime() - clock.now().getTime());
       const who = kioskIdentifyResponseSchema.parse(
         (await k.identify(number, pin)).body as unknown,
@@ -327,12 +332,25 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       expect({ status: res.status, body: res.text.slice(0, 500) }).toMatchObject({ status: 201 });
       return (res.body as { eventId: string }).eventId;
     };
-    const clockIn = await act('09:00', 'CLOCK_IN');
-    await act('12:00', 'BREAK_START');
-    await act('12:30', 'BREAK_END');
-    const clockOut = await act('17:00', 'CLOCK_OUT');
+    const early = d(KIOSK_BOUNDARY);
+    const boundaryIn = await act(early, '00:30', 'CLOCK_IN');
+    await act(early, '03:00', 'BREAK_START');
+    await act(early, '03:30', 'BREAK_END');
+    await act(early, '08:00', 'CLOCK_OUT');
+    const day = d(-6);
+    const clockIn = await act(day, '09:00', 'CLOCK_IN');
+    await act(day, '12:00', 'BREAK_START');
+    await act(day, '12:30', 'BREAK_END');
+    const clockOut = await act(day, '17:00', 'CLOCK_OUT');
     const [s] = await prisma.timedSession.findMany({ where: { startEventId: clockIn } });
-    kioskCase = { e, sessionId: s!.id, in: clockIn, out: clockOut };
+    const [b] = await prisma.timedSession.findMany({ where: { startEventId: boundaryIn } });
+    kioskCase = {
+      e,
+      sessionId: s!.id,
+      in: clockIn,
+      out: clockOut,
+      boundary: { sessionId: b!.id, in: boundaryIn },
+    };
   }
 
   beforeAll(async () => {
@@ -380,6 +398,21 @@ describe('correction-request acceptance (PostgreSQL)', () => {
     programs.kioskOnly = await w.program(owner, `Kiosk site ${w.letters()}`);
     const kioskOnly = await policy('TIMED', { ...timedRules, recordingMethods: ['KIOSK'] });
     await bind(kioskOnly.id, 'PROGRAM', programs.kioskOnly);
+    const kioskRevised = await call(owner)(
+      'post',
+      `/attendance/policies/${kioskOnly.id}/revisions`,
+      {
+        version: kioskOnly.version,
+        mode: 'TIMED',
+        rules: { ...timedRules, recordingMethods: ['KIOSK'] },
+        effectiveFrom: d(KIOSK_BOUNDARY),
+        reason: 'Synthetic revision',
+      },
+      randomUUID(),
+    );
+    expect({ status: kioskRevised.status, body: kioskRevised.text.slice(0, 700) }).toMatchObject({
+      status: 201,
+    });
     await kioskSessionSetup();
     const managerRole = await customRole(
       app,
@@ -894,6 +927,38 @@ describe('correction-request acceptance (PostgreSQL)', () => {
         sessionRulesRevisionId: original.sessionRulesRevisionId,
         policyRevisionIds: original.policyRevisionIds,
       });
+      // Recovered again (recheck finding): the recovered session starts at a MANUAL punch but
+      // keeps the kiosk set; its basis is the original kiosk capture, so nothing changed.
+      const recovered = await session(res.recoveredSessionId!);
+      const again = await missingPunch(e, 'CLOCK_IN', await at(d(-6), '08:00'));
+      const res2 = accepted(
+        await accept(owner, again, {
+          voidClockIn: { eventId: res.resultEventId, sessionVersion: recovered.version },
+        }),
+      );
+      expect(res2).toMatchObject({ voidedSessionId: recovered.id, carriedBreakCount: 1 });
+      expect(await session(res2.recoveredSessionId!)).toMatchObject({
+        startAt: await at(d(-6), '08:00'),
+        endEventId: out,
+        policyRevisionIds: original.policyRevisionIds,
+      });
+    });
+
+    it('C-1: a real change in a kiosk session’s KIOSK-eligible revisions still refuses', async () => {
+      const { e, boundary } = kioskCase;
+      const original = await session(boundary.sessionId);
+      // The kiosk-only policy's revision differs across the boundary; the MANUAL set does not.
+      const id = await missingPunch(e, 'CLOCK_IN', await at(d(KIOSK_BOUNDARY - 1), '23:30'));
+      const before = await fingerprint(e.id);
+      problem(
+        await accept(owner, id, {
+          voidClockIn: { eventId: boundary.in, sessionVersion: original.version },
+        }),
+        409,
+        'ATTENDANCE_POLICY_CHANGED',
+      );
+      expect(await fingerprint(e.id)).toBe(before);
+      expect(await voided(boundary.in)).toBe(false);
     });
 
     it('a failed audit write rolls the whole combined operation back (503)', async () => {
@@ -1046,6 +1111,40 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       const some = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '21:00'));
       problem(await accept(schoolManager, some), 403, 'FORBIDDEN');
       accepted(await accept(owner, some));
+    });
+
+    it('C-2 and a missing CLOCK_OUT search also need the earlier date covered (§3.3 R9)', async () => {
+      // School throughout; an office assignment (not the manager's) that ended on d(-5).
+      const id = await w.person(owner, 'KNOWN_ADULT');
+      const eng = await w.engagement(owner, id, { kind: 'EMPLOYMENT', startDate: d(-50) });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.school,
+        startDate: d(-50),
+      });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: d(-50),
+        endDate: d(-5),
+      });
+      const actor = await actorWith(app, ['EMPLOYEE'], 'Synthetic Employee');
+      await fixtureLink(prisma, actor.user.id, id);
+      const e = { id, actor };
+      // A session from d(-5) 22:00 to d(-4) 06:00 with a break; its CLOCK_IN is voided (D-15).
+      const clockIn = await manual(id, 'CLOCK_IN', await at(d(-5), '22:00'));
+      await manual(id, 'BREAK_START', await at(d(-4), '01:00'));
+      await manual(id, 'BREAK_END', await at(d(-4), '01:15'));
+      await manual(id, 'CLOCK_OUT', await at(d(-4), '06:00'));
+      await voidEvent(clockIn.eventId);
+      // C-2 concerns the voided session that began on d(-5): the manager covers only d(-4).
+      const recovery = await missingPunch(e, 'CLOCK_IN', await at(d(-4), '00:30'));
+      problem(await accept(schoolManager, recovery), 403, 'FORBIDDEN');
+      problem(await accept(owner, recovery), 409, 'RECOVERY_BREAKS_VOIDED');
+      // No unresolved session can end at d(-4) 02:00; the search reaches back into d(-5).
+      const out = await missingPunch(e, 'CLOCK_OUT', await at(d(-4), '02:00'));
+      problem(await accept(schoolManager, out), 403, 'FORBIDDEN');
+      problem(await accept(owner, out), 409, 'CORRECTION_NOT_APPLICABLE');
     });
 
     it('a protected Person: accept needs workforce.read_minors and records the protected view', async () => {

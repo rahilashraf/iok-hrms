@@ -497,8 +497,13 @@ export class CorrectionAcceptanceService {
       FROM timed_sessions t
       WHERE t.end_event_id = ${target.id}::uuid AND t.status = 'VOID'
       ORDER BY t.voided_at DESC NULLS LAST LIMIT 1`;
+    // The C-2 refusal below concerns the prior session, so its dates are authorized too.
+    const priorStart = orphanSession[0]?.start_date.toISOString().slice(0, 10);
     await authorizeDates(tx, d.manage, d.personId, d.tz, [
-      ...new Set([...datesBetween(date, localDate(target.at, d.tz))]),
+      ...new Set([
+        ...datesBetween(date, localDate(target.at, d.tz)),
+        ...(priorStart && priorStart < date ? datesBetween(priorStart, date) : []),
+      ]),
     ]);
     // C-2: the orphan's clock-in was voided together with its breaks (D-15); a session rebuilt
     // here would have no breaks and overstate worked time. The flag stays OPEN.
@@ -513,12 +518,27 @@ export class CorrectionAcceptanceService {
     if (combined) {
       // C-1: classification is derived from the evidence and these revisions; refuse rather than
       // reclassify any break as paid or unpaid.
-      // The set is resolved at the new start the way S's own capture resolved it (a kiosk
-      // session records its KIOSK-eligible revisions, a manual one its MANUAL-eligible ones), so
-      // only a real revision change refuses.
+      // The set is resolved at the new start the way S's set was first captured (a kiosk session
+      // records its KIOSK-eligible revisions, a manual one its MANUAL-eligible ones), so only a
+      // real revision change refuses. A session recovered by an earlier combined operation keeps
+      // the set of the session it replaced, so its basis is found by following that provenance:
+      // its start is an accepted request's result, written in the transaction that voided
+      // (EVIDENCE_VOIDED) the session ending at the same clock-out.
       const [origin] = await tx.$queryRaw<{ source: string }[]>`
-        SELECT source::text AS source FROM attendance_events
-        WHERE id = ${combined.session.start_event_id}::uuid`;
+        WITH RECURSIVE back(start_event_id, end_event_id, depth) AS (
+          SELECT ${combined.session.start_event_id}::uuid, ${combined.session.end_event_id}::uuid, 0
+          UNION ALL
+          SELECT v.start_event_id, v.end_event_id, b.depth + 1
+          FROM back b
+          JOIN attendance_events e ON e.id = b.start_event_id AND e.source = 'MANUAL'
+          JOIN attendance_correction_requests q ON q.result_event_id = e.id AND q.status = 'ACCEPTED'
+          JOIN timed_sessions v ON v.end_event_id = b.end_event_id AND v.status = 'VOID'
+            AND v.void_reason = 'EVIDENCE_VOIDED'
+          JOIN attendance_events ve ON ve.id = v.voided_by_event_id AND ve.created_xid = e.created_xid
+          WHERE b.depth < 32)
+        SELECT e.source::text AS source
+        FROM back b JOIN attendance_events e ON e.id = b.start_event_id
+        ORDER BY b.depth DESC LIMIT 1`;
       const resolved =
         origin?.source === 'KIOSK'
           ? await resolvedRevisions(tx, d.personId, date, at, 'KIOSK')
