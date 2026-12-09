@@ -4,6 +4,7 @@ import {
   type AttendanceEventChangeResponse,
   type AttendancePolicyRules,
   attendanceEventChangeResponseSchema,
+  attendanceEventListSchema,
   manualAttendanceEventResponseSchema,
   problemDetailsSchema,
 } from '@iok/contracts';
@@ -825,6 +826,69 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
         randomUUID(),
       );
       problem(res, 409, 'ATTENDANCE_CHRONOLOGY');
+    });
+  });
+
+  // =============================================================================================
+  describe('GET /attendance/people/:id/events (D-4, A18)', () => {
+    const list = (actor: Actor, personId: string, from: string, to: string) =>
+      call(actor)('get', `/attendance/people/${personId}/events?from=${from}&to=${to}`);
+
+    it('returns each root with its effective value, followed by its chain; no device fields', async () => {
+      const p = await person([programs.school]);
+      const day = d(-6);
+      const s = await closedSession(p, day, '09:00', '17:00');
+      const fix = changed(await correct(owner, s.out, await at(day, '16:00')));
+      const res = await list(schoolManager, p, d(-7), d(-5));
+      expect({ status: res.status, body: res.text.slice(0, 500) }).toMatchObject({ status: 200 });
+      expect(res.headers['cache-control']).toBe('no-store');
+      const body = attendanceEventListSchema.parse(res.body); // strict: no extra fields
+      expect(body.items.map((i) => [i.id, i.rootEventId, i.type])).toEqual([
+        [s.in, s.in, 'CLOCK_IN'],
+        [s.out, s.out, 'CLOCK_OUT'],
+        [fix.eventId, s.out, 'CORRECTION'],
+      ]);
+      expect(body.items[1]!.effective).toEqual({
+        headEventId: fix.eventId,
+        voided: false,
+        effectiveOccurredAt: (await at(day, '16:00')).toISOString(),
+      });
+      expect(body.items[2]).toMatchObject({
+        supersedesEventId: s.out,
+        correctedOccurredAt: (await at(day, '16:00')).toISOString(),
+        effective: null,
+      });
+      expect(JSON.stringify(res.body)).not.toMatch(/device|ipAddress|network|location/i);
+      problem(await list(owner, p, d(-40), d(-5)), 400, 'VALIDATION_FAILED');
+    });
+
+    it('needs every assignment on every returned date (403 audited), reach (404) and read_minors', async () => {
+      const both = await person([programs.school, programs.office]);
+      const day = d(-6);
+      await closedSession(both, day, '09:00', '17:00');
+      problem(await list(schoolManager, both, day, day), 403, 'FORBIDDEN');
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: schoolManager.user.id, subjectId: both },
+      });
+      expect(denied.map((a) => (a.details as { where: string }).where)).toContain(
+        'attendance_events_all_assignments',
+      );
+      const officeOnly = await person([programs.office]);
+      problem(await list(schoolManager, officeOnly, day, day), 404, 'NOT_FOUND');
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      await closedSession(minor, day, '09:00', '12:00');
+      problem(await list(schoolManager, minor, day, day), 404, 'NOT_FOUND');
+      const res = await list(owner, minor, day, day);
+      expect(res.status).toBe(200);
+      const viewed = await prisma.auditEvent.findMany({
+        where: {
+          action: 'attendance.event.protected_viewed',
+          actorUserId: owner.user.id,
+          subjectId: minor,
+        },
+      });
+      expect(viewed).toHaveLength(1);
+      expect(viewed[0]!.details).toMatchObject({ view: 'attendance_events', items: 2 });
     });
   });
 });

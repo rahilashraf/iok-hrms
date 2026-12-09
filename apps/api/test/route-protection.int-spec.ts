@@ -105,6 +105,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // Batch 4.6-min B: event correction and void (coverage of every affected date in the service).
   'POST /api/v1/attendance/events/:id/correct': 'resource:attendance.manage',
   'POST /api/v1/attendance/events/:id/void': 'resource:attendance.manage',
+  'GET /api/v1/attendance/people/:id/events': 'resource:attendance.read',
   'GET /api/v1/attendance/jobs/status': 'perm:attendance.policies.manage',
   'POST /api/v1/me/attendance/pin': 'self-service',
   // Phase 4, Batch 4.5B-2: attendance day detail and the caller's own day (resource-scoped; FULL
@@ -404,9 +405,9 @@ describe('route protection', () => {
     const attendanceReview =
       /^(GET \/api\/v1\/attendance\/exceptions(\/:id)?|POST \/api\/v1\/attendance\/exceptions\/(:id\/(resolve|reopen)|bulk-dismiss)|GET \/api\/v1\/attendance\/correction-requests|POST \/api\/v1\/attendance\/correction-requests\/:id\/reject|POST \/api\/v1\/me\/attendance\/correction-requests(\/:id\/withdraw)?)$/;
     // Phase 4, Batch 4.6-min B (authorized): event correction and void, and request acceptance.
-    // Still no approval, timesheet or recalculation route (4.6B); the events read is checkpoint 4.
+    // and the evidence read (D-4, A18). Still no approval, timesheet or recalculation route (4.6B).
     const attendanceCorrection =
-      /^POST \/api\/v1\/attendance\/(events\/:id\/(correct|void)|correction-requests\/:id\/accept)$/;
+      /^(POST \/api\/v1\/attendance\/(events\/:id\/(correct|void)|correction-requests\/:id\/accept)|GET \/api\/v1\/attendance\/people\/:id\/events)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)

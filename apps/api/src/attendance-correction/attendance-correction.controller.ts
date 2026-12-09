@@ -1,8 +1,11 @@
-import { Controller, Post, Res } from '@nestjs/common';
+import { Controller, Get, Header, Post, Res } from '@nestjs/common';
 import {
   type AttendanceEventChangeResponse,
   type AttendanceEventCorrectRequest,
   attendanceEventCorrectRequestSchema,
+  type AttendanceEventList,
+  type AttendanceEventsQuery,
+  attendanceEventsQuerySchema,
   type AttendanceEventVoidRequest,
   attendanceEventVoidRequestSchema,
   idParamsSchema,
@@ -14,8 +17,13 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IdempotencyKeyHeader,
 } from '../common/idempotency/idempotency.js';
-import { ValidatedBody, ValidatedParams } from '../common/validation/zod-validation.pipe.js';
+import {
+  ValidatedBody,
+  ValidatedParams,
+  ValidatedQuery,
+} from '../common/validation/zod-validation.pipe.js';
 import { AttendanceCorrectionService } from './attendance-correction.service.js';
+import { AttendanceEventsReadService } from './attendance-events-read.service.js';
 
 type Id = { id: string };
 
@@ -59,5 +67,26 @@ export class AttendanceCorrectionController {
     res.setHeader('Cache-Control', 'no-store');
     if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
     return result.body;
+  }
+}
+
+/**
+ * Batch 4.6-min B (D-4, A18): `GET /attendance/people/:id/events?from&to`, raw evidence with its
+ * chains for at most 31 days. `attendance.read` declared for a resource; the service requires
+ * ORGANIZATION scope or coverage of every assignment on every returned date.
+ */
+@Controller('attendance/people')
+export class AttendanceEventsReadController {
+  constructor(private readonly events: AttendanceEventsReadService) {}
+
+  @Get(':id/events')
+  @RequirePermissionsForResource('attendance.read')
+  @Header('Cache-Control', 'no-store')
+  list(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedQuery(attendanceEventsQuerySchema) q: AttendanceEventsQuery,
+  ): Promise<AttendanceEventList> {
+    return this.events.list(auth, p.id, q);
   }
 }

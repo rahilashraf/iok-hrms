@@ -38,6 +38,18 @@ export async function authorizeDates(
   personId: string,
   tz: string,
   dates: readonly string[],
+  refusal: {
+    readonly required: 'attendance.manage' | 'attendance.read';
+    readonly where: string;
+    readonly detail: string;
+  } = {
+    required: 'attendance.manage',
+    where: 'attendance_event_all_assignments',
+    detail:
+      'This entry affects assignments outside your authority. It needs attendance authority over every affected assignment, or organization-wide.',
+  },
+  /** Only the `404` reach check (some assignment covered on some date); no `403`. */
+  options: { readonly reachOnly?: boolean } = {},
 ): Promise<void> {
   if (manage.org) return;
   let total = 0;
@@ -57,16 +69,13 @@ export async function authorizeDates(
     covered += rows.filter((r) => r.covered).length;
   }
   if (covered === 0) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
+  if (options.reachOnly) return;
   if (covered < total || unassignedDate) {
-    throw new AccessRefusal(
-      'FORBIDDEN',
-      'This entry affects assignments outside your authority. It needs attendance authority over every affected assignment, or organization-wide.',
-      {
-        action: 'access.denied',
-        details: { required: ['attendance.manage'], where: 'attendance_event_all_assignments' },
-        subject: { type: 'workforce.person', id: personId },
-      },
-    );
+    throw new AccessRefusal('FORBIDDEN', refusal.detail, {
+      action: 'access.denied',
+      details: { required: [refusal.required], where: refusal.where },
+      subject: { type: 'workforce.person', id: personId },
+    });
   }
 }
 

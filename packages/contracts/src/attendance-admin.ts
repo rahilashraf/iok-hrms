@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { calendarDateSchema } from './organization.js';
 
 /**
  * Phase 4, Batch 4.3B: administrative attendance entry and job diagnostics (API-CONTRACTS §4;
@@ -108,6 +109,70 @@ export const attendanceEventChangeResponseSchema = z
   })
   .strict();
 export type AttendanceEventChangeResponse = z.infer<typeof attendanceEventChangeResponseSchema>;
+
+/** Batch 4.6-min B (D-4, A18): the longest range of `GET /attendance/people/:personId/events`. */
+export const ATTENDANCE_EVENTS_MAX_DAYS = 31;
+
+export const attendanceEventsQuerySchema = z
+  .strictObject({ from: calendarDateSchema, to: calendarDateSchema })
+  .refine((q) => q.from <= q.to, { message: 'from must not be after to', path: ['to'] })
+  .refine(
+    (q) =>
+      (Date.parse(`${q.to}T00:00:00Z`) - Date.parse(`${q.from}T00:00:00Z`)) / 86_400_000 <
+      ATTENDANCE_EVENTS_MAX_DAYS,
+    { message: `the range is at most ${ATTENDANCE_EVENTS_MAX_DAYS} days`, path: ['to'] },
+  );
+export type AttendanceEventsQuery = z.infer<typeof attendanceEventsQuerySchema>;
+
+export const ATTENDANCE_EVENT_TYPES = [
+  'CLOCK_IN',
+  'CLOCK_OUT',
+  'BREAK_START',
+  'BREAK_END',
+  'PRESENCE_CONFIRM',
+  'CORRECTION',
+  'VOID',
+  'SESSION_ABANDONED',
+  'SESSION_UNRESOLVED',
+] as const;
+export const ATTENDANCE_EVENT_SOURCES = ['KIOSK', 'MANUAL', 'SYSTEM', 'VOLUNTEER_MANUAL'] as const;
+
+/**
+ * One recorded event (raw evidence; never device, network or location fields). A chain event
+ * (CORRECTION, VOID) names the event it supersedes; a root carries its effective value.
+ */
+export const attendanceEventItemSchema = z.strictObject({
+  id: z.uuid(),
+  rootEventId: z.uuid(),
+  type: z.enum(ATTENDANCE_EVENT_TYPES),
+  source: z.enum(ATTENDANCE_EVENT_SOURCES),
+  occurredAt: changeInstant,
+  receivedAt: changeInstant,
+  localDate: z.iso.date(),
+  actorUserId: z.uuid().nullable(),
+  reason: z.string().nullable(),
+  supersedesEventId: z.uuid().nullable(),
+  correctedOccurredAt: changeInstant.nullable(),
+  voidScope: z.enum(ATTENDANCE_VOID_SCOPES).nullable(),
+  /** Roots only: the chain's current head and effective value (null for chain events). */
+  effective: z
+    .strictObject({
+      headEventId: z.uuid(),
+      voided: z.boolean(),
+      effectiveOccurredAt: changeInstant.nullable(),
+    })
+    .nullable(),
+});
+export type AttendanceEventItem = z.infer<typeof attendanceEventItemSchema>;
+
+export const attendanceEventListSchema = z.strictObject({
+  personId: z.uuid(),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  /** Roots whose recorded or effective date is in the range, each followed by its chain. */
+  items: z.array(attendanceEventItemSchema),
+});
+export type AttendanceEventList = z.infer<typeof attendanceEventListSchema>;
 
 export const ATTENDANCE_JOB_NAMES = [
   'MISSING_CLOCK_OUT_DETECTION',
