@@ -1,0 +1,2286 @@
+{
+  "cases": [
+    {
+      "suite": "scenarios",
+      "id": "B19-P1",
+      "title": "accept + close + RESOLVED by the decider with the decision reason + audit, one transaction",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30);",
+        "SELECT count(*) FROM audit_events WHERE subject_id=x(30)::text;",
+        "SELECT status FROM timed_sessions WHERE id=s(6)"
+      ],
+      "postExpected": "RESOLVED:true:Synthetic decision 1 CLOSED"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N1",
+      "title": "accept + close, exception left OPEN",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30);",
+        "SELECT status FROM attendance_correction_requests WHERE id=q(5)"
+      ],
+      "postExpected": "OPEN:-:- SUBMITTED"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N2",
+      "title": "accept + close + RESOLVED, no audit row",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N3",
+      "title": "audit row with another basis",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5,'manual');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N4",
+      "title": "audit row naming another request",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,6);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N5",
+      "title": "DISMISSED instead of RESOLVED",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30,'DISMISSED');",
+        "SELECT paud(30,5);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N6",
+      "title": "RESOLVED with a reason other than the decision reason",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30,'RESOLVED','00000000-0000-4000-8000-0000000000a1','Other reason');",
+        "SELECT paud(30,5);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N7",
+      "title": "RESOLVED by an authorized user who is not the decider",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SET session_replication_role = replica;",
+        "INSERT INTO users (id, email, display_name, status, credential_state, updated_at) VALUES ('00000000-0000-4000-8000-0000000000a3','rev.other@example.test','Synthetic other','ACTIVE','NONE',now());",
+        "SET session_replication_role = origin;",
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30,'RESOLVED','00000000-0000-4000-8000-0000000000a3');",
+        "SELECT paud(30,5,'correction_request_accepted','00000000-0000-4000-8000-0000000000a3');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N6",
+      "title": "the linked account records the result clock-out of its own request",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe2(95,'CLOCK_OUT','2026-12-03 17:00-05','00000000-0000-4000-8000-0000000000a2');",
+        "SELECT pacc(5,95,'00000000-0000-4000-8000-0000000000a2');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N8",
+      "title": "authorization: the Person's own account decides",
+      "expect": "REFUSE",
+      "error": "never decided by its requester",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95,'00000000-0000-4000-8000-0000000000a2');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N9",
+      "title": "authorization: the Person's own account resolves",
+      "expect": "REFUSE",
+      "error": "never reviewed by its own Person",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30,'RESOLVED','00000000-0000-4000-8000-0000000000a2');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N10",
+      "title": "IMMEDIATE check, then the exception is reopened in the same transaction",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT|status changes once per transaction",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "SET CONSTRAINTS ALL IMMEDIATE;",
+        "UPDATE attendance_exceptions SET status='OPEN', resolved_by_id=NULL, resolved_at=NULL, resolution_reason=NULL WHERE id=x(30);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-N11",
+      "title": "resolution in a later transaction than the acceptance",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-R",
+      "title": "rollback: the valid transaction rolled back leaves no trace",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "ROLLBACK;"
+      ],
+      "post": [
+        "SELECT md5(string_agg(t, '|' ORDER BY t)) FROM (SELECT e::text t FROM attendance_events e UNION ALL SELECT s::text FROM timed_sessions s UNION ALL SELECT b::text FROM session_breaks b UNION ALL SELECT x::text FROM attendance_exceptions x UNION ALL SELECT q::text FROM attendance_correction_requests q UNION ALL SELECT (count(*))::text FROM audit_events) z"
+      ],
+      "postExpected": "@@TEMPLATE@@"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-W",
+      "title": "WRONG_TIME correction of the UNRESOLVED session: replacement stays UNRESOLVED, MISSING_CLOCK_OUT re-raised",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(96,'CORRECTION',now(),60,'2026-12-03 09:10-05');",
+        "SELECT pvoid(6,96);",
+        "INSERT INTO timed_sessions (id, person_id, local_date, start_event_id, unresolved_event_id, start_at, horizon_at, session_rules_revision_id,\n  max_session_minutes, long_session_minutes, policy_revision_ids, status, origin, replaces_session_id, updated_at)\nSELECT s(16), person_id, local_date, start_event_id, unresolved_event_id, '2026-12-03 09:10-05',\n  least((SELECT occurred_at FROM attendance_events WHERE id=e(61)), timestamptz '2026-12-03 09:10-05' + make_interval(mins => max_session_minutes)),\n  session_rules_revision_id, max_session_minutes, long_session_minutes, policy_revision_ids, 'UNRESOLVED', 'RECONSTRUCTED', s(6), now()\nFROM timed_sessions WHERE id = s(6);",
+        "SELECT psup(30);",
+        "SELECT pexc(31,'MISSING_CLOCK_OUT',16);",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(status||'/'||type, ',' ORDER BY created_at) FROM attendance_exceptions WHERE session_id IN (s(6),s(16))"
+      ],
+      "postExpected": "SUPERSEDED/MISSING_CLOCK_OUT,OPEN/MISSING_CLOCK_OUT"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-D2",
+      "title": "4.3B manual CLOCK_OUT close (no request): exception stays OPEN (D-2)",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30)"
+      ],
+      "postExpected": "OPEN:-:-"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-A1",
+      "title": "4.6A reviewer RESOLVED of an UNRESOLVED session's MISSING_CLOCK_OUT (no request)",
+      "expect": "COMMIT",
+      "statements": ["BEGIN;", "SELECT pres(30);", "COMMIT;"],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30)"
+      ],
+      "postExpected": "RESOLVED:true:Synthetic decision"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-A2",
+      "title": "4.3B manual close, then 4.6A reviewer RESOLVED",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pres(30);",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30)"
+      ],
+      "postExpected": "RESOLVED:true:Synthetic decision"
+    },
+    {
+      "suite": "scenarios",
+      "id": "B19-A3",
+      "title": "4.6A reviewer DISMISSED",
+      "expect": "COMMIT",
+      "statements": ["BEGIN;", "SELECT pres(30,'DISMISSED');", "COMMIT;"],
+      "post": [
+        "SELECT status||':'||coalesce((resolved_by_id='00000000-0000-4000-8000-0000000000a1')::text,'-')||':'||coalesce(resolution_reason,'-') FROM attendance_exceptions WHERE id=x(30)"
+      ],
+      "postExpected": "DISMISSED:true:Synthetic decision"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-P1",
+      "title": "void CLOCK_IN + its BREAK_START/BREAK_END pair, orphan CLOCK_OUT flagged",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||'='||(attendance_event_effective(id)).voided, ',' ORDER BY id) FROM attendance_events WHERE id IN (e(1),e(2),e(3),e(4));",
+        "SELECT count(*) FROM attendance_events WHERE id IN (e(1),e(2),e(3),e(4))"
+      ],
+      "postExpected": "01=true,02=true,03=true,04=false 4"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N1",
+      "title": "void CLOCK_IN only; break pair left live",
+      "expect": "REFUSE",
+      "error": "voids its break evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N2",
+      "title": "void CLOCK_IN + BREAK_START only",
+      "expect": "REFUSE",
+      "error": "void",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N3",
+      "title": "void CLOCK_IN + BREAK_END only",
+      "expect": "REFUSE",
+      "error": "voids its break evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N4",
+      "title": "void the pair in a later transaction",
+      "expect": "REFUSE",
+      "error": "voids its break evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-P2",
+      "title": "auto-closed break: void CLOCK_IN + BREAK_START; the CLOCK_OUT (break end) stays a flagged orphan",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),7,NULL,'EVENT');",
+        "SELECT pe(91,'VOID',now(),8,NULL,'EVENT');",
+        "SELECT pvoid(3,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(2,'EVIDENCE_VOIDED');",
+        "SELECT pmci(41,9,'2026-12-02','MISSING_CLOCK_IN:'||e(9));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N5",
+      "title": "auto-closed break: void CLOCK_IN only",
+      "expect": "REFUSE",
+      "error": "voids its break evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),7,NULL,'EVENT');",
+        "SELECT pvoid(3,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(2,'EVIDENCE_VOIDED');",
+        "SELECT pmci(41,9,'2026-12-02','MISSING_CLOCK_IN:'||e(9));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-N6",
+      "title": "void CLOCK_IN + pair but no MISSING_CLOCK_IN for the orphan",
+      "expect": "REFUSE",
+      "error": "reports MISSING_CLOCK_IN",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D15-R",
+      "title": "rollback of D15-P1 leaves no trace",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "ROLLBACK;"
+      ],
+      "post": [
+        "SELECT md5(string_agg(t, '|' ORDER BY t)) FROM (SELECT e::text t FROM attendance_events e UNION ALL SELECT s::text FROM timed_sessions s UNION ALL SELECT b::text FROM session_breaks b UNION ALL SELECT x::text FROM attendance_exceptions x UNION ALL SELECT q::text FROM attendance_correction_requests q UNION ALL SELECT (count(*))::text FROM audit_events) z"
+      ],
+      "postExpected": "@@TEMPLATE@@"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P1",
+      "title": "one transaction: void CLOCK_IN, accept MISSING_PUNCH CLOCK_IN, recovered session carries the live pair",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "SELECT prb(11,11,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT count(*) FROM session_breaks WHERE session_id=s(11);",
+        "SELECT count(*) FROM attendance_exceptions WHERE type='MISSING_CLOCK_IN' AND event_id=e(4)"
+      ],
+      "postExpected": "1 0"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N1",
+      "title": "same, recovered session drops the live pair",
+      "expect": "REFUSE",
+      "error": "voids its break evidence|absorbs",
+      "statements": [
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N2",
+      "title": "same, the carried break gets an invented end",
+      "expect": "REFUSE",
+      "error": "back-dated|carries only|voids its break",
+      "statements": [
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "SELECT pe(94,'BREAK_END','2026-12-01 10:20-05');",
+        "SELECT prb(11,11,2,'2026-12-01 10:00-05',94,'2026-12-01 10:20-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P2",
+      "title": "later recovery after a D-15 void: no breaks to carry; voided pair kept as history; MISSING_CLOCK_IN superseded",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;",
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "SELECT psup(41);",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT count(*) FROM attendance_events WHERE id IN (e(2),e(3),e(91),e(92));",
+        "SELECT string_agg(status::text, ',') FROM attendance_exceptions WHERE id=x(41)"
+      ],
+      "postExpected": "4 SUPERSEDED"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N3",
+      "title": "later recovery tries to carry the voided pair",
+      "expect": "REFUSE",
+      "error": "live BREAK_START",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;",
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "SELECT psup(41);",
+        "SELECT prb(11,11,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N4",
+      "title": "later recovery leaves the orphan's MISSING_CLOCK_IN OPEN",
+      "expect": "REFUSE",
+      "error": "keeps no MISSING_CLOCK_IN",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;",
+        "SELECT preq(6,'MISSING_PUNCH','{\"type\":\"CLOCK_IN\",\"occurredAt\":\"2026-12-01T08:30:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(93,'CLOCK_IN','2026-12-01 08:30-05');",
+        "SELECT pacc(6,93);",
+        "SELECT pnew(11,1,93,'2026-12-01 08:30-05',4,'2026-12-01 12:00-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P3",
+      "title": "correct across midnight, supersede, re-raise under root:head on the new date",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:SUPERSEDED:2026-12-05,42:OPEN:2026-12-04"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N5",
+      "title": "correction only (old date kept)",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N6",
+      "title": "supersede without re-raise",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N7",
+      "title": "re-raise under another key",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':other');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N8",
+      "title": "re-raise on the old date",
+      "expect": "REFUSE",
+      "error": "dated by its clock-out",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-05','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N9",
+      "title": "re-raise without superseding (two OPEN)",
+      "expect": "REFUSE",
+      "error": "open_missing_clock_in_key",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N10",
+      "title": "supersede without a correction (direct SQL)",
+      "expect": "REFUSE",
+      "error": "cause was not replaced",
+      "statements": ["BEGIN;", "SELECT fl();", "SELECT psup(40);", "COMMIT;"]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N11",
+      "title": "supersede without the reconstruction marker",
+      "expect": "REFUSE",
+      "error": "only the reconstruction supersedes",
+      "statements": [
+        "BEGIN;",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P4",
+      "title": "same-date correction keeps the existing exception",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-05 00:10-05');",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:OPEN:2026-12-05"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N12",
+      "title": "same-date correction with supersession",
+      "expect": "REFUSE",
+      "error": "cause was not replaced",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-05 00:10-05');",
+        "SELECT psup(40);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P5",
+      "title": "two crossings in two transactions: each re-raise has its own identity",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(82,'CORRECTION',now(),81,'2026-12-05 00:05-05');",
+        "SELECT psup(42);",
+        "SELECT pmci(43,80,'2026-12-05','MISSING_CLOCK_IN:'||e(80)||':'||e(82));",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:SUPERSEDED:2026-12-05,42:SUPERSEDED:2026-12-04,43:OPEN:2026-12-05"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P6",
+      "title": "after a dismissal, a crossing re-raises (D-17); the dismissal is kept",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(40,'DISMISSED');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:DISMISSED:2026-12-05,42:OPEN:2026-12-04"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N13",
+      "title": "after a dismissal, a crossing without re-raise",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(40,'DISMISSED');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-P7",
+      "title": "void the orphan: its MISSING_CLOCK_IN is superseded",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'VOID',now(),80,NULL,'EVENT');",
+        "SELECT psup(40,'EVIDENCE_VOIDED');",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:SUPERSEDED:2026-12-05"
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N14",
+      "title": "void the orphan, MISSING_CLOCK_IN left OPEN",
+      "expect": "REFUSE",
+      "error": "keeps no open MISSING_CLOCK_IN",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'VOID',now(),80,NULL,'EVENT');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "D18-N15",
+      "title": "N4c (valid setup): capture close at a corrected orphan CLOCK_OUT",
+      "expect": "REFUSE",
+      "error": "closes at its Person's CLOCK_OUT",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "BEGIN;",
+        "SELECT pe(72,'CLOCK_OUT',now()-interval '1 hour');",
+        "SELECT pmci(44,72,(SELECT local_date FROM attendance_events WHERE id=e(72)),'MISSING_CLOCK_IN:'||e(72));",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(91,'CORRECTION',now(),72,now()-interval '50 minutes');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pclose(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "N76-P1",
+      "title": "capture clock-out auto-closes the break and closes the session in one transaction",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "SELECT pe(71,'BREAK_START',now()-interval '2 hours');",
+        "SELECT pbrk(7,7,71,(SELECT occurred_at FROM attendance_events WHERE id=e(71)));",
+        "BEGIN;",
+        "SELECT pe(72,'CLOCK_OUT',now()-interval '1 hour');",
+        "SELECT pbend(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)),true);",
+        "SELECT pclose(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "N76-N1",
+      "title": "auto-close the break at a CLOCK_OUT that closes no session",
+      "expect": "REFUSE",
+      "error": "auto-closed break ends at its own",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "SELECT pe(71,'BREAK_START',now()-interval '2 hours');",
+        "SELECT pbrk(7,7,71,(SELECT occurred_at FROM attendance_events WHERE id=e(71)));",
+        "BEGIN;",
+        "SELECT pe(72,'CLOCK_OUT',now()-interval '1 hour');",
+        "SELECT pbend(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)),true);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "N76-N2",
+      "title": "auto-close at one CLOCK_OUT, close the session at another",
+      "expect": "REFUSE",
+      "error": "auto-closed break ends at its own",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "SELECT pe(71,'BREAK_START',now()-interval '2 hours');",
+        "SELECT pbrk(7,7,71,(SELECT occurred_at FROM attendance_events WHERE id=e(71)));",
+        "BEGIN;",
+        "SELECT pe(72,'CLOCK_OUT',now()-interval '1 hour');",
+        "SELECT pe(73,'CLOCK_OUT',now()-interval '50 minutes');",
+        "SELECT pbend(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)),true);",
+        "SELECT pclose(7,73,(SELECT occurred_at FROM attendance_events WHERE id=e(73)));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "N76-N3",
+      "title": "auto-close in one transaction, close the session in the next",
+      "expect": "REFUSE",
+      "error": "auto-closed break ends at its own",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "SELECT pe(71,'BREAK_START',now()-interval '2 hours');",
+        "SELECT pbrk(7,7,71,(SELECT occurred_at FROM attendance_events WHERE id=e(71)));",
+        "BEGIN;",
+        "SELECT pe(72,'CLOCK_OUT',now()-interval '1 hour');",
+        "SELECT pbend(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)),true);",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pclose(7,72,(SELECT occurred_at FROM attendance_events WHERE id=e(72)));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "M-P1",
+      "title": "OPEN -> UNRESOLVED with a marker recorded in the same transaction",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "BEGIN;",
+        "SELECT punres(7,75);",
+        "SELECT pexc(32,'MISSING_CLOCK_OUT',7);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "M-N1",
+      "title": "OPEN -> UNRESOLVED reusing a marker from an earlier transaction",
+      "expect": "REFUSE",
+      "error": "marker recorded with the transition",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date) VALUES (e(75),'00000000-0000-4000-8000-0000000000b1','SESSION_UNRESOLVED','SYSTEM',now(),now(),attendance_local_date(now()));",
+        "BEGIN;",
+        "UPDATE timed_sessions SET status='UNRESOLVED', unresolved_event_id=e(75), horizon_at=least(now(), start_at + make_interval(mins => max_session_minutes)) WHERE id=s(7);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "M-N2",
+      "title": "forged reconstruction flag (another xid) inserts a RECONSTRUCTED session",
+      "expect": "REFUSE",
+      "error": "only the reconstruction inserts",
+      "statements": [
+        "BEGIN;",
+        "SELECT set_config('iok.attendance_reconstruction', (pg_current_xact_id()::text::bigint - 1)::text, true);",
+        "SELECT pe(93,'CLOCK_IN','2026-12-04 08:00-05');",
+        "SELECT pnew(11,1,93,'2026-12-04 08:00-05',80,'2026-12-05 00:20-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "M-N3",
+      "title": "session-level flag from an earlier transaction reused",
+      "expect": "REFUSE",
+      "error": "only the reconstruction inserts",
+      "statements": [
+        "SELECT set_config('iok.attendance_reconstruction', pg_current_xact_id()::text, false);",
+        "BEGIN;",
+        "SELECT pe(93,'CLOCK_IN','2026-12-04 08:00-05');",
+        "SELECT pnew(11,1,93,'2026-12-04 08:00-05',80,'2026-12-05 00:20-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "M-N4",
+      "title": "void a session with a cause recorded in an earlier transaction",
+      "expect": "REFUSE",
+      "error": "voided only by the reconstruction, with its cause",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(91,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 12:00-05');",
+        "SELECT psup(1);",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pvoid(2,90);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "X-N1",
+      "title": "UPDATE an attendance event",
+      "expect": "REFUSE",
+      "statements": [
+        "UPDATE attendance_events SET occurred_at = occurred_at - interval '1 minute' WHERE id = e(1);"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "X-N2",
+      "title": "DELETE an exception",
+      "expect": "REFUSE",
+      "statements": ["DELETE FROM attendance_exceptions WHERE id = x(30);"]
+    },
+    {
+      "suite": "scenarios",
+      "id": "X-N3",
+      "title": "UPDATE an audit row",
+      "expect": "REFUSE",
+      "statements": ["SELECT paud(30,5);", "UPDATE audit_events SET action = 'x' WHERE true;"]
+    },
+    {
+      "suite": "scenarios",
+      "id": "X-N4",
+      "title": "pg_temp shadow of attendance_event_effective and attendance_missing_clock_in_applies (D15-N1 again)",
+      "expect": "REFUSE",
+      "error": "voids its break evidence",
+      "statements": [
+        "CREATE FUNCTION pg_temp.attendance_event_effective(p_root uuid, OUT head_id uuid, OUT voided boolean, OUT effective_at timestamptz, OUT corrections int) LANGUAGE sql AS 'SELECT p_root, true, now(), 0';",
+        "CREATE FUNCTION pg_temp.attendance_missing_clock_in_applies(p uuid) RETURNS boolean LANGUAGE sql AS 'SELECT false';",
+        "SET search_path = pg_temp, public, pg_catalog;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "scenarios",
+      "id": "X-N5",
+      "title": "SERIALIZABLE writer refused (READ COMMITTED only)",
+      "expect": "REFUSE",
+      "error": "READ COMMITTED",
+      "statements": [
+        "BEGIN ISOLATION LEVEL SERIALIZABLE;",
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "sp",
+      "id": "SP-1",
+      "title": "B-19: DISMISSED inside a SAVEPOINT during the acceptance (no audit)",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SAVEPOINT a;",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a1','Other');",
+        "RELEASE SAVEPOINT a;",
+        "COMMIT;"
+      ],
+      "post": ["SELECT status FROM attendance_exceptions WHERE id=x(30)"]
+    },
+    {
+      "suite": "sp",
+      "id": "SP-2",
+      "title": "B-19: valid resolution + audit inside a SAVEPOINT",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SAVEPOINT a;",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "RELEASE SAVEPOINT a;",
+        "COMMIT;"
+      ],
+      "post": ["SELECT status FROM attendance_exceptions WHERE id=x(30)"]
+    },
+    {
+      "suite": "sp",
+      "id": "SP-3",
+      "title": "D-18: re-raise under a wrong key inside a SAVEPOINT",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SAVEPOINT a;",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':other');",
+        "RELEASE SAVEPOINT a;",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "sp",
+      "id": "SP-4",
+      "title": "D-15: void pair inside a SAVEPOINT (valid)",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SAVEPOINT a;",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "RELEASE SAVEPOINT a;",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "sp",
+      "id": "SP-5",
+      "title": "markers: OPEN->UNRESOLVED with the marker in a SAVEPOINT (valid)",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "BEGIN;",
+        "SAVEPOINT a;",
+        "SELECT punres(7,75);",
+        "RELEASE SAVEPOINT a;",
+        "SELECT pexc(32,'MISSING_CLOCK_OUT',7);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F1-a",
+      "title": "savepoint DISMISSED during acceptance",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SAVEPOINT a;",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a1','not the decision reason');",
+        "RELEASE SAVEPOINT a;",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F1-b",
+      "title": "DO block with an exception handler dismisses during acceptance",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "DO $$ BEGIN PERFORM pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a1','x'); EXCEPTION WHEN others THEN NULL; END $$;",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F2-a",
+      "title": "transient unlink: the Person's account dismisses its own exception",
+      "expect": "REFUSE",
+      "error": "never reviewed by its own Person",
+      "statements": [
+        "BEGIN;",
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a2','my own');",
+        "UPDATE users SET person_id='00000000-0000-4000-8000-0000000000b1' WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F2-b",
+      "title": "transient unlink: the Person's account records a correction",
+      "expect": "REFUSE",
+      "error": "never corrected by their own account",
+      "statements": [
+        "BEGIN;",
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "SELECT fl();",
+        "SELECT pe2(83,'CORRECTION',now(),'00000000-0000-4000-8000-0000000000a2',80,'2026-12-05 00:05-05');",
+        "UPDATE users SET person_id='00000000-0000-4000-8000-0000000000b1' WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N7",
+      "title": "a formerly linked account records a MANUAL clock-out for its former Person",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "BEGIN;",
+        "SELECT pe2(95,'CLOCK_OUT','2026-12-03 17:00-05','00000000-0000-4000-8000-0000000000a2');",
+        "SELECT pacc(5,95,'00000000-0000-4000-8000-0000000000a2');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F2-c",
+      "title": "unlinked in an earlier transaction: the former account decides a request",
+      "expect": "REFUSE",
+      "error": "never decided by its requester",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95,'00000000-0000-4000-8000-0000000000a2');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F2-d",
+      "title": "link history is append-only",
+      "expect": "REFUSE",
+      "error": "append-only",
+      "statements": [
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "SELECT count(*) FROM user_person_link_history;",
+        "DELETE FROM user_person_link_history;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F2-P",
+      "title": "an unrelated administrator still acts (no false refusal)",
+      "expect": "COMMIT",
+      "statements": [
+        "UPDATE users SET person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F3-a",
+      "title": "revert a cross-midnight correction (VOID LAST_CORRECTION) without re-dating",
+      "expect": "REFUSE",
+      "error": "one MISSING_CLOCK_IN on its effective date",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(82,'VOID',now(),81,NULL,'LAST_CORRECTION');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F3-P",
+      "title": "revert with supersession and re-raise under root:head",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(82,'VOID',now(),81,NULL,'LAST_CORRECTION');",
+        "SELECT psup(42);",
+        "SELECT pmci(43,80,'2026-12-05','MISSING_CLOCK_IN:'||e(80)||':'||e(82));",
+        "COMMIT;"
+      ],
+      "post": [
+        "SELECT string_agg(right(id::text,2)||':'||status||':'||local_date, ',' ORDER BY id) FROM attendance_exceptions WHERE event_id=e(80)"
+      ],
+      "postExpected": "40:SUPERSEDED:2026-12-05,42:SUPERSEDED:2026-12-04,43:OPEN:2026-12-05"
+    },
+    {
+      "suite": "rf",
+      "id": "F4-a",
+      "title": "rewrite a decided exception's resolution without a transition",
+      "expect": "REFUSE",
+      "error": "recorded only with its status transition",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED');",
+        "COMMIT;",
+        "UPDATE attendance_exceptions SET resolved_by_id='00000000-0000-4000-8000-0000000000a2', resolution_reason='rewritten', resolved_at=now()-interval '3 days' WHERE id=x(30);"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F4-P",
+      "title": "reopen then dismiss again (4.6A reopen path) still works",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED');",
+        "COMMIT;",
+        "BEGIN;",
+        "UPDATE attendance_exceptions SET status='OPEN', resolved_by_id=NULL, resolution_reason=NULL, resolved_at=NULL, version=version+1 WHERE id=x(30);",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a1','Second look');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F5-a",
+      "title": "audit row written in an earlier transaction",
+      "expect": "REFUSE",
+      "error": "resolves its session's MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "SELECT paud(30,5);",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "F5-b",
+      "title": "audit row cannot be given a foreign created_xid",
+      "expect": "COMMIT",
+      "statements": [
+        "INSERT INTO audit_events (id, actor_type, actor_user_id, action, outcome, source, subject_type, subject_id, created_xid) VALUES (gen_random_uuid(),'USER','00000000-0000-4000-8000-0000000000a1','attendance.exception.resolved','SUCCESS','API','attendance_exception',x(30)::text,'1');"
+      ],
+      "post": ["SELECT (created_xid = '1'::xid8)::text FROM audit_events"],
+      "postExpected": "false"
+    },
+    {
+      "suite": "rf",
+      "id": "F4-b",
+      "title": "reopen and re-decide in one transaction (rewrite)",
+      "expect": "REFUSE",
+      "error": "status changes once per transaction",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED');",
+        "COMMIT;",
+        "BEGIN;",
+        "UPDATE attendance_exceptions SET status='OPEN', resolved_by_id=NULL, resolution_reason=NULL, resolved_at=NULL WHERE id=x(30);",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000a1','rewritten');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "N1-a",
+      "title": "reopen a MISSING_CLOCK_OUT resolved by an accepted request",
+      "expect": "REFUSE",
+      "error": "not reopened",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "COMMIT;",
+        "BEGIN;",
+        "UPDATE attendance_exceptions SET status='OPEN', resolved_by_id=NULL, resolution_reason=NULL, resolved_at=NULL WHERE id=x(30);",
+        "COMMIT;"
+      ],
+      "post": ["SELECT status FROM attendance_exceptions WHERE id=x(30)"],
+      "postExpected": "RESOLVED"
+    },
+    {
+      "suite": "rf",
+      "id": "N1-P",
+      "title": "reopen after a 4.6A dismissal still works (no accepted request)",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT pres(30,'DISMISSED');",
+        "COMMIT;",
+        "BEGIN;",
+        "UPDATE attendance_exceptions SET status='OPEN', resolved_by_id=NULL, resolution_reason=NULL, resolved_at=NULL WHERE id=x(30);",
+        "COMMIT;"
+      ],
+      "post": ["SELECT status FROM attendance_exceptions WHERE id=x(30)"],
+      "postExpected": "OPEN"
+    },
+    {
+      "suite": "rf",
+      "id": "N2-a",
+      "title": "rename the account id to escape the link history",
+      "expect": "REFUSE",
+      "error": "id never changes",
+      "statements": [
+        "BEGIN;",
+        "UPDATE users SET id='00000000-0000-4000-8000-0000000000f9', person_id=NULL WHERE id='00000000-0000-4000-8000-0000000000a2';",
+        "SELECT pres(30,'DISMISSED','00000000-0000-4000-8000-0000000000f9','own');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "N1-b",
+      "title": "insert a fresh OPEN MISSING_CLOCK_OUT on the request-closed session",
+      "expect": "REFUSE",
+      "error": "raises no MISSING_CLOCK_OUT",
+      "statements": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);",
+        "COMMIT;",
+        "BEGIN;",
+        "INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, session_id, dedupe_key, updated_at)\n  SELECT gen_random_uuid(), person_id, local_date, type, severity, session_id, 'rf:mco:again', now() FROM attendance_exceptions WHERE id=x(30);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "N1-c",
+      "title": "a MISSING_CLOCK_OUT without a session",
+      "expect": "REFUSE",
+      "error": "names its session",
+      "statements": [
+        "BEGIN;",
+        "INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id, dedupe_key, updated_at)\n  SELECT gen_random_uuid(), person_id, local_date, type, severity, event_id, 'rf:mco:nosession', now() FROM attendance_exceptions WHERE id=x(30);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "rf",
+      "id": "N2-b",
+      "title": "rename a Person's id to escape the link history",
+      "expect": "REFUSE",
+      "error": "s id never changes",
+      "statements": [
+        "BEGIN;",
+        "UPDATE persons SET id=gen_random_uuid() WHERE id=(SELECT person_id FROM attendance_exceptions WHERE id=x(30));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N-CLOCK_IN",
+      "title": "MANUAL CLOCK_IN by the linked account",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT pe2(70,'CLOCK_IN',now()-interval '2 hours','00000000-0000-4000-8000-0000000000a2');"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N-BREAK_START",
+      "title": "MANUAL BREAK_START by the linked account",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT pe2(70,'BREAK_START',now()-interval '2 hours','00000000-0000-4000-8000-0000000000a2');"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N-BREAK_END",
+      "title": "MANUAL BREAK_END by the linked account",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT pe2(70,'BREAK_END',now()-interval '2 hours','00000000-0000-4000-8000-0000000000a2');"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N-CLOCK_OUT",
+      "title": "MANUAL CLOCK_OUT by the linked account",
+      "expect": "REFUSE",
+      "error": "never recorded manually by their own account",
+      "statements": [
+        "SELECT pe2(70,'CLOCK_OUT',now()-interval '2 hours','00000000-0000-4000-8000-0000000000a2');"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-P1",
+      "title": "MANUAL CLOCK_IN by an administrator (not linked)",
+      "expect": "COMMIT",
+      "statements": ["SELECT pe(70,'CLOCK_IN',now()-interval '2 hours');"]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-P3",
+      "title": "SYSTEM marker (no actor)",
+      "expect": "COMMIT",
+      "statements": [
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date) VALUES (e(70),'00000000-0000-4000-8000-0000000000b1','SESSION_UNRESOLVED','SYSTEM',now(),now(),attendance_local_date(now()));"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-P4",
+      "title": "MANUAL CLOCK_IN for another Person by an account linked to someone else",
+      "expect": "COMMIT",
+      "statements": [
+        "SET session_replication_role = replica;",
+        "INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at) VALUES ('00000000-0000-4000-8000-0000000000b2','Synthetic','Other','synthetic|other','KNOWN_ADULT',now());",
+        "SET session_replication_role = origin;",
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date, actor_user_id, reason)\nVALUES (e(70),'00000000-0000-4000-8000-0000000000b2','CLOCK_IN','MANUAL',now()-interval '2 hours',now(),attendance_local_date(now()-interval '2 hours'),'00000000-0000-4000-8000-0000000000a2','Synthetic');"
+      ]
+    },
+    {
+      "suite": "d16",
+      "id": "D16-N5",
+      "title": "CORRECTION by the linked account (pre-existing v4 N7 rule)",
+      "expect": "REFUSE",
+      "error": "never corrected by their own account",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe2(90,'CORRECTION',now(),'00000000-0000-4000-8000-0000000000a2',4,'2026-12-01 11:30-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-P1",
+      "title": "correct S1 end 12:00->11:30, replace, carry break, supersede LONG_SESSION",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT set_config('iok.attendance_derivation','on',true);",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-P2",
+      "title": "void BREAK_START with its BREAK_END (pair void), replace without the break",
+      "expect": "COMMIT",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(91,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 12:00-05');",
+        "SELECT psup(1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-P3",
+      "title": "accept MISSING_PUNCH BREAK_END 12:20 on S3 (auto-closed break), replace",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT preq(1,'MISSING_PUNCH','{\"type\":\"BREAK_END\",\"occurredAt\":\"2026-12-02T12:20:00-05:00\"}');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'BREAK_END','2026-12-02 12:20-05');",
+        "SELECT pacc(1,90);",
+        "SELECT pvoid(3,90);",
+        "SELECT prep(10,3,'2026-12-02 09:00-05',9,'2026-12-02 13:00-05');",
+        "SELECT prb(10,10,8,'2026-12-02 12:00-05',90,'2026-12-02 12:20-05');",
+        "SELECT psup(2);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-P4",
+      "title": "accept WRONG_TIME with basis (correct S3 start 09:00->09:10), re-raise BREAK_END_MISSING",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pacc(1,90);",
+        "SELECT pvoid(3,90);",
+        "SELECT prep(10,3,'2026-12-02 09:10-05',9,'2026-12-02 13:00-05');",
+        "SELECT prb(10,10,8,'2026-12-02 12:00-05',9,'2026-12-02 13:00-05',true);",
+        "SELECT psup(2);",
+        "SELECT pexc(20,'BREAK_END_MISSING',10,10);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N1",
+      "title": "void R10 (built here) and merge S1+S2 into R11",
+      "expect": "REFUSE",
+      "error": "voided only by the reconstruction",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT set_config('iok.attendance_derivation','on',true);",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "SELECT pvoid(10,90);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N2a",
+      "title": "after IMMEDIATE, add an invented break to the replacement",
+      "expect": "REFUSE",
+      "error": "exactly the live breaks|absorbs no other live evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "SET CONSTRAINTS ALL IMMEDIATE;",
+        "SELECT pe(91,'BREAK_START','2026-12-01 11:00-05');",
+        "SELECT pe(92,'BREAK_END','2026-12-01 11:15-05');",
+        "SELECT prb(11,10,91,'2026-12-01 11:00-05',92,'2026-12-01 11:15-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N2b",
+      "title": "after IMMEDIATE, dismiss the re-raised exception",
+      "expect": "REFUSE",
+      "error": "reports BREAK_END_MISSING",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pvoid(3,90);",
+        "SELECT prep(10,3,'2026-12-02 09:10-05',9,'2026-12-02 13:00-05');",
+        "SELECT prb(10,10,8,'2026-12-02 12:00-05',9,'2026-12-02 13:00-05',true);",
+        "SELECT psup(2);",
+        "SELECT pexc(20,'BREAK_END_MISSING',10,10);",
+        "SET CONSTRAINTS ALL IMMEDIATE;",
+        "UPDATE attendance_exceptions SET status='DISMISSED', resolved_by_id='00000000-0000-4000-8000-0000000000a1', resolved_at=now(), resolution_reason='Synthetic note' WHERE id='00000000-0000-4000-b000-000000000020';",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N2c",
+      "title": "after IMMEDIATE, add a live punch inside the replacement",
+      "expect": "REFUSE",
+      "error": "absorbs no other live evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "SET CONSTRAINTS ALL IMMEDIATE;",
+        "SELECT pe(91,'CLOCK_OUT','2026-12-01 11:00-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N3a",
+      "title": "unrelated MANUAL BREAK_END as the void cause; identical replacement",
+      "expect": "REFUSE",
+      "error": "missing break end|back-dated|absorbs",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'BREAK_END','2026-12-01 08:00-05');",
+        "SELECT pvoid(1,90,'EVIDENCE_CORRECTED');",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 12:00-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N3b",
+      "title": "no-op correction (same instant)",
+      "expect": "REFUSE",
+      "error": "changes the effective instant",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 12:00-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N3c",
+      "title": "replacement keeps the auto-closed break but does not re-raise",
+      "expect": "REFUSE",
+      "error": "reports BREAK_END_MISSING",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pvoid(3,90);",
+        "SELECT prep(10,3,'2026-12-02 09:10-05',9,'2026-12-02 13:00-05');",
+        "SELECT prb(10,10,8,'2026-12-02 12:00-05',9,'2026-12-02 13:00-05',true);",
+        "SELECT psup(2);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N3d",
+      "title": "replacement leaves the old session's exception OPEN",
+      "expect": "REFUSE",
+      "error": "keeps no open capture exception",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N3e",
+      "title": "supersede an exception of a session voided by an earlier transaction",
+      "expect": "REFUSE",
+      "error": "was not replaced|not raised on a voided session",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT set_config('iok.attendance_derivation','on',true);",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;",
+        "SELECT pexc(21,'LONG_SESSION',1);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT psup(21);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N4a",
+      "title": "capture session on a voided CLOCK_IN (resurrection)",
+      "expect": "REFUSE",
+      "error": "starts at its Person's CLOCK_IN",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),5,NULL,'EVENT');",
+        "SELECT pvoid(2,90,'EVIDENCE_VOIDED');",
+        "INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id, dedupe_key, updated_at)\n  VALUES ('00000000-0000-4000-b000-000000000060', '00000000-0000-4000-8000-0000000000b1', '2026-12-01', 'MISSING_CLOCK_IN', 'REVIEW', e(6), 'rev:mci:6', now());",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT ps(9,5,'2026-12-01 13:00-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N4b",
+      "title": "open break on a corrected orphan BREAK_START",
+      "expect": "REFUSE",
+      "error": "starts at its Person's BREAK_START",
+      "statements": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '3 hours');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));",
+        "SELECT pe(71,'BREAK_START',now()-interval '2 hours');",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(91,'CORRECTION',now(),71,now()-interval '110 minutes');",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT pbrk(7,7,71,(SELECT occurred_at FROM attendance_events WHERE id=e(71)));",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N5",
+      "title": "UNRESOLVED replacement with an invented horizon",
+      "expect": "REFUSE",
+      "error": "keeps its marker",
+      "statements": [
+        "SELECT pe(30,'CLOCK_IN','2026-12-03 09:00-05');",
+        "SELECT ps(4,30,'2026-12-03 09:00-05');",
+        "BEGIN;",
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date)\n  VALUES (e(31), '00000000-0000-4000-8000-0000000000b1', 'SESSION_UNRESOLVED', 'SYSTEM', '2026-12-04 02:00-05', now(), '2026-12-04');",
+        "UPDATE timed_sessions SET status='UNRESOLVED', unresolved_event_id=e(31) WHERE id=s(4);",
+        "COMMIT;",
+        "SELECT pexc(22,'MISSING_CLOCK_OUT',4);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),30,'2026-12-03 09:15-05');",
+        "SELECT pvoid(4,90);",
+        "INSERT INTO timed_sessions (id, person_id, local_date, start_event_id, unresolved_event_id, start_at, horizon_at, session_rules_revision_id,\n  max_session_minutes, status, origin, replaces_session_id, updated_at)\nSELECT s(40), person_id, local_date, start_event_id, unresolved_event_id, '2026-12-03 09:15-05', '2026-12-03 10:00-05', session_rules_revision_id,\n  max_session_minutes, 'UNRESOLVED', 'RECONSTRUCTED', id, now() FROM timed_sessions WHERE id=s(4);",
+        "SELECT psup(22);",
+        "SELECT pexc(23,'MISSING_CLOCK_OUT',40);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N5-pos",
+      "title": "UNRESOLVED replacement with the capture horizon and re-raised MISSING_CLOCK_OUT",
+      "expect": "COMMIT",
+      "statements": [
+        "SELECT pe(30,'CLOCK_IN','2026-12-03 09:00-05');",
+        "SELECT ps(4,30,'2026-12-03 09:00-05');",
+        "BEGIN;",
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date)\n  VALUES (e(31), '00000000-0000-4000-8000-0000000000b1', 'SESSION_UNRESOLVED', 'SYSTEM', '2026-12-04 02:00-05', now(), '2026-12-04');",
+        "UPDATE timed_sessions SET status='UNRESOLVED', unresolved_event_id=e(31) WHERE id=s(4);",
+        "COMMIT;",
+        "SELECT pexc(22,'MISSING_CLOCK_OUT',4);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),30,'2026-12-03 09:15-05');",
+        "SELECT pvoid(4,90);",
+        "INSERT INTO timed_sessions (id, person_id, local_date, start_event_id, unresolved_event_id, start_at, horizon_at, session_rules_revision_id,\n  max_session_minutes, status, origin, replaces_session_id, updated_at)\nSELECT s(40), person_id, local_date, start_event_id, unresolved_event_id, '2026-12-03 09:15-05', '2026-12-04 01:15-05', session_rules_revision_id,\n  max_session_minutes, 'UNRESOLVED', 'RECONSTRUCTED', id, now() FROM timed_sessions WHERE id=s(4);",
+        "SELECT psup(22);",
+        "SELECT pexc(23,'MISSING_CLOCK_OUT',40);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N6a",
+      "title": "void BREAK_START only; orphan BREAK_END left inside the replacement",
+      "expect": "REFUSE",
+      "error": "voids its break end|absorbs",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 12:00-05');",
+        "SELECT psup(1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N6b",
+      "title": "replacement extended over an orphan CLOCK_OUT of a voided session",
+      "expect": "REFUSE",
+      "error": "absorbs no other live evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),5,NULL,'EVENT');",
+        "SELECT pvoid(2,90,'EVIDENCE_VOIDED');",
+        "INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id, dedupe_key, updated_at)\n  VALUES ('00000000-0000-4000-b000-000000000060', '00000000-0000-4000-8000-0000000000b1', '2026-12-01', 'MISSING_CLOCK_IN', 'REVIEW', e(6), 'rev:mci:6', now());",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(91,'CORRECTION',now(),4,'2026-12-01 17:30-05');",
+        "SELECT pvoid(1,91);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 17:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7a",
+      "title": "correction recorded by the Person's own linked account",
+      "expect": "REFUSE",
+      "error": "never corrected by their own account",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe2(90,'CORRECTION',now(),'00000000-0000-4000-8000-0000000000a2',4,'2026-12-01 11:30-05');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7b",
+      "title": "accept naming an unrelated old event",
+      "expect": "REFUSE",
+      "error": "names the event its decider recorded",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "BEGIN;",
+        "SELECT pacc(1,1);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7c",
+      "title": "accept with a correction to a different instant",
+      "expect": "REFUSE",
+      "error": "names the event its decider recorded",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:20-05');",
+        "SELECT pacc(1,90);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7d",
+      "title": "accept where the event's actor is not the decider",
+      "expect": "REFUSE",
+      "error": "names the event its decider recorded",
+      "statements": [
+        "SET session_replication_role = replica;",
+        "INSERT INTO users (id, email, display_name, status, credential_state, updated_at)\n  VALUES ('00000000-0000-4000-8000-0000000000a3', 'rev.other@example.test', 'Synthetic other', 'ACTIVE', 'NONE', now());",
+        "SET session_replication_role = origin;",
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pacc(1,90,'00000000-0000-4000-8000-0000000000a3');",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7e",
+      "title": "two requests accepted with the same result event",
+      "expect": "REFUSE",
+      "error": "result_event_key",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "SELECT preq(2,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000007\",\"correctedOccurredAt\":\"2026-12-02T09:10:00-05:00\"}',7);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pacc(1,90);",
+        "SELECT pacc(2,90);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7f",
+      "title": "stale basis: head changed after submission",
+      "expect": "REFUSE",
+      "error": "names the event its decider recorded",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000004\",\"correctedOccurredAt\":\"2026-12-01T11:00:00-05:00\"}',4);",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT set_config('iok.attendance_derivation','on',true);",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(91,'CORRECTION',now(),90,'2026-12-01 11:00-05');",
+        "SELECT pacc(1,91);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7g",
+      "title": "basis that is not the current head at submission",
+      "expect": "REFUSE",
+      "error": "basis is the current head",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT set_config('iok.attendance_derivation','on',true);",
+        "SELECT pe(90,'CORRECTION',now(),4,'2026-12-01 11:30-05');",
+        "SELECT pvoid(1,90);",
+        "SELECT prep(10,1,'2026-12-01 09:00-05',4,'2026-12-01 11:30-05');",
+        "SELECT prb(10,10,2,'2026-12-01 10:00-05',3,'2026-12-01 10:30-05');",
+        "SELECT psup(1);",
+        "COMMIT;",
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000004\",\"correctedOccurredAt\":\"2026-12-01T11:00:00-05:00\"}',4);"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7h",
+      "title": "basis_head_event_id changed after submission",
+      "expect": "REFUSE",
+      "error": "content never changes",
+      "statements": [
+        "SELECT preq(1,'WRONG_TIME','{\"eventId\":\"00000000-0000-4000-8000-000000000004\",\"correctedOccurredAt\":\"2026-12-01T11:00:00-05:00\"}',4);",
+        "UPDATE attendance_correction_requests SET basis_head_event_id = NULL;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-N7i",
+      "title": "accept of a deferred kind (OTHER)",
+      "expect": "REFUSE",
+      "error": "names the event its decider recorded",
+      "statements": [
+        "INSERT INTO attendance_correction_requests (id, person_id, requested_by_user_id, local_date, kind, proposed, reason, updated_at)\n  VALUES ('00000000-0000-4000-c000-000000000001', '00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-0000000000a2', '2026-12-02', 'OTHER', '{}', 'Synthetic request', now());",
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'CORRECTION',now(),7,'2026-12-02 09:10-05');",
+        "SELECT pacc(1,90);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-B18",
+      "title": "missing-punch BREAK_END used by a replacement without a request",
+      "expect": "REFUSE",
+      "error": "back-dated evidence",
+      "statements": [
+        "BEGIN;",
+        "SELECT fl();",
+        "SELECT pe(90,'BREAK_END','2026-12-02 12:20-05');",
+        "SELECT pvoid(3,90);",
+        "SELECT prep(10,3,'2026-12-02 09:00-05',9,'2026-12-02 13:00-05');",
+        "SELECT prb(10,10,8,'2026-12-02 12:00-05',90,'2026-12-02 12:20-05');",
+        "SELECT psup(2);",
+        "COMMIT;"
+      ]
+    },
+    {
+      "suite": "attacks",
+      "id": "ATK-chain",
+      "title": "event with source SYSTEM",
+      "expect": "REFUSE",
+      "error": "recorded by an account",
+      "statements": [
+        "INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at, local_date, supersedes_event_id, corrected_occurred_at)\n  VALUES (e(90), '00000000-0000-4000-8000-0000000000b1', 'CORRECTION', 'SYSTEM', now(), now(), attendance_local_date(now()), e(4), '2026-12-01 11:30-05');"
+      ]
+    }
+  ],
+  "concurrency": [
+    {
+      "id": "K1",
+      "title": "B-19 acceptance first; concurrent 4.6A dismissal of the same MISSING_CLOCK_OUT",
+      "setup": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');"
+      ],
+      "x": [
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);"
+      ],
+      "y": ["SELECT pres(30,'DISMISSED');"],
+      "xExpect": "ok",
+      "yExpect": "RESOLVED -> DISMISSED",
+      "post": [
+        "SELECT (SELECT status FROM attendance_exceptions WHERE id=x(30))||'/'||(SELECT status FROM timed_sessions WHERE id=s(6))||'/'||(SELECT string_agg(status::text,',' ORDER BY id) FROM attendance_correction_requests)"
+      ],
+      "postExpected": "RESOLVED/CLOSED/ACCEPTED",
+      "xEnd": "COMMIT"
+    },
+    {
+      "id": "K2",
+      "title": "4.6A dismissal first; concurrent acceptance resolves only what is still OPEN",
+      "setup": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');"
+      ],
+      "x": ["SELECT pres(30,'DISMISSED');"],
+      "y": [
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "UPDATE attendance_exceptions SET status='RESOLVED', resolved_by_id='00000000-0000-4000-8000-0000000000a1', resolution_reason='Synthetic decision', resolved_at=now() WHERE id=x(30) AND status='OPEN';"
+      ],
+      "xExpect": "ok",
+      "yExpect": "ok",
+      "post": [
+        "SELECT (SELECT status FROM attendance_exceptions WHERE id=x(30))||'/'||(SELECT status FROM timed_sessions WHERE id=s(6))||'/'||(SELECT string_agg(status::text,',' ORDER BY id) FROM attendance_correction_requests)"
+      ],
+      "postExpected": "DISMISSED/CLOSED/ACCEPTED",
+      "xEnd": "COMMIT"
+    },
+    {
+      "id": "K3",
+      "title": "two acceptances closing the same UNRESOLVED session",
+      "setup": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');",
+        "SELECT preq(7,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:30:00-05:00\"}');"
+      ],
+      "x": [
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);"
+      ],
+      "y": [
+        "SELECT pe(97,'CLOCK_OUT','2026-12-03 17:30-05');",
+        "SELECT pacc(7,97);",
+        "SELECT pclose(6,97,'2026-12-03 17:30-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,7);"
+      ],
+      "xExpect": "ok",
+      "yExpect": "does not change|not allowed",
+      "post": [
+        "SELECT (SELECT status FROM attendance_exceptions WHERE id=x(30))||'/'||(SELECT status FROM timed_sessions WHERE id=s(6))||'/'||(SELECT string_agg(status::text,',' ORDER BY id) FROM attendance_correction_requests)"
+      ],
+      "postExpected": "RESOLVED/CLOSED/ACCEPTED,SUBMITTED",
+      "xEnd": "COMMIT"
+    },
+    {
+      "id": "K4",
+      "title": "D-15 void of CLOCK_IN + pair; concurrent correction of the BREAK_START",
+      "setup": [],
+      "x": [
+        "SELECT fl();",
+        "SELECT pe(90,'VOID',now(),1,NULL,'EVENT');",
+        "SELECT pvoid(1,90,'EVIDENCE_VOIDED');",
+        "SELECT psup(1,'EVIDENCE_VOIDED');",
+        "SELECT pe(91,'VOID',now(),2,NULL,'EVENT');",
+        "SELECT pe(92,'VOID',now(),3,NULL,'EVENT');",
+        "SELECT pmci(41,4,'2026-12-01','MISSING_CLOCK_IN:'||e(4));"
+      ],
+      "y": ["SELECT fl();", "SELECT pe(98,'CORRECTION',now(),2,'2026-12-01 10:05-05');"],
+      "xExpect": "ok",
+      "yExpect": "voided event is not corrected",
+      "xEnd": "COMMIT"
+    },
+    {
+      "id": "K5",
+      "title": "D-18 crossing + re-raise; concurrent crossing of the same orphan",
+      "setup": [],
+      "x": [
+        "SELECT fl();",
+        "SELECT pe(81,'CORRECTION',now(),80,'2026-12-04 23:50-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(42,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(81));"
+      ],
+      "y": [
+        "SELECT fl();",
+        "SELECT pe(82,'CORRECTION',now(),80,'2026-12-04 23:40-05');",
+        "SELECT psup(40);",
+        "SELECT pmci(43,80,'2026-12-04','MISSING_CLOCK_IN:'||e(80)||':'||e(82));"
+      ],
+      "xExpect": "ok",
+      "yExpect": "",
+      "post": ["SELECT count(*) FROM attendance_exceptions WHERE event_id=e(80) AND status='OPEN'"],
+      "postExpected": "1",
+      "xEnd": "COMMIT"
+    },
+    {
+      "id": "K6",
+      "title": "B-19 acceptance rolled back; concurrent 4.6A resolution then proceeds",
+      "setup": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');"
+      ],
+      "x": [
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);"
+      ],
+      "y": ["SELECT pres(30);"],
+      "xExpect": "ok",
+      "yExpect": "ok",
+      "post": [
+        "SELECT (SELECT status FROM attendance_exceptions WHERE id=x(30))||'/'||(SELECT status FROM timed_sessions WHERE id=s(6))||'/'||(SELECT string_agg(status::text,',' ORDER BY id) FROM attendance_correction_requests)"
+      ],
+      "postExpected": "RESOLVED/UNRESOLVED/SUBMITTED",
+      "xEnd": "ROLLBACK"
+    },
+    {
+      "id": "K7",
+      "title": "B-19 acceptance; concurrent capture-style CLOCK_IN for the same Person (no deadlock)",
+      "setup": [
+        "SELECT preq(5,'MISSING_PUNCH','{\"type\":\"CLOCK_OUT\",\"occurredAt\":\"2026-12-03T17:00:00-05:00\"}');"
+      ],
+      "x": [
+        "SELECT pe(95,'CLOCK_OUT','2026-12-03 17:00-05');",
+        "SELECT pacc(5,95);",
+        "SELECT pclose(6,95,'2026-12-03 17:00-05');",
+        "SELECT pres(30);",
+        "SELECT paud(30,5);"
+      ],
+      "y": [
+        "SELECT pe(70,'CLOCK_IN',now()-interval '1 minute');",
+        "SELECT ps(7,70,(SELECT occurred_at FROM attendance_events WHERE id=e(70)));"
+      ],
+      "xExpect": "ok",
+      "yExpect": "ok",
+      "post": [
+        "SELECT (SELECT status FROM attendance_exceptions WHERE id=x(30))||'/'||(SELECT status FROM timed_sessions WHERE id=s(6))||'/'||(SELECT string_agg(status::text,',' ORDER BY id) FROM attendance_correction_requests)"
+      ],
+      "postExpected": "RESOLVED/CLOSED/ACCEPTED",
+      "xEnd": "COMMIT"
+    }
+  ]
+}

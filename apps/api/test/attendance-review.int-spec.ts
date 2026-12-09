@@ -16,6 +16,7 @@ import { raiseException } from '../src/attendance/attendance-exceptions.js';
 import { AuditService } from '../src/audit/audit.service.js';
 import { LINK_HISTORY_UNVERIFIED } from '../src/attendance-review/self-links.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
+import { Prisma } from '../src/generated/prisma/client.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions, grantRole } from './support/access.js';
 import {
@@ -140,19 +141,67 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
     return id;
   }
 
+  const fixtureSessions = new Map<string, string>();
+  /**
+   * The CLOSED fixture session a synthetic MISSING_CLOCK_OUT names: one per Person and date, from
+   * 00:00:01 to 00:00:02 local time (a CAPTURE session is OPEN to its horizon until it closes, so
+   * one shared session avoids overlapping fixtures).
+   */
+  async function fixtureSession(personId: string, date: string): Promise<string> {
+    const key = `${personId}|${date}`;
+    const known = fixtureSessions.get(key);
+    if (known) return known;
+    const at = (secs: number) =>
+      Prisma.sql`((${date}::date + time '00:00') AT TIME ZONE 'America/Toronto') + make_interval(secs => ${secs})`;
+    const start = randomUUID();
+    const end = randomUUID();
+    const id = randomUUID();
+    await prisma.$transaction([
+      prisma.$executeRaw`
+        INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
+          local_date, actor_user_id, reason)
+        SELECT ${start}::uuid, ${personId}::uuid, 'CLOCK_IN', 'MANUAL', t.at, now(),
+          attendance_local_date(t.at), ${owner.user.id}::uuid, 'Synthetic evidence'
+        FROM (SELECT ${at(1)} AS at) t`,
+      prisma.$executeRaw`
+        INSERT INTO attendance_events (id, person_id, type, source, occurred_at, received_at,
+          local_date, actor_user_id, reason)
+        SELECT ${end}::uuid, ${personId}::uuid, 'CLOCK_OUT', 'MANUAL', t.at, now(),
+          attendance_local_date(t.at), ${owner.user.id}::uuid, 'Synthetic evidence'
+        FROM (SELECT ${at(2)} AS at) t`,
+      prisma.$executeRaw`
+        INSERT INTO timed_sessions (id, person_id, local_date, start_event_id, start_at, horizon_at,
+          session_rules_revision_id, max_session_minutes)
+        SELECT ${id}::uuid, e.person_id, e.local_date, e.id, e.occurred_at,
+          e.occurred_at + interval '960 minutes', ${revisionId}::uuid, 960
+        FROM attendance_events e WHERE e.id = ${start}::uuid`,
+      prisma.$executeRaw`
+        UPDATE timed_sessions s SET status = 'CLOSED', end_event_id = e.id, end_at = e.occurred_at,
+          version = s.version + 1
+        FROM attendance_events e WHERE s.id = ${id}::uuid AND e.id = ${end}::uuid`,
+    ]);
+    fixtureSessions.set(key, id);
+    return id;
+  }
+
   async function exception(
     personId: string,
     date: string,
     o: { type?: string; owner?: string | null; sessionId?: string; at?: string } = {},
   ): Promise<string> {
     const eventId = o.sessionId ? null : await event(personId, date, o.at);
+    const type = o.type ?? 'MISSING_CLOCK_OUT';
+    // Batch 4.6-min B fixture correction (BATCH-4.6MIN-B-DESIGN §14.6 item 4): a
+    // MISSING_CLOCK_OUT names its session (N1-c), as every application writer does.
+    const sessionId =
+      o.sessionId ?? (type === 'MISSING_CLOCK_OUT' ? await fixtureSession(personId, date) : null);
     const id = randomUUID();
     await prisma.$executeRaw`
       INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity,
         owner_program_id, event_id, session_id, dedupe_key, details)
       VALUES (${id}::uuid, ${personId}::uuid, ${date}::date,
-        ${o.type ?? 'MISSING_CLOCK_OUT'}::attendance_exception_type, 'REVIEW',
-        ${o.owner ?? null}::uuid, ${eventId}::uuid, ${o.sessionId ?? null}::uuid,
+        ${type}::attendance_exception_type, 'REVIEW',
+        ${o.owner ?? null}::uuid, ${eventId}::uuid, ${sessionId}::uuid,
         ${`test:${id}`}, '{"synthetic":true}'::jsonb)`;
     return id;
   }
@@ -458,6 +507,8 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
             details: { synthetic: true },
             now: created,
             eventId,
+            // Fixture correction (§14.6 item 4): a MISSING_CLOCK_OUT names its session.
+            sessionId: await fixtureSession(w.people.I, D),
           }),
         ).toBe(true);
         const [row] = await prisma.$queryRaw<{ id: string }[]>`
@@ -988,9 +1039,9 @@ describe('attendance exception review and correction requests (PostgreSQL)', () 
       await expect(
         prisma.$executeRaw`
           INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id,
-            dedupe_key)
+            session_id, dedupe_key)
           VALUES (${randomUUID()}::uuid, ${w.people.I}::uuid, ${D}::date, 'MISSING_CLOCK_OUT',
-            'REVIEW', ${ev}::uuid, ${`test:${id}`})`,
+            'REVIEW', ${ev}::uuid, ${await fixtureSession(w.people.I, D)}::uuid, ${`test:${id}`})`,
       ).rejects.toThrow(/dedupe_key|unique/i);
     });
 
