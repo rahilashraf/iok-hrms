@@ -73,16 +73,16 @@ flowchart LR
 
 ### 3.1 Event types [Proposed]
 
-| Type                        | Source        | Meaning                                                                                                             |
-| --------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `CLOCK_IN`                  | KIOSK, MANUAL | Start of physical timed work                                                                                        |
-| `CLOCK_OUT`                 | KIOSK, MANUAL | End of physical timed work                                                                                          |
-| `BREAK_START` / `BREAK_END` | KIOSK, MANUAL | A break within a timed session                                                                                      |
-| `PRESENCE_CONFIRM`          | KIOSK, MANUAL | Confirms one published occurrence (or an unscheduled presence, flagged)                                             |
-| `CORRECTION`                | MANUAL        | Replaces the asserted time or attributes of one earlier event (`supersedes_event_id`)                               |
-| `VOID`                      | MANUAL        | Invalidates one earlier event (`supersedes_event_id`), with a reason                                                |
-| `SESSION_ABANDONED`         | KIOSK, MANUAL | The employee chose "Start a new session" while an earlier session was open (§4.3); it marks that session UNRESOLVED |
-| `SESSION_UNRESOLVED`        | SYSTEM        | The detection job found an open session past its maximum length (§4.3)                                              |
+| Type                        | Source        | Meaning                                                                                                                               |
+| --------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLOCK_IN`                  | KIOSK, MANUAL | Start of physical timed work                                                                                                          |
+| `CLOCK_OUT`                 | KIOSK, MANUAL | End of physical timed work                                                                                                            |
+| `BREAK_START` / `BREAK_END` | KIOSK, MANUAL | A break within a timed session                                                                                                        |
+| `PRESENCE_CONFIRM`          | KIOSK, MANUAL | Confirms one published occurrence (or an unscheduled presence, flagged)                                                               |
+| `CORRECTION`                | MANUAL        | Replaces the asserted time of one earlier clock or break event (`supersedes_event_id`; Batch B: time only; attributes deferred, B-11) |
+| `VOID`                      | MANUAL        | Invalidates one earlier event (`supersedes_event_id`), with a reason                                                                  |
+| `SESSION_ABANDONED`         | KIOSK, MANUAL | The employee chose "Start a new session" while an earlier session was open (§4.3); it marks that session UNRESOLVED                   |
+| `SESSION_UNRESOLVED`        | SYSTEM        | The detection job found an open session past its maximum length (§4.3)                                                                |
 
 **Rules:**
 
@@ -95,7 +95,7 @@ flowchart LR
 The full definitions are in DATA-MODEL §3. Each event stores:
 
 - `person_id`, `type` and `source` (KIOSK, MANUAL or SYSTEM);
-- `occurred_at`: the authoritative instant. For KIOSK it is the server receipt time; for MANUAL it is the asserted time;
+- `occurred_at`: the authoritative instant. For KIOSK it is the server receipt time; for MANUAL it is the asserted time. For CORRECTION and VOID it is the recording instant (`= received_at`), stamped by the database after the Person lock; the corrected instant is `corrected_occurred_at`;
 - `received_at` (server), and `client_reported_at` (untrusted, may be null);
 - `local_date` (America/Toronto) of `occurred_at`;
 - `device_id` (KIOSK);
@@ -112,16 +112,16 @@ Rows are protected against update and delete by a trigger, as for `audit_events`
 
 Derived state is a pure function of the Person's live events, so it can be rebuilt after restore or a derivation-version change:
 
-1. **Chains** (re-review findings 2 and 3): every `CORRECTION` or `VOID` supersedes the **current head** of its chain (the original event, or the latest correction or void appended to it), so each chain is linear and its head is unique. Superseding anything but the head is refused (`409 ALREADY_SUPERSEDED`), enforced by a unique index on `supersedes_event_id`. The effective value is obtained by replaying the chain: a `CORRECTION` replaces asserted fields; a `VOID` with `void_scope = LAST_CORRECTION` reverts to the value before the most recent effective correction; a `VOID` with `void_scope = EVENT` voids the original evidence. A later correction simply supersedes the VOID, which is now the head, so a voided correction never blocks a new one. Allocations of unscheduled time are **not** chain events; they are separate allocation decisions (§7.2, DATA-MODEL §6).
-2. **Order:** effective events are replayed by `(occurred_at, received_at, id)`. Manual events asserted in the past therefore replay at their asserted instant, not at their entry time.
+1. **Chains** (re-review findings 2 and 3): every `CORRECTION` or `VOID` supersedes the **current head** of its chain (the original event, or the latest correction or void appended to it), so each chain is linear and its head is unique. Superseding anything but the head is refused (`409 ALREADY_SUPERSEDED`), enforced by a unique index on `supersedes_event_id`. In Batch B a VOID `EVENT` head is terminal (`409 EVENT_VOIDED`). The effective value is obtained by replaying the chain: a `CORRECTION` replaces asserted fields; a `VOID` with `void_scope = LAST_CORRECTION` reverts to the value before the most recent effective correction; a `VOID` with `void_scope = EVENT` voids the original evidence. A later correction simply supersedes the VOID, which is now the head, so a voided correction never blocks a new one. Allocations of unscheduled time are **not** chain events; they are separate allocation decisions (§7.2, DATA-MODEL §6).
+2. **Order:** each chain is replayed per root; roots are ordered by `(effective instant, received_at, id)`. Manual events asserted in the past therefore replay at their asserted instant, not at their entry time.
 3. **State transitions** follow §4.3. `SESSION_ABANDONED` and `SESSION_UNRESOLVED` are replayed as the transitions to UNRESOLVED, so a replay never depends on the wall clock at replay time.
-4. A replayed event that is invalid for the replayed state (for example a corrected clock-out now earlier than its clock-in) produces no transition and an exception (`INCONSISTENT_EVIDENCE`, BLOCKS_APPROVAL). Evidence is never discarded.
+4. A replayed event that is invalid for the replayed state (for example a corrected clock-out now earlier than its clock-in) produces no transition and an exception (`INCONSISTENT_EVIDENCE`, BLOCKS_APPROVAL). Evidence is never discarded. A correction or void that would be invalid is refused at write time with nothing written (Batch B); `INCONSISTENT_EVIDENCE` applies to the 4.9 full replay.
 
 ### 3.3 Trusted and untrusted time [Proposed]
 
-- **Trusted:** the server clock (the injected `Clock`) at receipt of a kiosk request. `occurred_at = received_at` for kiosk events.
+- **Trusted:** the server clock (the injected `Clock`) at receipt of a kiosk request. `occurred_at = received_at` for kiosk events. Chain events (CORRECTION, VOID) are stamped from the database clock inside the writing transaction, after the Person lock (K-T).
 - **Untrusted:** `client_reported_at` from the kiosk. It is stored for diagnostics only and never drives attendance. If it differs from server time by more than a threshold (default 5 minutes, configurable), a `DEVICE_CLOCK_SKEW` health warning is raised on the device, not on the employee.
-- **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL. Batch 4.3B (4.3-Q6, 4.3B-D1): the instant must be strictly after the Person's latest physical evidence (the `SESSION_ABANDONED`/`SESSION_UNRESOLVED` markers are not punches); a manual CLOCK_OUT may close the latest UNRESOLVED session at or before its horizon; nothing is ever inserted before later evidence (corrections: 4.6).
+- **Manual events** carry the administrator's asserted `occurred_at`, which must lie in the past and within the assignment's dates. `received_at` records when it was entered. Both are kept, and the source is MANUAL. Batch 4.3B (4.3-Q6, 4.3B-D1): the instant must be strictly after the latest **effective instant of live** physical evidence (B-8; the `SESSION_ABANDONED`/`SESSION_UNRESOLVED` markers are not punches); a manual CLOCK_OUT may close the latest UNRESOLVED session at or before its horizon. Backdated insertions before later evidence are refused for manual entry; from Batch B they are permitted only as the result of an accepted correction request (B-18), enforced by the database.
 - **Offline or delayed submission** (P4-D8):
   - **Approved (option a):** the kiosk never queues attendance. When it cannot reach the server, or the server refuses, it clearly shows "Not recorded — try again or tell your supervisor", and nothing is saved locally.
   - **Recovery:** a supervisor or administrator records the missed punch as an audited MANUAL event with a reason (§9), or the employee files a correction request.
@@ -148,11 +148,9 @@ stateDiagram-v2
   OPEN --> OPEN: BREAK_START / BREAK_END
   OPEN --> CLOSED: CLOCK_OUT
   OPEN --> UNRESOLVED: max length exceeded<br/>(MISSING_CLOCK_OUT exception;<br/>no end time invented)
-  UNRESOLVED --> CLOSED: manual CLOCK_OUT or CORRECTION<br/>(reviewer supplies the end)
-  CLOSED --> CLOSED: CORRECTION (times re-derived)
-  OPEN --> VOID: VOID of the CLOCK_IN
-  CLOSED --> VOID: VOID
-  UNRESOLVED --> VOID: VOID
+  UNRESOLVED --> CLOSED: manual or accepted MISSING_PUNCH CLOCK_OUT
+  CLOSED --> VOID: corrected or voided evidence<br/>(EVIDENCE_CORRECTED with exactly one RECONSTRUCTED replacement,<br/>or EVIDENCE_VOIDED for a VOID of the CLOCK_IN)
+  UNRESOLVED --> VOID: corrected or voided evidence<br/>(EVIDENCE_CORRECTED with exactly one RECONSTRUCTED replacement,<br/>or EVIDENCE_VOIDED for a VOID of the CLOCK_IN)
 ```
 
 The approval states (PENDING_REVIEW → APPROVED) belong to the **approval** record, not to the session (§10). This keeps evidence-derived state separate from the review decision.
@@ -313,7 +311,7 @@ For one Person and one attribution date window:
 
 **General device and security incidents are not attendance exceptions:** `DEVICE_REVOKED_ATTEMPT`, `DEVICE_CLOCK_SKEW` and `PIN_LOCKOUT` are device or security events, shown in kiosk management and the security log, never on an employee's record (P4-D16, approved). The only exception is an **event-specific** attendance exception about a captured event, such as `NETWORK_UNEXPECTED` (P4-D7), which is worded neutrally and concerns that evidence, not the employee.
 
-**Deduplication** (review F10): the `dedupe_key` is the cause plus a fingerprint of its inputs (for example the session id and its horizon for `MISSING_CLOCK_OUT`). It is unique across OPEN, RESOLVED and DISMISSED rows, so a re-derivation with the same inputs never re-raises a dismissed exception; a changed fingerprint raises a new one.
+**Deduplication** (review F10): the `dedupe_key` is the cause plus a fingerprint of its inputs (for example the session id and its horizon for `MISSING_CLOCK_OUT`). It is unique across OPEN, RESOLVED and DISMISSED rows, so a re-derivation with the same inputs never re-raises a dismissed exception; a changed fingerprint raises a new one. Batch B (B-21, D-6, D-18 ii): exceptions re-raised after a correction or void get new keys. Session-keyed keys are new because the replacement has a new id (`MISSING_CLOCK_OUT:<replacementId>:<horizonISO>`, `LONG_SESSION:<replacementId>`, `BREAK_END_MISSING:<replacementBreakId>`); event-keyed keys carry the chain head (`MISSING_CLOCK_IN:<rootId>:<headId>`), so a `LAST_CORRECTION` revert also re-flags.
 
 **Lifecycle:**
 
@@ -323,7 +321,8 @@ stateDiagram-v2
   OPEN --> RESOLVED: correction / allocation / confirmation link (reason)
   OPEN --> DISMISSED: reviewer accepts as-is (reason)
   OPEN --> SUPERSEDED: re-derivation removes the cause
-  RESOLVED --> OPEN: reopen (attendance.reopen)
+  OPEN --> SUPERSEDED: the evidence was corrected or voided<br/>(EVIDENCE_CORRECTED / EVIDENCE_VOIDED)
+  RESOLVED --> OPEN: reopen (attendance.reopen),<br/>except when the exception's session is VOID
 ```
 
 **Exceptions are review items.** They never imply misconduct, never deduct anything, and their wording is neutral ("Clock-out not recorded"). Rejected requests (wrong PIN, revoked device) are **not** exceptions on a Person's record.
@@ -335,7 +334,7 @@ stateDiagram-v2
   - The original event is never changed or deleted, and the history shows both.
 - **Employee correction requests** (P4-D19, only for Persons with linked web accounts):
   - the employee submits a request (for example "I forgot to clock out at 15:30 on 12 Dec") with a reason;
-  - a reviewer accepts it, which appends the corresponding correction event as the reviewer, or rejects it with a reason;
+  - a reviewer accepts it, which appends, as the reviewer, a CORRECTION (WRONG_TIME) or a new MANUAL clock or break event (MISSING_PUNCH), bound to the request, or rejects it with a reason;
   - states: SUBMITTED → ACCEPTED, REJECTED or WITHDRAWN.
   - A request never changes evidence by itself.
 - **Separation of duties:**

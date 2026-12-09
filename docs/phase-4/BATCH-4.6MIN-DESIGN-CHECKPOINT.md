@@ -106,7 +106,7 @@ Option (b) works as follows:
 - **Refused with a 409 and nothing written:** a result that would overlap another session, change the session's local date, or fall outside the assignment's dates.
 - **Voids:**
   - voiding a CLOCK_IN voids the whole session; its CLOCK_OUT then raises `MISSING_CLOCK_IN`;
-  - voiding a CLOCK_OUT makes the replacement UNRESOLVED, with a SYSTEM marker, and raises `MISSING_CLOCK_OUT`.
+  - voiding a CLOCK_OUT makes the replacement UNRESOLVED, with a SYSTEM marker, and raises `MISSING_CLOCK_OUT`. **Superseded by B-3** (BATCH-4.6MIN-B-DESIGN.md, design branch): refused in Batch B (`409 VOID_NOT_SUPPORTED`); revisit in 4.6B.
 - **Exceptions of the replaced session** are SUPERSEDED with a new reason, `EVIDENCE_CORRECTED`.
 - **Recompute** runs for every old and new date.
 - **Corrections of PRESENCE_CONFIRM** and `linkOccurrenceId` are deferred.
