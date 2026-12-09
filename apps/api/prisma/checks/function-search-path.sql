@@ -11,8 +11,9 @@
 -- search_path of the session that runs it. This is a configuration check, not tamper detection:
 -- a replaced body that keeps the pin is not detected.
 --
--- Expected (main 9428e70 plus this migration):
---   application_functions = 116, unpinned_count = 0, security_definer_count = 0,
+-- Expected (every committed migration through 20261209120000_attendance_session_replacement, which
+-- adds 16 pinned functions to the hardening's 116):
+--   application_functions = 132, unpinned_count = 0, security_definer_count = 0,
 --   other_application_objects = {} (no application operators, aggregates, window functions or casts),
 --   extension_members = 'btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members'.
 -- Anything else: stop; do not start the API. A later migration that adds functions or changes an

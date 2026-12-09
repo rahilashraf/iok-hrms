@@ -61,24 +61,26 @@ enum AuditSource {
 }
 
 model AuditEvent {
-  id            String         @id @default(uuid(7)) @db.Uuid
-  occurredAt    DateTime       @default(now()) @map("occurred_at") @db.Timestamptz(3)
-  actorType     AuditActorType @map("actor_type")
-  actorUserId   String?        @map("actor_user_id") @db.Uuid
-  actorLabel    String?        @map("actor_label") @db.VarChar(200)
+  id            String               @id @default(uuid(7)) @db.Uuid
+  occurredAt    DateTime             @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  actorType     AuditActorType       @map("actor_type")
+  actorUserId   String?              @map("actor_user_id") @db.Uuid
+  actorLabel    String?              @map("actor_label") @db.VarChar(200)
   /// Phase 4: the registered kiosk device of a DEVICE actor (foreign key since Batch 4.2).
-  actorDeviceId String?        @map("actor_device_id") @db.Uuid
-  action        String         @db.VarChar(100)
+  actorDeviceId String?              @map("actor_device_id") @db.Uuid
+  action        String               @db.VarChar(100)
   outcome       AuditOutcome
   source        AuditSource
-  subjectType   String?        @map("subject_type") @db.VarChar(64)
-  subjectId     String?        @map("subject_id") @db.VarChar(128)
-  correlationId String?        @map("correlation_id") @db.VarChar(128)
-  reason        String?        @db.VarChar(1000)
-  details       Json?          @db.JsonB
-  ipAddress     String?        @map("ip_address") @db.Inet
-  userAgent     String?        @map("user_agent") @db.VarChar(512)
-  actorDevice   KioskDevice?   @relation(fields: [actorDeviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "audit_events_actor_device_id_fkey")
+  subjectType   String?              @map("subject_type") @db.VarChar(64)
+  subjectId     String?              @map("subject_id") @db.VarChar(128)
+  correlationId String?              @map("correlation_id") @db.VarChar(128)
+  reason        String?              @db.VarChar(1000)
+  details       Json?                @db.JsonB
+  ipAddress     String?              @map("ip_address") @db.Inet
+  userAgent     String?              @map("user_agent") @db.VarChar(512)
+  /// Batch 4.6-min B (F5): the writing transaction, stamped by the database (never written by the API).
+  createdXid    Unsupported("xid8")? @map("created_xid")
+  actorDevice   KioskDevice?         @relation(fields: [actorDeviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "audit_events_actor_device_id_fkey")
 
   @@index([occurredAt(sort: Desc)], map: "audit_events_occurred_at_idx")
   @@index([actorUserId, occurredAt(sort: Desc)], map: "audit_events_actor_user_idx")
@@ -2843,6 +2845,8 @@ model AttendanceEvent {
   policyRevisionIds      String[]              @default([]) @map("policy_revision_ids") @db.Uuid
   correlationId          String?               @map("correlation_id") @db.VarChar(128)
   createdAt              DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Batch 4.6-min B: the writing transaction, stamped by the database guards (never written by the API).
+  createdXid             Unsupported("xid8")?  @map("created_xid")
 
   person               Person                    @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_events_person_id_fkey")
   device               KioskDevice?              @relation(fields: [deviceId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_events_device_id_fkey")
@@ -2861,7 +2865,9 @@ model AttendanceEvent {
   exceptions           AttendanceException[]
   presenceConfirmation AttendancePresenceConfirmation?
 
-  correctionRequests AttendanceCorrectionRequest[]
+  correctionRequests      AttendanceCorrectionRequest[]
+  correctionBasisRequests AttendanceCorrectionRequest[] @relation("AttendanceCorrectionBasisHead")
+  voidedSessions          TimedSession[]                @relation("TimedSessionVoidedBy")
 
   @@index([personId, occurredAt], map: "attendance_events_person_idx")
   @@index([localDate, personId], map: "attendance_events_date_idx")
@@ -2871,25 +2877,39 @@ model AttendanceEvent {
 
 /// One Person's physical timed work (AI2 single clock-in; AI3 no overlap through horizon_at).
 model TimedSession {
-  id                     String             @id @db.Uuid
-  personId               String             @map("person_id") @db.Uuid
-  localDate              DateTime           @map("local_date") @db.Date
-  startEventId           String             @unique(map: "timed_sessions_start_event_key") @map("start_event_id") @db.Uuid
-  endEventId             String?            @unique(map: "timed_sessions_end_event_key") @map("end_event_id") @db.Uuid
-  unresolvedEventId      String?            @unique(map: "timed_sessions_unresolved_event_key") @map("unresolved_event_id") @db.Uuid
-  startAt                DateTime           @map("start_at") @db.Timestamptz(3)
-  endAt                  DateTime?          @map("end_at") @db.Timestamptz(3)
-  horizonAt              DateTime           @map("horizon_at") @db.Timestamptz(3)
-  sessionRulesRevisionId String             @map("session_rules_revision_id") @db.Uuid
-  maxSessionMinutes      Int                @map("max_session_minutes")
-  longSessionMinutes     Int?               @map("long_session_minutes")
-  policyRevisionIds      String[]           @default([]) @map("policy_revision_ids") @db.Uuid
-  status                 TimedSessionStatus @default(OPEN)
-  version                Int                @default(1)
-  createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt              DateTime           @default(now()) @map("updated_at") @db.Timestamptz(3)
+  id                     String               @id @db.Uuid
+  personId               String               @map("person_id") @db.Uuid
+  localDate              DateTime             @map("local_date") @db.Date
+  startEventId           String               @unique(map: "timed_sessions_start_event_key") @map("start_event_id") @db.Uuid
+  endEventId             String?              @unique(map: "timed_sessions_end_event_key") @map("end_event_id") @db.Uuid
+  unresolvedEventId      String?              @unique(map: "timed_sessions_unresolved_event_key") @map("unresolved_event_id") @db.Uuid
+  startAt                DateTime             @map("start_at") @db.Timestamptz(3)
+  endAt                  DateTime?            @map("end_at") @db.Timestamptz(3)
+  horizonAt              DateTime             @map("horizon_at") @db.Timestamptz(3)
+  sessionRulesRevisionId String               @map("session_rules_revision_id") @db.Uuid
+  maxSessionMinutes      Int                  @map("max_session_minutes")
+  longSessionMinutes     Int?                 @map("long_session_minutes")
+  policyRevisionIds      String[]             @default([]) @map("policy_revision_ids") @db.Uuid
+  status                 TimedSessionStatus   @default(OPEN)
+  version                Int                  @default(1)
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime             @default(now()) @map("updated_at") @db.Timestamptz(3)
+  /// Batch 4.6-min B: CAPTURE (capture, manual entry, detection) or RECONSTRUCTED (built from the
+  /// effective evidence after a correction, void or accepted missing punch). The start, end and
+  /// unresolved event uniqueness above holds for live (non-VOID) sessions only (partial indexes).
+  origin                 String               @default("CAPTURE") @db.VarChar(16)
+  replacesSessionId      String?              @map("replaces_session_id") @db.Uuid
+  /// EVIDENCE_CORRECTED or EVIDENCE_VOIDED, set exactly when the session becomes VOID.
+  voidReason             String?              @map("void_reason") @db.VarChar(32)
+  voidedByEventId        String?              @map("voided_by_event_id") @db.Uuid
+  voidedAt               DateTime?            @map("voided_at") @db.Timestamptz(3)
+  /// The writing transaction, stamped by the database guards (never written by the API).
+  createdXid             Unsupported("xid8")? @map("created_xid")
 
   person               Person                   @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_person_id_fkey")
+  replaces             TimedSession?            @relation("TimedSessionReplacement", fields: [replacesSessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_replaces_fkey")
+  replacedBy           TimedSession[]           @relation("TimedSessionReplacement")
+  voidedBy             AttendanceEvent?         @relation("TimedSessionVoidedBy", fields: [voidedByEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_voided_by_fkey")
   startEvent           AttendanceEvent          @relation("TimedSessionStart", fields: [startEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_start_event_id_fkey")
   endEvent             AttendanceEvent?         @relation("TimedSessionEnd", fields: [endEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_end_event_id_fkey")
   unresolvedEvent      AttendanceEvent?         @relation("TimedSessionUnresolved", fields: [unresolvedEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_unresolved_event_id_fkey")
@@ -2910,7 +2930,7 @@ model SessionBreak {
   id           String    @id @db.Uuid
   sessionId    String    @map("session_id") @db.Uuid
   personId     String    @map("person_id") @db.Uuid
-  startEventId String    @unique(map: "session_breaks_start_event_key") @map("start_event_id") @db.Uuid
+  startEventId String    @map("start_event_id") @db.Uuid
   endEventId   String?   @map("end_event_id") @db.Uuid
   startAt      DateTime  @map("start_at") @db.Timestamptz(3)
   endAt        DateTime? @map("end_at") @db.Timestamptz(3)
@@ -2925,6 +2945,11 @@ model SessionBreak {
 
   exceptions AttendanceException[]
 
+  /// Batch 4.6-min B: a break start is unique per session (a VOID session's breaks are history); the
+  /// guard keeps it unique among live sessions.
+  @@unique([sessionId, startEventId], map: "session_breaks_start_event_key")
+  @@index([startEventId], map: "session_breaks_start_event_idx")
+  @@index([endEventId], map: "session_breaks_end_event_idx")
   @@index([sessionId, startAt], map: "session_breaks_session_idx")
   @@index([personId, startAt], map: "session_breaks_person_idx")
   @@map("session_breaks")
@@ -2951,6 +2976,10 @@ model AttendanceException {
   supersededAt             DateTime?                   @map("superseded_at") @db.Timestamptz(3)
   supersededReason         String?                     @map("superseded_reason") @db.VarChar(64)
   supersededDerivationHash Bytes?                      @map("superseded_derivation_hash")
+  /// Batch 4.6-min B: the transaction that raised the exception and the one that last changed its
+  /// status, stamped by the database guard (never written by the API).
+  createdXid               Unsupported("xid8")?        @map("created_xid")
+  statusXid                Unsupported("xid8")?        @map("status_xid")
   dedupeKey                String                      @map("dedupe_key") @db.VarChar(200)
   details                  Json                        @default("{}")
   resolvedById             String?                     @map("resolved_by_id") @db.Uuid
@@ -3277,6 +3306,23 @@ enum AttendanceCorrectionStatus {
 
 /// Batch 4.6-min A: an employee's attendance correction request (P4-D19; OPEN-DECISIONS §0o).
 /// Never changes evidence by itself; content immutable; never decided by the requester (trigger).
+/// Batch 4.6-min B (F2, R-3): append-only account-link history maintained by the database (a trigger
+/// on users.person_id), backfilled from the current links and the account-link audit trail. A row
+/// with an unknown side (AUDIT_UNATTRIBUTABLE) fails closed. Never exposed through the API.
+model UserPersonLinkHistory {
+  id          String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String?             @map("user_id") @db.Uuid
+  personId    String?             @map("person_id") @db.Uuid
+  linked      Boolean
+  source      String              @db.VarChar(32)
+  recordedXid Unsupported("xid8") @map("recorded_xid")
+  recordedAt  DateTime            @map("recorded_at") @db.Timestamptz(3)
+
+  @@index([userId, personId], map: "user_person_link_history_user_idx")
+  @@index([personId], map: "user_person_link_history_person_idx")
+  @@map("user_person_link_history")
+}
+
 model AttendanceCorrectionRequest {
   id                String                     @id @db.Uuid
   personId          String                     @map("person_id") @db.Uuid
@@ -3291,6 +3337,8 @@ model AttendanceCorrectionRequest {
   decidedAt         DateTime?                  @map("decided_at") @db.Timestamptz(3)
   withdrawnAt       DateTime?                  @map("withdrawn_at") @db.Timestamptz(3)
   resultEventId     String?                    @map("result_event_id") @db.Uuid
+  /// Batch 4.6-min B (B-6): the chain head a WRONG_TIME request was made against (null before Batch B).
+  basisHeadEventId  String?                    @map("basis_head_event_id") @db.Uuid
   version           Int                        @default(1)
   createdAt         DateTime                   @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime                   @default(now()) @map("updated_at") @db.Timestamptz(3)
@@ -3299,6 +3347,7 @@ model AttendanceCorrectionRequest {
   requestedBy User             @relation("AttendanceCorrectionRequester", fields: [requestedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_requested_by_user_id_fkey")
   decidedBy   User?            @relation("AttendanceCorrectionDecider", fields: [decidedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_decided_by_id_fkey")
   resultEvent AttendanceEvent? @relation(fields: [resultEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_result_event_id_fkey")
+  basisHead   AttendanceEvent? @relation("AttendanceCorrectionBasisHead", fields: [basisHeadEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_correction_requests_basis_head_event_id_fkey")
 
   @@index([status, localDate, id], map: "attendance_correction_requests_status_idx")
   @@index([personId, localDate], map: "attendance_correction_requests_person_idx")

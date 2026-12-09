@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
 import { TEST_ENV } from './helpers.js';
-import { deployMigrationsThrough } from './support/partial-migrations.js';
+import { deployMigrationsThrough, migrationsThrough } from './support/partial-migrations.js';
 import { connect } from './support/schedule-sql.js';
 
 const run = promisify(execFile);
@@ -16,11 +16,14 @@ const HARDENING = '20261208130000_function_search_path_hardening';
 const PIN = 'search_path=pg_catalog, public, pg_temp';
 /** The committed, read-only deployment check (DEPLOYMENT.md, checklist D-16). */
 const CHECK_SQL = readFile('prisma/checks/function-search-path.sql', 'utf8');
+/** Application functions on `main` 9428e70, the inventory the hardening migration pins. */
+const HARDENED = 116;
 /**
- * Application functions on `main` 9428e70, the inventory the migration pins. A later migration
- * that adds a (pinned) function updates this and the expectations in the check and DEPLOYMENT D-16.
+ * Application functions after every committed migration (the hardening's 116 plus the 16 pinned
+ * functions of 20261209120000_attendance_session_replacement). A later migration that adds a
+ * (pinned) function updates this and the expectations in the check and DEPLOYMENT D-16.
  */
-const INVENTORY = 116;
+const INVENTORY = 132;
 /** Extension member functions (citext 1.6, btree_gist 1.7, plpgsql): a hidden function changes them. */
 const EXTENSIONS =
   'btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members';
@@ -83,7 +86,10 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
   }
   async function prisma(env: NodeJS.ProcessEnv, ...args: string[]): Promise<CommandResult> {
     try {
-      const { stdout, stderr } = await run('pnpm', ['exec', 'prisma', ...args], {
+      // An upgrade scenario deploys only through the migration under test (see previousRelease).
+      const pinned = env.IOK_TEST_PRISMA_CONFIG;
+      const command = pinned && args[0] === 'migrate' ? [...args, '--config', pinned] : args;
+      const { stdout, stderr } = await run('pnpm', ['exec', 'prisma', ...command], {
         env,
         cwd: process.cwd(),
       });
@@ -97,7 +103,11 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
   async function previousRelease(label: string): Promise<Db> {
     const db = await database(label);
     cleanups.push(await deployMigrationsThrough(PREVIOUS, db.env));
-    return open(db);
+    // Its later deploys apply the hardening migration and nothing after it, so a later migration
+    // (with its own pre-checks and columns) does not change what these upgrade cases assert.
+    const { config, cleanup } = await migrationsThrough(HARDENING);
+    cleanups.push(cleanup);
+    return open({ ...db, env: { ...db.env, IOK_TEST_PRISMA_CONFIG: config } });
   }
   /** A database with every committed migration, including the hardening. */
   async function current(label: string): Promise<Db> {
@@ -333,13 +343,13 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
         [who.person],
       );
       const before = await check(db.sql);
-      expect(before.unpinned_count).toBe(String(INVENTORY));
+      expect(before.unpinned_count).toBe(String(HARDENED));
       expect(before.security_definer_count).toBe('0');
       const [defs, deps, data] = [await definitions(db), await dependents(db), await contents(db)];
 
       const deployed = await prisma(db.env, 'migrate', 'deploy');
       expect(deployed.ok, deployed.output).toBe(true);
-      expect(await check(db.sql)).toEqual(clean());
+      expect(await check(db.sql)).toEqual(clean(HARDENED));
       expect(await definitions(db)).toBe(defs);
       expect(await dependents(db)).toBe(deps);
       expect(await contents(db)).toBe(data);
@@ -577,7 +587,7 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
         'application functions without exactly the required search_path pin: public.fsp_out_of_band()',
       );
       // One transaction: none of the 116 pins was kept.
-      expect((await check(db.sql)).unpinned_count).toBe(String(INVENTORY + 1));
+      expect((await check(db.sql)).unpinned_count).toBe(String(HARDENED + 1));
       expect(await hardeningRecord(db)).toEqual([{ failed: true }]);
       const blocked = await prisma(db.env, 'migrate', 'deploy');
       expect(blocked.ok).toBe(false);
@@ -599,7 +609,7 @@ describe('function search_path hardening migration (PostgreSQL)', () => {
       expect(refused.output).toContain(
         'application functions without exactly the required search_path pin: public.access_system_role_guard()',
       );
-      expect((await check(db.sql)).unpinned_count).toBe(String(INVENTORY));
+      expect((await check(db.sql)).unpinned_count).toBe(String(HARDENED));
       expect(await hardeningRecord(db)).toEqual([{ failed: true }]);
     },
     MIGRATION_TIMEOUT,

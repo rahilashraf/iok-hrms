@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
 import { uuid7 } from '../src/scheduling/uuid7.js';
 import { TEST_ENV } from './helpers.js';
-import { deployMigrationsThrough } from './support/partial-migrations.js';
+import { deployMigrationsThrough, migrationsThrough } from './support/partial-migrations.js';
 import { connect } from './support/schedule-sql.js';
 
 const run = promisify(execFile);
@@ -66,7 +66,10 @@ describe('attendance exception id guard migration (PostgreSQL)', () => {
   }
   async function prisma(env: NodeJS.ProcessEnv, ...args: string[]): Promise<CommandResult> {
     try {
-      const { stdout, stderr } = await run('pnpm', ['exec', 'prisma', ...args], {
+      // An upgrade scenario deploys only through the migration under test (see previousRelease).
+      const pinned = env.IOK_TEST_PRISMA_CONFIG;
+      const command = pinned && args[0] === 'migrate' ? [...args, '--config', pinned] : args;
+      const { stdout, stderr } = await run('pnpm', ['exec', 'prisma', ...command], {
         env,
         cwd: process.cwd(),
       });
@@ -80,7 +83,11 @@ describe('attendance exception id guard migration (PostgreSQL)', () => {
   async function previousRelease(label: string): Promise<Db> {
     const db = await database(label);
     cleanups.push(await deployMigrationsThrough(PREVIOUS, db.env));
-    return open(db);
+    // Its later deploys apply the guard migration and nothing after it, so a later migration
+    // (with its own pre-checks and columns) does not change what these upgrade cases assert.
+    const { config, cleanup } = await migrationsThrough(GUARD);
+    cleanups.push(cleanup);
+    return open({ ...db, env: { ...db.env, IOK_TEST_PRISMA_CONFIG: config } });
   }
   /** A database with every committed migration, including the guard. */
   async function current(label: string): Promise<Db> {
@@ -356,15 +363,17 @@ describe('attendance exception id guard migration (PostgreSQL)', () => {
         await refused(`3f2b9c1e-8d4a-4c7e-${variant}f1a-2b3c4d5e6f70`);
 
       // Accepted: random v4 from Node and from PostgreSQL; upper-case input is normalized.
+      // One OPEN MISSING_CLOCK_IN per clock-out (20261209120000): each row has its own clock-out.
       const v4 = randomUUID();
       await insertException(db, s, v4, `MISSING_CLOCK_IN:${s.event}`);
+      const t = await subject(db);
       await db.sql.query(
         `INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity, event_id, dedupe_key, details)
          VALUES (gen_random_uuid(), $1, attendance_local_date(now() - interval '1 hour'),
                  'MISSING_CLOCK_IN', 'REVIEW', $2, $3, '{}')`,
-        [s.person, s.event, `X:${randomUUID()}`],
+        [t.person, t.event, `X:${randomUUID()}`],
       );
-      await insertException(db, s, randomUUID().toUpperCase(), `X:${randomUUID()}`);
+      await insertException(db, await subject(db), randomUUID().toUpperCase(), `X:${randomUUID()}`);
 
       // ON CONFLICT: the CHECK is evaluated before conflict handling, so a time-ordered id is
       // refused even when the row would be skipped; a v4 duplicate is skipped as before.
