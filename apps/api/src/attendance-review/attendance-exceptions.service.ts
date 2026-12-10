@@ -363,6 +363,38 @@ export class AttendanceExceptionsService {
         if (row.status !== 'RESOLVED' && row.status !== 'DISMISSED') {
           throw notInState('resolved or dismissed');
         }
+        // Batch 4.6-min B (A12, A13, N1): an exception about a voided session is history, and a
+        // MISSING_CLOCK_OUT resolved by an accepted correction request stays resolved (the
+        // request repaired the evidence). The database refuses both as well.
+        const fixed = await tx.$queryRaw<{ fixed: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1 FROM attendance_exceptions x
+            JOIN timed_sessions s ON s.status = 'VOID' AND (s.id = x.session_id
+              OR s.id = (SELECT b.session_id FROM session_breaks b WHERE b.id = x.break_id))
+            WHERE x.id = ${row.id}::uuid
+            UNION ALL
+            SELECT 1 FROM attendance_exceptions x
+            JOIN timed_sessions s ON s.id = x.session_id
+            JOIN attendance_correction_requests q ON q.result_event_id = s.end_event_id
+            WHERE x.id = ${row.id}::uuid AND x.type = 'MISSING_CLOCK_OUT' AND q.status = 'ACCEPTED'
+            UNION ALL
+            -- Review finding 2 (F3): a MISSING_CLOCK_IN reopens only while its clock-out is still
+            -- a live orphan, on the date of its effective instant, with no other flag OPEN for it.
+            SELECT 1 FROM attendance_exceptions x
+            WHERE x.id = ${row.id}::uuid AND x.type = 'MISSING_CLOCK_IN' AND (
+              NOT attendance_missing_clock_in_applies(x.event_id)
+              OR x.local_date <> attendance_local_date(
+                   (attendance_event_effective(x.event_id)).effective_at)
+              OR EXISTS (SELECT 1 FROM attendance_exceptions o
+                         WHERE o.event_id = x.event_id AND o.type = 'MISSING_CLOCK_IN'
+                           AND o.status = 'OPEN' AND o.id <> x.id))
+          ) AS fixed`;
+        if (fixed[0]?.fixed === true) {
+          throw new AccessRefusal(
+            'EXCEPTION_STATE',
+            'This exception cannot be reopened: its attendance evidence has since been corrected.',
+          );
+        }
         const now = this.clock.now();
         const updated = await tx.$queryRaw<ExceptionRow[]>`
           UPDATE attendance_exceptions x SET status = 'OPEN', resolved_by_id = NULL,
@@ -570,6 +602,9 @@ export class AttendanceExceptionsService {
           localDate: fromDbDate(row.local_date),
           previousStatus: row.status,
           version: row.version + 1,
+          // R-1 (BATCH-4.6MIN-B-DESIGN §14.2): a reviewer's decision about the exception only; it
+          // writes no attendance event and never closes a session.
+          basis: 'administrative_review',
           ...(bulk ? { bulk: true } : {}),
         },
       },

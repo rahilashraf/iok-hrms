@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v and the Owner decisions on it §0w; Batch 4.6-min B implementation authorized under D-14, C-1 and C-2, §0x; its pre-merge decisions §0y); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -226,7 +226,7 @@ The Owner approved the Batch 4.3 read-only architecture reconciliation (from `ma
 - **4.3-Q3 — ORGANIZATION policy without session rules: fail closed for a NEW session.** A new CLOCK_IN (and the new session of START_NEW_AFTER_STALE) is refused with a non-sensitive error and an administrator-facing diagnostic; no default is invented. An open session keeps the rules recorded at its start: a later policy change or a missing current default never prevents clocking out or ending a break of it (KIOSK-SECURITY §4.6 stays authoritative; authentication and suspension are not weakened).
 - **4.3-Q4 — REQUIRED_BREAK_NOT_TAKEN: deferred to Batch 4.5** (it needs unpaid classification per allocation). 4.3A records physical break evidence only; no break is assumed unpaid and nothing is deducted. `LONG_SESSION` and `BREAK_END_MISSING` are raised in 4.3A.
 - **4.3-Q5 — Attendance days: physical-only approach approved for 4.3B**, with an explicit physical-only derivation version; allocation-dependent, scheduled, paid/unpaid net and approval measures stay uncomputed (never zero); requests are never marked complete while allocation work is outstanding. 4.3A implements only the transactional recompute-request producer. Full derivation is Batch 4.5.
-- **4.3-Q6 — Manual attendance: strict append-only rules approved for 4.3B only.** `attendance.manage` over every affected assignment at the relevant historical instant, or ORGANIZATION scope; no applicable assignment never grants anything; backdated insertions before later evidence refused until corrections and replay exist; reason, MFA where required, age protection, idempotency and audit. Not in 4.3A.
+- **4.3-Q6 — Manual attendance: strict append-only rules approved for 4.3B only.** `attendance.manage` over every affected assignment at the relevant historical instant, or ORGANIZATION scope; no applicable assignment never grants anything; backdated insertions before later evidence refused for manual entry; from Batch 4.6-min B permitted only as the result of an accepted correction request (B-18), enforced by the database; reason, MFA where required, age protection, idempotency and audit. Not in 4.3A.
 - **4.3-Q7 — Stale-session horizon: approved.** `horizon_at = min(new_clock_in_at, old_start_at + maximum_session_duration)`, strictly after the old start; no end time is invented; the old session becomes UNRESOLVED with an open `MISSING_CLOCK_OUT`; the new session starts at the authoritative new clock-in instant; the exclusion constraint applies. (Corrects ARCHITECTURE §4.3 and AT72, which said "the new clock-in instant".)
 - **4.3-Q8 — Short-lived security-data cleanup: approved for 4.3B, not 4.3A.** Expired nonces and interaction tokens, kiosk request keys older than 24 hours, kiosk authentication attempts older than 90 days; bounded, restart-safe. Never: attendance evidence, audit records, kiosk security events, preserved records. The proposed 365-day security-event retention still awaits final privacy approval and authorizes no deletion.
 - **4.3-Q9 — Recompute triggers:** assignment-change and publication triggers stay in Batch 4.5. In 4.3A, attendance evidence writes durable recompute requests in the same transaction; they are not drained or marked processed. 4.3B adds the physical-layer consumer; 4.5 the full derivation and the Phase 2/3 triggers.
@@ -237,7 +237,7 @@ The Owner approved the Batch 4.3 read-only architecture reconciliation (from `ma
 The Owner approved the Batch 4.3B read-only reconciliation (from `main` `37f5724`, rahilashraf/iok-hrms#44 merged) and authorized **Batch 4.3B only** (administration, physical-day processing and background jobs). No later batch is authorized.
 
 - **4.3B-D1 — Manual closure of UNRESOLVED sessions: approved with safeguards.** `SESSION_UNRESOLVED` and `SESSION_ABANDONED` are state markers, not physical punches, for the manual chronology rule. A manual `CLOCK_OUT` may close an UNRESOLVED session only when its instant is strictly after the Person's preceding physical evidence, at or before the session's recorded horizon, consistent with every other physical event and session (no overlap or contradiction), within every database invariant, with full historical-scope and protected-Person authorization, a reason and an audit record. An abandoned session whose later physical `CLOCK_IN` makes recovery inconsistent stays UNRESOLVED for the 4.6 correction workflow. No evidence is deleted, altered or reinterpreted; the exclusion constraints are not weakened. A conflict with immutable evidence or a database guard stops for Owner review.
-- **4.3B-D2 — `MISSING_CLOCK_OUT` stays OPEN** when manual evidence closes an UNRESOLVED session; a reference to the resolving evidence is recorded where the schema permits; it is never auto-resolved or dismissed (lifecycle: 4.6).
+- **4.3B-D2 — `MISSING_CLOCK_OUT` stays OPEN** when manual evidence closes an UNRESOLVED session; a reference to the resolving evidence is recorded where the schema permits; it is never auto-resolved or dismissed (lifecycle: 4.6). Exception (Batch 4.6-min B, B-19, scope per D-2): when an accepted MISSING_PUNCH CLOCK_OUT closes the session, the exception is RESOLVED in the same transaction by the decider, with the decision reason, audited. A manual CLOCK_OUT keeps this rule until 4.6B.
 - **4.3B-D3 — After detection, a normal `CLOCK_IN` is allowed** (no OPEN session remains); the old session and its exception are preserved. Before detection, the stale-session choices remain. AT13 is corrected; no kiosk notice or 4.7 contract change.
 - **4.3B-D4 — No fixed lookback for manual entry.** Every event: a genuine past instant, historical engagement and assignment eligibility, historical authorization, the full chronology rule, organization policies, database invariants, a substantive reason, MFA and audit. ISO 8601 instants with an explicit UTC offset only; local timestamps without an offset are refused. Not an authorization to modify approved records (locking: 4.6).
 - **4.3B-D5 — `GET /attendance/jobs/status`:** authenticated, ORGANIZATION `attendance.policies.manage`, existing sensitive-permission MFA, read-time checks; aggregate operational data only (no Person identifiers, PINs, tokens, event or assignment details, protected information). No dashboard and no job-control API.
@@ -475,6 +475,8 @@ There are no code, threshold, workload, fixture or measurement changes.
 
 **Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
 
+**Extended (2026-12-10):** the Owner applied this deferral, with the same conditions, to PR #58 (Batch 4.6-min B); see §0y.
+
 ## 0o. Batch 4.6-min design checkpoint decisions (2026-12-06)
 
 The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged** implementation. **Batch 4.6-min A only** is authorized now, from `main` `8b9c4a5`, on `feature/phase-4-batch-4.6min-a-exceptions`. Implementation notes: BATCH-4.6MIN-A-NOTES.md.
@@ -485,7 +487,7 @@ The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged**
     - immutable source events and replacement sessions;
     - auditability;
     - how the 4.3A guards are kept or safely amended;
-    - concurrency, idempotency, recomputation, cache invalidation and rollback;
+    - concurrency, idempotency, recomputation, cache invalidation and rollback (Batch 4.6-min B: there is no read cache; the derivation generation, 4.3B-D7, is the invalidation, bumped in the same transaction);
     - traceability of superseded sessions;
     - effects on capture, manual entry, authorization and performance;
     - migrations and compatibility.
@@ -516,7 +518,7 @@ The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged**
   - At most **10** open (SUBMITTED) correction requests per Person. The limit is enforced transactionally and tested under concurrent submission.
 - **Split:**
   - **4.6-min A:** exceptions (list, detail, resolve, dismiss, reopen, bulk dismiss); the correction-request schema and migration; create, withdraw, list and reject; the approved authorization, privacy, SoD and audit controls.
-  - **4.6-min B:** after its design approval.
+  - **4.6-min B:** after its design approval. Residual (B-10, R-4.6B-1): until 4.6B, a back-dated missing punch that precedes later evidence is recoverable only through a correction request, which needs the Person's own web account.
   - **4.6B:** approvals, recalculation preview and commit, and allocation decisions.
 - **Testing:** $0. Local and confirmed-free resources only, synthetic data only. Changes affecting measured recomputation need a paired comparison against `main`. The four gates stay open under §0n; they are not waived.
 - **Boundaries:**
@@ -584,6 +586,178 @@ The Owner approved preparing the narrowest safe guard-migration design for the h
   - Once applied, the guard ensures that a migrated database holds, and accepts, only random UUIDv4 exception ids, so MINIMAL ids and cursors carry no creation time. A database holding incompatible ids cannot be migrated.
   - Ids already copied outside the database (exports, logs, client caches) are not affected by any migration. None exist beyond development, because nothing has been deployed.
 - **Design-stage record:** the decision requested was (1) approve or reject design §5 and choose (i) or (ii); (2) confirm the operational rules; (3) note the `personId` observation. All three are answered above.
+
+## 0t. Batch 4.6-min B Owner decisions on the final design (2026-12-08)
+
+The Owner reviewed BATCH-4.6MIN-B-DESIGN.md §12 (final design and security review, §12.8 and §12.9, prototype v6.4 and the independent reviews). The recommended directions in §12.8 are **approved for D-1 to D-13 and D-15 to D-19**, with the qualifications below. The exact technical qualifications in §12.8 are kept as written there. Full record: BATCH-4.6MIN-B-DESIGN.md §12.11.
+
+- **D-14 is not approved.** This is **not** authorization to implement Batch B. Batch B implementation needs separate Owner authorization.
+- **D-1: approved, (a), with safeguards.** An accepted MISSING_PUNCH CLOCK_OUT may close an abandoned UNRESOLVED session before later evidence only with:
+  - the proposed transaction-marker safeguard (the `SESSION_UNRESOLVED` marker rule, N8-2);
+  - proper historical evidence checks.
+- **D-2: approved.** For Batch B, `MISSING_CLOCK_OUT` is resolved only through accepted correction requests. An administrator's manual CLOCK_OUT keeps 4.3B-D2 until 4.6B.
+- **D-3:** new `409 CORRECTION_REQUEST_STALE`. **D-4:** include `GET /attendance/people/:personId/events` with A18. **D-5:** the residual is accepted and recorded as R-4.6B-1. **D-6:** a `LAST_CORRECTION` revert counts as changed evidence. **D-7:** confirmed. **D-8:** new `409 ATTENDANCE_OVERLAP`. **D-10:** B13-5 role separation is a production prerequisite for Batch B (an operational step). **D-11:** accepted, code `CORRECTION_OUT_OF_RANGE`. **D-12:** enqueue the chain event's recording date. **D-17:** re-raise after a dismissal.
+- **D-9: kiosk capture ordering stays unchanged.** K-B needs separate authorization.
+- **D-13: A1–A32 approved as the intended Batch B contract amendments**, contingent on implementing their verified safeguards. They are **not applied** to the contract documents before their implementation.
+- **D-15: approved, (a).** Voiding a CLOCK_IN with no replacement must atomically void the relevant break pairs in the same transaction. No live orphaned break evidence may remain unflagged.
+- **D-16: conditional.** All existing legitimate MANUAL event flows must be verified before database-level self-entry enforcement is chosen. If compatibility cannot be demonstrated, the specific conflict returns to the Owner for approval.
+- **D-18: approved.** Orphan evidence is preserved. When an orphan crosses a date boundary, the required new exception identity (new root:head key) is enforced.
+- **D-19: approved as a separate database-function security-hardening batch before Batch B**, independent of Batch 4.6-min B. Its scope is §0u.
+- **Pending implementation verification:** B-19's database rule, D-15, D-16, D-18 and the other database rules not yet prototyped (§12.9) stay explicitly pending. They must be implemented and verified before any Batch B PR is ready.
+- **Boundaries:** no Batch B implementation, merge or deploy; no change to PR #50; no 4.8; $0 testing; the four gates and P4-R4 stay open under §0n.
+
+## 0u. Database-function search_path hardening batch: AUTHORIZED (2026-12-08)
+
+Under D-19 (§0t) the Owner authorized a **narrowly scoped database-function hardening batch**, independent of Batch 4.6-min B and before it. Its purpose is to ensure that existing PostgreSQL guard functions cannot silently lose their intended `search_path` protection when recreated. Implementation record: `docs/phase-4/DB-FUNCTION-HARDENING-NOTES.md` on its own branch and Draft PR.
+
+- **Scope:**
+  1. verify current `main` and its merged migrations;
+  2. inventory the application-owned functions and their `search_path` configuration;
+  3. an additive migration that explicitly pins the approved `search_path` on the required existing functions;
+  4. preserve each function's behaviour, signature, privileges and integrity checks;
+  5. a read-only database assertion that detects application functions missing the pin;
+  6. the assertion runs automatically in the migration and database verification tests;
+  7. a test that `CREATE OR REPLACE` of a pinned function without the pin is detected;
+  8. fresh deployment and upgrade of a populated synthetic database are tested;
+  9. a review of function ownership, `SECURITY DEFINER`, schema qualification and privilege escalation.
+- **Out of scope unless separately authorized:** revoking TEMP from the runtime role and broader role separation (B13-5); the Batch B prototype and its session-replacement guards.
+- **Required:** an independent security review, with blocking findings resolved; migration, unit, integration, regression, applicable browser tests, dependency audit and a full-history secret scan; paired performance comparisons if measured paths change. $0. The four gates and P4-R4 stay open under §0n.
+- **Delivery:** one Draft PR from the verified latest `main`. No merge, deploy, change to PR #50, Batch B implementation or 4.8.
+
+## 0v. Batch 4.6-min B final implementation-readiness gate (2026-12-09)
+
+The Owner authorized only the readiness checkpoint: verification, prototype tests, a security review and documentation. **D-14 is not approved, and no implementation is authorized.** The full record is BATCH-4.6MIN-B-DESIGN §13 (on the design branch).
+
+- **Baseline:** `main` is `b9287d1` (rahilashraf/iok-hrms#57 merged). Its automatic post-merge CI succeeded on every job. Every prototype function is pinned and complies with the merged closing assertion.
+- **D-16:** compatible. No legitimate MANUAL flow on `main` records clock or break evidence with the Person's own account. Option (a) was prototyped, with no regression failure. **Recommended: adopt (a).**
+- **Prototyped and tested (v7.4, synthetic data, disposable databases, not committed):**
+  - B-19, D-15 (a) and D-18 (i) and (ii);
+  - N7-6, the transaction-bound markers, and function pins with drift detection.
+  - Results: 63 scenarios, 5 savepoint cases, 20 review-finding cases, 7 concurrency cases and 8 D-16 cases.
+  - The attendance and kiosk regressions and the full integration suite show no genuine failure besides R-1's strict variant. Drift, fixture-shape and pre-existing environment failures are classified separately.
+- **Review:** three independent review passes. Every Critical, High and Medium finding is fixed in the prototype, among them:
+  - F1, a savepoint bypass;
+  - F2, a transient unlink, which also affects `main`;
+  - F3;
+  - F4-b;
+  - N1 and N1-b, the durability of the B-19 resolution.
+
+  The v7.4 fix for N1-b still needs an independent check.
+
+- **Open decisions (blocking D-14):**
+  - **R-1: B-19 scope against the approved 4.6A reviewer RESOLVE.** Recommended: (a) the positive rule only, with no approved behaviour removed.
+  - **R-2: D-18 (i) under D-15 (a)** needs the CLOCK_IN void and the recovery in one transaction. Recommended: (a) a combined acceptance option.
+  - **R-3: include the review hardening in Batch B.** That is F2's link history and F4/N1/N2's exception and id rules, which alter the merged 4.6A guard and add triggers on `users` and `persons` and a column on `audit_events`. Recommended: include.
+- **Recommendation:** NO-GO for D-14 until R-1 to R-3 are decided. Then GO on the conditions in BATCH-4.6MIN-B-DESIGN §13.11.
+- **Not complete:** B13-5 role separation, which remains a separate production prerequisite (D-10), and P4-R4. The four performance gates are unchanged.
+- **Boundaries:** no implementation PR, merge or deploy; no change to PR #50; no 4.8; $0.
+
+## 0w. Batch 4.6-min B Owner decisions on the readiness gate (2026-12-09)
+
+The Owner reviewed the v7.4 readiness checkpoint (§0v; BATCH-4.6MIN-B-DESIGN §13) and approved the following **design decisions**. **D-14 is not approved: implementation is not authorized.** The full specification is BATCH-4.6MIN-B-DESIGN §14.
+
+- **R-1: approved, (a).** The positive B-19 rule is kept, and the approved 4.6A reviewer resolution is not prohibited.
+  - Administrative resolution of an exception stays distinct from an accepted correction request that repairs attendance evidence.
+  - Administrative resolution never fabricates an attendance event, never closes an unresolved session, and never bypasses the existing authorization and audit controls.
+  - An UNRESOLVED session stays unresolved whatever its exceptions say, including for 4.6B approvals. The strict variant is not adopted.
+- **R-2: approved, (a).** Batch B adds the minimum combined operation, the optional `voidClockIn` on `POST /attendance/correction-requests/:id/accept`, that atomically voids the superseded CLOCK_IN and accepts the MISSING_PUNCH CLOCK_IN recovery. The operation:
+  - preserves the valid break pairs and their paid or unpaid classification;
+  - never increases worked time by discarding recorded unpaid breaks;
+  - is fully transactional and preserves immutable history;
+  - uses the existing approval authorization, separation of duties and historical account-link safeguards;
+  - prevents duplicate sessions and breaks, and rolls back completely on failure.
+
+  The exact contract is specified before coding (§14.3). Two fail-closed details are proposed for confirmation with D-14 (§14.8):
+  - **C-1:** refuse when the policy revisions differ;
+  - **C-2:** refuse a standalone recovery after a pair-voiding void.
+
+- **R-3: approved.** The v7.4 integrity and security safeguards are included in Batch B: the amended attendance guards, the account-link history, `users.id` and `persons.id` immutability, and transaction-bound audit integrity. The Owner's requirements apply (mapped in §14.4):
+  1. preserve the Phase 1–4.6A workflows;
+  2. never rewrite link evidence;
+  3. account for pre-existing links, through an audit backfill;
+  4. fail closed when history is unverifiable;
+  5. preserve authorization and protected-Person privacy;
+  6. document migration safety and rollback;
+  7. make no unrelated workforce or authentication changes.
+- **D-16: approved, (a).** The database prohibits MANUAL clock or break evidence recorded by an account that is or was linked to the Person. Future volunteer and self-service workflows must respect this invariant unless separately redesigned and approved.
+- **Required independent verification of the final implementation:**
+  - the v7.4 N1-b fix;
+  - the savepoint and transaction markers;
+  - the transient-unlink fix;
+  - the positive B-19 rule with the existing reviewer resolution;
+  - the combined operation;
+  - unpaid-break preservation;
+  - cross-midnight recovery;
+  - link-history integrity;
+  - function `search_path` protection;
+  - existing application compatibility (§14.7).
+
+  Obsolete synthetic fixtures are corrected without weakening valid assertions. All final suites must pass on the committed implementation, and prototype-specific failures are not accepted as final results.
+
+- **Unchanged:** the four Phase 4 performance gates and P4-R4 stay open, with their thresholds unchanged. B13-5 role separation remains a separate production prerequisite (D-10).
+- **Boundaries:** documentation only; no merge, deploy, change to PR #50 or 4.8; $0.
+
+## 0x. Batch 4.6-min B implementation: AUTHORIZED (2026-12-09)
+
+The Owner reviewed the final design (BATCH-4.6MIN-B-DESIGN §14, the R-1, R-2 and R-3 decisions and the combined void-and-recovery contract) and **approved C-1, C-2 and D-14**. This authorized implementation within the approved scope. **It did not authorize merging or deploying.**
+
+- **C-1: approved.** The combined void-and-recovery refuses with `409 ATTENDANCE_POLICY_CHANGED` when the policy revisions that determine break classification differ between the original and the replacement session.
+  - Paid and unpaid breaks are never reclassified automatically.
+  - On failure, the original evidence is preserved and the correction request stays in its existing state.
+- **C-2: approved.** A standalone missing-punch recovery is refused with `409 RECOVERY_BREAKS_VOIDED` when an earlier standalone CLOCK_IN void already voided the associated break pairs.
+  - Unpaid breaks are never silently removed, and worked time is never overstated.
+  - The discrepancy, and its visibility to reviewers, is preserved for future authorized remediation.
+- **D-14: approved**, limited to the scope in BATCH-4.6MIN-B-DESIGN §14 and the earlier sections that govern it:
+  - correction and void;
+  - immutable replacement sessions and break reconstruction;
+  - acceptance of the approved request types and the combined recovery;
+  - B-19 with R-1 compatibility;
+  - D-15, D-16 and D-18;
+  - the account-link history and its audited backfill;
+  - the v7.4 integrity safeguards;
+  - the audit events, recompute requests, contracts and error codes;
+  - amendments A1–A32.
+- **Delivery:** a dedicated Draft PR from verified `main` `b9287d1` (rahilashraf/iok-hrms#58). It required independent security review, the full verification list, paired performance comparisons and passing CI. The implementation record is BATCH-4.6MIN-B-NOTES.md.
+- **Boundaries:**
+  - no merge without separate Owner authorization;
+  - no deployment, and no migration on any deployed database;
+  - no change to PR #50;
+  - no 4.6B beyond this minimum scope, no 4.8 and no Phase 5;
+  - $0 testing and synthetic data only;
+  - no threshold change.
+
+  B13-5 role separation remains a production prerequisite (D-10). The four gates and P4-R4 stay open.
+
+## 0y. PR #58 (Batch 4.6-min B) pre-merge Owner decisions (2026-12-10)
+
+The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOTES §4 and §5).
+
+- **Residuals accepted for development only:** the documented development-only residuals in BATCH-4.6MIN-B-NOTES §5. The existing safeguards and production prerequisites are unchanged.
+- **Interpretations 14–18 confirmed** (notes §4):
+  - historical self-link checks that read the database link history;
+  - authorization of corrected and received dates in the events read;
+  - Person-keyed protected-Person auditing on correct and void;
+  - re-authorization of idempotent replays.
+- **Strict, fail-closed recorded-date authorization in the events read: confirmed for development.** Its usability is to be revisited in Phase 4.8 **without weakening authorization**.
+- **Performance:** the §0n development-only deferral is **applied to PR #58** under the same conditions.
+  - The observed write-path overhead is recorded in BATCH-4.6MIN-B-NOTES §5: kiosk capture actions about 1–3 ms slower at p50, about 4–8%.
+  - The four mandatory performance gates and P4-R4 remain open. They are required before any real-data pilot or production use.
+  - No threshold is waived or changed.
+- **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
+
+  | ID       | Item                                                                                                       | Status |
+  | -------- | ---------------------------------------------------------------------------------------------------------- | ------ |
+  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Open   |
+  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Open   |
+  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open   |
+  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Open   |
+  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Open   |
+  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Open   |
+
+  Closing or waiving any of them needs an explicit Owner decision. TF3 and TF6 are prerequisites for attendance production (ROADMAP §3, P4-R5).
+
+- **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
+- **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
 
 ## 1. Decisions
 
@@ -683,7 +857,7 @@ The Owner approved preparing the narrowest safe guard-migration design for the h
 
 ### P4-D8 — What happens to offline or delayed kiosk submissions? (Blocks: A)
 
-- **Owner decision (2026-11-18):** **APPROVED, option (a).** No offline attendance submission. The kiosk clearly shows that an unsuccessful punch was **not recorded**; the recovery path is an audited manual entry or correction.
+- **Owner decision (2026-11-18):** **APPROVED, option (a).** No offline attendance submission. The kiosk clearly shows that an unsuccessful punch was **not recorded**; the recovery path is an audited manual entry or correction. Residual (Batch 4.6-min B, B-10, R-4.6B-1): until 4.6B, a back-dated missing punch that precedes later evidence is recoverable only through a correction request, which needs the Person's own web account.
 
 - **Options:**
   - **(a)** refuse while offline (show "not recorded") and rely on manual entry;

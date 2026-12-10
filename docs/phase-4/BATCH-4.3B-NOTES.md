@@ -31,7 +31,7 @@
 **Chronology (4.3-Q6, 4.3B-D1):**
 
 - the instant must be in the past (`400 ATTENDANCE_TIME_INVALID`);
-- strictly after the Person's latest **physical** evidence (`CLOCK_IN`, `CLOCK_OUT`, `BREAK_START`, `BREAK_END`, any source) — the `SESSION_ABANDONED` and `SESSION_UNRESOLVED` markers are state markers, not punches — otherwise `409 ATTENDANCE_CHRONOLOGY` (a correction is Batch 4.6);
+- strictly after the latest **effective instant of live** physical evidence (B-8, Batch 4.6-min B; `CLOCK_IN`, `CLOCK_OUT`, `BREAK_START`, `BREAK_END`, any source) — the `SESSION_ABANDONED` and `SESSION_UNRESOLVED` markers are state markers, not punches — otherwise `409 ATTENDANCE_CHRONOLOGY` (a correction is Batch 4.6);
 - a `CLOCK_IN` must not fall inside any earlier non-void session's extent (`[start, coalesce(end, horizon))`; `409 ATTENDANCE_CHRONOLOGY`) and the Person must have no OPEN session (`409 ALREADY_CLOCKED_IN`);
 - a `CLOCK_OUT` closes the OPEN session, or failing one the **latest** UNRESOLVED session, strictly after its start and at or before its recorded horizon (`409 SESSION_MAX_EXCEEDED`); nothing to close is `409 NOT_CLOCKED_IN`;
 - a `BREAK_START` needs an OPEN session, no open break and an instant strictly before the horizon; a `BREAK_END` needs the open break and an instant at or before the horizon.

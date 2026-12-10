@@ -102,6 +102,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // Phase 4, Batch 4.3B: manual attendance entry (resource-scoped, checked per affected
   // assignment) and the aggregate job status (ORGANIZATION policy managers, MFA).
   'POST /api/v1/attendance/events': 'resource:attendance.manage',
+  // Batch 4.6-min B: event correction and void (coverage of every affected date in the service).
+  'POST /api/v1/attendance/events/:id/correct': 'resource:attendance.manage',
+  'POST /api/v1/attendance/events/:id/void': 'resource:attendance.manage',
+  'GET /api/v1/attendance/people/:id/events': 'resource:attendance.read',
   'GET /api/v1/attendance/jobs/status': 'perm:attendance.policies.manage',
   'POST /api/v1/me/attendance/pin': 'self-service',
   // Phase 4, Batch 4.5B-2: attendance day detail and the caller's own day (resource-scoped; FULL
@@ -117,6 +121,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/attendance/exceptions/bulk-dismiss': 'resource:attendance.manage',
   'GET /api/v1/attendance/correction-requests': 'resource:attendance.manage',
   'POST /api/v1/attendance/correction-requests/:id/reject': 'resource:attendance.manage',
+  'POST /api/v1/attendance/correction-requests/:id/accept': 'resource:attendance.manage',
   'POST /api/v1/me/attendance/correction-requests': 'resource:attendance.read',
   'POST /api/v1/me/attendance/correction-requests/:id/withdraw': 'resource:attendance.read',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
@@ -399,6 +404,10 @@ describe('route protection', () => {
     // approval, timesheet or recalculation route (Batch 4.6-min B and 4.6B).
     const attendanceReview =
       /^(GET \/api\/v1\/attendance\/exceptions(\/:id)?|POST \/api\/v1\/attendance\/exceptions\/(:id\/(resolve|reopen)|bulk-dismiss)|GET \/api\/v1\/attendance\/correction-requests|POST \/api\/v1\/attendance\/correction-requests\/:id\/reject|POST \/api\/v1\/me\/attendance\/correction-requests(\/:id\/withdraw)?)$/;
+    // Phase 4, Batch 4.6-min B (authorized): event correction and void, and request acceptance.
+    // and the evidence read (D-4, A18). Still no approval, timesheet or recalculation route (4.6B).
+    const attendanceCorrection =
+      /^(POST \/api\/v1\/attendance\/(events\/:id\/(correct|void)|correction-requests\/:id\/accept)|GET \/api\/v1\/attendance\/people\/:id\/events)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -415,7 +424,8 @@ describe('route protection', () => {
             !kioskCapture.test(r) &&
             !attendanceAdmin.test(r) &&
             !attendanceDay.test(r) &&
-            !attendanceReview.test(r),
+            !attendanceReview.test(r) &&
+            !attendanceCorrection.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

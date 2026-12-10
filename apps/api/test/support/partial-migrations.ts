@@ -7,14 +7,13 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 
 /**
- * Apply only the committed migrations up to and including `last` (a temporary copy of the
- * migrations folder), to build a database exactly as an earlier release left it. Returns a
- * cleanup function for the temporary folder.
+ * A temporary Prisma config whose migrations folder holds only the committed migrations up to and
+ * including `last`. Migration specs for an earlier release use it so that a later, unrelated
+ * migration neither runs in their upgrade scenarios nor changes what they assert.
  */
-export async function deployMigrationsThrough(
+export async function migrationsThrough(
   last: string,
-  env: NodeJS.ProcessEnv,
-): Promise<() => Promise<void>> {
+): Promise<{ readonly config: string; readonly cleanup: () => Promise<void> }> {
   const dir = await mkdtemp(join(tmpdir(), 'iok-migrations-'));
   const source = resolve('prisma/migrations');
   for (const entry of await readdir(source)) {
@@ -28,9 +27,22 @@ export async function deployMigrationsThrough(
       `migrations: { path: ${JSON.stringify(join(dir, 'migrations'))} }, ` +
       `datasource: { url: process.env.DATABASE_URL } };\n`,
   );
+  return { config, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * Apply only the committed migrations up to and including `last` (a temporary copy of the
+ * migrations folder), to build a database exactly as an earlier release left it. Returns a
+ * cleanup function for the temporary folder.
+ */
+export async function deployMigrationsThrough(
+  last: string,
+  env: NodeJS.ProcessEnv,
+): Promise<() => Promise<void>> {
+  const { config, cleanup } = await migrationsThrough(last);
   await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy', '--config', config], {
     env,
     cwd: process.cwd(),
   });
-  return () => rm(dir, { recursive: true, force: true });
+  return cleanup;
 }

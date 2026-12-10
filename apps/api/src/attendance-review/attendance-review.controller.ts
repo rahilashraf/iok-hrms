@@ -1,5 +1,8 @@
 import { Controller, Get, Header, HttpCode, Post, Res } from '@nestjs/common';
 import {
+  type AttendanceCorrectionAccept,
+  type AttendanceCorrectionAcceptResponse,
+  attendanceCorrectionAcceptSchema,
   type AttendanceCorrectionCreate,
   attendanceCorrectionCreateSchema,
   type AttendanceCorrectionList,
@@ -36,6 +39,7 @@ import {
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
 import { AttendanceExceptionsService } from './attendance-exceptions.service.js';
+import { CorrectionAcceptanceService } from './correction-acceptance.service.js';
 import { CorrectionRequestsService } from './correction-requests.service.js';
 
 type Id = { id: string };
@@ -109,11 +113,14 @@ export class AttendanceExceptionsController {
 /**
  * Batch 4.6-min A: correction requests for reviewers (API-CONTRACTS §8). `attendance.manage`
  * covering every assignment of the Person on the request's date, or ORGANIZATION (D1); never
- * the requester. Accept is Batch 4.6-min B.
+ * the requester. Accept (Batch 4.6-min B) appends the decider's correction or missing punch.
  */
 @Controller('attendance/correction-requests')
 export class CorrectionRequestsController {
-  constructor(private readonly requests: CorrectionRequestsService) {}
+  constructor(
+    private readonly requests: CorrectionRequestsService,
+    private readonly acceptance: CorrectionAcceptanceService,
+  ) {}
 
   @Get()
   @RequirePermissionsForResource('attendance.manage')
@@ -135,6 +142,23 @@ export class CorrectionRequestsController {
     @ValidatedBody(attendanceCorrectionRejectSchema) body: AttendanceCorrectionReject,
   ): Promise<AttendanceCorrectionRequest> {
     return this.requests.reject(auth, p.id, body);
+  }
+
+  /** Batch 4.6-min B (BATCH-4.6MIN-B-DESIGN §3.6, §14.3): `Idempotency-Key` as every accept. */
+  @Post(':id/accept')
+  @RequirePermissionsForResource('attendance.manage')
+  async accept(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(attendanceCorrectionAcceptSchema) body: AttendanceCorrectionAccept,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AttendanceCorrectionAcceptResponse> {
+    const result = await this.acceptance.accept(auth, p.id, body, key);
+    res.status(result.status);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+    return result.body;
   }
 }
 

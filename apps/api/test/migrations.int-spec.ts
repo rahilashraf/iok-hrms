@@ -68,6 +68,8 @@ describe('database migrations', () => {
     expect(triggers).toEqual([
       { tgname: 'audit_events_no_truncate', tgenabled: 'O' },
       { tgname: 'audit_events_no_update_delete', tgenabled: 'O' },
+      // Batch 4.6-min B: stamps the writing transaction (created_xid) for the commit-time checks.
+      { tgname: 'audit_events_xid_stamp', tgenabled: 'O' },
     ]);
   });
 

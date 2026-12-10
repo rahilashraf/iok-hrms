@@ -6,7 +6,7 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
  * D3 with history (Owner decision on Batch 4.6-min A review, item 3): the Persons an account
  * is, or has ever been, linked to.
  *
- * There is no link-history table. The evidence is the append-only audit trail: the only two
+ * The first evidence is the append-only audit trail: the only two
  * writers of `users.person_id` (`AccountLinkService.link` and `.unlink`) record
  * `workforce.account.linked` / `.unlinked` with `details.userId` and `details.personId` in the
  * same transaction, and `audit_events` rejects UPDATE, DELETE and TRUNCATE for every role.
@@ -19,6 +19,12 @@ type Reader = Pick<Prisma.TransactionClient, '$queryRaw'>;
  * is treated as possibly linked to anyone: every review action fails closed. Nothing is
  * inferred from names, emails or other data. Callers run this under the shared access lock,
  * which link changes take exclusively, so the history cannot change during the transaction.
+ *
+ * Batch 4.6-min B (F2, R-3): the database also keeps `user_person_link_history`, written by a
+ * trigger on every change of `users.person_id` (including one made outside the API) and backfilled
+ * from the audit trail. Its rows are positive evidence too, read with the same fail-closed rule as
+ * `attendance_account_ever_linked`, so the API refuses (audited `403`) exactly what the database
+ * guards would, and guards the actions the database does not (reopening an exception).
  */
 export interface SelfLinks {
   /** The Person linked now, or null. */
@@ -41,7 +47,28 @@ export async function selfLinks(reader: Reader, userId: string): Promise<SelfLin
     WHERE a.action IN ('workforce.account.linked', 'workforce.account.unlinked')
       AND a.outcome = 'SUCCESS'
       AND a.details->>'userId' = ${userId}`;
-  return assess(current[0]?.person_id ?? null, events);
+  const recorded = assess(current[0]?.person_id ?? null, events);
+  // The database link history: a recorded Person counts as a historical link; a row naming this
+  // account but no readable Person (AUDIT_UNATTRIBUTABLE) could be any Person, so fail closed.
+  const history = await reader.$queryRaw<{ person_id: string | null }[]>`
+    SELECT DISTINCT person_id::text AS person_id
+    FROM user_person_link_history
+    WHERE user_id = ${userId}::uuid`;
+  return withHistory(recorded, history);
+}
+
+/** Adds the database link history to an assessment (unit-tested). */
+export function withHistory(
+  s: SelfLinks,
+  history: readonly { person_id: string | null }[],
+): SelfLinks {
+  const persons = new Set(s.persons);
+  let verified = s.verified;
+  for (const h of history) {
+    if (h.person_id === null) verified = false;
+    else persons.add(h.person_id.toLowerCase());
+  }
+  return { current: s.current, persons, verified };
 }
 
 const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
@@ -49,7 +76,8 @@ const UUID_RE = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 /**
  * Persons (of `personIds`) with a recorded link or unlink whose account cannot be read: a
  * record whose `details.userId` is not a UUID (for example one stored masked by redaction
- * before review F1 was fixed). Such a record could be the caller's own, so review actions on
+ * before review F1 was fixed), or a database link-history row with no account
+ * (AUDIT_UNATTRIBUTABLE). Such a record could be the caller's own, so review actions on
  * those Persons fail closed for everyone (`unverified`). Nothing is guessed.
  */
 export async function unattributedPersons(
@@ -64,7 +92,12 @@ export async function unattributedPersons(
       AND lower(a.subject_id) = ANY(${personIds.map((p) => p.toLowerCase())}::text[])
       AND a.action IN ('workforce.account.linked', 'workforce.account.unlinked')
       AND a.outcome = 'SUCCESS'
-      AND (a.details->>'userId' IS NULL OR NOT (a.details->>'userId' ~* ${UUID_RE}))`;
+      AND (a.details->>'userId' IS NULL OR NOT (a.details->>'userId' ~* ${UUID_RE}))
+    UNION
+    SELECT h.person_id::text
+    FROM user_person_link_history h
+    WHERE h.user_id IS NULL
+      AND h.person_id = ANY(${personIds.map((p) => p.toLowerCase())}::uuid[])`;
   return new Set(rows.map((r) => r.person_id));
 }
 
