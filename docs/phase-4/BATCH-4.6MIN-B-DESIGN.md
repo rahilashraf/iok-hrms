@@ -1,6 +1,6 @@
 # Batch 4.6-min B — Technical design checkpoint: event correction, void and session replacement
 
-- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open. **The final implementation-readiness gate (2026-12-09) is in §13:** D-16 is compatible; B-19, D-15 (a), D-18 and the remaining commit-time safeguards were prototyped (v7.4) and tested; three independent review passes are recorded, with every Critical, High and Medium finding fixed in the prototype. The recommendation is **NO-GO for D-14 until decisions R-1 to R-3 (§13.10) are made**, then GO on the conditions in §13.11. **The Owner decided R-1 (a), R-2 (a), R-3 and D-16 (a) on 2026-12-09 (§14), which also specifies the combined void-and-recovery contract and the updated scope; D-14 is still not approved.**
+- **Status:** design and readiness assessment, **with the final design and security review in §12** (2026-12-08). No application code, no committed migration, no endpoint and no pull request to `main` were produced. The Owner approved the replacement-session architecture as the preferred direction subject to §12; **this is not authorization to implement Batch B** (§12.8 D-14). The Owner decided D-1 to D-13 and D-15 to D-19 on 2026-12-08 (§12.11); D-14 remains open. **The final implementation-readiness gate (2026-12-09) is in §13:** D-16 is compatible; B-19, D-15 (a), D-18 and the remaining commit-time safeguards were prototyped (v7.4) and tested; three independent review passes are recorded, with every Critical, High and Medium finding fixed in the prototype. The recommendation is **NO-GO for D-14 until decisions R-1 to R-3 (§13.10) are made**, then GO on the conditions in §13.11. **The Owner decided R-1 (a), R-2 (a), R-3 and D-16 (a) on 2026-12-09 (§14), which also specifies the combined void-and-recovery contract and the updated scope; D-14 is still not approved.** **Later (§15):** the Owner approved D-14, C-1 and C-2 on 2026-12-09 (OPEN-DECISIONS §0x); the implementation is PR #58 (BATCH-4.6MIN-B-NOTES.md), with pre-merge decisions in OPEN-DECISIONS §0y.
 - **Baseline:** `main` `9428e70` (rahilashraf/iok-hrms#56 merged), verified 2026-12-08; §13 re-verified against `main` `b9287d1` (rahilashraf/iok-hrms#57 merged) on 2026-12-09.
 - **Authorization:** the Owner's 4.6-min B technical-design authorization of 2026-12-08, and OPEN-DECISIONS §0o (B1 option (b) approved **as a direction only**; "not authorization to change database invariants").
 - **Governing sources:** ARCHITECTURE §3.2a, §4; API-CONTRACTS §5, §8; DATA-MODEL §2, AI list; CONCURRENCY-AND-INVARIANTS; TEST-AND-ACCEPTANCE-PLAN (AT13, AT34, AT35, AT38, AT39, AT55, AT73, AT77, AT78, AT82, AT84, AT85); OPEN-DECISIONS §0g (4.3B-D1–D7), §0n, §0o–§0s; BATCH-4.6MIN-DESIGN-CHECKPOINT §2; the code and migrations on `main`.
@@ -148,6 +148,7 @@ All steps run in **one transaction**, after `AccessMutations.run` (shared access
 | **No live root of another session, and no orphan, inside the new interval** (a correction must not silently absorb other evidence)                                                                            | `409 ATTENDANCE_CHRONOLOGY`                                                          |
 | Every instant in the past                                                                                                                                                                                     | `400 ATTENDANCE_TIME_INVALID`                                                        |
 | A TIMED policy allowing MANUAL for the Person on the affected dates (the 4.3B eligibility rule)                                                                                                               | `403 ACTION_NOT_PERMITTED`                                                           |
+| Every resulting instant lies within the dates of an assignment the eligibility rule covers (A15, B-9)                                                                                                         | `403 ACTION_NOT_PERMITTED`                                                           |
 
 **Order and disclosure (review R9).** Authorization of every affected date of the old **and** the proposed session (§5.1) runs **before** any §3.3 rule, so a refusal can never tell a caller without full coverage that another session or evidence exists at a time. §3.3 refusals carry only the code, never the other session's id, times or assignments.
 
@@ -170,6 +171,8 @@ The database re-checks the structural rules (§4); the API checks first so the r
 7. Enqueue recompute for every affected date (§2.5).
 8. Write the audit events (§5.5).
 9. Commit. Any failure rolls back all of it.
+
+**Write order the database enforces (A32, for §3.4 and §3.6; N6-7, N8-2, N6-6):** accept the request before auto-closing a break with its CLOCK_OUT; void a session before raising its re-raised `MISSING_CLOCK_IN`; record an UNRESOLVED marker in the transaction that makes the session UNRESOLVED; every exception writer takes the Person lock first.
 
 ### 3.5 Why this is safe (invariants)
 
@@ -1694,3 +1697,17 @@ Two details inside the approved R-2 are proposed in §14.3. They follow from the
 - the independent verification of v7.4's fixes, now acceptance criterion 2 (a);
 - **B13-5 role separation (not complete; a production prerequisite, D-10)**;
 - P4-R4 and the four gates, which stay open.
+
+## 15. Implementation authorization and pre-merge decisions (record)
+
+This section only records later decisions; §1–§14 are unchanged as the approved design record, except amendments A15 (§3.3) and A32 (§3.4), which are applied with the implementation (D-13).
+
+- **2026-12-09: D-14, C-1 and C-2 approved** (OPEN-DECISIONS §0x). C-1 and C-2 are adopted as proposed in §14.8 (refuse; fail closed). Implementation scope: §14.6.
+- **Implementation:** rahilashraf/iok-hrms#58; record BATCH-4.6MIN-B-NOTES.md (interpretations §4, residuals §5, amendment status §6).
+- **2026-12-10: pre-merge decisions** (OPEN-DECISIONS §0y):
+  - development-only residuals accepted;
+  - interpretations 14–18 confirmed;
+  - strict recorded-date authorization of the events read confirmed for development, to be revisited in 4.8 without weakening authorization;
+  - the §0n performance deferral applied to PR #58;
+  - security follow-ups 4.6B-TF1 to TF6 tracked as open (ROADMAP P4-R5).
+- **Unchanged:** B13-5 is a production prerequisite (D-10). The four performance gates and P4-R4 are open. No deployment is authorized.

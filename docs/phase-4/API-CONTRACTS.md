@@ -79,7 +79,7 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 - invalidate affected approvals;
 - audit `attendance.event.manual`, `.corrected` or `.voided` with the reason.
 
-**Batch 4.6-min B (implemented; BATCH-4.6MIN-B-DESIGN.md (design branch) §2–§5, §12, §14; BATCH-4.6MIN-B-NOTES.md).** Schemas are in `packages/contracts/src/attendance-admin.ts`. Every route returns `Cache-Control: no-store`.
+**Batch 4.6-min B (implemented; BATCH-4.6MIN-B-DESIGN.md §2–§5, §12, §14; BATCH-4.6MIN-B-NOTES.md).** Schemas are in `packages/contracts/src/attendance-admin.ts`. Every route returns `Cache-Control: no-store`.
 
 - **`POST /attendance/events/:id/correct`** `{correctedOccurredAt, reason}` and **`POST /attendance/events/:id/void`** `{voidScope: EVENT or LAST_CORRECTION, reason}`:
   - `201` with `attendanceEventChangeResponseSchema` (`result`, the appended `eventId`, `rootEventId`, `supersededEventId`, `recordedAt`, `effectiveOccurredAt`, `voidedSessionId`, `replacementSessionId`, `orphanedEventIds`, `breakPairsVoided`, `affectedDates`);
@@ -257,7 +257,7 @@ Another Person's event or assignment is the same `400 VALIDATION_FAILED` as a mi
 - `409 CORRECTION_REQUEST_LIMIT`;
 - `403 SELF_APPROVAL`, the code already named in §9, used here for a decision on one's own request.
 
-**Batch 4.6-min B (implemented; BATCH-4.6MIN-B-DESIGN.md (design branch) §3.6, §5.2, §14.2, §14.3; BATCH-4.6MIN-B-NOTES.md).**
+**Batch 4.6-min B (implemented; BATCH-4.6MIN-B-DESIGN.md §3.6, §5.2, §14.2, §14.3; BATCH-4.6MIN-B-NOTES.md).**
 
 **Submit** (A11, B-6): a `WRONG_TIME` request records the current head of the named event's chain (`basis_head_event_id`, immutable). Naming voided evidence is `409 EVENT_VOIDED`.
 

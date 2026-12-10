@@ -1,6 +1,6 @@
 # Phase 4 — Owner Decision Register
 
-**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v and the Owner decisions on it §0w, with D-14 still not approved); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
+**Status: Phase 4 architecture formally APPROVED by the Owner on 2026-11-19 (§0a).** All 33 decisions (2026-11-18), P4-O1 option (a), P4-D34 and the review corrections are approved. Batch 4.1 (2026-11-19) and Batch 4.1A (2026-11-20, decisions H1–H3, §0b) are authorized (later batches: §0c–§0h; Batch 4.6-min B decisions §0t, with D-14 not approved; the search_path hardening batch §0u; the Batch B readiness gate §0v and the Owner decisions on it §0w; Batch 4.6-min B implementation authorized under D-14, C-1 and C-2, §0x; its pre-merge decisions §0y); every other batch needs separate authorization (ROADMAP §0). One item, attendance-evidence retention (P4-D24), is deliberately left to an IOK records and privacy policy before production.
 
 The analysis below (evidence, options, recommendation, implications) is kept as the record of what was decided. Each heading's "Blocks" label records which approval the decision gated: A = architecture approval, or a batch number. Where an Owner decision differs from or adds to the recommendation, the decision line governs.
 
@@ -475,6 +475,8 @@ There are no code, threshold, workload, fixture or measurement changes.
 
 **Standing rules:** development continues with synthetic data only, and the additional testing budget stays $0.
 
+**Extended (2026-12-10):** the Owner applied this deferral, with the same conditions, to PR #58 (Batch 4.6-min B); see §0y.
+
 ## 0o. Batch 4.6-min design checkpoint decisions (2026-12-06)
 
 The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged** implementation. **Batch 4.6-min A only** is authorized now, from `main` `8b9c4a5`, on `feature/phase-4-batch-4.6min-a-exceptions`. Implementation notes: BATCH-4.6MIN-A-NOTES.md.
@@ -694,6 +696,68 @@ The Owner reviewed the v7.4 readiness checkpoint (§0v; BATCH-4.6MIN-B-DESIGN §
 
 - **Unchanged:** the four Phase 4 performance gates and P4-R4 stay open, with their thresholds unchanged. B13-5 role separation remains a separate production prerequisite (D-10).
 - **Boundaries:** documentation only; no merge, deploy, change to PR #50 or 4.8; $0.
+
+## 0x. Batch 4.6-min B implementation: AUTHORIZED (2026-12-09)
+
+The Owner reviewed the final design (BATCH-4.6MIN-B-DESIGN §14, the R-1, R-2 and R-3 decisions and the combined void-and-recovery contract) and **approved C-1, C-2 and D-14**. This authorized implementation within the approved scope. **It did not authorize merging or deploying.**
+
+- **C-1: approved.** The combined void-and-recovery refuses with `409 ATTENDANCE_POLICY_CHANGED` when the policy revisions that determine break classification differ between the original and the replacement session.
+  - Paid and unpaid breaks are never reclassified automatically.
+  - On failure, the original evidence is preserved and the correction request stays in its existing state.
+- **C-2: approved.** A standalone missing-punch recovery is refused with `409 RECOVERY_BREAKS_VOIDED` when an earlier standalone CLOCK_IN void already voided the associated break pairs.
+  - Unpaid breaks are never silently removed, and worked time is never overstated.
+  - The discrepancy, and its visibility to reviewers, is preserved for future authorized remediation.
+- **D-14: approved**, limited to the scope in BATCH-4.6MIN-B-DESIGN §14 and the earlier sections that govern it:
+  - correction and void;
+  - immutable replacement sessions and break reconstruction;
+  - acceptance of the approved request types and the combined recovery;
+  - B-19 with R-1 compatibility;
+  - D-15, D-16 and D-18;
+  - the account-link history and its audited backfill;
+  - the v7.4 integrity safeguards;
+  - the audit events, recompute requests, contracts and error codes;
+  - amendments A1–A32.
+- **Delivery:** a dedicated Draft PR from verified `main` `b9287d1` (rahilashraf/iok-hrms#58). It required independent security review, the full verification list, paired performance comparisons and passing CI. The implementation record is BATCH-4.6MIN-B-NOTES.md.
+- **Boundaries:**
+  - no merge without separate Owner authorization;
+  - no deployment, and no migration on any deployed database;
+  - no change to PR #50;
+  - no 4.6B beyond this minimum scope, no 4.8 and no Phase 5;
+  - $0 testing and synthetic data only;
+  - no threshold change.
+
+  B13-5 role separation remains a production prerequisite (D-10). The four gates and P4-R4 stay open.
+
+## 0y. PR #58 (Batch 4.6-min B) pre-merge Owner decisions (2026-12-10)
+
+The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOTES §4 and §5).
+
+- **Residuals accepted for development only:** the documented development-only residuals in BATCH-4.6MIN-B-NOTES §5. The existing safeguards and production prerequisites are unchanged.
+- **Interpretations 14–18 confirmed** (notes §4):
+  - historical self-link checks that read the database link history;
+  - authorization of corrected and received dates in the events read;
+  - Person-keyed protected-Person auditing on correct and void;
+  - re-authorization of idempotent replays.
+- **Strict, fail-closed recorded-date authorization in the events read: confirmed for development.** Its usability is to be revisited in Phase 4.8 **without weakening authorization**.
+- **Performance:** the §0n development-only deferral is **applied to PR #58** under the same conditions.
+  - The observed write-path overhead is recorded in BATCH-4.6MIN-B-NOTES §5: kiosk capture actions about 1–3 ms slower at p50, about 4–8%.
+  - The four mandatory performance gates and P4-R4 remain open. They are required before any real-data pilot or production use.
+  - No threshold is waived or changed.
+- **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
+
+  | ID       | Item                                                                                                       | Status |
+  | -------- | ---------------------------------------------------------------------------------------------------------- | ------ |
+  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Open   |
+  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Open   |
+  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open   |
+  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Open   |
+  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Open   |
+  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Open   |
+
+  Closing or waiving any of them needs an explicit Owner decision. TF3 and TF6 are prerequisites for attendance production (ROADMAP §3, P4-R5).
+
+- **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
+- **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
 
 ## 1. Decisions
 
