@@ -187,7 +187,8 @@ export class CorrectionAcceptanceService {
       ORDER BY a.occurred_at DESC LIMIT 1`;
     const dates = recorded[0]?.dates;
     // The acceptance is always audited in its transaction; without the row, fail closed.
-    if (!dates) throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+    if (!dates || dates.length === 0)
+      throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
     await authorizeDates(tx, d.manage, d.personId, d.tz, [...dates].sort());
     try {
       const prot = await tx.$queryRaw<{ protected: boolean }[]>`
