@@ -1,10 +1,13 @@
 # Continuous integration
 
-The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`, with three jobs:
+The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`, with four jobs, which run in parallel:
 
-1. **Lint, typecheck, test, migrate, build:** format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, integration tests, the scheduling performance smoke, the build, and a report-only `pnpm audit --prod --audit-level high`.
-2. **Browser tests:** Playwright against the real API.
-3. **Secret scan:** gitleaks over the full history.
+1. **Lint, typecheck, test, migrate, build:** format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, integration tests, the build, and a report-only `pnpm audit --prod --audit-level high`.
+2. **Scheduling performance smoke:** the step "Scheduling performance smoke (dedicated stage)" (`pnpm test:perf:smoke`, `PERF_TIMING_MODE=diagnostic`), on its own PostgreSQL service. It was a step of job 1 until 2026-12-10 (see below).
+3. **Browser tests:** Playwright against the real API.
+4. **Secret scan:** gitleaks over the full history.
+
+All four must pass. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four jobs passed on the PR head.
 
 ## Lint heap limit (CI maintenance, 2026-12-01)
 
@@ -107,3 +110,64 @@ Peak heap rises with the limit because garbage collection runs less often under 
 - **Product behaviour:** as approved.
 - **Why CI shows it now:** CI had not reached that step before this change.
 - **Fix:** a test-only fixture correction, outside this CI change; it needs its own authorization.
+
+## Verify job timeout, second occurrence (CI maintenance, 2026-12-10)
+
+**Symptom.** The automatic post-merge run on `main` after PR #58 (run 48605938791, `16e500e`) cancelled the verify job at its 45-minute limit, 39 s into the build step. Every step before it passed, including integration and the performance smoke. The browser and secret-scan jobs passed. The same tree (`c1bfad6`, identical file tree) had passed the whole job in 33.1 minutes in the PR run a few hours earlier.
+
+**Measurements** (verify job, 12 runs from 2026-12-06 to 2026-12-10, minutes):
+
+| Step group                                   | Range         | Notes                                                  |
+| -------------------------------------------- | ------------- | ------------------------------------------------------ |
+| Job setup, checkout, pnpm, Node (with cache) | 0.6–0.9       |                                                        |
+| Install (frozen lockfile, cached store)      | 0.1           |                                                        |
+| Format, lint, typecheck                      | 1.8–2.8       |                                                        |
+| Unit tests                                   | 0.5–0.8       |                                                        |
+| Prisma validate, migrate, drift              | 0.1           |                                                        |
+| Integration tests                            | 20.0–32.4     | serial (`fileParallelism: false`, one shared database) |
+| Scheduling performance smoke                 | 4.3–7.7       |                                                        |
+| Build                                        | 0.5–0.9       |                                                        |
+| Dependency audit                             | < 0.1         |                                                        |
+| **Job total**                                | **28.2–45.2** |                                                        |
+
+**Cause.** Two effects together; there is no redundant or failing work.
+
+- **Runner variability:** the same tree took 33.1 and 45.2 minutes, a 37% spread. Slow runners stretch the integration suite and the smoke together.
+- **Workload growth:** on comparable runners the integration suite grew about 20% between Batch 4.6-min A and B (fast: 20.0 → 24.4 min; slow: 27.8 → 32.4 min) as tests were added.
+- The 2026-12-01 section warned that past about 40 minutes the limit should not simply be raised again. Slow runs had been at 39.6–44.6 minutes since 2026-12-08.
+
+**Options considered:**
+
+- **Raise the limit only:** adds no runner minutes, but contradicts the 2026-12-01 guidance and leaves both stages sharing one budget that keeps shrinking. Not chosen.
+- **Shard the integration suite** across jobs or databases: the long-term fix, but it changes test isolation and needs its own review. Not in this change.
+- **Remove duplicate work:** the duplicates are small and protect coverage. The build step (about 0.7 min) also builds `contracts`, which the browser job does not build the same way, and the integration script's extra `tsc` and `migrate deploy` take seconds. Not changed.
+- **Move the performance smoke into its own job (chosen):** the smallest change that takes the second-largest stage off the verify job's budget. It also follows D-6 (Batch 3.8C), which already made the smoke a separate stage.
+
+**Fix.**
+
+- The performance smoke moves, unchanged, into a new job, "Scheduling performance smoke". It keeps:
+  - the same step name, command and `PERF_TIMING_MODE=diagnostic`;
+  - the same thresholds and failure behaviour;
+  - its own PostgreSQL 17 service with the same throwaway CI credentials. Its script runs the database guard and `prisma migrate deploy` itself.
+- The new job runs in parallel with the verify job, with no `needs`, so a slow verify job does not delay the smoke, and the smoke no longer counts against the verify job's 45 minutes.
+- The new job's limit is 20 minutes: the smoke took at most 7.7 minutes, plus about 1–2 minutes of setup. Because the perf config allows 30 minutes per test, this job limit is the backstop for a hung smoke, as the verify job's limit was before.
+- The verify job keeps every other step and its 45-minute limit.
+- **Unchanged:** every command, test, assertion and threshold; the browser job (25 min) and the secret-scan job (10 min); the triggers; the workflow-level `concurrency` group with `cancel-in-progress`, which now also covers the new job.
+
+**Expected effect:**
+
+- **Verify job:** observed totals less the smoke, about 23.5–37.5 minutes, so the worst observed run keeps 7.5 minutes (17%) of headroom.
+- **Wall-clock time per run:** about 4–8 minutes shorter, because the smoke runs alongside the integration suite.
+- **Billed runner minutes:** about 1–2 more per run (about 2–4%). This is the new job's setup and service start-up, plus GitHub's per-job rounding up to a whole minute. The smoke itself is not repeated.
+
+**Billing.** The repository is private, so Actions minutes come out of the account's plan allowance. Measured from this repository's run history alone:
+
+- about 1,728 billed (rounded) minutes from 2026-12-01 to 2026-12-10;
+- 381 minutes in November.
+
+A full run (verify, smoke, browser and secret scan) costs about 45–65 minutes. Plan, allowance, other repositories' usage and the spending limit are not visible to repository-scoped tools. Check them in the account's billing settings before running CI.
+
+**Watch for:**
+
+- If the verify job again regularly passes about 40 minutes, the next step is to shard the integration suite (needs its own review), not to raise the limit.
+- If the smoke job approaches 20 minutes, investigate the smoke before raising its limit.
