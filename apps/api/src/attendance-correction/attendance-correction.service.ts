@@ -33,6 +33,7 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  protectedPersonSql,
 } from '../workforce/scope-coverage.js';
 import {
   appendChainEvent,
@@ -646,6 +647,27 @@ export class AttendanceCorrectionService {
         },
         c.tx,
       );
+      // The response releases an age-protected Person's attendance evidence (effective instants,
+      // sessions, dates), and the row above is keyed to the event: one minimal row keyed to the
+      // Person, so a search of protected-Person reads by Person finds it (as §0r item 2, §5.5).
+      const prot = await c.tx.$queryRaw<{ protected: boolean }[]>`
+        SELECT ${protectedPersonSql(Prisma.sql`${c.personId}::uuid`, localDate(c.now, c.tz))} AS protected`;
+      if (prot[0]?.protected === true) {
+        await this.audit.record(
+          {
+            action: 'attendance.event.protected_viewed',
+            outcome: 'SUCCESS',
+            actor: { type: 'USER', userId: c.auth.user.id },
+            subject: { type: 'person', id: c.personId },
+            details: {
+              view: 'attendance_events',
+              operation: corrected ? 'correct' : 'void',
+              items: 1,
+            },
+          },
+          c.tx,
+        );
+      }
     } catch {
       throw new AppException('SERVICE_UNAVAILABLE', {
         detail: 'The change could not be recorded. Nothing was changed; try again.',

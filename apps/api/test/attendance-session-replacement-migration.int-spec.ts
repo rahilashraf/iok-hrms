@@ -471,6 +471,40 @@ describe('attendance session replacement migration (PostgreSQL)', () => {
       await expect(
         db.sql.query(`UPDATE persons SET id = $1 WHERE id = $2`, [randomUUID(), F.p1]),
       ).rejects.toThrow();
+
+      // Later link changes, including ones made outside the API, are recorded by the database:
+      // a reassigned account stays linked to its former Person, and a transient link inside one
+      // transaction still counts. The age category of the Person makes no difference.
+      const p5 = '00000000-0000-4000-8000-0000000000f5';
+      await db.sql.query('BEGIN');
+      await db.sql.query('SET LOCAL session_replication_role = replica');
+      await db.sql.query(
+        `INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+         VALUES ($1, 'Synthetic', 'Reassigned', 'synthetic|reassigned', 'KNOWN_MINOR', now())`,
+        [p5],
+      );
+      await db.sql.query('COMMIT');
+      await db.sql.query('UPDATE users SET person_id = $1 WHERE id = $2', [p5, F.u2]);
+      await db.sql.query('UPDATE users SET person_id = NULL WHERE id = $1', [F.u2]);
+      await db.sql.query('BEGIN');
+      await db.sql.query('UPDATE users SET person_id = $1 WHERE id = $2', [p5, F.admin]);
+      await db.sql.query('UPDATE users SET person_id = NULL WHERE id = $1', [F.admin]);
+      await db.sql.query('COMMIT');
+      const changes = await db.sql.query<{ user_id: string; person_id: string; linked: boolean }>(
+        `SELECT user_id, person_id, linked FROM user_person_link_history
+         WHERE source = 'LINK_CHANGE' ORDER BY user_id, linked DESC`,
+      );
+      expect(changes.rows).toEqual([
+        { user_id: F.u2, person_id: p5, linked: true },
+        { user_id: F.u2, person_id: p5, linked: false },
+        { user_id: F.admin, person_id: p5, linked: true },
+        { user_id: F.admin, person_id: p5, linked: false },
+      ]);
+      expect(await ever(F.u2, F.p2)).toBe(true); // the former Person, after reassignment
+      expect(await ever(F.u2, p5)).toBe(true);
+      expect(await ever(F.admin, p5)).toBe(true); // transient, within one transaction
+      expect(await ever(F.admin, F.p1)).toBe(false); // unrelated Persons stay administrable
+      expect(await ever(F.u1, p5)).toBe(false);
     },
     MIGRATION_TIMEOUT,
   );

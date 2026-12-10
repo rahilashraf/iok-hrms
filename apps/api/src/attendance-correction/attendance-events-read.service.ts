@@ -167,10 +167,16 @@ export class AttendanceEventsReadService {
     );
   }
 
-  /** The local dates a row puts on show: its own, and (roots) its effective date. */
+  /**
+   * The local dates a row puts on show: its own, (roots) its effective date, and (corrections)
+   * the date of the instant it set. An intermediate correction can name a date that is neither
+   * the root's nor the effective one (moved across midnight and back, or then voided), and the
+   * response reveals that instant, so it is authorized like any other returned date (A18).
+   */
   private rowDates(r: Row, tz: string): string[] {
     const out = [fromDbDate(r.local_date)];
     if (r.n === 0 && r.effective_at && r.voided !== true) out.push(localDate(r.effective_at, tz));
+    if (r.corrected_occurred_at) out.push(localDate(r.corrected_occurred_at, tz));
     return out;
   }
 

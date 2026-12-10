@@ -778,7 +778,31 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       const day = d(-6);
       const s = await closedSession(minor, day, '09:00', '12:00');
       problem(await correct(schoolManager, s.in, await at(day, '08:45')), 404, 'NOT_FOUND');
-      changed(await correct(owner, s.in, await at(day, '08:45')));
+      const fixed = changed(await correct(owner, s.in, await at(day, '08:45')));
+      const voided = changed(await voidEvent(owner, fixed.eventId, 'LAST_CORRECTION'));
+      // Each release of the protected Person's evidence is findable by Person (§0r item 2).
+      const viewed = await prisma.auditEvent.findMany({
+        where: { action: 'attendance.event.protected_viewed', subjectId: minor },
+      });
+      // The test clock stands still, so both rows share an instant: compared as a set.
+      expect(
+        viewed
+          .map((a) => [a.actorUserId, a.details])
+          .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+      ).toEqual([
+        [owner.user.id, { view: 'attendance_events', operation: 'correct', items: 1 }],
+        [owner.user.id, { view: 'attendance_events', operation: 'void', items: 1 }],
+      ]);
+      expect(voided.result).toBe('VOIDED');
+      // An adult's correction writes none.
+      const adult = await person([programs.school]);
+      const a = await closedSession(adult, day, '09:00', '12:00');
+      changed(await correct(owner, a.in, await at(day, '08:45')));
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'attendance.event.protected_viewed', subjectId: adult },
+        }),
+      ).toBe(0);
     });
 
     it('never one’s own attendance: the current link, a historical link (audited), no override', async () => {
@@ -799,6 +823,50 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       expect(denied.map((a) => (a.details as { basis: string }).basis)).toContain('history');
       expect(await liveSessions(p)).toHaveLength(1);
       expect((await liveSessions(p))[0]!.id).toBe(s.sessionId);
+    });
+
+    it('a link made and removed outside the API still counts (database link history; audited 403)', async () => {
+      const p = await person([programs.school]);
+      const day = d(-6);
+      const s = await closedSession(p, day, '09:00', '23:30');
+      changed(await voidEvent(owner, s.in));
+      const [flag] = (await exceptionsOf(p)).filter((x) => x.type === 'MISSING_CLOCK_IN');
+      const dismissed = await call(owner)('post', `/attendance/exceptions/${flag!.id}/resolve`, {
+        version: flag!.version,
+        resolution: 'DISMISSED',
+        reason: 'Not an issue (synthetic)',
+      });
+      expect({ status: dismissed.status, body: dismissed.text.slice(0, 500) }).toMatchObject({
+        status: 200,
+      });
+      // No audit record: only the database link history (trigger) knows about this link.
+      const self = await actorWith(app, ['OWNER'], 'Synthetic Transient Owner');
+      await prisma.$executeRaw`UPDATE users SET person_id = ${p}::uuid WHERE id = ${self.user.id}::uuid`;
+      await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${self.user.id}::uuid`;
+      const was = { user: self.user, session: await signIn(app, self.user) };
+      problem(await correct(was, s.out, await at(day, '23:00')), 403, 'SELF_ENTRY');
+      // Reopening is guarded by the API only: the history must count there too.
+      const stale = (await exceptionsOf(p)).find((x) => x.id === flag!.id)!;
+      problem(
+        await call(was)('post', `/attendance/exceptions/${flag!.id}/reopen`, {
+          version: stale.version,
+          reason: 'Reopened for review (synthetic)',
+        }),
+        403,
+        'SELF_ENTRY',
+      );
+      const denied = await prisma.auditEvent.findMany({
+        where: { action: 'access.denied', actorUserId: self.user.id },
+      });
+      expect(denied.map((a) => (a.details as { basis: string }).basis)).toEqual([
+        'history',
+        'history',
+      ]);
+      expect((await exceptionsOf(p)).find((x) => x.id === flag!.id)).toMatchObject({
+        status: 'DISMISSED',
+        version: stale.version,
+      });
+      expect(await effective(s.out)).toMatchObject({ head_id: s.out });
     });
   });
 
@@ -964,6 +1032,42 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       });
       expect(viewed).toHaveLength(1);
       expect(viewed[0]!.details).toMatchObject({ view: 'attendance_events', items: 2 });
+    });
+
+    it('authorizes the date of every corrected instant it returns, not only the effective one', async () => {
+      // School throughout; Office on the next date only, which the school manager does not cover.
+      const day = d(-6);
+      const p = await w.person(owner, 'KNOWN_ADULT');
+      const eng = await w.engagement(owner, p, { kind: 'EMPLOYMENT', startDate: d(-50) });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.school,
+        startDate: d(-50),
+      });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: d(-5),
+        endDate: d(-5),
+      });
+      const s = await closedSession(p, day, '09:00', '23:30');
+      const before = await list(schoolManager, p, day, day);
+      expect({ status: before.status, body: before.text.slice(0, 500) }).toMatchObject({
+        status: 200,
+      });
+      // Moved across midnight (onto the Office date), then back: effective again on `day`.
+      const moved = changed(await correct(owner, s.out, await at(d(-5), '00:20')));
+      changed(await correct(owner, moved.eventId, await at(day, '23:40')));
+      expect((await effective(s.out)).effective_at.toISOString()).toBe(
+        (await at(day, '23:40')).toISOString(),
+      );
+      // The chain reveals the 00:20 instant on the Office date: 403, audited, nothing returned.
+      problem(await list(schoolManager, p, day, day), 403, 'FORBIDDEN');
+      const res = await list(owner, p, day, day);
+      const body = attendanceEventListSchema.parse(res.body);
+      expect(body.items.map((i) => i.correctedOccurredAt)).toContain(
+        (await at(d(-5), '00:20')).toISOString(),
+      );
     });
   });
 });

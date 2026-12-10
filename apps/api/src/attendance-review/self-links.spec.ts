@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assess, isSelf, selfBasis } from './self-links.js';
+import { assess, isSelf, selfBasis, withHistory } from './self-links.js';
 
 const L = 'workforce.account.linked';
 const U = 'workforce.account.unlinked';
@@ -68,5 +68,23 @@ describe('self-links: unattributable records and id case (review F1)', () => {
     expect(selfBasis(assess(null, [e(L, X.toUpperCase()), e(U, X)]), X.toUpperCase())).toBe(
       'history',
     );
+  });
+});
+
+describe('self-links: the database link history (Batch 4.6-min B, F2)', () => {
+  it('a Person in the link history is a historical link, even with no audit record', () => {
+    const s = withHistory(assess(null, []), [{ person_id: P.toUpperCase() }]);
+    expect(selfBasis(s, P)).toBe('history');
+    expect(selfBasis(s, Q)).toBeNull();
+    expect(s.verified).toBe(true);
+  });
+  it('a history row naming this account but no Person fails closed for every Person', () => {
+    const s = withHistory(assess(null, []), [{ person_id: null }]);
+    expect(s.verified).toBe(false);
+    expect(selfBasis(s, Q)).toBe('unverified');
+  });
+  it('an empty history changes nothing', () => {
+    const base = assess(P, [e(L, P)]);
+    expect(withHistory(base, [])).toEqual(base);
   });
 });
