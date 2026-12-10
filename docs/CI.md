@@ -167,7 +167,18 @@ Peak heap rises with the limit because garbage collection runs less often under 
 
 A full run (verify, smoke, browser and secret scan) costs about 45–65 minutes. Plan, allowance, other repositories' usage and the spending limit are not visible to repository-scoped tools. Check them in the account's billing settings before running CI.
 
+**Local verification ($0, synthetic data).** The new job's command was run exactly as the job runs it: from a fresh checkout with only `pnpm install`, nothing built or generated, an empty database, `NODE_ENV=test` and `PERF_TIMING_MODE=diagnostic`. The script's guard, codegen and migrations worked without the verify job's earlier steps.
+
+| Run  | Database                                                         | Tests    | Thresholds missed                      | Publication preview p95 (limit 2,500 ms; backstop 7,500 ms) |
+| ---- | ---------------------------------------------------------------- | -------- | -------------------------------------- | ----------------------------------------------------------- |
+| 1    | existing container, Docker daemon just restarted (cold host)     | 13 of 14 | 1, a gross miss, so the run **failed** | 7,929 ms                                                    |
+| 2, 3 | same container, warm                                             | 14 of 14 | 0 of 34                                | 1,130 and 1,188 ms                                          |
+| 4, 5 | new `postgres:17-alpine` container, used immediately after start | 14 of 14 | 0 of 34                                | 1,111 and 1,162 ms                                          |
+
+A fresh database container does not reproduce the miss; a cold host did, once. On `main` the smoke ran after the integration suite on an already-warm runner. In its own job it runs about two minutes after the runner starts, so a cold-start timing outlier is a residual risk. It is not hidden: a miss beyond the backstop fails the job, as it always did, and thresholds are unchanged.
+
 **Watch for:**
 
+- If the new job fails a timing backstop on the first measurement while the same tree passes elsewhere, record it as a cold-start effect for Owner review. Do not change a threshold, sample count or warm-up to make it pass (PERF-TIMING-POLICY; OPEN-DECISIONS §0n condition (c)).
 - If the verify job again regularly passes about 40 minutes, the next step is to shard the integration suite (needs its own review), not to raise the limit.
 - If the smoke job approaches 20 minutes, investigate the smoke before raising its limit.
