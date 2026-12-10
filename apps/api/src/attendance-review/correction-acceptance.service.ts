@@ -143,8 +143,8 @@ export class CorrectionAcceptanceService {
     return this.mutations.run(
       auth,
       [],
-      async (tx, grants) =>
-        this.idempotency.run(
+      async (tx, grants) => {
+        const result = await this.idempotency.run(
           tx,
           {
             actorUserId: auth.user.id,
@@ -154,9 +154,64 @@ export class CorrectionAcceptanceService {
           },
           (stored) => attendanceCorrectionAcceptResponseSchema.parse(stored),
           async () => ({ status: 200, body: await this.apply(tx, auth, grants, id, body) }),
-        ),
+        );
+        if (result.replayed) await this.authorizeReplay(tx, auth, grants, id, body.version);
+        return result;
+      },
       { lock: 'shared', transaction: { maxWait: 10_000, timeout: 15_000 } },
     );
+  }
+
+  /**
+   * A replay releases the stored acceptance again, so it needs the caller's current authority
+   * (IdempotencyService contract; pre-merge review L1): the decider checks in the same order
+   * (requester and link history, reach, `workforce.read_minors`, the request's date), every date
+   * the acceptance affected (from its own audit row), and the protected-view row. Any refusal
+   * rolls back; a replay writes nothing else.
+   */
+  private async authorizeReplay(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    id: string,
+    version: number,
+  ): Promise<void> {
+    const now = this.clock.now();
+    const d = await lockDecision(tx, auth, grants, id, version, now, { replay: true });
+    const recorded = await tx.$queryRaw<{ dates: string[] | null }[]>`
+      SELECT ARRAY(SELECT jsonb_array_elements_text(a.details->'affectedDates')) AS dates
+      FROM audit_events a
+      WHERE a.action = 'attendance.correction_request.accepted'
+        AND a.subject_type = 'attendance_correction_request'
+        AND lower(a.subject_id) = lower(${id})
+      ORDER BY a.occurred_at DESC LIMIT 1`;
+    const dates = recorded[0]?.dates;
+    // The acceptance is always audited in its transaction; without the row, fail closed.
+    if (!dates) throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+    await authorizeDates(tx, d.manage, d.personId, d.tz, [...dates].sort());
+    try {
+      const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+        SELECT ${protectedPersonSql(Prisma.sql`${d.personId}::uuid`, d.today)} AS protected`;
+      if (prot[0]?.protected === true) {
+        await this.audit.record(
+          {
+            action: 'attendance.correction_request.protected_viewed',
+            outcome: 'SUCCESS',
+            actor: { type: 'USER', userId: auth.user.id },
+            subject: { type: 'person', id: d.personId },
+            details: {
+              view: 'attendance_correction_requests',
+              operation: 'accept',
+              items: 1,
+              replayed: true,
+            },
+          },
+          tx,
+        );
+      }
+    } catch {
+      throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+    }
   }
 
   private async apply(

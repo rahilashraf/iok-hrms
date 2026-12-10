@@ -872,6 +872,46 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
 
   // =============================================================================================
   describe('idempotency, atomicity and concurrency (§5.4, §6)', () => {
+    it('a replay needs the caller’s current authority; a protected replay is audited (review L1)', async () => {
+      const day = d(-6);
+      const p = await person([programs.school]);
+      const s = await closedSession(p, day, '09:00', '17:00');
+      const key = randomUUID();
+      const first = changed(await correct(schoolManager, s.out, await at(day, '16:00'), key));
+      const replay = await correct(schoolManager, s.out, await at(day, '16:00'), key);
+      expect(replay.headers['idempotency-replayed']).toBe('true');
+      expect(changed(replay)).toEqual(first);
+      // An Office assignment on that date, which the school manager does not cover: the stored
+      // response is not released again, and nothing is written.
+      const eng = await prisma.engagement.findFirstOrThrow({ where: { personId: p } });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: day,
+        endDate: day,
+      });
+      problem(await correct(schoolManager, s.out, await at(day, '16:00'), key), 403, 'FORBIDDEN');
+      expect(await prisma.attendanceEvent.count({ where: { supersedesEventId: s.out } })).toBe(1);
+
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const ms = await closedSession(minor, day, '09:00', '12:00');
+      const mkey = randomUUID();
+      changed(await voidEvent(owner, ms.in, 'EVENT', mkey));
+      const again = await voidEvent(owner, ms.in, 'EVENT', mkey);
+      expect(again.headers['idempotency-replayed']).toBe('true');
+      const viewed = await prisma.auditEvent.findMany({
+        where: { action: 'attendance.event.protected_viewed', subjectId: minor },
+      });
+      expect(
+        viewed
+          .map((a) => a.details)
+          .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+      ).toEqual([
+        { view: 'attendance_events', operation: 'void', items: 1 },
+        { view: 'attendance_events', operation: 'void', items: 1, replayed: true },
+      ]);
+    });
+
     it('every correct, void and accept needs an Idempotency-Key (400, nothing written)', async () => {
       const p = await person([programs.school]);
       const day = d(-6);
@@ -1032,6 +1072,28 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
       });
       expect(viewed).toHaveLength(1);
       expect(viewed[0]!.details).toMatchObject({ view: 'attendance_events', items: 2 });
+    });
+
+    it('authorizes the date each event was received (review L2)', async () => {
+      // School throughout; Office today only. Evidence for `day` recorded today shows today.
+      const day = d(-6);
+      const p = await w.person(owner, 'KNOWN_ADULT');
+      const eng = await w.engagement(owner, p, { kind: 'EMPLOYMENT', startDate: d(-50) });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.school,
+        startDate: d(-50),
+      });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: TODAY,
+        endDate: TODAY,
+      });
+      await closedSession(p, day, '09:00', '17:00');
+      problem(await list(schoolManager, p, day, day), 403, 'FORBIDDEN');
+      const res = await list(owner, p, day, day);
+      expect(res.status).toBe(200);
     });
 
     it('authorizes the date of every corrected instant it returns, not only the effective one', async () => {

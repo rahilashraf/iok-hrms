@@ -1172,8 +1172,8 @@ BEGIN
          OR EXISTS (SELECT 1 FROM "attendance_exceptions" x WHERE x."event_id" = e."root"
               AND x."type" = 'MISSING_CLOCK_IN' AND x."status" = 'OPEN'
               AND (x."local_date" <> "attendance_local_date"((attendance_event_effective(e."root")).effective_at)
-                   OR (x."created_xid" = cur AND x."dedupe_key" <> 'MISSING_CLOCK_IN:' || e."root" || ':'
-                         || (attendance_event_effective(e."root")).head_id))) THEN
+                   OR (x."created_xid" = cur AND x."dedupe_key"::text <> 'MISSING_CLOCK_IN:' || e."root"::text || ':'
+                         || (attendance_event_effective(e."root")).head_id::text))) THEN
         RAISE EXCEPTION 'a corrected orphan clock-out reports one MISSING_CLOCK_IN on its effective date' USING ERRCODE = 'check_violation';
       END IF;
     END IF;

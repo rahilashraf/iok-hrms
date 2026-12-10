@@ -161,8 +161,8 @@ export class AttendanceCorrectionService {
     return this.mutations.run(
       auth,
       [],
-      async (tx, grants) =>
-        this.idempotency.run(
+      async (tx, grants) => {
+        const result = await this.idempotency.run(
           tx,
           // The request hash covers the path id and the body (§5.4).
           { actorUserId: auth.user.id, key, scope, body: { eventId, ...body } },
@@ -171,18 +171,45 @@ export class AttendanceCorrectionService {
             status: 201,
             body: await this.apply(tx, auth, grants, eventId, change),
           }),
-        ),
+        );
+        if (result.replayed)
+          await this.authorizeReplay(tx, auth, grants, eventId, change, result.body);
+        return result;
+      },
       { lock: 'shared', transaction: { maxWait: 10_000, timeout: 15_000 } },
     );
   }
 
-  private async apply(
+  /**
+   * A replay releases the stored response again, so it needs the caller's current authority
+   * (IdempotencyService contract; pre-merge review L1): the same Person checks in the same order
+   * as a first attempt, every date the stored response names, the self-action rule, and the
+   * Person-keyed protected-view row. Any refusal rolls back; a replay writes nothing else.
+   */
+  private async authorizeReplay(
     tx: Tx,
     auth: AuthContext,
     grants: Grants,
     eventId: string,
     change: Change,
-  ): Promise<AttendanceEventChangeResponse> {
+    stored: AttendanceEventChangeResponse,
+  ): Promise<void> {
+    const p = await this.authorizePerson(tx, auth, grants, eventId);
+    await authorizeDates(tx, p.manage, p.personId, p.tz, [...stored.affectedDates].sort());
+    await this.refuseSelf(tx, auth, p.personId);
+    await this.protectedView(tx, auth, p.personId, p.tz, p.now, change.kind === 'CORRECT', true);
+  }
+
+  /**
+   * The Person-level checks, in the approved order (§5.1): the current link first, then the
+   * Person, reach of `attendance.manage`, and `workforce.read_minors` for a protected Person.
+   */
+  private async authorizePerson(
+    tx: Tx,
+    auth: AuthContext,
+    grants: Grants,
+    eventId: string,
+  ): Promise<{ personId: string; manage: Coverage; tz: string; now: Date }> {
     const owner = await tx.$queryRaw<{ person_id: string }[]>`
       SELECT person_id FROM attendance_events WHERE id = ${eventId}::uuid`;
     const personId = owner[0]?.person_id;
@@ -207,20 +234,11 @@ export class AttendanceCorrectionService {
     const minors = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`${personId}::uuid`, localDate(now, tz))} AS ok`;
     if (minors[0]?.ok !== true) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
+    return { personId, manage, tz, now };
+  }
 
-    const target = await this.loadTarget(tx, eventId);
-    if (!target) throw new AccessRefusal('NOT_FOUND', EVENT_NOT_FOUND);
-    const { chain } = target;
-
-    // §3.3 order (review R9): authority over every affected date of the old and the proposed
-    // session first, so no refusal reveals evidence on a date the caller does not cover.
-    await authorizeDates(
-      tx,
-      manage,
-      personId,
-      tz,
-      await this.affectedDates(tx, target, change, tz),
-    );
+  /** D3 with history (§5.1): never an account that is or was linked to the Person. */
+  private async refuseSelf(tx: Tx, auth: AuthContext, personId: string): Promise<void> {
     const basis = selfBasis(
       await selfLinks(tx, auth.user.id),
       personId,
@@ -237,6 +255,70 @@ export class AttendanceCorrectionService {
         },
       );
     }
+  }
+
+  /**
+   * A response about an age-protected Person is also recorded by Person (as OPEN-DECISIONS §0r
+   * item 2), because the change's own audit row is keyed to the event. A failure is a `503`.
+   */
+  private async protectedView(
+    tx: Tx,
+    auth: AuthContext,
+    personId: string,
+    tz: string,
+    now: Date,
+    corrected: boolean,
+    replayed: boolean,
+  ): Promise<void> {
+    try {
+      const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+        SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, localDate(now, tz))} AS protected`;
+      if (prot[0]?.protected !== true) return;
+      await this.audit.record(
+        {
+          action: 'attendance.event.protected_viewed',
+          outcome: 'SUCCESS',
+          actor: { type: 'USER', userId: auth.user.id },
+          subject: { type: 'person', id: personId },
+          details: {
+            view: 'attendance_events',
+            operation: corrected ? 'correct' : 'void',
+            items: 1,
+            ...(replayed ? { replayed: true } : {}),
+          },
+        },
+        tx,
+      );
+    } catch {
+      throw new AppException('SERVICE_UNAVAILABLE', {
+        detail: 'The change could not be recorded. Nothing was changed; try again.',
+      });
+    }
+  }
+
+  private async apply(
+    tx: Tx,
+    auth: AuthContext,
+    grants: Grants,
+    eventId: string,
+    change: Change,
+  ): Promise<AttendanceEventChangeResponse> {
+    const { personId, manage, tz, now } = await this.authorizePerson(tx, auth, grants, eventId);
+
+    const target = await this.loadTarget(tx, eventId);
+    if (!target) throw new AccessRefusal('NOT_FOUND', EVENT_NOT_FOUND);
+    const { chain } = target;
+
+    // §3.3 order (review R9): authority over every affected date of the old and the proposed
+    // session first, so no refusal reveals evidence on a date the caller does not cover.
+    await authorizeDates(
+      tx,
+      manage,
+      personId,
+      tz,
+      await this.affectedDates(tx, target, change, tz),
+    );
+    await this.refuseSelf(tx, auth, personId);
 
     this.validateTarget(target, eventId, change, now);
     const ctx: Ctx = { tx, auth, personId, tz, now, manage, change, target };
@@ -647,32 +729,13 @@ export class AttendanceCorrectionService {
         },
         c.tx,
       );
-      // The response releases an age-protected Person's attendance evidence (effective instants,
-      // sessions, dates), and the row above is keyed to the event: one minimal row keyed to the
-      // Person, so a search of protected-Person reads by Person finds it (as §0r item 2, §5.5).
-      const prot = await c.tx.$queryRaw<{ protected: boolean }[]>`
-        SELECT ${protectedPersonSql(Prisma.sql`${c.personId}::uuid`, localDate(c.now, c.tz))} AS protected`;
-      if (prot[0]?.protected === true) {
-        await this.audit.record(
-          {
-            action: 'attendance.event.protected_viewed',
-            outcome: 'SUCCESS',
-            actor: { type: 'USER', userId: c.auth.user.id },
-            subject: { type: 'person', id: c.personId },
-            details: {
-              view: 'attendance_events',
-              operation: corrected ? 'correct' : 'void',
-              items: 1,
-            },
-          },
-          c.tx,
-        );
-      }
     } catch {
       throw new AppException('SERVICE_UNAVAILABLE', {
         detail: 'The change could not be recorded. Nothing was changed; try again.',
       });
     }
+    // The response releases the Person's attendance evidence (effective instants, sessions, dates).
+    await this.protectedView(c.tx, c.auth, c.personId, c.tz, c.now, corrected, false);
     return {
       result: corrected ? 'CORRECTED' : 'VOIDED',
       eventId: event.id,

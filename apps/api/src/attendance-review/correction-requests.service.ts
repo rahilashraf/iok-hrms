@@ -554,6 +554,12 @@ export async function lockDecision(
   id: string,
   version: number,
   now: Date,
+  /**
+   * Authority only, for replaying a stored acceptance (pre-merge review L1): every check below
+   * runs in the same order, but not the row lock, the version or the state, which the decision
+   * itself changed. The returned `row` is read without a lock.
+   */
+  options: { readonly replay?: boolean } = {},
 ): Promise<Decision> {
   const cov = await coverageFor(tx, auth.user.id, nonSelf(grants), [
     'attendance.manage',
@@ -601,6 +607,12 @@ export async function lockDecision(
         subject: { type: 'attendance_correction_request', id },
       },
     );
+  }
+  if (options.replay) {
+    if (!(await decidable())) throw new AccessRefusal('NOT_FOUND', REQUEST_NOT_FOUND);
+    const rows = await tx.$queryRaw<RequestRow[]>`
+      SELECT ${COLUMNS} FROM attendance_correction_requests r WHERE r.id = ${id}::uuid`;
+    return { row: rows[0]!, personId: o.person_id, manage, tz, today };
   }
   await tx.$queryRaw`SELECT id FROM persons WHERE id = ${o.person_id}::uuid FOR NO KEY UPDATE`;
   const row = (await lockRow(tx, id))!;

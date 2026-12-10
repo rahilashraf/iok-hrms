@@ -506,6 +506,41 @@ describe('correction-request acceptance (PostgreSQL)', () => {
       expect(await prisma.attendanceEvent.count({ where: { supersedesEventId: s.out } })).toBe(1);
     });
 
+    it('a replay needs the caller’s current authority; a protected replay is audited (review L1)', async () => {
+      const e = await employee();
+      const day = d(-6);
+      const s = await closedSession(e.id, day, '09:00', '17:00');
+      const id = await wrongTime(e, s.out, day, await at(day, '16:30'));
+      const key = randomUUID();
+      const res = accepted(await accept(schoolManager, id, {}, key));
+      // The Person gains an Office assignment on that date, which the school manager does not
+      // cover: the stored acceptance is not released again (the decider's 404, as Batch A).
+      const eng = await prisma.engagement.findFirstOrThrow({ where: { personId: e.id } });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: day,
+        endDate: day,
+      });
+      problem(await accept(schoolManager, id, {}, key), 404, 'NOT_FOUND');
+      expect((await requestRow(id)).resultEventId).toBe(res.resultEventId);
+
+      const m = await employee([programs.school], 'KNOWN_MINOR');
+      const ms = await closedSession(m.id, day, '09:00', '12:00');
+      const mid = await wrongTime(m, ms.out, day, await at(day, '11:30'));
+      const mkey = randomUUID();
+      accepted(await accept(owner, mid, {}, mkey));
+      const again = await accept(owner, mid, {}, mkey);
+      expect(again.status).toBe(200);
+      expect(again.headers['idempotency-replayed']).toBe('true');
+      const viewed = await prisma.auditEvent.findMany({
+        where: { action: 'attendance.correction_request.protected_viewed', subjectId: m.id },
+      });
+      expect(
+        viewed.map((a) => (a.details as { replayed?: boolean }).replayed ?? false).sort(),
+      ).toEqual([false, true]);
+    });
+
     it('a request whose evidence changed after submission is CORRECTION_REQUEST_STALE; reject still works', async () => {
       const e = await employee();
       const day = d(-6);
