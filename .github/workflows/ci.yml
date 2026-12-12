@@ -16,8 +16,10 @@ jobs:
   verify:
     name: Lint, typecheck, test, migrate, build
     runs-on: ubuntu-24.04
-    # Measured run about 28 min; slow-runner projection 37-41 min, mostly the serial integration
-    # suite and the performance smoke. 45 leaves headroom without hiding a hang; see docs/CI.md.
+    # Without the performance smoke (its own job since 2026-12-10): measured 2026-12-06..10 at
+    # about 23-38 min, nearly all of it the serial integration suite. 45 leaves headroom without
+    # hiding a hang. If this job regularly passes about 40 min, shard the integration suite
+    # rather than raising the limit; see docs/CI.md.
     timeout-minutes: 45
 
     services:
@@ -87,23 +89,71 @@ jobs:
       - name: Integration tests
         run: pnpm test:integration
 
-      # Batch 3.8C (Owner decision D-6): the scheduling performance smoke is its own stage,
-      # separate from the integration tests. Every functional, integrity and plan assertion
-      # fails the job as before. On shared GitHub runners its absolute timing thresholds
-      # (unchanged) are diagnostic: a miss is reported as a warning annotation and in the step
-      # summary, and a miss beyond 3x its limit still fails. Timing acceptance needs the
-      # reference environment in enforce mode: docs/perf/PERF-TIMING-POLICY.md.
-      - name: Scheduling performance smoke (dedicated stage)
-        run: pnpm test:perf:smoke
-        env:
-          PERF_TIMING_MODE: diagnostic
-
       - name: Build (API and web)
         run: pnpm build
 
       - name: Dependency audit (report only)
         run: pnpm audit --prod --audit-level high
         continue-on-error: true
+
+  perf-smoke:
+    # Batch 3.8C (Owner decision D-6): the scheduling performance smoke is its own stage,
+    # separate from the integration tests. Since 2026-12-10 it is its own job, run in parallel
+    # with the verify job on its own PostgreSQL service, so the two no longer share one timeout
+    # (docs/CI.md). Commands, thresholds and failure behaviour are unchanged: every functional,
+    # integrity and plan assertion fails the job. On shared GitHub runners its absolute timing
+    # thresholds are diagnostic: a miss is reported as a warning annotation and in the step
+    # summary, and a miss beyond 3x its limit still fails. Timing acceptance needs the reference
+    # environment in enforce mode: docs/perf/PERF-TIMING-POLICY.md.
+    name: Scheduling performance smoke
+    runs-on: ubuntu-24.04
+    # Measured 4.3-7.7 min for the smoke itself, plus about 1-2 min of setup. The perf config
+    # allows 30 min per test, so this limit is the backstop for a hung smoke.
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # CI-only throwaway credentials for an ephemeral service container.
+          POSTGRES_USER: iok
+          POSTGRES_PASSWORD: iok_ci_only
+          POSTGRES_DB: iok_hrms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U iok -d iok_hrms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://iok:iok_ci_only@localhost:5432/iok_hrms_test
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      # The script runs the database guard and `prisma migrate deploy` itself before the smoke.
+      - name: Scheduling performance smoke (dedicated stage)
+        run: pnpm test:perf:smoke
+        env:
+          PERF_TIMING_MODE: diagnostic
 
   e2e:
     name: Browser tests (Playwright, real API)
