@@ -432,6 +432,10 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // Batch 4.6-min A (authorized): employee correction requests (a proposal and a decision;
       // no duration, pay, approval or timesheet).
       'attendance_correction_requests',
+      // Batch 4.6B PR-1 (authorized, OPEN-DECISIONS §0z): assignment-day approval decisions and
+      // their append-only revisions (a decision bound to a derivation hash; no pay or duration).
+      'attendance_approvals',
+      'attendance_approval_revisions',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;

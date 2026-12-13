@@ -1205,30 +1205,23 @@ describe('attendance approvals (PostgreSQL)', () => {
         ),
       ).toMatch(/invalidated only by the database/);
 
-      // Review M1: a blocking exception raised on another date leaves the approval alone; on the
-      // approved date it returns the approval to PENDING (BLOCKING_EXCEPTION).
-      const raise = async (date: string) => {
-        await holder.query('BEGIN');
-        try {
-          await holder.query(`SELECT set_config('iok.attendance_derivation', 'on', true)`);
-          await holder.query(
-            `INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity,
-               derivation_owner_date, dedupe_key, details, created_at, updated_at)
-             VALUES (gen_random_uuid(), $1, $2, 'UNSCHEDULED_ATTENDANCE', 'BLOCKS_APPROVAL', $2,
-               $3, '{}'::jsonb, now(), now())`,
-            [x.id, date, `test-${randomUUID()}`],
-          );
-          const rows = await holder.query<{ status: string }>(
-            'SELECT status::text AS status FROM attendance_approvals WHERE id = $1',
-            [r.approvalId],
-          );
-          return rows.rows[0]!.status;
-        } finally {
-          await holder.query('ROLLBACK');
-        }
-      };
-      expect(await raise(addDays(x.date, 3))).toBe('APPROVED');
-      expect(await raise(x.date)).toBe('PENDING');
+      // Review M1: a blocking exception raised for the same Person on another date (an
+      // unscheduled session three days later) leaves the approval alone; the same-date case is
+      // the reopened exception in the invalidation suite.
+      const other = addDays(x.date, 3);
+      await manual(x.id, 'CLOCK_IN', await at(other, '09:00'));
+      await manual(x.id, 'CLOCK_OUT', await at(other, '10:00'));
+      await drain();
+      expect(
+        await prisma.attendanceException.count({
+          where: {
+            personId: x.id,
+            localDate: new Date(`${other}T00:00:00Z`),
+            status: 'OPEN',
+            severity: 'BLOCKS_APPROVAL',
+          },
+        }),
+      ).toBeGreaterThan(0);
       expect((await approval(x))!.status).toBe('APPROVED');
     });
   });
