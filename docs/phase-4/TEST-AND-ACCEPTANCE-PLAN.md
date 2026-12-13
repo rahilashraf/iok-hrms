@@ -240,6 +240,8 @@ Backend evidence: `attendance-derivation.int-spec.ts` (I, C), `attendance-deriva
 
 I = integration, C = concurrency barrier, U = unit. Not claimed: the API read parts (4.5B-2), approval invalidation and `409 ATTENDANCE_RECOMPUTE_PENDING` (4.6), AT85 (4.6), any browser-level attendance UI.
 
+**Batch 4.6B PR-1 (approvals, API only; BATCH-4.6B-NOTES §5):** AT34 (approval invalidated by a correction), AT36, AT37, AT38 (self-approval and P4-D28 with the D-3 author definition), AT39 (barrier, both orders), AT87 and the approval part of AT40 are covered by `apps/api/test/attendance-approvals.int-spec.ts`, including automatic invalidation and `ATTENDANCE_RECOMPUTE_PENDING`. AT85 remains deferred to 4.6C (OPEN-DECISIONS §0z, D-2), a mandatory dependency for Phase 4 acceptance.
+
 | AT                      | Status after 4.5B-1             | Evidence                                                                                                                                                                                                                                                 |
 | ----------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | AT31                    | Partial (trigger complete)      | An end moved back over processed evidence and a backdated assignment request the evidence day; re-derived (I). Mid-day transfer read view: 4.5B-2                                                                                                        |

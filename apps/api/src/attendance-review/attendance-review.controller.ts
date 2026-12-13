@@ -1,5 +1,16 @@
 import { Controller, Get, Header, HttpCode, Post, Res } from '@nestjs/common';
 import {
+  type AttendanceApproval,
+  type AttendanceApprovalList,
+  type AttendanceApprovalListQuery,
+  attendanceApprovalListQuerySchema,
+  type AttendanceApprovalReject,
+  attendanceApprovalRejectSchema,
+  type AttendanceApprovalReopen,
+  attendanceApprovalReopenSchema,
+  type AttendanceApprovalRequest,
+  attendanceApprovalRequestSchema,
+  type AttendanceApprovalResult,
   type AttendanceCorrectionAccept,
   type AttendanceCorrectionAcceptResponse,
   attendanceCorrectionAcceptSchema,
@@ -38,6 +49,7 @@ import {
   ValidatedParams,
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
+import { AttendanceApprovalsService } from './attendance-approvals.service.js';
 import { AttendanceExceptionsService } from './attendance-exceptions.service.js';
 import { CorrectionAcceptanceService } from './correction-acceptance.service.js';
 import { CorrectionRequestsService } from './correction-requests.service.js';
@@ -192,5 +204,67 @@ export class MyCorrectionRequestsController {
     @ValidatedBody(attendanceCorrectionVersionSchema) body: AttendanceCorrectionVersion,
   ): Promise<AttendanceCorrectionRequest> {
     return this.requests.withdraw(auth, p.id, body);
+  }
+}
+
+/**
+ * Batch 4.6B PR-1: attendance-day approvals (API-CONTRACTS §9). The guard only checks that the
+ * permission is held at some scope; the service decides per assignment-day (coverage on the date,
+ * age protection, self and separation rules). Approve and reject require `Idempotency-Key`.
+ */
+@Controller('attendance/approvals')
+export class AttendanceApprovalsController {
+  constructor(private readonly approvals: AttendanceApprovalsService) {}
+
+  @Get()
+  @RequirePermissionsForResource('attendance.read')
+  @Header('Cache-Control', 'no-store')
+  list(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(attendanceApprovalListQuerySchema) q: AttendanceApprovalListQuery,
+  ): Promise<AttendanceApprovalList> {
+    return this.approvals.list(auth, q);
+  }
+
+  @Post()
+  @RequirePermissionsForResource('attendance.approve')
+  async approve(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(attendanceApprovalRequestSchema) body: AttendanceApprovalRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AttendanceApprovalResult> {
+    const result = await this.approvals.approve(auth, body, key);
+    res.status(result.status);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+    return result.body;
+  }
+
+  @Post('reject')
+  @RequirePermissionsForResource('attendance.approve')
+  async reject(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(attendanceApprovalRejectSchema) body: AttendanceApprovalReject,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AttendanceApprovalResult> {
+    const result = await this.approvals.reject(auth, body, key);
+    res.status(result.status);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+    return result.body;
+  }
+
+  @Post(':id/reopen')
+  @HttpCode(200)
+  @RequirePermissionsForResource('attendance.reopen')
+  @Header('Cache-Control', 'no-store')
+  reopen(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(attendanceApprovalReopenSchema) body: AttendanceApprovalReopen,
+  ): Promise<AttendanceApproval> {
+    return this.approvals.reopen(auth, p.id, body);
   }
 }

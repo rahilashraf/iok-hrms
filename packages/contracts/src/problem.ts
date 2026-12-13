@@ -172,6 +172,10 @@ export const ERROR_CODES = [
   'CORRECTION_OUT_OF_RANGE',
   /** The session changed since it was read (version), or the derivation changed (approvals). */
   'ATTENDANCE_CHANGED',
+  // Batch 4.6B PR-1: attendance-day approvals (API-CONTRACTS §9). Reopen and request-level codes;
+  // per-item approval outcomes are reported in the result body.
+  /** The approval is not in a status that allows this action (nothing was changed). */
+  'APPROVAL_STATE',
   /** The policy revisions at the recovered start differ from the voided session's (C-1). */
   'ATTENDANCE_POLICY_CHANGED',
   /** A standalone recovery would drop break pairs that a CLOCK_IN void voided (C-2). */
