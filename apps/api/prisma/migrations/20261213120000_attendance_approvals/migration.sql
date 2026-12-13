@@ -233,7 +233,7 @@ BEGIN
     ELSIF OLD."status" IN ('APPROVED', 'REJECTED') AND NEW."status" = 'PENDING' THEN
       decision := false;
       IF NEW."last_action" = 'INVALIDATED' THEN
-        IF coalesce(current_setting('iok.attendance_approval_invalidation', true), '') <> 'on' THEN
+        IF coalesce(current_setting('iok.attendance_approval_invalidation', true), '') <> pg_current_xact_id()::text THEN
           RAISE EXCEPTION 'approvals are invalidated only by the database' USING ERRCODE = 'insufficient_privilege';
         END IF;
       ELSIF NEW."last_action" = 'REOPENED' THEN
@@ -366,7 +366,7 @@ CREATE TRIGGER "attendance_approval_revisions_no_truncate" BEFORE TRUNCATE ON "a
 CREATE FUNCTION attendance_approval_derivation_invalidation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE prior text := coalesce(current_setting('iok.attendance_approval_invalidation', true), '');
 BEGIN
-  PERFORM set_config('iok.attendance_approval_invalidation', 'on', true);
+  PERFORM set_config('iok.attendance_approval_invalidation', pg_current_xact_id()::text, true);
   UPDATE "attendance_approvals" a
      SET "status" = 'PENDING', "derivation_hash" = NULL, "derivation_version" = NULL,
          "decided_by_id" = NULL, "decided_at" = NULL, "decision_reason" = NULL,
@@ -394,13 +394,32 @@ CREATE TRIGGER "attendance_day_assignments_approval_invalidation" AFTER UPDATE O
 -- An approval-blocking exception that becomes OPEN (raised, or reopened by attendance.reopen)
 -- returns the APPROVED decisions it blocks to PENDING: no approved day keeps an open blocker.
 CREATE FUNCTION attendance_approval_exception_invalidation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-DECLARE prior text := coalesce(current_setting('iok.attendance_approval_invalidation', true), '');
+DECLARE
+  prior text := coalesce(current_setting('iok.attendance_approval_invalidation', true), '');
+  touched date[];
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM "attendance_approvals" a
                  WHERE a."person_id" = NEW."person_id" AND a."status" = 'APPROVED') THEN
     RETURN NULL;
   END IF;
-  PERFORM set_config('iok.attendance_approval_invalidation', 'on', true);
+  -- The dates the exception touches (the same dates attendance_approval_blocker_ids matches), so
+  -- the work is bounded by them and never by the Person's whole approval history.
+  SELECT array_agg(DISTINCT t."d") INTO touched FROM (
+    SELECT NEW."local_date" AS "d"
+    UNION ALL
+    SELECT g::date FROM "timed_sessions" s,
+      generate_series(s."local_date"::timestamp,
+                      "attendance_local_date"(coalesce(s."end_at", s."horizon_at") - interval '1 millisecond')::timestamp,
+                      interval '1 day') AS g
+    WHERE s."id" = coalesce(NEW."session_id",
+                            (SELECT b."session_id" FROM "session_breaks" b WHERE b."id" = NEW."break_id"))
+    UNION ALL
+    SELECT e."local_date" FROM "attendance_events" e WHERE e."id" = NEW."event_id") t
+  WHERE t."d" IS NOT NULL;
+  IF touched IS NULL THEN
+    RETURN NULL;
+  END IF;
+  PERFORM set_config('iok.attendance_approval_invalidation', pg_current_xact_id()::text, true);
   UPDATE "attendance_approvals" a
      SET "status" = 'PENDING', "derivation_hash" = NULL, "derivation_version" = NULL,
          "decided_by_id" = NULL, "decided_at" = NULL, "decision_reason" = NULL,
@@ -408,7 +427,7 @@ BEGIN
          "last_reason" = NULL, "last_cause" = 'BLOCKING_EXCEPTION',
          "last_changed_at" = date_trunc('milliseconds', clock_timestamp()),
          "version" = a."version" + 1, "updated_at" = date_trunc('milliseconds', clock_timestamp())
-   WHERE a."person_id" = NEW."person_id" AND a."status" = 'APPROVED'
+   WHERE a."person_id" = NEW."person_id" AND a."status" = 'APPROVED' AND a."local_date" = ANY (touched)
      AND NEW."id" = ANY (attendance_approval_blocker_ids(a."person_id", a."local_date", a."assignment_id"));
   PERFORM set_config('iok.attendance_approval_invalidation', prior, true);
   RETURN NULL;

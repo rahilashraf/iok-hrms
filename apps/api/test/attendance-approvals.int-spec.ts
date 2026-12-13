@@ -1193,6 +1193,43 @@ describe('attendance approvals (PostgreSQL)', () => {
         ),
       ).toMatch(/current version/);
       expect((await approval(x))!.status).toBe('APPROVED');
+      // A session-level flag does not forge a database invalidation (bound to the transaction).
+      expect(
+        await attempt(
+          `SELECT set_config('iok.attendance_approval_invalidation', 'on', true);
+           UPDATE attendance_approvals SET status = 'PENDING', derivation_hash = NULL,
+             derivation_version = NULL, decided_by_id = NULL, decided_at = NULL,
+             decision_reason = NULL, separation_override_reason = NULL,
+             last_action = 'INVALIDATED', last_actor_id = NULL, last_cause = 'DERIVATION_CHANGED',
+             version = version + 1 WHERE id = '${r.approvalId}'`,
+        ),
+      ).toMatch(/invalidated only by the database/);
+
+      // Review M1: a blocking exception raised on another date leaves the approval alone; on the
+      // approved date it returns the approval to PENDING (BLOCKING_EXCEPTION).
+      const raise = async (date: string) => {
+        await holder.query('BEGIN');
+        try {
+          await holder.query(`SELECT set_config('iok.attendance_derivation', 'on', true)`);
+          await holder.query(
+            `INSERT INTO attendance_exceptions (id, person_id, local_date, type, severity,
+               derivation_owner_date, dedupe_key, details, created_at, updated_at)
+             VALUES (gen_random_uuid(), $1, $2, 'UNSCHEDULED_ATTENDANCE', 'BLOCKS_APPROVAL', $2,
+               $3, '{}'::jsonb, now(), now())`,
+            [x.id, date, `test-${randomUUID()}`],
+          );
+          const rows = await holder.query<{ status: string }>(
+            'SELECT status::text AS status FROM attendance_approvals WHERE id = $1',
+            [r.approvalId],
+          );
+          return rows.rows[0]!.status;
+        } finally {
+          await holder.query('ROLLBACK');
+        }
+      };
+      expect(await raise(addDays(x.date, 3))).toBe('APPROVED');
+      expect(await raise(x.date)).toBe('PENDING');
+      expect((await approval(x))!.status).toBe('APPROVED');
     });
   });
 

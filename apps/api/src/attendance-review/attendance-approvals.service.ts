@@ -471,6 +471,10 @@ export class AttendanceApprovalsService {
       (r) => r.outcome !== 'NOT_FOUND' && r.outcome !== 'SELF_APPROVAL',
     );
     const persons = [...new Set(disclosed.map((r) => r.personId))].sort();
+    // The approved lock order (as in `apply`): every Person first, ascending, before `facts`
+    // locks them one item at a time in the stored result's order (review M2: no deadlock).
+    await tx.$queryRaw`
+      SELECT id FROM persons WHERE id = ANY(${persons}::uuid[]) ORDER BY id FOR NO KEY UPDATE`;
     const unattributed = await unattributedPersons(tx, persons);
     const protectedItems = new Map<string, number>();
     for (const r of disclosed) {
