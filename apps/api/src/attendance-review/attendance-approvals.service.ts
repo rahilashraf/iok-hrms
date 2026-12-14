@@ -99,9 +99,10 @@ const APPROVAL_COLUMNS = Prisma.sql`ap.id, ap.person_id, ap.local_date, ap.assig
  * enough: a Person-day awaiting recomputation keeps its APPROVED row until the consumer runs and
  * invalidates it, so a settled day also needs the current FULL derivation bound to the decision
  * (hash and version), no pending recompute request and no open approval-blocking exception. `ap`
- * is an `attendance_approvals` row and `da` the matching `attendance_day_assignments` row.
+ * is an `attendance_approvals` row and `da` the matching `attendance_day_assignments` row; the
+ * aliases are literal types because they are spliced in raw.
  */
-export function approvalSettledSql(ap: string, da: string): Prisma.Sql {
+export function approvalSettledSql(ap: 'ap', da: 'da'): Prisma.Sql {
   const a = Prisma.raw(ap);
   const d = Prisma.raw(da);
   // CASE: the recompute and blocker lookups run only for rows that are otherwise settled.
