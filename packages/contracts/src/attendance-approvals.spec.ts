@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   ATTENDANCE_APPROVAL_BATCH_MAX,
+  attendanceApprovalListItemSchema,
   attendanceApprovalListQuerySchema,
   attendanceApprovalRejectSchema,
   attendanceApprovalReopenSchema,
@@ -103,5 +104,25 @@ describe('attendance approval contracts', () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it('list item: `recomputePending` and `settled` are required (Owner decision 5)', () => {
+    const listItem = {
+      personId: randomUUID(),
+      date: '2026-11-02',
+      assignmentId: randomUUID(),
+      programId: null,
+      derivationState: 'FULL',
+      derivationHash: hash,
+      approvalStatus: 'PENDING',
+      approval: null,
+      recomputePending: false,
+      settled: false,
+    };
+    expect(attendanceApprovalListItemSchema.safeParse(listItem).success).toBe(true);
+    const { settled: _s, ...noSettled } = listItem;
+    expect(attendanceApprovalListItemSchema.safeParse(noSettled).success).toBe(false);
+    const { recomputePending: _r, ...noPending } = listItem;
+    expect(attendanceApprovalListItemSchema.safeParse(noPending).success).toBe(false);
   });
 });

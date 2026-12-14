@@ -94,13 +94,37 @@ const APPROVAL_COLUMNS = Prisma.sql`ap.id, ap.person_id, ap.local_date, ap.assig
   ap.last_action::text AS last_action, ap.last_cause, ap.last_changed_at, ap.version`;
 
 /**
+ * Owner decision 5 (PR #60): whether an assignment-day's APPROVED decision is settled, i.e. may be
+ * consumed downstream (Phase 4.9 final approval, Phase 6 payroll). The stored status alone is not
+ * enough: a Person-day awaiting recomputation keeps its APPROVED row until the consumer runs and
+ * invalidates it, so a settled day also needs the current FULL derivation bound to the decision
+ * (hash and version), no pending recompute request and no open approval-blocking exception. `ap`
+ * is an `attendance_approvals` row and `da` the matching `attendance_day_assignments` row.
+ */
+export function approvalSettledSql(ap: string, da: string): Prisma.Sql {
+  const a = Prisma.raw(ap);
+  const d = Prisma.raw(da);
+  // CASE: the recompute and blocker lookups run only for rows that are otherwise settled.
+  return Prisma.sql`(CASE WHEN ${a}.status = 'APPROVED' AND ${d}.derivation_state = 'FULL'
+      AND ${a}.derivation_hash = ${d}.derivation_hash
+      AND ${a}.derivation_version = ${d}.derivation_version
+    THEN NOT attendance_approval_recompute_pending(${d}.person_id, ${d}.local_date)
+      AND cardinality(attendance_approval_blocker_ids(${d}.person_id, ${d}.local_date,
+                                                      ${d}.assignment_id)) = 0
+    ELSE false END)`;
+}
+
+/**
  * Batch 4.6B PR-1: attendance-day approvals (API-CONTRACTS §9; ARCHITECTURE §10; OPEN-DECISIONS
  * P4-D17, P4-D18, P4-D28, P4-D32; Owner decisions D-3, D-4; BATCH-4.6B-NOTES.md).
  *
  * Every write runs in one READ COMMITTED transaction under the shared access lock, with the
  * affected Persons locked in ascending order (the attendance serialization point), so a decision
  * and a correction or recomputation of the same Person-day are strictly ordered (AT39). The
- * database guard re-checks every rule; invalidation is done by the database (AI16).
+ * database guard re-checks the eligibility rules (self links, volunteer, FULL hash and version,
+ * blockers, pending recompute, authored evidence without an override reason); scope coverage and
+ * the ORGANIZATION override authority are enforced here only (B13-5). Invalidation is done by the
+ * database (AI16).
  */
 @Injectable()
 export class AttendanceApprovalsService {
@@ -255,7 +279,10 @@ export class AttendanceApprovalsService {
       return { result: out('SELF_APPROVAL'), protected: false };
     }
     const f = await this.facts(tx, s, item);
-    if (!f.visible) {
+    // P4-D32 (Owner, PR #60): volunteer service is approved in Phase 5 only, and a volunteer
+    // assignment-day is indistinguishable from one that does not exist (the same per-item
+    // NOT_FOUND and the same audit). The database guard refuses it independently.
+    if (!f.visible || f.volunteer) {
       await this.denied(tx, auth, item, 'attendance_approval_scope');
       return { result: out('NOT_FOUND'), protected: false };
     }
@@ -264,13 +291,19 @@ export class AttendanceApprovalsService {
       return { result: out('SELF_APPROVAL'), protected: f.protected };
     }
     const done = (r: AttendanceApprovalResultItem) => ({ result: r, protected: f.protected });
-    // P4-D32: volunteer service is approved in Phase 5 only.
-    if (f.volunteer) return done(out('ATTENDANCE_NOT_APPROVABLE'));
+    const recomputePending = async () =>
+      (
+        await tx.$queryRaw<{ pending: boolean }[]>`
+          SELECT attendance_approval_recompute_pending(${item.personId}::uuid, ${item.date}::date) AS pending`
+      )[0]?.pending === true;
 
     const existing = await lockApproval(tx, item);
     if (existing && existing.status !== 'PENDING') {
       if (existing.status !== decision) return done(out('APPROVAL_STATE'));
       if (existing.derivation_hash === item.derivationHash && f.hash === item.derivationHash) {
+        // Owner decision 5 (PR #60): a recorded decision whose Person-day awaits recomputation is
+        // not settled; it is never confirmed as ALREADY_* until the consumer has run.
+        if (await recomputePending()) return done(out('ATTENDANCE_RECOMPUTE_PENDING'));
         return done(
           out(decision === 'APPROVED' ? 'ALREADY_APPROVED' : 'ALREADY_REJECTED', {
             approvalId: existing.id,
@@ -320,9 +353,7 @@ export class AttendanceApprovalsService {
         );
       }
     }
-    const pending = await tx.$queryRaw<{ pending: boolean }[]>`
-      SELECT attendance_approval_recompute_pending(${item.personId}::uuid, ${item.date}::date) AS pending`;
-    if (pending[0]?.pending === true) return done(out('ATTENDANCE_RECOMPUTE_PENDING'));
+    if (await recomputePending()) return done(out('ATTENDANCE_RECOMPUTE_PENDING'));
 
     const written = await this.write(tx, auth, decision, item, f, existing, reason, override);
     return done(
@@ -656,6 +687,8 @@ export class AttendanceApprovalsService {
             current_hash: string | null;
             approval_id: string | null;
             protected: boolean;
+            recompute_pending: boolean;
+            settled: boolean;
           })[]
         >`
           SELECT da.person_id AS day_person_id, da.local_date AS day_date,
@@ -664,7 +697,10 @@ export class AttendanceApprovalsService {
                  CASE WHEN da.derivation_state = 'FULL' THEN encode(da.derivation_hash, 'hex') END
                    AS current_hash,
                  ap.id AS approval_id, ${APPROVAL_COLUMNS},
-                 ${protectedPersonSql(Prisma.sql`da.person_id`, today)} AS protected
+                 ${protectedPersonSql(Prisma.sql`da.person_id`, today)} AS protected,
+                 attendance_approval_recompute_pending(da.person_id, da.local_date)
+                   AS recompute_pending,
+                 coalesce(${approvalSettledSql('ap', 'da')}, false) AS settled
           FROM attendance_day_assignments da
           JOIN persons p ON p.id = da.person_id AND p.status <> 'MERGED'
           JOIN assignments a ON a.id = da.assignment_id AND a.person_id = da.person_id
@@ -702,6 +738,8 @@ export class AttendanceApprovalsService {
               derivationHash: r.current_hash,
               approvalStatus: approval?.status ?? 'PENDING',
               approval,
+              recomputePending: r.recompute_pending === true,
+              settled: r.settled === true,
             };
           }),
           nextCursor:

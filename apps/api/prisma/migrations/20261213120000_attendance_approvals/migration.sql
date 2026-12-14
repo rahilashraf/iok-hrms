@@ -7,9 +7,12 @@
 --   returns to PENDING when it is invalidated or reopened.
 -- * `attendance_approval_revisions`: append-only history of every state change, written by this
 --   database (an AFTER trigger), never by the API.
--- * Every rule the API checks first is re-checked here, so a direct SQL write cannot approve a stale,
+-- * The eligibility rules are re-checked here, so a direct SQL write cannot approve a stale,
 --   provisional, volunteer, blocked or recompute-pending day, or approve one's own attendance or (without
---   a recorded override) a day containing one's own manual, correction or void evidence.
+--   a recorded override reason) a day containing one's own manual, correction or void evidence.
+--   NOT enforced here (the database knows no scopes): the caller's coverage of the assignment on the
+--   date, and that only an ORGANIZATION `attendance.approve` holder may record an override. Those are
+--   API-only; a direct SQL writer is outside that boundary until B13-5 role separation (production gate).
 -- * Invalidation is automatic and lives in the database: a change of an assignment-day's derivation
 --   hash or state returns its APPROVED and REJECTED decisions to PENDING, and an approval-blocking
 --   exception that becomes OPEN returns the APPROVED decisions it blocks to PENDING, in the same

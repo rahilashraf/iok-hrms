@@ -18,7 +18,11 @@ import { calendarDateSchema } from './organization.js';
  * - **Automatic invalidation:** any change of the assignment-day's derivation returns an APPROVED or
  *   REJECTED decision to PENDING, and so does an approval-blocking exception that becomes OPEN for
  *   an APPROVED one. A PENDING day is decided again against its new hash.
- * - Volunteer assignments are excluded (Phase 5 approves volunteer service).
+ * - Volunteer assignments are excluded (Phase 5 approves volunteer service): not listed, and a
+ *   decision on one is `NOT_FOUND`, the same as an assignment-day that does not exist.
+ * - **Settled (Owner decision 5):** downstream final approval and payroll consume only items with
+ *   `settled: true`, never the stored `approvalStatus` alone; an APPROVED row whose Person-day
+ *   awaits recomputation is not settled.
  */
 export const ATTENDANCE_APPROVAL_ROUTES = {
   list: '/attendance/approvals',
@@ -92,8 +96,9 @@ export type AttendanceApprovalReopen = z.infer<typeof attendanceApprovalReopenSc
 
 /**
  * Per-item outcomes. Every refusal leaves the item unchanged.
- * - `NOT_FOUND`: no such assignment-day for the caller (missing, not covered on the date, or an
- *   age-protected Person without `workforce.read_minors`): indistinguishable.
+ * - `NOT_FOUND`: no such assignment-day for the caller (missing, not covered on the date, an
+ *   age-protected Person without `workforce.read_minors`, or a volunteer assignment, which Phase 5
+ *   approves): indistinguishable.
  * - `SELF_APPROVAL`: the caller's account is, was, or cannot be shown not to be, linked to the
  *   Person (no override).
  * - `SEPARATION_OF_DUTIES`: the approver recorded evidence in this derivation (P4-D28, D-3).
@@ -101,10 +106,15 @@ export type AttendanceApprovalReopen = z.infer<typeof attendanceApprovalReopenSc
  * - `BLOCKING_EXCEPTIONS`: open approval-blocking exceptions remain; `exceptionIds` lists only
  *   those the caller may view on their own (D-4), possibly none.
  * - `ATTENDANCE_RECOMPUTE_PENDING`: the Person-day is waiting for recomputation; retry later.
+ *   Also returned instead of `ALREADY_*` when the same decision is recorded but recomputation is
+ *   pending: that decision is not settled.
  * - `ATTENDANCE_NOT_APPROVABLE`: no complete derivation (PROVISIONAL, UNDERIVABLE, physical
- *   only), or a volunteer assignment (Phase 5).
+ *   only).
  * - `APPROVAL_STATE`: the other decision is recorded; reopen it first.
- * - `ALREADY_APPROVED` / `ALREADY_REJECTED`: the same decision is recorded for this hash.
+ * - `ALREADY_APPROVED` / `ALREADY_REJECTED`: the same decision is recorded for this hash, and no
+ *   recomputation is pending.
+ * - A blocked or not-found response can indirectly reveal that an undisclosed condition exists;
+ *   it never reveals hidden exception ids, counts, ownership or details (Owner decision 1, PR #60).
  */
 export const ATTENDANCE_APPROVAL_OUTCOMES = [
   'APPROVED',
@@ -196,8 +206,22 @@ export const attendanceApprovalListItemSchema = z.strictObject({
   derivationState: z.enum(ATTENDANCE_DAY_STATES),
   /** The current hash to decide against (FULL only). */
   derivationHash: hash.nullable(),
+  /**
+   * The stored decision. APPROVED here is NOT by itself eligible for downstream final approval or
+   * payroll: use `settled` (Owner decision 5, PR #60).
+   */
   approvalStatus: z.enum(ATTENDANCE_APPROVAL_STATUSES),
   approval: attendanceApprovalSchema.nullable(),
+  /**
+   * A durable recompute request covers this Person-day: the derivation may change, and a stored
+   * decision will be invalidated if it does. Never settled while true.
+   */
+  recomputePending: z.boolean(),
+  /**
+   * APPROVED, bound to the current FULL derivation (hash and version), no recompute pending and
+   * no open approval-blocking exception. Only a settled day may be consumed downstream.
+   */
+  settled: z.boolean(),
 });
 export type AttendanceApprovalListItem = z.infer<typeof attendanceApprovalListItemSchema>;
 

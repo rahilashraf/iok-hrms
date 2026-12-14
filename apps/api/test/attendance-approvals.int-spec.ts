@@ -79,7 +79,7 @@ describe('attendance approvals (PostgreSQL)', () => {
   const base = {
     rounding: 'NONE' as const,
     approval: { required: true, blockingExceptionTypes: [] },
-    corrections: { employeeRequestsEnabled: false },
+    corrections: { employeeRequestsEnabled: true },
   };
   const timedRules = {
     ...base,
@@ -406,6 +406,9 @@ describe('attendance approvals (PostgreSQL)', () => {
       'open',
       'replay',
       'ended',
+      'settle',
+      'dismiss',
+      'reqs',
     ]) {
       await world(name, ['school']);
     }
@@ -540,7 +543,7 @@ describe('attendance approvals (PostgreSQL)', () => {
     for (const [name, x] of worlds) {
       if (name === 'open') {
         await manual(x.id, 'CLOCK_IN', await at(x.date, '09:00'));
-      } else if (name === 'block') {
+      } else if (name === 'block' || name === 'dismiss') {
         // 08:00–09:00 lies outside every duty: UNSCHEDULED_ATTENDANCE (BLOCKS_APPROVAL).
         await session(x, '08:00', '12:00');
       } else if (name === 'shared') {
@@ -734,9 +737,20 @@ describe('attendance approvals (PostgreSQL)', () => {
       }
     });
 
-    it('a VOLUNTEER assignment is not approvable (Phase 5) and is not listed', async () => {
+    it('a VOLUNTEER assignment (Phase 5) is NOT_FOUND exactly like a missing assignment-day, audited the same, and is not listed', async () => {
       const x = w('vol');
-      expect((await one(orgApprover, 'approve', x)).outcome).toBe('ATTENDANCE_NOT_APPROVABLE');
+      const volunteer = await item(x);
+      expect((await day(x)).state).toBe('FULL');
+      const missing = { ...volunteer, personId: randomUUID(), assignmentId: randomUUID() };
+      for (const kind of ['approve', 'reject'] as const) {
+        const [v, m] = results(await decide(orgApprover, kind, [volunteer, missing]));
+        const shape = ({ personId: _p, assignmentId: _a, ...rest }: AttendanceApprovalResultItem) =>
+          rest;
+        expect(v).toMatchObject({ outcome: 'NOT_FOUND' });
+        expect(shape(v!)).toEqual(shape(m!));
+      }
+      expect(await approval(x)).toBeNull();
+      expect(await denials(x.id, 'attendance_approval_scope')).toHaveLength(2);
       const page = await list(orgApprover, `from=${x.date}&to=${x.date}`);
       expect(page.items.some((i) => i.personId === x.id)).toBe(false);
     });
@@ -876,6 +890,172 @@ describe('attendance approvals (PostgreSQL)', () => {
         lastAction: 'INVALIDATED',
         lastCause: 'BLOCKING_EXCEPTION',
       });
+    });
+  });
+
+  // =============================================================================================
+  // Owner final acceptance (PR #60): settled decisions (5) and D-3 authorship (2, 4)
+  // =============================================================================================
+  describe('settled decisions and D-3 authorship', () => {
+    const listed = async (actor: Actor, x: World) => {
+      const page = await list(actor, `from=${x.date}&to=${x.date}&limit=100`);
+      const found = page.items.find((i) => i.personId === x.id && i.assignmentId === x.a.school);
+      if (!found) throw new Error('not listed');
+      return found;
+    };
+    const authored = async (actor: Actor, x: World) =>
+      (
+        await prisma.$queryRaw<{ a: boolean }[]>`
+          SELECT attendance_approval_authored(${actor.user.id}::uuid, ${x.id}::uuid,
+                                              ${x.date}::date) AS a`
+      )[0]!.a;
+
+    it('an APPROVED row awaiting recomputation is not settled: listed APPROVED but settled false; never ALREADY_APPROVED', async () => {
+      const x = w('settle');
+      expect(await listed(orgApprover, x)).toMatchObject({
+        approvalStatus: 'PENDING',
+        recomputePending: false,
+        settled: false,
+      });
+      const before = await item(x);
+      expect((await one(orgApprover, 'approve', x)).outcome).toBe('APPROVED');
+      expect(await listed(orgApprover, x)).toMatchObject({
+        approvalStatus: 'APPROVED',
+        recomputePending: false,
+        settled: true,
+      });
+
+      const ev = await prisma.attendanceEvent.findFirstOrThrow({
+        where: { personId: x.id, type: 'CLOCK_OUT' },
+      });
+      await correct(owner, ev.id, await at(x.date, '11:40'));
+      // Before the consumer runs: the stored row still says APPROVED for the old hash.
+      expect(await approval(x)).toMatchObject({ status: 'APPROVED' });
+      const stale = await listed(orgApprover, x);
+      expect(stale).toMatchObject({
+        approvalStatus: 'APPROVED',
+        approval: { status: 'APPROVED' },
+        derivationHash: before.derivationHash,
+        recomputePending: true,
+        settled: false,
+      });
+      const again = results(await decide(orgApprover, 'approve', [before]))[0]!;
+      expect(again).toMatchObject({ outcome: 'ATTENDANCE_RECOMPUTE_PENDING', approvalId: null });
+
+      await drain();
+      expect(await approval(x)).toMatchObject({
+        status: 'PENDING',
+        lastAction: 'INVALIDATED',
+        lastCause: 'DERIVATION_CHANGED',
+      });
+      expect(await listed(orgApprover, x)).toMatchObject({
+        approvalStatus: 'PENDING',
+        recomputePending: false,
+        settled: false,
+      });
+      expect((await one(orgApprover, 'approve', x)).outcome).toBe('APPROVED');
+      expect((await listed(orgApprover, x)).settled).toBe(true);
+    });
+
+    it('dismissing a blocking exception does not make the dismisser an author; an offered override is not recorded', async () => {
+      const x = w('dismiss');
+      const exc = await prisma.attendanceException.findFirstOrThrow({
+        where: { personId: x.id, status: 'OPEN', severity: 'BLOCKS_APPROVAL' },
+      });
+      expect((await one(orgOverrider, 'approve', x)).outcome).toBe('BLOCKING_EXCEPTIONS');
+      const hash = (await day(x)).hash;
+      ok(
+        await call(orgOverrider)('post', `/attendance/exceptions/${exc.id}/resolve`, {
+          resolution: 'DISMISSED',
+          reason: 'Early arrival was agreed (synthetic)',
+          version: exc.version,
+        }),
+        200,
+        (v) => v,
+      );
+      // Status-only: no evidence, no derivation change, no recompute request.
+      expect((await day(x)).hash).toBe(hash);
+      expect(await authored(orgOverrider, x)).toBe(false);
+      const r = await one(orgOverrider, 'approve', x, 'school', {
+        separationOverride: { reason: 'Not needed (synthetic)' },
+      });
+      expect(r).toMatchObject({ outcome: 'APPROVED', separationOverride: false });
+      const row = (await approval(x))!;
+      expect(row.separationOverrideReason).toBeNull();
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'attendance.approval.separation_override', subjectId: row.id },
+        }),
+      ).toBe(0);
+      expect((await listed(orgApprover, x)).settled).toBe(true);
+    });
+
+    it('rejecting a correction request changes nothing and creates no authorship; accepting one does, and invalidates', async () => {
+      const x = w('reqs');
+      const employee = await actorWith(app, ['EMPLOYEE'], 'Synthetic Requesting Employee');
+      await fixtureLink(prisma, employee.user.id, x.id);
+      expect((await one(orgApprover, 'approve', x)).outcome).toBe('APPROVED');
+      const approved = (await approval(x))!;
+      const ev = await prisma.attendanceEvent.findFirstOrThrow({
+        where: { personId: x.id, type: 'CLOCK_OUT' },
+      });
+      const submit = async () =>
+        ok(
+          await call(employee)(
+            'post',
+            '/me/attendance/correction-requests',
+            {
+              kind: 'WRONG_TIME',
+              localDate: x.date,
+              reason: 'I left at 11:45 (synthetic)',
+              proposed: {
+                eventId: ev.id,
+                correctedOccurredAt: (await at(x.date, '11:45')).toISOString(),
+              },
+            },
+            randomUUID(),
+          ),
+          201,
+          (v) => v as { id: string; version: number },
+        );
+
+      const first = await submit();
+      ok(
+        await call(orgOverrider)('post', `/attendance/correction-requests/${first.id}/reject`, {
+          version: first.version,
+          reason: 'The sign-out sheet shows 12:00 (synthetic)',
+        }),
+        200,
+        (v) => v,
+      );
+      expect(await approval(x)).toMatchObject({
+        id: approved.id,
+        status: 'APPROVED',
+        version: approved.version,
+      });
+      expect(await authored(orgOverrider, x)).toBe(false);
+      expect(await listed(orgApprover, x)).toMatchObject({
+        recomputePending: false,
+        settled: true,
+      });
+
+      const second = await submit();
+      const accepted = await call(orgOverrider)(
+        'post',
+        `/attendance/correction-requests/${second.id}/accept`,
+        { version: second.version, reason: 'Confirmed with the supervisor (synthetic)' },
+        randomUUID(),
+      );
+      expect([200, 201]).toContain(accepted.status);
+      expect((await listed(orgApprover, x)).settled).toBe(false);
+      await drain();
+      expect(await approval(x)).toMatchObject({
+        status: 'PENDING',
+        lastCause: 'DERIVATION_CHANGED',
+      });
+      expect(await authored(orgOverrider, x)).toBe(true);
+      expect((await one(orgOverrider, 'approve', x)).outcome).toBe('SEPARATION_OF_DUTIES');
+      expect((await one(orgApprover, 'approve', x)).outcome).toBe('APPROVED');
     });
   });
 
