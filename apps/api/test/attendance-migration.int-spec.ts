@@ -68,6 +68,8 @@ describe('Batch 4.1 attendance migrations (PostgreSQL)', () => {
       'attendance_policy_bindings_no_delete',
       'attendance_policy_bindings_no_truncate',
       'attendance_policy_revisions_commit_check',
+      // Batch 4.6B PR-2: a revision reaching recorded attendance needs a recalculation.
+      'attendance_policy_revisions_evidence_check',
       'attendance_policy_revisions_guard',
       'attendance_policy_revisions_insert_guard',
       'attendance_policy_revisions_no_delete',

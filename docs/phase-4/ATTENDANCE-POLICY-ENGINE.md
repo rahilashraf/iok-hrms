@@ -83,22 +83,20 @@ So "two position policies for one assignment" cannot happen, because an assignme
 - `attendance_policy_revisions` rows are immutable (trigger). Editing a policy creates revision n+1 with an `effective_from` date. The previous revision's effective range closes at the day before. The revision chain is gap-free.
 - **The policy in force** for an assignment on date D is the revision of the winning binding's policy whose effective range contains D.
 - **Snapshots:** every derived record (sessions for their date, confirmations, allocations, exceptions, day summaries) stores the `policy_revision_id` used. An approval stores the derivation hash, which includes these ids. Historical attendance is therefore reproducible: re-running the derivation with the stored revisions yields the same hash (AT33).
-- **No retroactive application:** a new revision's or binding's `effective_from` must be **after today** (organization-local, review F11), because today may already have evidence. A change effective today or earlier goes through **recalculation** (§6).
+- **No retroactive application:** a new revision's or binding's `effective_from` must be **after today** (organization-local, review F11), because today may already have evidence. A change effective today or earlier goes through **recalculation** (§6), the only way to create a revision effective on or before recorded attendance (enforced by the database from Batch 4.6B PR-2).
 - **Session rules** (P4-D29): the settings marked as session rules in §2 apply to a whole physical session, which may span assignments with different policies. They come from one source per session, recorded on the session: the ORGANIZATION policy revision in force at the session start (approved).
 
-## 6. Recalculation procedure (for past dates) [Proposed]
+## 6. Recalculation procedure (for past dates) [Implemented: Batch 4.6B PR-2, D-1]
 
-Only with `attendance.policies.manage` at ORGANIZATION scope, plus a reason.
+Only with `attendance.policies.manage` at ORGANIZATION scope (MFA), plus a reason. Contract: API-CONTRACTS §10.1; record: BATCH-4.6B-PR2-NOTES.
 
-1. **Preview:** a dry-run derivation for the affected Persons and dates, using the proposed revision. Returns counts: days changed, approvals that would be invalidated, exceptions created or resolved. Read-only, under the same rules as the Phase 3 previews; a preview token is issued.
-2. **Commit:** with the preview token, in chunks of one Person-day per transaction under the Person lock:
-   - each day's derivation is recomputed;
-   - changed approved days are INVALIDATED (never silently re-approved);
-   - an audit event records the old and new hashes.
+**Constraints (D-1):** the next revision of an ACTIVE policy that has no later revision; effective at most 62 days back and no later than today; after the latest revision's start; the same attendance mode (fail-closed pending an Owner decision, OPEN-DECISIONS §0ab); session rules unchanged (sessions keep the ORGANIZATION session rules they started with, P4-D29); at most 500 affected Person-days (provisional); evidence untouched; bindings stay prospective.
 
-   Commits are idempotent per (recalculation id, Person-day).
+1. **Preview:** a dry-run derivation of every affected Person-day with the proposed revision, inserted inside a savepoint that is rolled back. Returns counts: Person-days requested and changed, assignment-days changed, approvals that would be invalidated, exceptions raised and superseded. Issues a 15-minute token bound to the actor, the proposal, the organization date, the counts and a fingerprint of everything they depend on.
+2. **Commit:** the token is re-verified against a fresh fingerprint under the policy row lock and the exclusive policy fence; any difference refuses the whole commit (`RECALCULATION_PREVIEW_STALE`). Then, in **one transaction**: the revision, the recompute requests for the affected Person-days (the existing policy producer, which must request exactly the fingerprinted set), the immutable recalculation record and its Person-days, the policy version and the audit rows. Idempotent per `Idempotency-Key`; a second commit of the same preview is a version conflict.
+3. **Re-derivation:** the existing consumer re-derives each day. A changed assignment-day hash invalidates its APPROVED or REJECTED decision (AI16; never silently re-approved). The record reports how many requested Person-days are still pending.
 
-3. **Result:** a recalculation record with its counts. The evidence is untouched.
+**Database backstop:** a revision effective on or before any recorded attendance event needs a recalculation record created in the same transaction (deferred check); the record must belong to the latest revision, created in its transaction, with unchanged session rules; records are immutable. The 62-day bound against the real date, ORGANIZATION authority and the token are API-only (B13-5).
 
 ## 7. Resolution API (internal)
 

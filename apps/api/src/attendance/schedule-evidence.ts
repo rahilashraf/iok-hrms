@@ -494,34 +494,34 @@ export async function requestPersonRederivation(
  */
 export const POLICY_FENCE_CLASS = 7430;
 
-export async function requestPolicyRederivation(
+/**
+ * Batch 4.6B PR-2: the Person-days a policy change effective from `effectiveFrom` for `targets`
+ * can affect (the candidates of {@link requestPolicyRederivation}), ascending. The caller holds
+ * the policy fence when the result must be stable against consumers.
+ */
+export async function policyRederivationCandidates(
   tx: Tx,
-  input: {
-    readonly effectiveFrom: string;
-    readonly targets: readonly { readonly level: string; readonly targetId: string }[];
-    readonly sourceRef: string;
-    readonly at: Date;
-  },
-): Promise<number> {
-  if (input.targets.length === 0) return 0;
-  await tx.$queryRaw`SELECT 1 AS fenced FROM pg_advisory_xact_lock(${POLICY_FENCE_CLASS}::int, 1)`;
+  effectiveFrom: string,
+  targets: readonly { readonly level: string; readonly targetId: string }[],
+): Promise<PersonDay[]> {
+  if (targets.length === 0) return [];
   const rows = await tx.$queryRaw<{ person_id: string; local_date: Date }[]>`
     WITH t AS (
-      SELECT * FROM unnest(${input.targets.map((x) => x.level)}::text[],
-                           ${input.targets.map((x) => x.targetId)}::uuid[]) AS t(level, id)
+      SELECT * FROM unnest(${targets.map((x) => x.level)}::text[],
+                           ${targets.map((x) => x.targetId)}::uuid[]) AS t(level, id)
     ), cand AS (
       SELECT person_id, local_date FROM attendance_days
-      WHERE local_date >= ${input.effectiveFrom}::date - 2
+      WHERE local_date >= ${effectiveFrom}::date - 2
       UNION
       SELECT person_id, local_date FROM timed_sessions
-      WHERE local_date >= ${input.effectiveFrom}::date - 1 AND status <> 'VOID'
+      WHERE local_date >= ${effectiveFrom}::date - 1 AND status <> 'VOID'
       -- Review M1: a pending request (an early presence confirmation's, or one a consumer is
       -- deriving right now whose day row is not committed yet). Upserting it waits for the
       -- consumer's row lock and then inserts a NEW pending request, so a policy change that
       -- commits after the consumer read its inputs is never hidden by its acknowledgement.
       UNION
       SELECT person_id, local_date FROM attendance_recompute_requests
-      WHERE processed_at IS NULL AND local_date >= ${input.effectiveFrom}::date - 2
+      WHERE processed_at IS NULL AND local_date >= ${effectiveFrom}::date - 2
     )
     SELECT DISTINCT c.person_id, c.local_date FROM cand c
     WHERE EXISTS (SELECT 1 FROM t WHERE t.level = 'ORGANIZATION')
@@ -536,7 +536,43 @@ export async function requestPolicyRederivation(
                  WHERE h.assignment_id = a.id AND h.program_id = t.id)))
          WHERE a.person_id = c.person_id)
     ORDER BY c.person_id, c.local_date`;
-  if (rows.length === 0) return 0;
+  return rows.map((r) => ({
+    personId: r.person_id,
+    date: r.local_date.toISOString().slice(0, 10),
+  }));
+}
+
+/** Takes the policy-change fence exclusively (re-entrant within the transaction). */
+export async function takePolicyFence(tx: Tx): Promise<void> {
+  await tx.$queryRaw`SELECT 1 AS fenced FROM pg_advisory_xact_lock(${POLICY_FENCE_CLASS}::int, 1)`;
+}
+
+export async function requestPolicyRederivation(
+  tx: Tx,
+  input: {
+    readonly effectiveFrom: string;
+    readonly targets: readonly { readonly level: string; readonly targetId: string }[];
+    readonly sourceRef: string;
+    readonly at: Date;
+  },
+): Promise<number> {
+  return (await requestPolicyRederivationDays(tx, input)).length;
+}
+
+/** {@link requestPolicyRederivation}, returning the Person-days requested (ascending). */
+export async function requestPolicyRederivationDays(
+  tx: Tx,
+  input: {
+    readonly effectiveFrom: string;
+    readonly targets: readonly { readonly level: string; readonly targetId: string }[];
+    readonly sourceRef: string;
+    readonly at: Date;
+  },
+): Promise<PersonDay[]> {
+  if (input.targets.length === 0) return [];
+  await takePolicyFence(tx);
+  const days = await policyRederivationCandidates(tx, input.effectiveFrom, input.targets);
+  if (days.length === 0) return [];
   // The P1 ordering proof (4.5B-1 finding PB1). Inserting a request takes a KEY SHARE lock on
   // its Person (the foreign key). Taken implicitly, row by row, it can interleave with request
   // rows this transaction already holds: a publication holding two Persons FOR UPDATE and
@@ -550,13 +586,8 @@ export async function requestPolicyRederivation(
   // possible in principle (review L1): PostgreSQL then aborts one transaction, and the policy
   // writer maps it to a retryable 409 (mapPolicyDatabaseError), nothing written.
   await tx.$queryRaw`
-    SELECT id FROM persons WHERE id = ANY(${[...new Set(rows.map((r) => r.person_id))]}::uuid[])
+    SELECT id FROM persons WHERE id = ANY(${[...new Set(days.map((d) => d.personId))]}::uuid[])
     ORDER BY id FOR KEY SHARE`;
-  return upsertRequests(
-    tx,
-    rows.map((r) => ({ personId: r.person_id, date: r.local_date.toISOString().slice(0, 10) })),
-    'POLICY_CHANGED',
-    input.sourceRef,
-    input.at,
-  );
+  await upsertRequests(tx, days, 'POLICY_CHANGED', input.sourceRef, input.at);
+  return days;
 }

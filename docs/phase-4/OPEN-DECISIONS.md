@@ -790,6 +790,21 @@ The Owner reviewed the PR-1 report (PR #60) and decided:
 - **Unchanged:** PR #60 is not merged; PR-2 not begun; no deployment; no manual GitHub Actions runs; repository public; $0 testing; PR #50, TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates unchanged.
 - **Record:** BATCH-4.6B-NOTES.md (§2 "Settled", §3, R1, R3, R4, R6, R7, R9); API-CONTRACTS §9, §11.
 
+## 0ab. Phase 4.6B PR-2 (policy recalculation): AUTHORIZED (2026-12-15)
+
+The Owner authorized PR-2 after PR #60 merged (main `71d5868`, post-merge CI passed): recalculation preview and commit, the retroactive revision under the D-1 constraints (§0z), preview token and staleness verification, recalculation records and audit events, transactional recompute requests, approval invalidation through the existing derivation, idempotent retries, authorization, MFA and protected-Person privacy, limits, refusals and concurrency controls. No earlier architecture decision is reopened.
+
+- **Implementation choices (within D-1, recorded for review):**
+  - One recalculation at a time across the organization (`409 RECALCULATION_BUSY`).
+  - The commit is all-or-nothing in one transaction (not chunked per Person-day as the earlier POLICY §6 draft proposed): it writes only the revision, ≤ 500 queue rows, the record and audit rows; the re-derivation itself stays with the existing consumer.
+  - Staleness is fail-closed and broad: any change to the policy, its bindings, any revision or binding in the organization, the time zone, the organization date, the candidate set, or any candidate's evidence, derived results, decisions, pending requests or exceptions refuses the commit. A concurrent write that adds a candidate Person-day (for example a correction whose recompute dates include a new day) also refuses it.
+  - A second commit of a committed preview is `409 CONFLICT` (the policy version moved on); no duplicate revision is possible.
+  - Every retroactive revision changes the derivation hash of every assignment-day it governs (the hash includes revision ids), so their APPROVED and REJECTED decisions return to PENDING after re-derivation, even where the rule change has no numeric effect. The preview reports how many.
+- **Flagged for Owner decision (review I1), implemented fail-closed:** D-1 forbids changing session-rule fields and evidence but does not say whether a recalculation may change the attendance **mode** (TIMED, PRESENCE, NONE). A mode change would re-interpret recorded sessions and confirmations without changing them. Until the Owner decides, a recalculation must keep the mode of the revision it follows (`409 RECALCULATION_NOT_ELIGIBLE`; also refused by the database guard). Allowing it later needs a forward migration and an Owner decision.
+- **Database backstop:** a revision effective on or before the date of any recorded attendance event needs a recalculation record created in the same transaction; the record must belong to the policy's latest revision, created in that transaction, with unchanged session rules and mode, and list exactly the Person-days it states, each with a pending recompute request; records are immutable. The completeness of the listed set is API-only. **API-only (B13-5 residual):** the 62-day bound against the real date, ORGANIZATION authority, MFA, the token and the 500 limit's candidate computation.
+- **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; PR #50 unchanged; 4.6C and 4.8 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open. The 500 Person-day limit stays **provisional**: the development-machine measurements in BATCH-4.6B-PR2-NOTES §6 are not reference-hardware evidence.
+- **Record:** BATCH-4.6B-PR2-NOTES.md; API-CONTRACTS §10.1; ATTENDANCE-POLICY-ENGINE §6.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

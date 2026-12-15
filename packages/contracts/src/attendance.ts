@@ -223,13 +223,13 @@ export function attendanceRulesProblems(
 }
 
 /** A revision's mode and rules, with the compatibility check (paths relative to the object). */
-const revisionContent = {
+export const attendanceRevisionContent = {
   mode: attendanceModeSchema,
   rules: attendancePolicyRulesSchema,
   effectiveFrom: calendarDateSchema,
 };
 
-function checkRevision(
+export function checkAttendanceRevision(
   value: { mode: AttendanceMode; rules: AttendancePolicyRules },
   ctx: z.RefinementCtx,
 ): void {
@@ -252,7 +252,7 @@ export const createAttendancePolicyRequestSchema = z
   .object({
     name: policyName,
     reason,
-    revision: z.object(revisionContent).strict().superRefine(checkRevision),
+    revision: z.object(attendanceRevisionContent).strict().superRefine(checkAttendanceRevision),
   })
   .strict();
 export type CreateAttendancePolicyRequest = z.infer<typeof createAttendancePolicyRequestSchema>;
@@ -261,11 +261,11 @@ export const createAttendancePolicyRevisionRequestSchema = z
   .object({
     /** The policy's `version` the change is based on (optimistic concurrency). */
     version: z.number().int().min(1),
-    ...revisionContent,
+    ...attendanceRevisionContent,
     reason,
   })
   .strict()
-  .superRefine(checkRevision);
+  .superRefine(checkAttendanceRevision);
 export type CreateAttendancePolicyRevisionRequest = z.infer<
   typeof createAttendancePolicyRevisionRequestSchema
 >;

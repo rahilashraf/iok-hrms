@@ -188,6 +188,7 @@ model User {
   attendanceCorrectionsRequested AttendanceCorrectionRequest[] @relation("AttendanceCorrectionRequester")
   attendanceCorrectionsDecided   AttendanceCorrectionRequest[] @relation("AttendanceCorrectionDecider")
   attendanceApprovalsDecided     AttendanceApproval[]          @relation("AttendanceApprovalDecider")
+  attendanceRecalculations       AttendanceRecalculation[]
   attendanceApprovalsChanged     AttendanceApproval[]          @relation("AttendanceApprovalLastActor")
   attendanceApprovalRevisions    AttendanceApprovalRevision[]
 
@@ -857,6 +858,7 @@ model Person {
   attendanceAllocations        AttendanceAllocation[]
   attendanceDayAssignments     AttendanceDayAssignment[]
   attendanceApprovals          AttendanceApproval[]
+  attendanceRecalculationDays  AttendanceRecalculationDay[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -2383,10 +2385,11 @@ model AttendancePolicy {
   correlationId String?                @map("correlation_id") @db.VarChar(128)
   version       Int                    @default(1)
 
-  createdBy User                       @relation("AttendancePolicyCreator", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_created_by_id_fkey")
-  updatedBy User?                      @relation("AttendancePolicyUpdater", fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_updated_by_id_fkey")
-  revisions AttendancePolicyRevision[]
-  bindings  AttendancePolicyBinding[]
+  createdBy      User                       @relation("AttendancePolicyCreator", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_created_by_id_fkey")
+  updatedBy      User?                      @relation("AttendancePolicyUpdater", fields: [updatedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_policies_updated_by_id_fkey")
+  revisions      AttendancePolicyRevision[]
+  bindings       AttendancePolicyBinding[]
+  recalculations AttendanceRecalculation[]
 
   @@map("attendance_policies")
 }
@@ -2413,6 +2416,7 @@ model AttendancePolicyRevision {
   presenceConfirmations AttendancePresenceConfirmation[]
   sessionRuleSessions   TimedSession[]                   @relation("TimedSessionRules")
   allocations           AttendanceAllocation[]
+  recalculation         AttendanceRecalculation?
 
   @@unique([policyId, revision], map: "attendance_policy_revisions_number_key")
   @@map("attendance_policy_revisions")
@@ -3439,4 +3443,43 @@ model AttendanceCorrectionRequest {
   @@index([status, localDate, id], map: "attendance_correction_requests_status_idx")
   @@index([personId, localDate], map: "attendance_correction_requests_person_idx")
   @@map("attendance_correction_requests")
+}
+
+/// Batch 4.6B PR-2: one immutable record per committed policy recalculation (D-1).
+model AttendanceRecalculation {
+  id                 String               @id @db.Uuid
+  policyId           String               @map("policy_id") @db.Uuid
+  revisionId         String               @unique(map: "attendance_recalculations_revision_key") @map("revision_id") @db.Uuid
+  effectiveFrom      DateTime             @map("effective_from") @db.Date
+  committedOn        DateTime             @map("committed_on") @db.Date
+  affectedPersonDays Int                  @map("affected_person_days")
+  previewed          Json                 @db.JsonB
+  previewFingerprint Bytes                @map("preview_fingerprint")
+  reason             String               @db.VarChar(500)
+  createdById        String               @map("created_by_id") @db.Uuid
+  createdAt          DateTime             @map("created_at") @db.Timestamptz(3)
+  correlationId      String?              @map("correlation_id") @db.VarChar(128)
+  createdXid         Unsupported("xid8")? @map("created_xid")
+
+  policy    AttendancePolicy             @relation(fields: [policyId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recalculations_policy_id_fkey")
+  revision  AttendancePolicyRevision     @relation(fields: [revisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recalculations_revision_id_fkey")
+  createdBy User                         @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recalculations_created_by_id_fkey")
+  days      AttendanceRecalculationDay[]
+
+  @@index([policyId, createdAt], map: "attendance_recalculations_policy_idx")
+  @@map("attendance_recalculations")
+}
+
+/// Batch 4.6B PR-2: the Person-days a recalculation requested. Immutable.
+model AttendanceRecalculationDay {
+  recalculationId String   @map("recalculation_id") @db.Uuid
+  personId        String   @map("person_id") @db.Uuid
+  localDate       DateTime @map("local_date") @db.Date
+
+  recalculation AttendanceRecalculation @relation(fields: [recalculationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recalculation_days_recalculation_id_fkey")
+  person        Person                  @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_recalculation_days_person_id_fkey")
+
+  @@id([recalculationId, personId, localDate], map: "attendance_recalculation_days_pkey")
+  @@index([personId, localDate], map: "attendance_recalculation_days_person_idx")
+  @@map("attendance_recalculation_days")
 }

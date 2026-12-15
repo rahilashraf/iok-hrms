@@ -270,14 +270,10 @@ describe('attendance policies, bindings and resolution (PostgreSQL)', () => {
     // Batch 4.2 opened the kiosk and PIN routes (kiosk-authentication.int-spec.ts), Batch 4.3A
     // the signed kiosk capture route (attendance-capture.int-spec.ts) and Batch 4.3B manual entry
     // (attendance-manual.int-spec.ts); Batch 4.6B PR-1 the approval routes
-    // (attendance-approvals.int-spec.ts). Recalculation and generic correction routes still do
-    // not exist.
-    it('opens no recalculation or generic correction route', async () => {
-      for (const path of [
-        '/attendance/recalculations/preview',
-        '/attendance/recalculations',
-        '/attendance/corrections',
-      ]) {
+    // (attendance-approvals.int-spec.ts); Batch 4.6B PR-2 recalculation
+    // (attendance-recalculations.int-spec.ts). A generic correction route still does not exist.
+    it('opens no generic correction route', async () => {
+      for (const path of ['/attendance/corrections']) {
         const res = await call(owner)('post', path, {});
         expect(res.status, path).toBe(404);
       }
