@@ -8,6 +8,15 @@ import {
   type AttendancePolicyResolution,
   type AttendancePolicyResolutionQuery,
   attendancePolicyResolutionQuerySchema,
+  type AttendanceRecalculation,
+  type AttendanceRecalculationCommit,
+  attendanceRecalculationCommitSchema,
+  type AttendanceRecalculationList,
+  type AttendanceRecalculationListQuery,
+  attendanceRecalculationListQuerySchema,
+  type AttendanceRecalculationPreview,
+  type AttendanceRecalculationProposal,
+  attendanceRecalculationProposalSchema,
   type CreateAttendancePolicyBindingRequest,
   createAttendancePolicyBindingRequestSchema,
   type CreateAttendancePolicyRequest,
@@ -36,6 +45,7 @@ import {
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
 import { AttendancePolicyService } from './attendance-policy.service.js';
+import { AttendanceRecalculationService } from './attendance-recalculation.service.js';
 
 type Id = { id: string };
 
@@ -47,12 +57,17 @@ type Id = { id: string };
  * - Writes: `attendance.policies.manage` organization-wide (P4-D2), re-checked in the
  *   transaction. Creating POSTs accept `Idempotency-Key`; the binding replacement uses `version`.
  * - Resolution: `attendance.read` covering the assignment on the date (checked by the service).
- * - Recalculation (`/attendance/recalculations…`) is not implemented in this batch: no route
- *   exists, so it cannot be called.
+ * - Recalculation (Batch 4.6B PR-2): preview and commit need `attendance.policies.manage`
+ *   organization-wide with MFA (re-checked in the transaction); the commit requires
+ *   `Idempotency-Key`. Reads need `attendance.read` or `attendance.policies.manage`
+ *   organization-wide (checked by the service). Responses carry counts only, no Person.
  */
 @Controller('attendance')
 export class AttendanceController {
-  constructor(private readonly policies: AttendancePolicyService) {}
+  constructor(
+    private readonly policies: AttendancePolicyService,
+    private readonly recalculations: AttendanceRecalculationService,
+  ) {}
 
   @Get('policies')
   @RequireAnyPermission('attendance.read', 'attendance.policies.manage')
@@ -127,6 +142,45 @@ export class AttendanceController {
     @ValidatedQuery(attendancePolicyResolutionQuerySchema) query: AttendancePolicyResolutionQuery,
   ): Promise<AttendancePolicyResolution> {
     return this.policies.resolveForCaller(auth, query);
+  }
+
+  @Post('recalculations/preview')
+  @HttpCode(200)
+  @RequirePermissions('attendance.policies.manage')
+  previewRecalculation(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(attendanceRecalculationProposalSchema) body: AttendanceRecalculationProposal,
+  ): Promise<AttendanceRecalculationPreview> {
+    return this.recalculations.preview(auth, body);
+  }
+
+  @Post('recalculations')
+  @RequirePermissions('attendance.policies.manage')
+  async commitRecalculation(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(attendanceRecalculationCommitSchema) body: AttendanceRecalculationCommit,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AttendanceRecalculation> {
+    return respond(res, await this.recalculations.commit(auth, body, key));
+  }
+
+  @Get('recalculations')
+  @RequireAnyPermission('attendance.read', 'attendance.policies.manage')
+  listRecalculations(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(attendanceRecalculationListQuerySchema) query: AttendanceRecalculationListQuery,
+  ): Promise<AttendanceRecalculationList> {
+    return this.recalculations.list(auth, query);
+  }
+
+  @Get('recalculations/:id')
+  @RequireAnyPermission('attendance.read', 'attendance.policies.manage')
+  getRecalculation(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+  ): Promise<AttendanceRecalculation> {
+    return this.recalculations.get(auth, p.id);
   }
 }
 

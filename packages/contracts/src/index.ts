@@ -23,6 +23,7 @@ export * from './attendance.js';
 export * from './attendance-admin.js';
 export * from './attendance-day.js';
 export * from './attendance-approvals.js';
+export * from './attendance-recalculations.js';
 export * from './attendance-exceptions.js';
 export * from './attendance-corrections.js';
 export * from './kiosk.js';

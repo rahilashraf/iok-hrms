@@ -92,4 +92,6 @@ The deadlines below are the approved Phase 3 deadlines, unchanged. The table onl
 
 **Phase 4 acceptance dependency (OPEN-DECISIONS §0z, D-2):** Phase 4.6C (allocation decisions and AT85) is a **mandatory outstanding dependency for full Phase 4 acceptance**. 4.6B approvals do not resolve UNSCHEDULED or AMBIGUOUS time; their Person-level exceptions keep the affected assignment-days blocked until dismissed. 4.6C needs separate Owner authorization.
 
+**4.6B status:** PR-1 (approvals) merged (PR #60). PR-2 (policy recalculation, D-1, OPEN-DECISIONS §0ab) implemented as a Draft PR awaiting Owner review (BATCH-4.6B-PR2-NOTES); its 500 Person-day limit stays provisional until measured on reference hardware.
+
 **Refuse mode** for the network allowlist (P4-D7 option c) is not part of any batch; it needs separate Owner authorization.

@@ -176,6 +176,19 @@ export const ERROR_CODES = [
   // per-item approval outcomes are reported in the result body.
   /** The approval is not in a status that allows this action (nothing was changed). */
   'APPROVAL_STATE',
+  // Batch 4.6B PR-2: policy recalculation (API-CONTRACTS §10, D-1).
+  /** The policy cannot take a retroactive revision (archived, or a later revision exists). */
+  'RECALCULATION_NOT_ELIGIBLE',
+  /** The effective date is after today or more than 62 days before it. */
+  'RECALCULATION_OUT_OF_RANGE',
+  /** More than 500 Person-days would be recalculated. */
+  'RECALCULATION_LIMIT_EXCEEDED',
+  /** A recalculation cannot change session rules (sessions snapshot them, C-1). */
+  'RECALCULATION_SESSION_RULES_CHANGED',
+  /** The policy, evidence or affected days changed since the preview, or it expired. */
+  'RECALCULATION_PREVIEW_STALE',
+  /** Another recalculation preview or commit is running; retry shortly. */
+  'RECALCULATION_BUSY',
   /** The policy revisions at the recovered start differ from the voided session's (C-1). */
   'ATTENDANCE_POLICY_CHANGED',
   /** A standalone recovery would drop break pairs that a CLOCK_IN void voided (C-2). */

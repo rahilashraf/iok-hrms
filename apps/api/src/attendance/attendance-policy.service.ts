@@ -213,7 +213,7 @@ export class AttendancePolicyService {
     if (effectiveFrom <= today) {
       throw new AccessRefusal(
         'RETROACTIVE_CHANGE_REQUIRES_RECALCULATION',
-        `The effective date must be after today (${today}): the earliest permitted date is ${nextDate(today)}. Changes for today or earlier need the recalculation workflow, which is not available yet.`,
+        `The effective date must be after today (${today}): the earliest permitted date is ${nextDate(today)}. Changes for today or earlier go through a recalculation (preview, then commit).`,
       );
     }
   }
@@ -1029,7 +1029,15 @@ export function mapPolicyDatabaseError(error: unknown): unknown {
   // later Person batch (40P01) or outlast the transaction limit (P2028): retryable, nothing
   // written.
   const prismaCode = (error as { code?: unknown }).code;
-  if (cause.code === '40P01' || prismaCode === 'P2028') {
+  // Batch 4.6B PR-2: a recalculation preview holds the policy row (55P03 lock timeout) or
+  // reads one snapshot (40001 serialization failure): equally retryable, nothing written.
+  if (
+    cause.code === '40P01' ||
+    cause.code === '40001' ||
+    cause.code === '55P03' ||
+    prismaCode === 'P2028' ||
+    prismaCode === 'P2034'
+  ) {
     return new AppException('CONFLICT', {
       detail:
         'Attendance was being updated for the affected people. Nothing was changed; try again.',
@@ -1042,6 +1050,14 @@ export function mapPolicyDatabaseError(error: unknown): unknown {
   }
   if (cause.code === '23505' && message.includes('attendance_policies_name_key')) {
     return new AppException('CONFLICT', { detail: 'An attendance policy with this name exists.' });
+  }
+  // Batch 4.6B PR-2: a revision effective on or before recorded attendance without a committed
+  // recalculation in the same transaction (attendance_policy_revision_evidence_check).
+  if (cause.code === '23514' && message.includes('needs a recalculation')) {
+    return new AppException('RETROACTIVE_CHANGE_REQUIRES_RECALCULATION', {
+      detail:
+        'Attendance is already recorded on or after this effective date. Use a recalculation (preview, then commit) for this change.',
+    });
   }
   if (!['23P01', '23505', '23514', '23503'].includes(cause.code ?? '')) return error;
   if (/binding/i.test(message)) {

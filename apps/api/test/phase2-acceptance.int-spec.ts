@@ -436,6 +436,10 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // their append-only revisions (a decision bound to a derivation hash; no pay or duration).
       'attendance_approvals',
       'attendance_approval_revisions',
+      // Batch 4.6B PR-2 (authorized): policy recalculation records and the Person-days each one
+      // requested (counts and dates; no pay, duration, approval decision or timesheet).
+      'attendance_recalculations',
+      'attendance_recalculation_days',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;
