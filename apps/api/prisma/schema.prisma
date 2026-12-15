@@ -187,6 +187,9 @@ model User {
   attendanceExceptionsResolved   AttendanceException[]         @relation("AttendanceExceptionResolver")
   attendanceCorrectionsRequested AttendanceCorrectionRequest[] @relation("AttendanceCorrectionRequester")
   attendanceCorrectionsDecided   AttendanceCorrectionRequest[] @relation("AttendanceCorrectionDecider")
+  attendanceApprovalsDecided     AttendanceApproval[]          @relation("AttendanceApprovalDecider")
+  attendanceApprovalsChanged     AttendanceApproval[]          @relation("AttendanceApprovalLastActor")
+  attendanceApprovalRevisions    AttendanceApprovalRevision[]
 
   @@map("users")
 }
@@ -853,6 +856,7 @@ model Person {
   presenceConfirmations        AttendancePresenceConfirmation[]
   attendanceAllocations        AttendanceAllocation[]
   attendanceDayAssignments     AttendanceDayAssignment[]
+  attendanceApprovals          AttendanceApproval[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -3165,11 +3169,94 @@ model AttendanceDayAssignment {
   createdAt              DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt              DateTime                     @default(now()) @map("updated_at") @db.Timestamptz(3)
 
-  person Person @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_day_assignments_person_id_fkey")
+  person   Person              @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_day_assignments_person_id_fkey")
+  approval AttendanceApproval?
 
   @@id([personId, localDate, assignmentId])
   @@index([assignmentId, localDate], map: "attendance_day_assignments_assignment_idx")
   @@map("attendance_day_assignments")
+}
+
+/// Batch 4.6B: the current decision of an assignment-day (P4-D17 unit; AI10). PENDING rows were
+/// invalidated or reopened; no row is PENDING too. Guarded and invalidated by the database.
+enum AttendanceApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+
+  @@map("attendance_approval_status")
+}
+
+/// Batch 4.6B: the action recorded by each approval revision.
+enum AttendanceApprovalAction {
+  APPROVED
+  REJECTED
+  INVALIDATED
+  REOPENED
+
+  @@map("attendance_approval_action")
+}
+
+/// Batch 4.6B: attendance-day approvals bound to the assignment-day derivation hash.
+model AttendanceApproval {
+  id                       String                   @id @db.Uuid
+  personId                 String                   @map("person_id") @db.Uuid
+  localDate                DateTime                 @map("local_date") @db.Date
+  assignmentId             String                   @map("assignment_id") @db.Uuid
+  status                   AttendanceApprovalStatus
+  derivationHash           Bytes?                   @map("derivation_hash")
+  derivationVersion        Int?                     @map("derivation_version") @db.SmallInt
+  decidedById              String?                  @map("decided_by_id") @db.Uuid
+  decidedAt                DateTime?                @map("decided_at") @db.Timestamptz(3)
+  decisionReason           String?                  @map("decision_reason") @db.VarChar(500)
+  separationOverrideReason String?                  @map("separation_override_reason") @db.VarChar(500)
+  lastAction               AttendanceApprovalAction @map("last_action")
+  lastActorId              String?                  @map("last_actor_id") @db.Uuid
+  lastReason               String?                  @map("last_reason") @db.VarChar(500)
+  lastCause                String?                  @map("last_cause") @db.VarChar(32)
+  lastChangedAt            DateTime                 @map("last_changed_at") @db.Timestamptz(3)
+  version                  Int                      @default(1)
+  createdAt                DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime                 @default(now()) @map("updated_at") @db.Timestamptz(3)
+
+  person    Person                       @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approvals_person_id_fkey")
+  day       AttendanceDayAssignment      @relation(fields: [personId, localDate, assignmentId], references: [personId, localDate, assignmentId], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approvals_day_fkey")
+  decidedBy User?                        @relation("AttendanceApprovalDecider", fields: [decidedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approvals_decided_by_id_fkey")
+  lastActor User?                        @relation("AttendanceApprovalLastActor", fields: [lastActorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approvals_last_actor_id_fkey")
+  revisions AttendanceApprovalRevision[]
+
+  @@unique([personId, localDate, assignmentId], map: "attendance_approvals_day_key")
+  @@index([localDate, status], map: "attendance_approvals_date_idx")
+  @@index([assignmentId, localDate], map: "attendance_approvals_assignment_idx")
+  @@map("attendance_approvals")
+}
+
+/// Batch 4.6B: append-only approval history, written by the database (AI10).
+model AttendanceApprovalRevision {
+  id                       String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  approvalId               String                    @map("approval_id") @db.Uuid
+  approvalVersion          Int                       @map("approval_version")
+  personId                 String                    @map("person_id") @db.Uuid
+  localDate                DateTime                  @map("local_date") @db.Date
+  assignmentId             String                    @map("assignment_id") @db.Uuid
+  action                   AttendanceApprovalAction
+  fromStatus               AttendanceApprovalStatus? @map("from_status")
+  toStatus                 AttendanceApprovalStatus  @map("to_status")
+  derivationHash           Bytes?                    @map("derivation_hash")
+  previousHash             Bytes?                    @map("previous_hash")
+  currentHash              Bytes?                    @map("current_hash")
+  actorUserId              String?                   @map("actor_user_id") @db.Uuid
+  reason                   String?                   @db.VarChar(500)
+  separationOverrideReason String?                   @map("separation_override_reason") @db.VarChar(500)
+  cause                    String?                   @db.VarChar(32)
+  createdAt                DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  approval  AttendanceApproval @relation(fields: [approvalId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approval_revisions_approval_id_fkey")
+  actorUser User?              @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_approval_revisions_actor_user_id_fkey")
+
+  @@unique([approvalId, approvalVersion], map: "attendance_approval_revisions_version_key")
+  @@index([personId, localDate], map: "attendance_approval_revisions_person_idx")
+  @@map("attendance_approval_revisions")
 }
 
 /// Aggregate background-job status (Batch 4.3B, P4-D22, 4.3B-D5). No Person data.

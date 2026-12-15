@@ -124,6 +124,12 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/attendance/correction-requests/:id/accept': 'resource:attendance.manage',
   'POST /api/v1/me/attendance/correction-requests': 'resource:attendance.read',
   'POST /api/v1/me/attendance/correction-requests/:id/withdraw': 'resource:attendance.read',
+  // Phase 4, Batch 4.6B PR-1: assignment-day approvals (coverage on the date, age protection,
+  // self-approval and separation of duties decided by the service and the database).
+  'GET /api/v1/attendance/approvals': 'resource:attendance.read',
+  'POST /api/v1/attendance/approvals': 'resource:attendance.approve',
+  'POST /api/v1/attendance/approvals/reject': 'resource:attendance.approve',
+  'POST /api/v1/attendance/approvals/:id/reopen': 'resource:attendance.reopen',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -408,6 +414,10 @@ describe('route protection', () => {
     // and the evidence read (D-4, A18). Still no approval, timesheet or recalculation route (4.6B).
     const attendanceCorrection =
       /^(POST \/api\/v1\/attendance\/(events\/:id\/(correct|void)|correction-requests\/:id\/accept)|GET \/api\/v1\/attendance\/people\/:id\/events)$/;
+    // Phase 4, Batch 4.6B PR-1 (authorized, OPEN-DECISIONS §0z): assignment-day approvals (list,
+    // approve, reject, reopen). Still no timesheet or recalculation route (PR-2).
+    const attendanceApproval =
+      /^(GET \/api\/v1\/attendance\/approvals|POST \/api\/v1\/attendance\/approvals(\/reject|\/:id\/reopen)?)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -425,7 +435,8 @@ describe('route protection', () => {
             !attendanceAdmin.test(r) &&
             !attendanceDay.test(r) &&
             !attendanceReview.test(r) &&
-            !attendanceCorrection.test(r),
+            !attendanceCorrection.test(r) &&
+            !attendanceApproval.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

@@ -107,6 +107,7 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   CORRECTION_REQUEST_STALE: { status: 409, title: 'Correction request out of date' },
   CORRECTION_OUT_OF_RANGE: { status: 409, title: 'Correction out of range' },
   ATTENDANCE_CHANGED: { status: 409, title: 'Attendance changed' },
+  APPROVAL_STATE: { status: 409, title: 'Approval status does not allow this' },
   ATTENDANCE_POLICY_CHANGED: { status: 409, title: 'Attendance policy changed' },
   RECOVERY_BREAKS_VOIDED: { status: 409, title: 'Recovery would drop voided breaks' },
   ATTENDANCE_NUMBER_UNAVAILABLE: { status: 409, title: 'Attendance number unavailable' },

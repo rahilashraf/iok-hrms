@@ -759,6 +759,37 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
 - **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
 - **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
 
+## 0z. Phase 4.6B implementation: Owner approval (2026-12-13)
+
+The Owner reviewed the 4.6B readiness report and approved implementation in two pull requests. **Only PR-1 (attendance approvals) is authorized to begin;** PR-2 starts only after PR-1 is reviewed and the Owner explicitly authorizes continuing.
+
+- **D-1 (PR-2, policy recalculation): approved with conditions.**
+  - Only the next revision of an eligible policy that has no later revision.
+  - Effective date at most 62 days in the past.
+  - At most 500 affected Person-days (provisional, pending performance verification).
+  - No change to historical session-rule fields or evidence; bindings stay prospective only.
+  - The preview detects stale policy, evidence and affected-day state; otherwise fail closed and report the blocker.
+- **D-2: approved.** Allocation decisions and AT85 are deferred to a separately authorized **Phase 4.6C**, recorded as a **mandatory outstanding dependency for full Phase 4 acceptance** (ROADMAP §3). 4.6B does not imply that UNSCHEDULED or AMBIGUOUS time is resolved.
+- **D-3: approved.** Separation of duties covers MANUAL, CORRECTION and VOID actors, including correction-request deciders; historical and unverifiable self-link restrictions apply; an ORGANIZATION override needs the authorized permission and an audited reason; never self-approval through an override.
+- **D-4: approved.** A blocked approval discloses only exception identifiers the caller is independently authorized to view; never counts, protected details or the existence of hidden exceptions through error differences.
+- **Additional defaults approved:** a hash change invalidates APPROVED and REJECTED decisions; reopen moves APPROVED or REJECTED to PENDING; rejection enforces the historical self rule and separation of duties applies to approval; 4.6B is API-only.
+- **Verification:** existing thresholds and mandatory checks unchanged; local verification and automatic CI; an independent security review of the actual changes (Critical, High and Medium findings fixed before merge readiness); targeted performance diagnostics against the baseline, especially approval-invalidation overhead in the derivation consumer; performance gates are not weakened or closed without reference-hardware evidence; synthetic data only.
+- **Unchanged:** the repository stays public; testing expenditure $0; no deployment; no manual GitHub Actions runs; no merge without separate approval; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four mandatory performance gates stay open; 4.6C and 4.8 not begun.
+- **Record:** BATCH-4.6B-NOTES.md.
+
+## 0aa. PR #60 final acceptance: Owner decisions (2026-12-14)
+
+The Owner reviewed the PR-1 report (PR #60) and decided:
+
+1. **D-4, narrow exception: accepted.** A blocked response can indirectly reveal that an undisclosed blocking condition exists. Hidden exception identifiers, counts, ownership and details are never revealed. This is an explicit, narrow exception to the §0z D-4 wording ("never ... the existence of hidden exceptions through error differences"); it covers only `BLOCKING_EXCEPTIONS` with an empty or partial `exceptionIds` and the list's `settled: false`.
+2. **D-3 author set: confirmed.** MANUAL, CORRECTION and VOID evidence actors. Resolving or dismissing an exception, or rejecting a correction request, without changing evidence does not by itself create authorship. Verified (and tested) that these actions cannot bypass an invalidation or conflict rule: they are status-only writes; every decision re-checks blockers, and a reopened blocker invalidates; accepting a request makes the decider an author and invalidates through recomputation.
+3. **Volunteer assignments: `NOT_FOUND`.** A decision on a volunteer assignment-day returns the same per-item `NOT_FOUND` and audit as a day that does not exist (the previously approved indistinguishable response). The database guard's independent volunteer refusal is unchanged.
+4. **Database override: API-only, recorded.** Scope coverage and the ORGANIZATION override authority are enforced at every application entry point (approve and reject decide through one path; an idempotent replay writes nothing and re-checks current coverage, age protection, self links and disclosed exception visibility; reopen requires ORGANIZATION `attendance.reopen`). The database does not enforce them; the residual direct-SQL risk is recorded under **B13-5** and the production database-role-separation gate. No database-level enforcement is claimed.
+5. **Pending recomputation: not settled.** A previously approved assignment-day whose Person-day has a pending recompute request is not eligible for downstream final approval (4.9) or payroll consumption (Phase 6), even though its stored approval row says APPROVED. Only a _settled_ day (APPROVED, current FULL hash and version, no pending recompute, no open blocking exception) may be consumed. The list exposes `recomputePending` and `settled`; a repeated decision returns `ATTENDANCE_RECOMPUTE_PENDING`, never `ALREADY_*`.
+
+- **Unchanged:** PR #60 is not merged; PR-2 not begun; no deployment; no manual GitHub Actions runs; repository public; $0 testing; PR #50, TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates unchanged.
+- **Record:** BATCH-4.6B-NOTES.md (§2 "Settled", §3, R1, R3, R4, R6, R7, R9); API-CONTRACTS §9, §11.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

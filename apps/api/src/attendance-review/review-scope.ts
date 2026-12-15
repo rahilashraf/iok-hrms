@@ -179,3 +179,22 @@ export function personInProgramOnDateSql(
       AND ${reliableProgramSql('pa', tz, date)} = ${programId}::uuid
       AND ${covered})`;
 }
+
+/**
+ * Batch 4.6B: SQL boolean, `c` covers the assignment `alias` on the date `d` as an approval unit
+ * (P4-D17, AT36, AT87). ORGANIZATION covers every assignment-day. Otherwise the assignment must be
+ * in effect on the date (`assignmentValidOnDateSql`; CANCELLED never counts) and covered on that
+ * date: PROGRAM by its single reliable, non-reconstructed program on the date (a transfer day or
+ * unknown context fails closed), ASSIGNED_PEOPLE by supervision in force on the date (a supervisor
+ * appointed afterwards never covers it).
+ */
+export function assignmentDayCoveredSql(
+  c: Coverage,
+  alias: string,
+  tz: string,
+  d: Prisma.Sql,
+): Prisma.Sql {
+  if (c.org) return Prisma.sql`TRUE`;
+  if (!reaches(c)) return Prisma.sql`FALSE`;
+  return Prisma.sql`(${assignmentValidOnDateSql(alias, d)} AND ${pairCoveredSql(c, alias, tz, d)})`;
+}
