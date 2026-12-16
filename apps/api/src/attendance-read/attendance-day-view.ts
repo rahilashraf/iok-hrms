@@ -62,7 +62,7 @@ export interface AllocationRow {
   readonly sessionId: string;
   readonly start: number;
   readonly end: number;
-  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED';
+  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED' | 'DECIDED';
   readonly assignmentId: string | null;
   /** The occurrence's frozen published program (NULL for UNSCHEDULED). */
   readonly programId: string | null;
@@ -304,7 +304,9 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
       overlapAuthorizationIds: a.overlapAuthorizationIds.filter((id) =>
         authorizationVisible(id, a.localDate),
       ),
-      ambiguous: a.ambiguous,
+      // Phase 4.6C (review M1): on a DECIDED piece, `ambiguous` says another assignment could
+      // have received the time, usually in another program: FULL readers only.
+      ambiguous: full ? a.ambiguous : false,
     })),
     sessions: full
       ? f.sessions.filter((s) => s.ownerDate === f.date).map(fullSession)

@@ -116,6 +116,8 @@ export const ERROR_DEFINITIONS: Readonly<Record<ErrorCode, ErrorDefinition>> = {
   RECALCULATION_BUSY: { status: 409, title: 'Another recalculation is running' },
   ATTENDANCE_POLICY_CHANGED: { status: 409, title: 'Attendance policy changed' },
   RECOVERY_BREAKS_VOIDED: { status: 409, title: 'Recovery would drop voided breaks' },
+  ALLOCATION_NOT_APPLICABLE: { status: 409, title: 'Allocation not applicable' },
+  ATTENDANCE_RECOMPUTE_PENDING: { status: 409, title: 'Attendance recomputation pending' },
   ATTENDANCE_NUMBER_UNAVAILABLE: { status: 409, title: 'Attendance number unavailable' },
   ATTENDANCE_NUMBER_EXHAUSTED: { status: 409, title: 'No attendance numbers left' },
   ATTENDANCE_NUMBER_REQUIRED: { status: 409, title: 'Attendance number required' },

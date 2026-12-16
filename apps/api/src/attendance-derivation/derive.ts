@@ -1,3 +1,4 @@
+import { contextAt } from '../attendance/assignment-context.js';
 import { resolveFromFacts } from '../attendance/policy-resolution.js';
 import { localDate as localDateOf } from '../common/local-date.js';
 import { createHash } from 'node:crypto';
@@ -5,6 +6,7 @@ import { type Canonical, derivationHash, iso } from './canonical-hash.js';
 import type {
   AuthorizationFact,
   BreakClass,
+  DecisionFact,
   SegmentFact,
   SessionFact,
   StoredAllocation,
@@ -69,12 +71,24 @@ export const ALLOCATION_DECISIONS_INPUT = { schema: 1, items: [] as Canonical[] 
 export type DerivedState = 'FULL' | 'PROVISIONAL' | 'UNDERIVABLE';
 export type AssignmentDayState = DerivedState | 'PHYSICAL_ONLY';
 
+/** Phase 4.6C: the target of a DECIDED allocation, resolved at the piece's instants. */
+export interface DecidedTarget {
+  readonly id: string;
+  readonly assignmentId: string;
+  readonly programId: string;
+  readonly policyRevisionId: string;
+  /** C4: the target's resolved break classification; null keeps breaks UNCLASSIFIED. */
+  readonly classification: BreakClass | null;
+}
+
 export interface AllocationRow {
   readonly ownerDate: string;
   readonly localDate: string;
   readonly sessionId: string;
-  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED';
+  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED' | 'DECIDED';
   readonly segment: SegmentFact | null;
+  /** Phase 4.6C: set for DECIDED only. */
+  readonly decision: DecidedTarget | null;
   readonly start: number;
   readonly end: number;
   readonly netMs: number;
@@ -269,13 +283,119 @@ const allocationCanonical = (a: AllocationRow): Canonical => ({
   overlapAuthorizationIds: [...a.overlapAuthorizationIds],
   ambiguous: a.ambiguous,
   declaredAssignmentId: a.declaredAssignmentId,
+  // Phase 4.6C: present on DECIDED rows only, so every other row hashes exactly as before.
+  ...(a.decision
+    ? {
+        decision: {
+          id: a.decision.id,
+          assignmentId: a.decision.assignmentId,
+          programId: a.decision.programId,
+          policyRevisionId: a.decision.policyRevisionId,
+        },
+      }
+    : {}),
 });
 
 const allocationOrder = (x: AllocationRow, y: AllocationRow) =>
   x.start - y.start ||
   x.end - y.end ||
   x.role.localeCompare(y.role) ||
-  (x.segment?.key ?? '').localeCompare(y.segment?.key ?? '');
+  (x.segment?.key ?? '').localeCompare(y.segment?.key ?? '') ||
+  (x.decision?.id ?? '').localeCompare(y.decision?.id ?? '');
+
+/**
+ * Phase 4.6C: the instants strictly inside `[start, end)` where the organization-local date
+ * changes (policy revisions, bindings and assignment dates change only there).
+ */
+function dateChanges(start: number, end: number, timeZone: string): number[] {
+  const out: number[] = [];
+  const HOUR = 3_600_000;
+  let t = start;
+  let d = localDateOf(new Date(start), timeZone);
+  while (t < end) {
+    const next = Math.min(t + HOUR, end);
+    const nd = localDateOf(new Date(next), timeZone);
+    if (nd !== d) {
+      let lo = t;
+      let hi = next;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (localDateOf(new Date(mid), timeZone) === d) lo = mid;
+        else hi = mid;
+      }
+      if (hi < end) out.push(hi);
+      d = nd;
+    }
+    t = next;
+  }
+  return out;
+}
+
+/** Phase 4.6C: the instants where the decision's target's recorded context changes. */
+function contextChanges(inputs: WindowInputs, d: DecisionFact): number[] {
+  const facts = inputs.policyFacts.assignments.get(d.assignmentId);
+  if (!facts) return [];
+  return facts.intervals.flatMap((i) =>
+    [i.validFrom, i.validTo].flatMap((x) => (x === null ? [] : [x.getTime()])),
+  );
+}
+
+/**
+ * Phase 4.6C: the decision's target at instant `t`, or null when it may not receive timed time
+ * there (C3 volunteer, not ACTIVE or not in effect, no TIMED policy, unreliable context). Constant
+ * between consecutive {@link dateChanges} and {@link contextChanges} instants.
+ */
+function decidedTargetAt(inputs: WindowInputs, d: DecisionFact, t: number): DecidedTarget | null {
+  const a = inputs.assignments.get(d.assignmentId);
+  if (!a || a.volunteer) return null;
+  const date = localDateOf(new Date(t), inputs.timeZone);
+  const r = resolveFromFacts(inputs.policyFacts, d.assignmentId, date, new Date(t));
+  if (!r.ok || r.resolution.mode !== 'TIMED') return null;
+  const facts = inputs.policyFacts.assignments.get(d.assignmentId);
+  const ctx = facts ? contextAt(facts.intervals, new Date(t)) : null;
+  if (!ctx || ctx.kind !== 'KNOWN') return null;
+  return {
+    id: d.id,
+    assignmentId: d.assignmentId,
+    programId: ctx.programId,
+    policyRevisionId: r.resolution.revisionId,
+    classification: r.resolution.rules.breaks?.classification ?? null,
+  };
+}
+
+/**
+ * Phase 4.6C ("eligible throughout"): a decision applies only when its target may receive timed
+ * time at every instant of its whole interval; otherwise none of it applies (fail closed) and
+ * its time stays unscheduled, flagged.
+ */
+function decisionApplicable(inputs: WindowInputs, d: DecisionFact): boolean {
+  const points = [...dateChanges(d.start, d.end, inputs.timeZone), ...contextChanges(inputs, d)];
+  return cut({ start: d.start, end: d.end }, points).every(
+    (p) => decidedTargetAt(inputs, d, p.start) !== null,
+  );
+}
+
+/** Phase 4.6C: the hashed decision input (the Q3 empty input when there is none). */
+function decisionsInput(
+  decisions: readonly DecisionFact[],
+  applicable: (d: DecisionFact) => boolean,
+): Canonical {
+  if (decisions.length === 0) return ALLOCATION_DECISIONS_INPUT;
+  return {
+    schema: 1,
+    items: [...decisions]
+      .sort((x, y) => x.start - y.start || x.id.localeCompare(y.id))
+      .map((d) => ({
+        id: d.id,
+        assignmentId: d.assignmentId,
+        sessionId: d.sessionId,
+        ownerDate: d.ownerDate,
+        startAt: iso(d.start),
+        endAt: iso(d.end),
+        applicable: applicable(d),
+      })),
+  };
+}
 
 /** Which of the Person's assignments could receive unscheduled time at `t` (P4-D15)? */
 function candidates(inputs: WindowInputs, t: number): { known: number; unknown: number } {
@@ -352,6 +472,15 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
   let breakMixed = 0;
   let breakUnclassified = 0;
   const unpaidPersonLevel: Interval[] = [];
+  const applicability = new Map<string, boolean>();
+  const applicable = (d: DecisionFact): boolean => {
+    let v = applicability.get(d.id);
+    if (v === undefined) {
+      v = decisionApplicable(inputs, d);
+      applicability.set(d.id, v);
+    }
+    return v;
+  };
 
   for (const session of closed) {
     const span = { start: session.start, end: session.end };
@@ -431,6 +560,7 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
           sessionId: session.id,
           role: r.seg.role,
           segment: r.seg,
+          decision: null,
           start: m.p.start,
           end: m.p.end,
           netMs: m.p.end - m.p.start - unpaid,
@@ -468,9 +598,12 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
       }
     }
 
-    // Unscheduled time: the session minus every TIMED allocation (P4-D15; never attributed).
+    // Unscheduled time: the session minus every TIMED allocation (P4-D15; never attributed
+    // automatically). Phase 4.6C: a current, applicable allocation decision gives the part of it
+    // that it covers to its target (DECIDED); everything else stays UNSCHEDULED or AMBIGUOUS.
     const allocated = union(raw.map((r) => r.piece));
-    for (const u of subtract([span], allocated)) {
+    const decided: { p: Interval; target: DecidedTarget }[] = [];
+    const pushOpen = (u: Interval, inapplicable: boolean) => {
       const c = candidates(inputs, u.start);
       const ambiguous = c.known + c.unknown >= 2;
       const inBreak = measure(intersect([u], breaks));
@@ -480,6 +613,7 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
         sessionId: session.id,
         role: 'UNSCHEDULED',
         segment: null,
+        decision: null,
         start: u.start,
         end: u.end,
         netMs: u.end - u.start - (orgClass === 'UNPAID' ? inBreak : 0),
@@ -491,32 +625,126 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
         ambiguous,
         declaredAssignmentId: session.declaredAssignmentId,
       });
+      const type = ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE';
       exceptions.push({
-        type: ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE',
+        type,
         localDate: date,
         derivationOwnerDate: date,
-        dedupe: dedupeKey(
-          ambiguous ? 'AMBIGUOUS_ALLOCATION' : 'UNSCHEDULED_ATTENDANCE',
-          session.id,
-          iso(u.start),
-          iso(u.end),
-        ),
+        // An inapplicable decision is a new cause (a new key): it is raised even where the plain
+        // unscheduled time was dismissed earlier (fail closed).
+        dedupe: inapplicable
+          ? dedupeKey(type, session.id, iso(u.start), iso(u.end), 'DECISION_INAPPLICABLE')
+          : dedupeKey(type, session.id, iso(u.start), iso(u.end)),
         details: {
           startAt: iso(u.start),
           endAt: iso(u.end),
           declared: session.declaredAssignmentId !== null,
+          ...(inapplicable ? { decisionInapplicable: true } : {}),
         },
         sessionId: session.id,
         ownerProgramId: null,
       });
+    };
+    for (const u of subtract([span], allocated)) {
+      const decs = inputs.decisions.filter((d) => d.start < u.end && u.start < d.end);
+      if (decs.length === 0) {
+        pushOpen(u, false);
+        continue;
+      }
+      // Elementary pieces: decision bounds, local date changes and target context changes.
+      const points = boundaries(
+        decs.map((d) => ({ start: d.start, end: d.end })),
+        [
+          ...dateChanges(u.start, u.end, inputs.timeZone),
+          ...decs.flatMap((d) => contextChanges(inputs, d)),
+        ],
+      );
+      type Outcome =
+        | { kind: 'DECIDED'; target: DecidedTarget; localDate: string }
+        | { kind: 'OPEN'; inapplicable: boolean };
+      const outcomes: { p: Interval; o: Outcome }[] = cut(u, points).map((p) => {
+        const covering = decs.filter((d) => d.start <= p.start && p.end <= d.end);
+        // Current decisions never overlap (database guard); should two ever cover one instant,
+        // nothing is chosen (fail closed).
+        const only = covering.length === 1 ? covering[0]! : null;
+        if (only && applicable(only)) {
+          const target = decidedTargetAt(inputs, only, p.start);
+          if (target) {
+            return {
+              p,
+              o: {
+                kind: 'DECIDED',
+                target,
+                localDate: localDateOf(new Date(p.start), inputs.timeZone),
+              },
+            };
+          }
+        }
+        return { p, o: { kind: 'OPEN', inapplicable: covering.length > 0 } };
+      });
+      const sameOutcome = (x: Outcome, y: Outcome) =>
+        x.kind === 'DECIDED' && y.kind === 'DECIDED'
+          ? x.localDate === y.localDate &&
+            x.target.id === y.target.id &&
+            x.target.programId === y.target.programId &&
+            x.target.policyRevisionId === y.target.policyRevisionId &&
+            x.target.classification === y.target.classification
+          : x.kind === 'OPEN' && y.kind === 'OPEN' && x.inapplicable === y.inapplicable;
+      const merged: { p: Interval; o: Outcome }[] = [];
+      for (const x of outcomes) {
+        const last = merged[merged.length - 1];
+        if (last && last.p.end === x.p.start && sameOutcome(last.o, x.o)) {
+          merged[merged.length - 1] = { p: { start: last.p.start, end: x.p.end }, o: last.o };
+        } else merged.push(x);
+      }
+      for (const { p, o } of merged) {
+        if (o.kind === 'OPEN') {
+          pushOpen(p, o.inapplicable);
+          continue;
+        }
+        const c = candidates(inputs, p.start);
+        const inBreak = measure(intersect([p], breaks));
+        const cls = o.target.classification;
+        allocations.push({
+          ownerDate: date,
+          localDate: o.localDate,
+          sessionId: session.id,
+          role: 'DECIDED',
+          segment: null,
+          decision: o.target,
+          start: p.start,
+          end: p.end,
+          netMs: p.end - p.start - (cls === 'UNPAID' ? inBreak : 0),
+          paidBreakMs: cls === 'PAID' ? inBreak : 0,
+          unpaidBreakMs: cls === 'UNPAID' ? inBreak : 0,
+          unclassifiedBreakMs: cls === null ? inBreak : 0,
+          overlapStatus: 'NONE',
+          overlapAuthorizationIds: [],
+          ambiguous: c.known + c.unknown >= 2,
+          declaredAssignmentId: session.declaredAssignmentId,
+        });
+        decided.push({ p, target: o.target });
+      }
     }
 
     // Person-level break classification, piece by piece (AT79, Q5).
-    const allocCuts = boundaries(raw.map((r) => r.piece));
+    const allocCuts = boundaries([...raw.map((r) => r.piece), ...decided.map((x) => x.p)]);
     for (const b of breaks) {
       for (const p of cut(b, allocCuts)) {
         const covering = raw.filter((r) => overlaps(r.piece, p));
         const len = p.end - p.start;
+        // Phase 4.6C (C4): break time in decided time follows the target's resolved policy;
+        // with no classification it stays UNCLASSIFIED (never assumed unpaid).
+        const decidedCover = covering.length === 0 ? decided.find((x) => overlaps(x.p, p)) : null;
+        if (decidedCover) {
+          const cls = decidedCover.target.classification;
+          if (cls === 'UNPAID') {
+            breakUnpaid += len;
+            unpaidPersonLevel.push(p);
+          } else if (cls === 'PAID') breakPaid += len;
+          else breakUnclassified += len;
+          continue;
+        }
         if (covering.length === 0) {
           if (orgClass === 'UNPAID') {
             breakUnpaid += len;
@@ -656,7 +884,12 @@ function deriveOwner(inputs: WindowInputs, date: string): OwnerDayResult {
       policyRevisionId: p.policyRevisionId,
       confirmation: inputs.confirmations.get(p.occurrenceId) ?? null,
     })),
-    allocationDecisions: ALLOCATION_DECISIONS_INPUT,
+    // Phase 4.6C: the current decisions overlapping the day's closed sessions, with whether each
+    // applies; a day without any keeps the versioned empty input (its hash is unchanged).
+    allocationDecisions: decisionsInput(
+      inputs.decisions.filter((d) => closed.some((c) => d.start < c.end && c.start < d.end)),
+      applicable,
+    ),
     outputs: { ...result, allocations: allocations.map(allocationCanonical) },
   });
   return {
@@ -690,6 +923,25 @@ interface AggregateAllocation {
 }
 
 function fromFresh(a: AllocationRow): AggregateAllocation | null {
+  if (a.decision) {
+    return {
+      ownerDate: a.ownerDate,
+      localDate: a.localDate,
+      sessionId: a.sessionId,
+      assignmentId: a.decision.assignmentId,
+      segmentKeyOrFingerprint: `decision:${a.decision.id}`,
+      segmentStart: a.start,
+      segmentEnd: a.end,
+      policyRevisionId: a.decision.policyRevisionId,
+      start: a.start,
+      end: a.end,
+      netMs: a.netMs,
+      paidBreakMs: a.paidBreakMs,
+      unpaidBreakMs: a.unpaidBreakMs,
+      overlapStatus: a.overlapStatus,
+      overlapAuthorizationIds: a.overlapAuthorizationIds,
+    };
+  }
   if (!a.segment) return null;
   return {
     ownerDate: a.ownerDate,
@@ -711,7 +963,28 @@ function fromFresh(a: AllocationRow): AggregateAllocation | null {
 }
 
 function fromStored(a: StoredAllocation): AggregateAllocation | null {
-  if (a.role === 'UNSCHEDULED' || a.assignmentId === null || a.segmentFingerprint === null) {
+  if (a.role === 'DECIDED' && a.assignmentId !== null && a.allocationDecisionId !== null) {
+    // The same values `fromFresh` gives a DECIDED row (the hashes match whichever window runs).
+    return {
+      ownerDate: a.ownerDate,
+      localDate: a.localDate,
+      sessionId: a.sessionId,
+      assignmentId: a.assignmentId,
+      segmentKeyOrFingerprint: `decision:${a.allocationDecisionId}`,
+      segmentStart: a.start,
+      segmentEnd: a.end,
+      policyRevisionId: a.policyRevisionId,
+      start: a.start,
+      end: a.end,
+      netMs: a.netMs,
+      paidBreakMs: a.paidBreakMs,
+      unpaidBreakMs: a.unpaidBreakMs,
+      overlapStatus: a.overlapStatus,
+      overlapAuthorizationIds: a.overlapAuthorizationIds,
+    };
+  }
+  if (a.role !== 'ORIGINAL' && a.role !== 'COVERAGE') return null;
+  if (a.assignmentId === null || a.segmentFingerprint === null) {
     return null;
   }
   return {
@@ -731,6 +1004,19 @@ function fromStored(a: StoredAllocation): AggregateAllocation | null {
     overlapStatus: a.overlapStatus,
     overlapAuthorizationIds: a.overlapAuthorizationIds,
   };
+}
+
+/** Phase 4.6C: the assignment-day decision input, from its DECIDED allocations. */
+function assignmentDecisionsInput(allocs: readonly AggregateAllocation[]): Canonical {
+  const ids = [
+    ...new Set(
+      allocs
+        .map((a) => a.segmentKeyOrFingerprint)
+        .filter((k) => k.startsWith('decision:'))
+        .map((k) => k.slice('decision:'.length)),
+    ),
+  ].sort();
+  return ids.length === 0 ? ALLOCATION_DECISIONS_INPUT : { schema: 1, items: ids };
 }
 
 /**
@@ -926,7 +1212,8 @@ export function deriveWindow(
           policyRevisionId: p.policyRevisionId,
           confirmation: inputs.confirmations.get(p.occurrenceId) ?? null,
         })),
-        allocationDecisions: ALLOCATION_DECISIONS_INPUT,
+        // Phase 4.6C: the decisions this assignment-day's DECIDED time applies (else Q3 empty).
+        allocationDecisions: assignmentDecisionsInput(aAllocs),
         outputs,
       });
       assignmentDays.push({

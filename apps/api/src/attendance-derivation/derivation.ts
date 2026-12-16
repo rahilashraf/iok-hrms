@@ -153,7 +153,7 @@ async function insertAllocations(
       coverage_revision, release_requests, segment_start_at, segment_end_at, segment_fingerprint,
       fingerprint_version, policy_revision_id, start_at, end_at, net_ms, paid_break_ms,
       unpaid_break_ms, unclassified_break_ms, overlap_status, overlap_authorization_ids,
-      ambiguous, declared_assignment_id, derivation_version, created_at)
+      ambiguous, declared_assignment_id, derivation_version, created_at, allocation_decision_id)
     SELECT x.id, ${personId}::uuid, ${ownerDate}::date, x.local_date, x.session_id,
       x.role::attendance_allocation_role, x.assignment_id, x.program_id, x.occurrence_id,
       x.occurrence_revision, x.coverage_assignment_id, x.coverage_revision, x.release_requests::jsonb,
@@ -162,14 +162,15 @@ async function insertAllocations(
       x.policy_revision_id, x.start_at, x.end_at, x.net_ms, x.paid_break_ms, x.unpaid_break_ms,
       x.unclassified_break_ms, x.overlap_status::attendance_overlap_status,
       CASE WHEN x.auth_ids = '' THEN ARRAY[]::uuid[] ELSE string_to_array(x.auth_ids, ',')::uuid[] END,
-      x.ambiguous, x.declared_assignment_id, ${DERIVATION_VERSION}::smallint, ${at}::timestamptz
+      x.ambiguous, x.declared_assignment_id, ${DERIVATION_VERSION}::smallint, ${at}::timestamptz,
+      x.allocation_decision_id
     FROM unnest(
       ${col(() => uuid7(at.getTime()))}::uuid[],
       ${col((a) => a.localDate)}::date[],
       ${col((a) => a.sessionId)}::uuid[],
       ${col((a) => a.role)}::text[],
-      ${col((a) => a.segment?.assignmentId ?? null)}::uuid[],
-      ${col((a) => a.segment?.programId ?? null)}::uuid[],
+      ${col((a) => a.segment?.assignmentId ?? a.decision?.assignmentId ?? null)}::uuid[],
+      ${col((a) => a.segment?.programId ?? a.decision?.programId ?? null)}::uuid[],
       ${col((a) => a.segment?.occurrenceId ?? null)}::uuid[],
       ${col((a) => a.segment?.occurrenceRevision ?? null)}::int[],
       ${col((a) => a.segment?.coverageAssignmentId ?? null)}::uuid[],
@@ -178,7 +179,7 @@ async function insertAllocations(
       ${col((a) => (a.segment ? new Date(a.segment.start) : null))}::timestamptz[],
       ${col((a) => (a.segment ? new Date(a.segment.end) : null))}::timestamptz[],
       ${col((a) => a.segment?.fingerprint.toString('hex') ?? null)}::text[],
-      ${col((a) => (a.segment && a.segment.resolution.ok ? a.segment.resolution.revisionId : null))}::uuid[],
+      ${col((a) => (a.segment && a.segment.resolution.ok ? a.segment.resolution.revisionId : (a.decision?.policyRevisionId ?? null)))}::uuid[],
       ${col((a) => new Date(a.start))}::timestamptz[],
       ${col((a) => new Date(a.end))}::timestamptz[],
       ${col((a) => a.netMs)}::bigint[],
@@ -188,12 +189,13 @@ async function insertAllocations(
       ${col((a) => a.overlapStatus)}::text[],
       ${col((a) => a.overlapAuthorizationIds.join(','))}::text[],
       ${col((a) => a.ambiguous)}::boolean[],
-      ${col((a) => a.declaredAssignmentId)}::uuid[]
+      ${col((a) => a.declaredAssignmentId)}::uuid[],
+      ${col((a) => a.decision?.id ?? null)}::uuid[]
     ) AS x(id, local_date, session_id, role, assignment_id, program_id, occurrence_id,
            occurrence_revision, coverage_assignment_id, coverage_revision, release_requests,
            segment_start_at, segment_end_at, fingerprint, policy_revision_id, start_at, end_at,
            net_ms, paid_break_ms, unpaid_break_ms, unclassified_break_ms, overlap_status, auth_ids,
-           ambiguous, declared_assignment_id)`;
+           ambiguous, declared_assignment_id, allocation_decision_id)`;
 }
 
 /** One statement for every assignment-day of the window (never deleted; upserted). */

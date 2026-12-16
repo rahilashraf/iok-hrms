@@ -109,8 +109,10 @@ export interface StoredAllocation {
   readonly ownerDate: string;
   readonly localDate: string;
   readonly sessionId: string;
-  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED';
+  readonly role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED' | 'DECIDED';
   readonly assignmentId: string | null;
+  /** Phase 4.6C: the decision a DECIDED allocation applies. */
+  readonly allocationDecisionId: string | null;
   readonly occurrenceId: string | null;
   readonly coverageAssignmentId: string | null;
   readonly segmentStart: number | null;
@@ -131,6 +133,22 @@ export interface AssignmentFact {
   readonly startDate: string;
   readonly endDate: string | null;
   readonly status: string;
+  /** Phase 4.6C (C3): a volunteer engagement's assignment never receives allocation decisions. */
+  readonly volunteer: boolean;
+}
+
+/**
+ * Phase 4.6C: a CURRENT allocating decision (no successor, an assignment) of the Person whose
+ * interval overlaps the window's owner sessions. Decisions are written under the Person lock the
+ * derivation holds, so they need no watermark.
+ */
+export interface DecisionFact {
+  readonly id: string;
+  readonly assignmentId: string;
+  readonly sessionId: string;
+  readonly ownerDate: string;
+  readonly start: number;
+  readonly end: number;
 }
 
 export interface WindowInputs {
@@ -162,6 +180,8 @@ export interface WindowInputs {
     { readonly id: string; readonly status: 'CONFIRMED' | 'FLAGGED' }
   >;
   readonly storedAllocations: readonly StoredAllocation[];
+  /** Phase 4.6C: current allocating decisions overlapping the owner dates' sessions. */
+  readonly decisions: readonly DecisionFact[];
   /** Stored day states for center − 3 … center + 3 (absent: no row). */
   readonly storedDayStates: ReadonlyMap<string, string>;
   readonly assignments: ReadonlyMap<string, AssignmentFact>;
@@ -313,10 +333,11 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   // Every assignment of the Person (any status): segment policies, unscheduled-time candidates
   // (AMBIGUOUS_ALLOCATION) and the assignment inputs hashed per assignment-day (Q7).
   const assignmentRows = await tx.$queryRaw<
-    { id: string; start_date: Date; end_date: Date | null; status: string }[]
+    { id: string; start_date: Date; end_date: Date | null; status: string; volunteer: boolean }[]
   >`
-    SELECT id, start_date, end_date, status::text AS status FROM assignments
-    WHERE person_id = ${personId}::uuid ORDER BY id`;
+    SELECT a.id, a.start_date, a.end_date, a.status::text AS status, (g.kind = 'VOLUNTEER') AS volunteer
+    FROM assignments a JOIN engagements g ON g.id = a.engagement_id
+    WHERE a.person_id = ${personId}::uuid ORDER BY a.id`;
   const assignments = new Map(
     assignmentRows.map((a) => [
       a.id,
@@ -325,6 +346,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
         startDate: fromDbDate(a.start_date),
         endDate: a.end_date ? fromDbDate(a.end_date) : null,
         status: a.status,
+        volunteer: a.volunteer,
       },
     ]),
   );
@@ -553,8 +575,9 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       owner_date: Date;
       local_date: Date;
       session_id: string;
-      role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED';
+      role: 'ORIGINAL' | 'COVERAGE' | 'UNSCHEDULED' | 'DECIDED';
       assignment_id: string | null;
+      allocation_decision_id: string | null;
       occurrence_id: string | null;
       coverage_assignment_id: string | null;
       segment_start_at: Date | null;
@@ -570,7 +593,8 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
       overlap_authorization_ids: string[];
     }[]
   >`
-    SELECT owner_date, local_date, session_id, role::text AS role, assignment_id, occurrence_id,
+    SELECT owner_date, local_date, session_id, role::text AS role, assignment_id,
+           allocation_decision_id, occurrence_id,
            coverage_assignment_id, segment_start_at, segment_end_at, segment_fingerprint,
            policy_revision_id, start_at, end_at, net_ms, paid_break_ms, unpaid_break_ms,
            overlap_status::text AS overlap_status, overlap_authorization_ids
@@ -583,6 +607,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     sessionId: r.session_id,
     role: r.role,
     assignmentId: r.assignment_id,
+    allocationDecisionId: r.allocation_decision_id,
     occurrenceId: r.occurrence_id,
     coverageAssignmentId: r.coverage_assignment_id,
     segmentStart: r.segment_start_at ? ms(r.segment_start_at) : null,
@@ -597,6 +622,40 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     overlapStatus: r.overlap_status,
     overlapAuthorizationIds: [...r.overlap_authorization_ids].sort(),
   }));
+  // Phase 4.6C: the current allocating decisions overlapping the owner dates' sessions (the
+  // derivation applies them to whatever unscheduled time they still overlap, whichever session
+  // now holds it: a replacement keeps a still-applicable decision, B-17).
+  const ownerSessions = sessions.filter((s) => owners.includes(s.ownerDate));
+  const decisions: DecisionFact[] =
+    ownerSessions.length === 0
+      ? []
+      : (
+          await tx.$queryRaw<
+            {
+              id: string;
+              assignment_id: string;
+              session_id: string;
+              owner_date: Date;
+              start_at: Date;
+              end_at: Date;
+            }[]
+          >`
+            SELECT d.id, d.assignment_id, d.session_id, d.owner_date, d.start_at, d.end_at
+            FROM attendance_allocation_decisions d
+            WHERE d.person_id = ${personId}::uuid AND d.assignment_id IS NOT NULL
+              AND d.start_at < ${new Date(Math.max(...ownerSessions.map((s) => s.end ?? s.horizon)))}::timestamptz
+              AND d.end_at > ${new Date(Math.min(...ownerSessions.map((s) => s.start)))}::timestamptz
+              AND NOT EXISTS (SELECT 1 FROM attendance_allocation_decisions n
+                              WHERE n.supersedes_decision_id = d.id)
+            ORDER BY d.start_at, d.id`
+        ).map((d) => ({
+          id: d.id,
+          assignmentId: d.assignment_id,
+          sessionId: d.session_id,
+          ownerDate: fromDbDate(d.owner_date),
+          start: ms(d.start_at),
+          end: ms(d.end_at),
+        }));
   // Stored day states, existing assignment-days and the presence work the owners need, in one
   // statement.
   const facts2 = await tx.$queryRaw<{ kind: string; local_date: Date; value: string | null }[]>`
@@ -639,6 +698,7 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     presence,
     confirmations,
     storedAllocations,
+    decisions,
     storedDayStates,
     assignments,
     policyFacts,

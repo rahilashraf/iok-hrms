@@ -183,14 +183,15 @@ model User {
   attendancePinsSet       AttendanceIdentity[]   @relation("AttendancePinSetter")
   attendancePinsSuspended AttendanceIdentity[]   @relation("AttendancePinSuspender")
 
-  attendanceEventsEntered        AttendanceEvent[]             @relation("AttendanceEventActor")
-  attendanceExceptionsResolved   AttendanceException[]         @relation("AttendanceExceptionResolver")
-  attendanceCorrectionsRequested AttendanceCorrectionRequest[] @relation("AttendanceCorrectionRequester")
-  attendanceCorrectionsDecided   AttendanceCorrectionRequest[] @relation("AttendanceCorrectionDecider")
-  attendanceApprovalsDecided     AttendanceApproval[]          @relation("AttendanceApprovalDecider")
+  attendanceEventsEntered        AttendanceEvent[]              @relation("AttendanceEventActor")
+  attendanceExceptionsResolved   AttendanceException[]          @relation("AttendanceExceptionResolver")
+  attendanceCorrectionsRequested AttendanceCorrectionRequest[]  @relation("AttendanceCorrectionRequester")
+  attendanceCorrectionsDecided   AttendanceCorrectionRequest[]  @relation("AttendanceCorrectionDecider")
+  attendanceApprovalsDecided     AttendanceApproval[]           @relation("AttendanceApprovalDecider")
   attendanceRecalculations       AttendanceRecalculation[]
-  attendanceApprovalsChanged     AttendanceApproval[]          @relation("AttendanceApprovalLastActor")
+  attendanceApprovalsChanged     AttendanceApproval[]           @relation("AttendanceApprovalLastActor")
   attendanceApprovalRevisions    AttendanceApprovalRevision[]
+  attendanceAllocationDecisions  AttendanceAllocationDecision[]
 
   @@map("users")
 }
@@ -847,18 +848,19 @@ model Person {
   kioskAuthAttempts      KioskAuthAttempt[]
   kioskSecurityEvents    KioskSecurityEvent[]
 
-  attendanceEvents             AttendanceEvent[]
-  timedSessions                TimedSession[]
-  sessionBreaks                SessionBreak[]
-  attendanceExceptions         AttendanceException[]
-  attendanceCorrectionRequests AttendanceCorrectionRequest[]
-  recomputeRequests            AttendanceRecomputeRequest[]
-  attendanceDays               AttendanceDay[]
-  presenceConfirmations        AttendancePresenceConfirmation[]
-  attendanceAllocations        AttendanceAllocation[]
-  attendanceDayAssignments     AttendanceDayAssignment[]
-  attendanceApprovals          AttendanceApproval[]
-  attendanceRecalculationDays  AttendanceRecalculationDay[]
+  attendanceEvents              AttendanceEvent[]
+  timedSessions                 TimedSession[]
+  sessionBreaks                 SessionBreak[]
+  attendanceExceptions          AttendanceException[]
+  attendanceCorrectionRequests  AttendanceCorrectionRequest[]
+  recomputeRequests             AttendanceRecomputeRequest[]
+  attendanceDays                AttendanceDay[]
+  presenceConfirmations         AttendancePresenceConfirmation[]
+  attendanceAllocations         AttendanceAllocation[]
+  attendanceDayAssignments      AttendanceDayAssignment[]
+  attendanceApprovals           AttendanceApproval[]
+  attendanceRecalculationDays   AttendanceRecalculationDay[]
+  attendanceAllocationDecisions AttendanceAllocationDecision[]
 
   @@index([nameKey], map: "persons_name_key_idx")
   @@index([status], map: "persons_status_idx")
@@ -1103,8 +1105,9 @@ model Assignment {
   /// Phase 4, Batch 4.1A: the position and program over time (written by database triggers).
   contextHistory AssignmentContextHistory[]
 
-  declaredAttendanceEvents AttendanceEvent[]
-  presenceConfirmations    AttendancePresenceConfirmation[]
+  declaredAttendanceEvents      AttendanceEvent[]
+  presenceConfirmations         AttendancePresenceConfirmation[]
+  attendanceAllocationDecisions AttendanceAllocationDecision[]
 
   @@unique([id, personId], map: "assignments_id_person_key")
   @@index([personId, status, endDate], map: "assignments_person_idx")
@@ -2822,6 +2825,7 @@ enum AttendanceRecomputeReason {
   RECALCULATION
   OVERLAP_AUTHORIZED
   POLICY_CHANGED
+  ALLOCATION_DECISION
 
   @@map("attendance_recompute_reason")
 }
@@ -2923,9 +2927,10 @@ model TimedSession {
   unresolvedEvent      AttendanceEvent?         @relation("TimedSessionUnresolved", fields: [unresolvedEventId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_unresolved_event_id_fkey")
   sessionRulesRevision AttendancePolicyRevision @relation("TimedSessionRules", fields: [sessionRulesRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "timed_sessions_session_rules_revision_id_fkey")
 
-  breaks      SessionBreak[]
-  exceptions  AttendanceException[]
-  allocations AttendanceAllocation[]
+  breaks              SessionBreak[]
+  exceptions          AttendanceException[]
+  allocations         AttendanceAllocation[]
+  allocationDecisions AttendanceAllocationDecision[]
 
   @@index([personId, startAt], map: "timed_sessions_person_idx")
   @@index([localDate, personId], map: "timed_sessions_date_idx")
@@ -3096,6 +3101,8 @@ enum AttendanceAllocationRole {
   ORIGINAL
   COVERAGE
   UNSCHEDULED
+  /// Phase 4.6C: formerly unscheduled time attributed through a current allocation decision.
+  DECIDED
 
   @@map("attendance_allocation_role")
 }
@@ -3142,10 +3149,13 @@ model AttendanceAllocation {
   declaredAssignmentId    String?                  @map("declared_assignment_id") @db.Uuid
   derivationVersion       Int                      @map("derivation_version") @db.SmallInt
   createdAt               DateTime                 @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Phase 4.6C: the decision a DECIDED allocation applies.
+  allocationDecisionId    String?                  @map("allocation_decision_id") @db.Uuid
 
-  person         Person                    @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_person_id_fkey")
-  session        TimedSession              @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_session_id_fkey")
-  policyRevision AttendancePolicyRevision? @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_policy_revision_id_fkey")
+  person         Person                        @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_person_id_fkey")
+  decision       AttendanceAllocationDecision? @relation(fields: [allocationDecisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_decision_fkey")
+  session        TimedSession                  @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_session_id_fkey")
+  policyRevision AttendancePolicyRevision?     @relation(fields: [policyRevisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocations_policy_revision_id_fkey")
 
   @@index([personId, ownerDate], map: "attendance_allocations_owner_idx")
   @@index([personId, localDate], map: "attendance_allocations_date_idx")
@@ -3482,4 +3492,35 @@ model AttendanceRecalculationDay {
   @@id([recalculationId, personId, localDate], map: "attendance_recalculation_days_pkey")
   @@index([personId, localDate], map: "attendance_recalculation_days_person_idx")
   @@map("attendance_recalculation_days")
+}
+
+/// Phase 4.6C PR-1: append-only reviewer decisions allocating unscheduled or ambiguous timed
+/// attendance (ARCHITECTURE §7.2; DATA-MODEL §6). A superseding decision with no assignment
+/// revokes. Guarded by triggers (BATCH-4.6C-NOTES.md).
+model AttendanceAllocationDecision {
+  id                   String               @id @db.Uuid
+  personId             String               @map("person_id") @db.Uuid
+  sessionId            String               @map("session_id") @db.Uuid
+  ownerDate            DateTime             @map("owner_date") @db.Date
+  startAt              DateTime             @map("start_at") @db.Timestamptz(3)
+  endAt                DateTime             @map("end_at") @db.Timestamptz(3)
+  assignmentId         String?              @map("assignment_id") @db.Uuid
+  reason               String               @db.VarChar(500)
+  decidedById          String               @map("decided_by_id") @db.Uuid
+  decidedAt            DateTime             @map("decided_at") @db.Timestamptz(3)
+  supersedesDecisionId String?              @unique(map: "attendance_allocation_decisions_supersedes_key") @map("supersedes_decision_id") @db.Uuid
+  correlationId        String?              @map("correlation_id") @db.VarChar(128)
+  createdXid           Unsupported("xid8")? @map("created_xid")
+
+  person       Person                        @relation(fields: [personId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocation_decisions_person_id_fkey")
+  session      TimedSession                  @relation(fields: [sessionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocation_decisions_session_id_fkey")
+  assignment   Assignment?                   @relation(fields: [assignmentId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocation_decisions_assignment_id_fkey")
+  decidedBy    User                          @relation(fields: [decidedById], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocation_decisions_decided_by_id_fkey")
+  supersedes   AttendanceAllocationDecision? @relation("AttendanceAllocationDecisionChain", fields: [supersedesDecisionId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "attendance_allocation_decisions_supersedes_fkey")
+  supersededBy AttendanceAllocationDecision? @relation("AttendanceAllocationDecisionChain")
+  allocations  AttendanceAllocation[]
+
+  @@index([personId, ownerDate], map: "attendance_allocation_decisions_person_idx")
+  @@index([personId, startAt, endAt], map: "attendance_allocation_decisions_interval_idx")
+  @@map("attendance_allocation_decisions")
 }

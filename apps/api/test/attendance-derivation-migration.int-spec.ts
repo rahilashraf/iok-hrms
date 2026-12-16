@@ -161,6 +161,11 @@ describe('Batch 4.5A attendance derivation migration (PostgreSQL)', () => {
     expect(await db.$queryRaw`SELECT invariant FROM attendance_invariant_violations`).toEqual([]);
 
     // The completed consumer derives the upgraded pending request (physical generation 2 now).
+    // Today's consumer reads tables added by later migrations (4.6C allocation decisions), so the
+    // remaining migrations are deployed first, as a real deployment would; the 4.5A assertions
+    // above ran against the schema exactly through 4.5A, and none of the later migrations touches
+    // the pending request.
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     const clock = new ManualClock(Date.now());
     const consumer = new PhysicalRecomputeJob(db as unknown as PrismaService, clock, 50);
     const outcome = await consumer.run();
@@ -176,7 +181,6 @@ describe('Batch 4.5A attendance derivation migration (PostgreSQL)', () => {
     expect(day).toEqual({ s: 'FULL', net: 0n, hash_len: 32 });
     expect(await db.$queryRaw`SELECT invariant FROM attendance_invariant_violations`).toEqual([]);
 
-    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
     const { stdout } = await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
       env,
       cwd: process.cwd(),
