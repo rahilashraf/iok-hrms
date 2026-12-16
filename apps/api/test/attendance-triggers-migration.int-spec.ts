@@ -79,7 +79,7 @@ describe('Batch 4.5B-1 recompute reasons migration (PostgreSQL)', () => {
 
     await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
 
-    // The rows are unchanged; the enum gained exactly the two values, in order.
+    // The rows are unchanged; the enum gained exactly the later values (4.5B-1, 4.6B and 4.6C), in order.
     expect(
       await db.$queryRaw`
         SELECT id, person_id, local_date, reason::text, source_ref, created_at, processed_at,
@@ -96,6 +96,7 @@ describe('Batch 4.5B-1 recompute reasons migration (PostgreSQL)', () => {
       'RECALCULATION',
       'OVERLAP_AUTHORIZED',
       'POLICY_CHANGED',
+      'ALLOCATION_DECISION',
     ]);
     const index = await db.$queryRaw<{ def: string }[]>`
       SELECT indexdef AS def FROM pg_indexes

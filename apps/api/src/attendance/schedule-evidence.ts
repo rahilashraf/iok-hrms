@@ -256,7 +256,8 @@ export async function upsertRequests(
     | 'OVERLAP_AUTHORIZED'
     | 'OVERLAP_REVOKED'
     | 'ASSIGNMENT_CHANGED'
-    | 'POLICY_CHANGED',
+    | 'POLICY_CHANGED'
+    | 'ALLOCATION_DECISION',
   sourceRef: string | null,
   at: Date,
 ): Promise<number> {

@@ -440,6 +440,9 @@ describe('Phase 2 acceptance gaps (PostgreSQL)', () => {
       // requested (counts and dates; no pay, duration, approval decision or timesheet).
       'attendance_recalculations',
       'attendance_recalculation_days',
+      // Phase 4.6C PR-1 (authorized): append-only allocation decisions (an interval and a target
+      // assignment; no pay, duration total, approval decision or timesheet).
+      'attendance_allocation_decisions',
     ]);
     const laterThanScheduling =
       /(payroll|pay_|_pay\b|wage|salary|compensation|hourly|earning|stipend|attendance|clock_in|clock_out|timesheet|leave_|_leave\b|volunteer_hours|service_hours|ossd)/i;

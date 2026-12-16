@@ -1,5 +1,11 @@
 import { Controller, Get, Header, HttpCode, Post, Res } from '@nestjs/common';
 import {
+  type AttendanceAllocationDecisionHistory,
+  type AttendanceAllocationDecisionHistoryQuery,
+  attendanceAllocationDecisionHistoryQuerySchema,
+  type AttendanceAllocationDecisionRequest,
+  attendanceAllocationDecisionRequestSchema,
+  type AttendanceAllocationDecisionResult,
   type AttendanceApproval,
   type AttendanceApprovalList,
   type AttendanceApprovalListQuery,
@@ -49,6 +55,7 @@ import {
   ValidatedParams,
   ValidatedQuery,
 } from '../common/validation/zod-validation.pipe.js';
+import { AllocationDecisionsService } from './allocation-decisions.service.js';
 import { AttendanceApprovalsService } from './attendance-approvals.service.js';
 import { AttendanceExceptionsService } from './attendance-exceptions.service.js';
 import { CorrectionAcceptanceService } from './correction-acceptance.service.js';
@@ -266,5 +273,42 @@ export class AttendanceApprovalsController {
     @ValidatedBody(attendanceApprovalReopenSchema) body: AttendanceApprovalReopen,
   ): Promise<AttendanceApproval> {
     return this.approvals.reopen(auth, p.id, body);
+  }
+}
+
+/**
+ * Phase 4.6C PR-1: allocation decisions (API-CONTRACTS §5b; OPEN-DECISIONS §0ac). The guard only
+ * checks that the permission is held at some scope; the service requires ORGANIZATION.
+ */
+@Controller('attendance')
+export class AllocationDecisionsController {
+  constructor(private readonly decisions: AllocationDecisionsService) {}
+
+  @Post('allocation-decisions')
+  @RequirePermissionsForResource('attendance.manage')
+  async record(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedBody(attendanceAllocationDecisionRequestSchema)
+    body: AttendanceAllocationDecisionRequest,
+    @IdempotencyKeyHeader() key: string | null,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<AttendanceAllocationDecisionResult> {
+    const result = await this.decisions.record(auth, body, key);
+    res.status(result.status);
+    res.setHeader('Cache-Control', 'no-store');
+    if (result.replayed) res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
+    return result.body;
+  }
+
+  @Get('people/:id/allocation-decisions')
+  @RequirePermissionsForResource('attendance.read')
+  @Header('Cache-Control', 'no-store')
+  history(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedQuery(attendanceAllocationDecisionHistoryQuerySchema)
+    q: AttendanceAllocationDecisionHistoryQuery,
+  ): Promise<AttendanceAllocationDecisionHistory> {
+    return this.decisions.history(auth, p.id, q);
   }
 }

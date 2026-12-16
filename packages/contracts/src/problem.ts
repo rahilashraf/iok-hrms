@@ -193,6 +193,15 @@ export const ERROR_CODES = [
   'ATTENDANCE_POLICY_CHANGED',
   /** A standalone recovery would drop break pairs that a CLOCK_IN void voided (C-2). */
   'RECOVERY_BREAKS_VOIDED',
+  // Phase 4.6C PR-1: allocation decisions (API-CONTRACTS §5b).
+  /**
+   * The interval is not currently unscheduled or ambiguous time of the Person, the target cannot
+   * receive it at every instant, or a current decision already covers it (supersede that one).
+   * Deliberately non-disclosing about the target assignment.
+   */
+  'ALLOCATION_NOT_APPLICABLE',
+  /** The Person-day is waiting for recomputation; read the day again once it is current. */
+  'ATTENDANCE_RECOMPUTE_PENDING',
   /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
   /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */

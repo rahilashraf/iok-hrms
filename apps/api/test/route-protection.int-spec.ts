@@ -136,6 +136,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'POST /api/v1/attendance/recalculations': 'perm:attendance.policies.manage',
   'GET /api/v1/attendance/recalculations': 'any:attendance.read|attendance.policies.manage',
   'GET /api/v1/attendance/recalculations/:id': 'any:attendance.read|attendance.policies.manage',
+  // Phase 4.6C PR-1: allocation decisions (ORGANIZATION scope, MFA, self links and age
+  // protection decided by the service; the database re-checks the decision rules).
+  'POST /api/v1/attendance/allocation-decisions': 'resource:attendance.manage',
+  'GET /api/v1/attendance/people/:id/allocation-decisions': 'resource:attendance.read',
   // Phase 3, Batch 3.1A: core scheduling (templates, duties, revisions). Reads and writes
   // declare the permission for a resource; reach and age protection are decided in SQL.
   'GET /api/v1/schedules/templates': 'resource:schedules.read',
@@ -428,6 +432,10 @@ describe('route protection', () => {
     // Still no timesheet route.
     const attendanceRecalculation =
       /^(POST \/api\/v1\/attendance\/recalculations(\/preview)?|GET \/api\/v1\/attendance\/recalculations(\/:id)?)$/;
+    // Phase 4.6C PR-1 (authorized, OPEN-DECISIONS §0ac): allocation decisions (record, history).
+    // Still no timesheet route.
+    const attendanceAllocation =
+      /^(POST \/api\/v1\/attendance\/allocation-decisions|GET \/api\/v1\/attendance\/people\/:id\/allocation-decisions)$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -447,7 +455,8 @@ describe('route protection', () => {
             !attendanceReview.test(r) &&
             !attendanceCorrection.test(r) &&
             !attendanceApproval.test(r) &&
-            !attendanceRecalculation.test(r),
+            !attendanceRecalculation.test(r) &&
+            !attendanceAllocation.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

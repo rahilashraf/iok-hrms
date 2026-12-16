@@ -40,7 +40,13 @@ export const ATTENDANCE_ASSIGNMENT_DAY_STATES = [
   'FULL',
   'UNDERIVABLE',
 ] as const;
-export const ATTENDANCE_ALLOCATION_ROLES = ['ORIGINAL', 'COVERAGE', 'UNSCHEDULED'] as const;
+/** Phase 4.6C: `DECIDED` is formerly unscheduled time given to an assignment by a decision. */
+export const ATTENDANCE_ALLOCATION_ROLES = [
+  'ORIGINAL',
+  'COVERAGE',
+  'UNSCHEDULED',
+  'DECIDED',
+] as const;
 export const ATTENDANCE_OVERLAP_STATUSES = ['NONE', 'AUTHORIZED', 'UNAUTHORIZED'] as const;
 export const ATTENDANCE_SESSION_STATUSES = ['OPEN', 'CLOSED', 'UNRESOLVED'] as const;
 export const ATTENDANCE_EXCEPTION_SEVERITIES = ['INFO', 'REVIEW', 'BLOCKS_APPROVAL'] as const;

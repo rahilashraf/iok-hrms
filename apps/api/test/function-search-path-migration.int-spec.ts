@@ -21,11 +21,12 @@ const HARDENED = 116;
 /**
  * Application functions after every committed migration (the hardening's 116, the 16 pinned
  * functions of 20261209120000_attendance_session_replacement, the 8 of
- * 20261213120000_attendance_approvals and the 5 of 20261215120000_attendance_recalculations).
+ * 20261213120000_attendance_approvals, the 5 of 20261215120000_attendance_recalculations and the
+ * 3 of 20261216130000_attendance_allocation_decisions).
  * A later migration that adds a (pinned) function updates
  * this and the expectations in the check and DEPLOYMENT D-16.
  */
-const INVENTORY = 145;
+const INVENTORY = 148;
 /** Extension member functions (citext 1.6, btree_gist 1.7, plpgsql): a hidden function changes them. */
 const EXTENSIONS =
   'btree_gist 1.7: 188 functions, 264 members; citext 1.6: 47 functions, 89 members; plpgsql 1.0: 3 functions, 4 members';
