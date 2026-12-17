@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -6,7 +6,6 @@ import { localInstant } from '../../src/lib/attendance';
 import { E2E_DATABASE_URL } from '../env';
 import {
   createAccount,
-  db,
   loginViaApi,
   signedInAccount,
   tag,
@@ -14,6 +13,7 @@ import {
   totp,
 } from './fixtures';
 import { publish } from './schedule-world';
+import { bindSyntheticTimedPolicy } from './timed-policy';
 import { addDays, call, customRole, link, scopedAccount, type Signed, today } from './scoped-world';
 
 /**
@@ -47,22 +47,6 @@ export interface AttendanceWorld {
   readonly attendanceNumber: string;
 }
 
-const TIMED_RULES = {
-  rounding: 'NONE',
-  approval: { required: true, blockingExceptionTypes: [] },
-  corrections: { employeeRequestsEnabled: true },
-  recordingMethods: ['KIOSK', 'MANUAL'],
-  kioskActions: ['CLOCK', 'BREAK'],
-  timed: {
-    graceLateMinutes: null,
-    graceEarlyDepartureMinutes: null,
-    earlyArrival: 'UNSCHEDULED',
-    unscheduledTimed: 'FLAG',
-  },
-  breaks: { kioskBreaksEnabled: true, classification: 'UNPAID' },
-  session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
-};
-
 function letters(n = 10): string {
   return Array.from({ length: n }, () => String.fromCharCode(97 + randomInt(26))).join('');
 }
@@ -71,56 +55,6 @@ function at(date: string, time: string): string {
   const instant = localInstant(date, time);
   if (!instant.ok) throw new Error(`fixture time ${date} ${time} is ${instant.reason}`);
   return instant.iso;
-}
-
-async function bindTimedPolicy(owner: Signed, assignmentIds: readonly string[]): Promise<void> {
-  const policyId = randomUUID();
-  const from = addDays(today, -30);
-  const client = await db().connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(
-      `INSERT INTO attendance_policies (id, name, created_by_id) VALUES ($1, $2, $3)`,
-      [policyId, `Synthetic attendance policy ${tag()}`, owner.account.id],
-    );
-    await client.query(
-      `INSERT INTO attendance_policy_revisions
-         (id, policy_id, revision, effective_from, mode, rules, reason, created_by_id)
-       VALUES ($1, $2, 1, $3::date, 'TIMED', $4::jsonb, 'Synthetic e2e fixture', $5)`,
-      [randomUUID(), policyId, from, JSON.stringify(TIMED_RULES), owner.account.id],
-    );
-    for (const assignmentId of assignmentIds) {
-      await client.query(
-        `INSERT INTO attendance_policy_bindings
-           (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
-         VALUES ($1, $2, $3, 'ASSIGNMENT', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-        [randomUUID(), randomUUID(), policyId, assignmentId, from, owner.account.id],
-      );
-    }
-    // A session takes its maximum length from the ORGANIZATION default (as in kiosk-world).
-    const org = await client.query<{ id: string }>('SELECT id FROM organizations LIMIT 1');
-    const orgId = org.rows[0]?.id;
-    if (!orgId) throw new Error('the e2e database has no organization row');
-    const existing = await client.query(
-      `SELECT 1 FROM attendance_policy_bindings
-       WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
-      [orgId],
-    );
-    if (existing.rowCount === 0) {
-      await client.query(
-        `INSERT INTO attendance_policy_bindings
-           (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
-         VALUES ($1, $2, $3, 'ORGANIZATION', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-        [randomUUID(), randomUUID(), policyId, orgId, from, owner.account.id],
-      );
-    }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
 }
 
 /** A manual attendance event recorded by the owner (MANUAL recording method). */
@@ -245,7 +179,7 @@ export async function buildAttendanceWorld(): Promise<AttendanceWorld> {
     startDate: addDays(today, -90),
   });
 
-  await bindTimedPolicy(owner, [asgA.id, asgB.id]);
+  await bindSyntheticTimedPolicy(owner, 'CORRECTIONS_ON', [asgA.id, asgB.id]);
   const identity = await call<{ attendanceNumber: string }>(
     owner,
     'POST',

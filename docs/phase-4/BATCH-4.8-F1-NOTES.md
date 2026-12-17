@@ -11,19 +11,19 @@
 
 ## 1. What is built
 
-| Part                                     | Files                                                                                     |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Pure helpers (formatting, layout, DST)   | `apps/web/src/lib/attendance.ts` (+ `attendance.spec.ts`)                                 |
-| Timeline (three lanes + text lists)      | `apps/web/src/components/attendance/timeline.tsx`                                         |
-| Totals, assignment table, exceptions     | `apps/web/src/components/attendance/day-detail.tsx`                                       |
-| Day navigation                           | `apps/web/src/components/attendance/day-nav.tsx`                                          |
-| My Attendance (`/my-attendance`)         | `components/attendance/my-attendance.tsx`, `app/(app)/my-attendance/page.tsx`             |
-| Correction request ("Something's wrong") | `components/attendance/correction-dialog.tsx`                                             |
-| Kiosk PIN (`/my-attendance/pin`)         | `components/attendance/pin-form.tsx`, `app/(app)/my-attendance/pin/page.tsx`              |
-| Person-day (`/attendance/people/:id`)    | `components/attendance/person-day.tsx`, `app/(app)/attendance/people/[id]/page.tsx`       |
-| Attendance landing (`/attendance`)       | `components/attendance/attendance-home.tsx`, `app/(app)/attendance/page.tsx`              |
-| Navigation                               | `lib/navigation.ts`, `components/shell/sidebar-nav.tsx`; "View attendance" on the profile |
-| Browser tests                            | `apps/web/e2e/attendance.e2e.ts`, `e2e/support/attendance-world.ts`                       |
+| Part                                     | Files                                                                                              |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Pure helpers (formatting, layout, DST)   | `apps/web/src/lib/attendance.ts` (+ `attendance.spec.ts`)                                          |
+| Timeline (three lanes + text lists)      | `apps/web/src/components/attendance/timeline.tsx`                                                  |
+| Totals, assignment table, exceptions     | `apps/web/src/components/attendance/day-detail.tsx`                                                |
+| Day navigation                           | `apps/web/src/components/attendance/day-nav.tsx`                                                   |
+| My Attendance (`/my-attendance`)         | `components/attendance/my-attendance.tsx`, `app/(app)/my-attendance/page.tsx`                      |
+| Correction request ("Something's wrong") | `components/attendance/correction-dialog.tsx`                                                      |
+| Kiosk PIN (`/my-attendance/pin`)         | `components/attendance/pin-form.tsx`, `app/(app)/my-attendance/pin/page.tsx`                       |
+| Person-day (`/attendance/people/:id`)    | `components/attendance/person-day.tsx`, `app/(app)/attendance/people/[id]/page.tsx`                |
+| Attendance landing (`/attendance`)       | `components/attendance/attendance-home.tsx`, `app/(app)/attendance/page.tsx`                       |
+| Navigation                               | `lib/navigation.ts`, `components/shell/sidebar-nav.tsx`; "View attendance" on the profile          |
+| Browser tests                            | `apps/web/e2e/attendance.e2e.ts`, `e2e/support/attendance-world.ts`, `e2e/support/timed-policy.ts` |
 
 Navigation: **My Attendance** (Workforce section) for any `attendance.read` holder, SELF included; **Attendance** (its own section) for `attendance.read` at ORGANIZATION, PROGRAM or ASSIGNED_PEOPLE scope. The Phase 4 placeholder is gone. Visibility is usability only: the API decides every request.
 
@@ -80,6 +80,7 @@ A local time that a daylight-saving change skips or repeats is refused with a re
   - keyboard: day navigation and the dialog (focus inside, Escape returns focus);
   - axe (WCAG 2.0–2.2 A/AA) and no horizontal scrolling at 1440, 768, 390 and 320 px, for the employee, program and owner views and the dialog.
 - **Fixtures.** The attendance policy rows, roles, grants and the account link are inserted as in the existing worlds. Past duties use the API's explicit audited backfill (D5). Derivation is drained by running the API's own built recompute job against the disposable e2e database, because background jobs are disabled under `NODE_ENV=test`.
+- **Shared synthetic policy (`e2e/support/timed-policy.ts`).** The database refuses a policy revision dated on or before any recorded attendance event unless a recalculation created it (D-1). Once this suite records attendance, the kiosk suite (which runs later in the same disposable database) could no longer create its own backdated policy. Both worlds now use one helper: the first call in a run creates both synthetic variants (employee correction requests on and off; the kiosk suite keeps "off", as before), and later calls only add bindings. The kiosk tests are otherwise unchanged.
 
 ## 7. Missing backend dependencies and limitations
 
