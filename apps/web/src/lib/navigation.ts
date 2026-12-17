@@ -29,6 +29,7 @@ import {
   Repeat,
   Send,
   Table2,
+  Timer,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -87,7 +88,7 @@ export interface NavItem {
   /** For modules not built yet: when they arrive. Shown disabled, never as a link. */
   readonly arrives?: string;
   /** `admin`: listed under "Administration"; `workforce`: under "Workforce". */
-  readonly section?: 'admin' | 'workforce' | 'scheduling';
+  readonly section?: 'admin' | 'workforce' | 'scheduling' | 'attendance';
   /** Active only on exactly `href` (an overview whose sub-pages have their own items). */
   readonly exact?: boolean;
   /** Shown only to people whose permissions cover the module (the API still decides). */
@@ -146,6 +147,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
     href: '/my-schedule',
     section: 'workforce',
     visible: (p) => p.has('schedules.read'),
+  },
+  {
+    key: 'my-attendance',
+    label: 'My Attendance',
+    icon: Timer,
+    href: '/my-attendance',
+    section: 'workforce',
+    visible: (p) => p.has('attendance.read'),
   },
   {
     key: 'notifications',
@@ -224,12 +233,16 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'scheduling',
     visible: (p) => p.hasUnit('schedules.publish'),
   },
+  // Phase 4.8 F1: attendance. My Attendance reads the caller's own day (SELF included); the
+  // Attendance area is for readers of other people's attendance (ORGANIZATION, PROGRAM or
+  // supervisor scope). The API decides every request and what each reader sees (FULL/CLIPPED).
   {
     key: 'attendance',
     label: 'Attendance',
     icon: Clock,
-    arrives: 'Phase 4',
-    visible: (p) => p.has('attendance.read'),
+    href: '/attendance',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.read'),
   },
   {
     key: 'volunteers',
@@ -392,6 +405,14 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
       '/scheduling/overlaps': 'Overlaps',
     };
     return [{ label: 'Scheduling' }, { label: page[pathname] ?? 'Scheduling' }];
+  }
+  if (pathname === '/attendance') return [{ label: 'Attendance' }];
+  if (pathname.startsWith('/attendance/people/')) {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Person day' }];
+  }
+  if (pathname === '/my-attendance') return [{ label: 'My attendance' }];
+  if (pathname === '/my-attendance/pin') {
+    return [{ label: 'My attendance', href: '/my-attendance' }, { label: 'Kiosk PIN' }];
   }
   if (pathname === '/workforce') return [{ label: 'Workforce directory' }];
   if (pathname === '/workforce/new') {

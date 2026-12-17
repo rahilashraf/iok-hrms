@@ -1,6 +1,7 @@
-import { randomInt, randomUUID } from 'node:crypto';
-import { db, signedInAccount, tag } from './fixtures';
+import { randomInt } from 'node:crypto';
+import { signedInAccount, tag } from './fixtures';
 import { addDays, call, type Signed, today } from './scoped-world';
+import { bindSyntheticTimedPolicy } from './timed-policy';
 
 /**
  * Synthetic world for the Batch 4.7A kiosk browser tests. Only synthetic data: a synthetic
@@ -19,22 +20,6 @@ export interface KioskWorld {
   readonly attendanceNumber: string;
   readonly pin: string;
 }
-
-const TIMED_RULES = {
-  rounding: 'NONE',
-  approval: { required: true, blockingExceptionTypes: [] },
-  corrections: { employeeRequestsEnabled: false },
-  recordingMethods: ['KIOSK', 'MANUAL'],
-  kioskActions: ['CLOCK', 'BREAK'],
-  timed: {
-    graceLateMinutes: null,
-    graceEarlyDepartureMinutes: null,
-    earlyArrival: 'UNSCHEDULED',
-    unscheduledTimed: 'FLAG',
-  },
-  breaks: { kioskBreaksEnabled: true, classification: 'UNPAID' },
-  session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
-};
 
 function letters(n = 10): string {
   return Array.from({ length: n }, () => String.fromCharCode(97 + randomInt(26))).join('');
@@ -70,55 +55,7 @@ export async function buildKioskWorld(): Promise<KioskWorld> {
     { positionId: position.id, programId: program.id, startDate: addDays(today, -90) },
   );
 
-  const policyId = randomUUID();
-  const from = addDays(today, -30);
-  const client = await db().connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(
-      `INSERT INTO attendance_policies (id, name, created_by_id) VALUES ($1, $2, $3)`,
-      [policyId, `Synthetic kiosk policy ${tag()}`, owner.account.id],
-    );
-    await client.query(
-      `INSERT INTO attendance_policy_revisions
-         (id, policy_id, revision, effective_from, mode, rules, reason, created_by_id)
-       VALUES ($1, $2, 1, $3::date, 'TIMED', $4::jsonb, 'Synthetic e2e fixture', $5)`,
-      [randomUUID(), policyId, from, JSON.stringify(TIMED_RULES), owner.account.id],
-    );
-    await client.query(
-      `INSERT INTO attendance_policy_bindings
-         (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
-       VALUES ($1, $2, $3, 'ASSIGNMENT', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-      [randomUUID(), randomUUID(), policyId, assignment.id, from, owner.account.id],
-    );
-    // A new session takes its maximum length from the ORGANIZATION default (4.3-Q3: no default
-    // is invented). Bind the same synthetic policy there unless the organization already has one.
-    // Note: binding rows are append-only, so this default stays in the disposable e2e database
-    // (recreated by e2e/prepare-db.ts for every run) for the rest of the run. No other browser
-    // suite captures attendance or relies on the organization having no default.
-    const org = await client.query<{ id: string }>('SELECT id FROM organizations LIMIT 1');
-    const orgId = org.rows[0]?.id;
-    if (!orgId) throw new Error('the e2e database has no organization row');
-    const existing = await client.query(
-      `SELECT 1 FROM attendance_policy_bindings
-       WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
-      [orgId],
-    );
-    if (existing.rowCount === 0) {
-      await client.query(
-        `INSERT INTO attendance_policy_bindings
-           (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
-         VALUES ($1, $2, $3, 'ORGANIZATION', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-        [randomUUID(), randomUUID(), policyId, orgId, from, owner.account.id],
-      );
-    }
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  await bindSyntheticTimedPolicy(owner, 'CORRECTIONS_OFF', [assignment.id]);
 
   const identity = await call<{ attendanceNumber: string }>(
     owner,

@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto';
+import { db } from './fixtures';
+import { addDays, type Signed, today } from './scoped-world';
+
+/**
+ * Shared synthetic TIMED attendance policy for the browser suites that need one in force today
+ * (kiosk-world, attendance-world).
+ *
+ * The API only accepts policies that take effect from tomorrow (P4-D34), so the rows are fixture
+ * inserts through the database's own append-only guards. The database also refuses (at commit) a
+ * policy revision whose first day is on or before any recorded attendance event unless a
+ * recalculation created it (D-1). Each suite therefore cannot create its own backdated policy once
+ * an earlier suite in the same run has recorded attendance. Instead, the first call in a run
+ * creates every variant below (before any suite records attendance) and later calls reuse them,
+ * adding only their own bindings, which that check does not cover. The disposable e2e database is
+ * recreated for every run (e2e/prepare-db.ts).
+ */
+export type TimedPolicyVariant = 'CORRECTIONS_OFF' | 'CORRECTIONS_ON';
+
+function rules(variant: TimedPolicyVariant) {
+  return {
+    rounding: 'NONE',
+    approval: { required: true, blockingExceptionTypes: [] },
+    corrections: { employeeRequestsEnabled: variant === 'CORRECTIONS_ON' },
+    recordingMethods: ['KIOSK', 'MANUAL'],
+    kioskActions: ['CLOCK', 'BREAK'],
+    timed: {
+      graceLateMinutes: null,
+      graceEarlyDepartureMinutes: null,
+      earlyArrival: 'UNSCHEDULED',
+      unscheduledTimed: 'FLAG',
+    },
+    breaks: { kioskBreaksEnabled: true, classification: 'UNPAID' },
+    session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
+  };
+}
+
+const VARIANTS: readonly TimedPolicyVariant[] = ['CORRECTIONS_OFF', 'CORRECTIONS_ON'];
+const policyName = (variant: TimedPolicyVariant) => `Synthetic e2e TIMED policy (${variant})`;
+/** Fixed for the run: the policy covers the 30 days before the run started. */
+const FROM = addDays(today, -30);
+/** Arbitrary constant key that serializes fixture policy creation within the e2e database. */
+const LOCK_KEY = 48_01_0001;
+
+/**
+ * Binds the shared synthetic policy of `variant` to each assignment (from 30 days ago), and to the
+ * organization unless it already has an open default: a new session takes its maximum length from
+ * the ORGANIZATION default (4.3-Q3: no default is invented). Binding rows are append-only, so that
+ * default stays for the rest of the run.
+ */
+export async function bindSyntheticTimedPolicy(
+  owner: Signed,
+  variant: TimedPolicyVariant,
+  assignmentIds: readonly string[],
+): Promise<void> {
+  const client = await db().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock($1)', [LOCK_KEY]);
+    const ids = new Map<TimedPolicyVariant, string>();
+    for (const v of VARIANTS) {
+      const found = await client.query<{ id: string }>(
+        `SELECT id FROM attendance_policies WHERE name = $1`,
+        [policyName(v)],
+      );
+      let id = found.rows[0]?.id;
+      if (!id) {
+        id = randomUUID();
+        await client.query(
+          `INSERT INTO attendance_policies (id, name, created_by_id) VALUES ($1, $2, $3)`,
+          [id, policyName(v), owner.account.id],
+        );
+        await client.query(
+          `INSERT INTO attendance_policy_revisions
+             (id, policy_id, revision, effective_from, mode, rules, reason, created_by_id)
+           VALUES ($1, $2, 1, $3::date, 'TIMED', $4::jsonb, 'Synthetic e2e fixture', $5)`,
+          [randomUUID(), id, FROM, JSON.stringify(rules(v)), owner.account.id],
+        );
+      }
+      ids.set(v, id);
+    }
+    const policyId = ids.get(variant);
+    if (!policyId) throw new Error(`no synthetic policy for ${variant}`);
+
+    for (const assignmentId of assignmentIds) {
+      await client.query(
+        `INSERT INTO attendance_policy_bindings
+           (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
+         VALUES ($1, $2, $3, 'ASSIGNMENT', $4, $5::date, 'Synthetic e2e fixture', $6)`,
+        [randomUUID(), randomUUID(), policyId, assignmentId, FROM, owner.account.id],
+      );
+    }
+    const org = await client.query<{ id: string }>('SELECT id FROM organizations LIMIT 1');
+    const orgId = org.rows[0]?.id;
+    if (!orgId) throw new Error('the e2e database has no organization row');
+    const existing = await client.query(
+      `SELECT 1 FROM attendance_policy_bindings
+       WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
+      [orgId],
+    );
+    if (existing.rowCount === 0) {
+      await client.query(
+        `INSERT INTO attendance_policy_bindings
+           (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
+         VALUES ($1, $2, $3, 'ORGANIZATION', $4, $5::date, 'Synthetic e2e fixture', $6)`,
+        [randomUUID(), randomUUID(), policyId, orgId, FROM, owner.account.id],
+      );
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
