@@ -20,6 +20,7 @@ export function SidebarNav({
   const main = items.filter((i) => i.href && !i.section);
   const workforce = items.filter((i) => i.href && i.section === 'workforce');
   const scheduling = items.filter((i) => i.href && i.section === 'scheduling');
+  const attendance = items.filter((i) => i.href && i.section === 'attendance');
   const admin = items.filter((i) => i.href && i.section === 'admin');
   const link = (item: NavItem) => {
     const active = isActive(item.href ?? '/', pathname, item.exact);
@@ -66,6 +67,12 @@ export function SidebarNav({
         <div>
           {heading('Scheduling')}
           <ul className="space-y-1">{scheduling.map(link)}</ul>
+        </div>
+      ) : null}
+      {attendance.length > 0 ? (
+        <div>
+          {heading('Attendance')}
+          <ul className="space-y-1">{attendance.map(link)}</ul>
         </div>
       ) : null}
       {admin.length > 0 ? (

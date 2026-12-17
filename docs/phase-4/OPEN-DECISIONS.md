@@ -832,6 +832,18 @@ The Owner authorized PR-1 after PR #61 merged (main `174804c`) and approved the 
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner authorization; PR #50 unchanged; Phase 4.8 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 - **Record:** BATCH-4.6C-NOTES.md; API-CONTRACTS §5b; TEST-AND-ACCEPTANCE-PLAN AT85; ATTENDANCE-POLICY-ENGINE §6.
 
+## 0ad. Phase 4.8 attendance frontend: readiness decisions G1–G4 APPROVED; F1 AUTHORIZED (2026-12-17)
+
+After PR #63 merged (main `5102b0e`), the Owner approved the recommended readiness decisions and authorized **F1 (attendance foundation and day views)** only:
+
+- **G1 (APPROVED):** the already-specified daily attendance and timesheet read APIs are implemented in a separate backend batch **A1**, not in F1. Until then the frontend builds no daily list, dashboard or timesheet.
+- **G2 (APPROVED):** an optional `personId` filter is added to the existing approvals list in A1, preserving historical scope and protected-Person privacy.
+- **G3 (APPROVED):** a read-only `GET /me/attendance/correction-requests`, restricted to the authenticated employee's own requests, is added in A1. Until then the frontend shows no employee correction-request history.
+- **G4 (APPROVED):** the proposed exception-linking action is **deferred**; Phase 4.8 uses the existing resolve and dismiss workflows only.
+- **F1 scope:** activate the Attendance navigation; typed API helpers and formatting; the Person-day detail page; the day timeline (expected duties, physical sessions, presence); scheduled and worked time shown separately; exception indicators only where the API returns them; My Attendance (today and any day); the employee correction-request form; the self-service kiosk PIN form; loading, empty, error, unavailable and stale states. The API stays authoritative: the UI shows exactly the FULL or CLIPPED data the API returns and reconstructs nothing.
+- **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; A1, F2–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
+- **Record:** BATCH-4.8-F1-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

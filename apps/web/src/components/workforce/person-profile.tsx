@@ -9,7 +9,18 @@ import {
   personLifecycleResponseSchema,
   type WorkContact,
 } from '@iok/contracts';
-import { ArrowLeft, Mail, Pencil, Phone, Plus, Power, Star, Trash2, UserCog } from 'lucide-react';
+import {
+  ArrowLeft,
+  Clock,
+  Mail,
+  Pencil,
+  Phone,
+  Plus,
+  Power,
+  Star,
+  Trash2,
+  UserCog,
+} from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useState } from 'react';
@@ -100,9 +111,21 @@ export function PersonProfile({ id }: { id: string }) {
         }
         description={primaryEmail ? primaryEmail.value : undefined}
         actions={
-          canManage && p.status !== 'MERGED' ? (
-            <LifecycleAction person={p} onDone={changed} />
-          ) : null
+          <>
+            {/* Phase 4.8 F1: the API decides whether this Person's attendance is visible. */}
+            {perms.hasUnit('attendance.read') && p.status !== 'MERGED' ? (
+              <Link
+                href={`/attendance/people/${p.id}`}
+                className="inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-muted"
+              >
+                <Clock aria-hidden className="size-4" />
+                View attendance
+              </Link>
+            ) : null}
+            {canManage && p.status !== 'MERGED' ? (
+              <LifecycleAction person={p} onDone={changed} />
+            ) : null}
+          </>
         }
       />
       {notice ? (
