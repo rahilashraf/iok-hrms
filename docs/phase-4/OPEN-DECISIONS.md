@@ -805,7 +805,7 @@ The Owner authorized PR-2 after PR #60 merged (main `71d5868`, post-merge CI pas
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; PR #50 unchanged; 4.6C and 4.8 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open. The 500 Person-day limit stays **provisional**: the development-machine measurements in BATCH-4.6B-PR2-NOTES §6 are not reference-hardware evidence.
 - **Record:** BATCH-4.6B-PR2-NOTES.md; API-CONTRACTS §10.1; ATTENDANCE-POLICY-ENGINE §6.
 
-## 0ac. Phase 4.6C PR-1 (allocation decisions, API only): AUTHORIZED (2026-12-16)
+## 0ac. Phase 4.6C PR-1 (allocation decisions, API only): AUTHORIZED (2026-12-16), MERGED (PR #62)
 
 The Owner authorized PR-1 after PR #61 merged (main `174804c`) and approved the readiness defaults C1–C5 without change:
 
@@ -824,11 +824,11 @@ The Owner authorized PR-1 after PR #61 merged (main `174804c`) and approved the 
   - **Settled binding.** A request is bound to the Person-day `derivationVersion` and `derivationHash` (FULL or PROVISIONAL) the reviewer saw; a pending recomputation refuses it (`409 ATTENDANCE_RECOMPUTE_PENDING`), so decisions are made only against a settled day.
 - **Database backstop:** append-only decisions (no UPDATE, DELETE or TRUNCATE); READ COMMITTED only; the Person lock; inside a CLOSED session of the Person on the owner date (allocating decisions); the C2 window against `decided_at`; C1 link history (`attendance_account_ever_linked`, which also fails closed on unattributed history); an ACTIVE, non-volunteer assignment of the Person in effect on the interval's dates; linear supersession of the current head with the same Person and interval; no overlapping current allocating decisions; a pending recompute request for the owner date. DECIDED allocation rows need the derivation flag, a current decision that contains them, an eligible TIMED target and their own local date, and may overlap no other allocation of the Person at commit (deferred constraint trigger). `attendance_approval_authored` counts decision recorders (C1).
 - **API-only (B13-5 residual, the production database-role-separation gate):** ORGANIZATION scope, MFA, age protection, the real date behind `decided_at`, the "unscheduled or ambiguous time only" and "TIMED throughout" checks (the dry run; the guard checks assignment status and dates, the derivation re-checks the rest and fails closed).
-- **Open items for Owner decision (not blocking PR-1; current behaviour fails closed or matches existing reads):**
-  - **OD-4.6C-1:** the C2 window applies to revocations too, so a decision whose owner date is older than 62 days can no longer be revoked or replaced through the API. Keep, or allow revocation outside the window?
-  - **OD-4.6C-2:** the history read has no self-link check (like the attendance-day read). Keep, or refuse self-reads?
-  - **OD-4.6C-3:** when a later schedule publication covers part of a decided interval, the decision applies only to the remaining unscheduled part without a dedicated exception. Add an exception?
-  - **OD-4.6C-4:** recording and history are ORGANIZATION-only (R2). Widening to program reviewers needs a rule on cross-program visibility.
+- **Owner decisions (2026-12-16, PR #62 merge review): APPROVED.** Each confirms the behaviour merged in PR #62; no application logic changed.
+  - **OD-4.6C-1:** keep the 62-day historical limit for every decision row, **including supersession and revocation**: a decision whose owner date is more than 62 days in the past can no longer be revoked or replaced through the API. No special override in PR-1.
+  - **OD-4.6C-2:** authorized **self-reads** of the decision history are allowed, consistent with the existing attendance read permissions (ORGANIZATION `attendance.read`, MFA, age protection, protected-read audit). Self-decisions and self-approval remain prohibited (C1).
+  - **OD-4.6C-3:** when a later schedule publication covers part of an allocated interval, the decision applies **only to the time that remains unscheduled**. The complete decision history is preserved. No new exception type and no API expansion without separate approval. Applicability check and its limitations: BATCH-4.6C-NOTES §9.
+  - **OD-4.6C-4:** allocation-decision recording and history stay restricted to **ORGANIZATION-wide** authority; no program-scoped access.
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner authorization; PR #50 unchanged; Phase 4.8 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 - **Record:** BATCH-4.6C-NOTES.md; API-CONTRACTS §5b; TEST-AND-ACCEPTANCE-PLAN AT85; ATTENDANCE-POLICY-ENGINE §6.
 

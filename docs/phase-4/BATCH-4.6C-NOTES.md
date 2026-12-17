@@ -1,6 +1,6 @@
 # Phase 4.6C PR-1 — Allocation decisions (API only)
 
-**Status:** implemented on `feature/phase-4-batch-4.6c-allocation-decisions` (Draft PR). Awaiting review and separate Owner merge approval. **No deployment is authorized.** Phase 4.8 and any frontend are **not** started.
+**Status:** merged to `main` (PR #62, squash commit `bbd05e5`) with separate Owner authorization. **No deployment is authorized.** Phase 4.8 and any frontend are **not** started. Owner decisions OD-4.6C-1 to 4 (merge review): §9.
 
 **Authority:** the Owner's 4.6C PR-1 authorization and decisions C1–C5 (OPEN-DECISIONS §0ac). **Contract:** API-CONTRACTS §5b. **Acceptance:** AT85 (TEST-AND-ACCEPTANCE-PLAN). **Deployment:** DEPLOYMENT §4, "Allocation decisions".
 
@@ -68,12 +68,12 @@ Results and the performance comparison: §8 and the PR description.
 ## 7. Residual risks and open items
 
 - **R1 (B13-5):** a direct SQL writer with table privileges can choose `decided_at` (the C2 window) and bypass ORGANIZATION scope, MFA and age protection; the guard checks the assignment's status and dates but not that the time is unscheduled or that the target is TIMED throughout (the derivation re-checks both and fails closed, so such a decision attributes nothing). Closed only by the production database-role separation (TF3, D-10).
-- **R2:** program-scoped reviewers cannot decide allocations (ORGANIZATION only). Widening needs an Owner decision on what a program reviewer may see of cross-program time.
+- **R2 (decided, OD-4.6C-4):** program-scoped reviewers cannot decide or read allocation decisions (ORGANIZATION only); the Owner kept this restriction.
 - **R3:** a decision whose target later becomes ineligible anywhere in its interval stops applying entirely (fail closed); its time is flagged again under a new key and needs a new decision or a revocation.
 - **R4:** a decision is keyed to its exact interval. If a correction shrinks the session so that the decision now reaches outside it, the decision still applies to the part that remains unscheduled; a superseding decision must name the original interval.
-- **R5 (open decision):** the C2 window applies to every new decision row, including a revocation, so a decision whose owner date is more than 62 days in the past can no longer be revoked or replaced through the API. This follows C2 literally; an Owner decision is needed if old decisions must stay revocable.
-- **R6 (open decision):** the history endpoint is a read; it applies ORGANIZATION `attendance.read`, MFA, age protection and the protected-read audit but no self-link check (a reader linked to the Person sees decisions about their own time). Matches the existing attendance-day read; an Owner decision is needed if self-reads must be refused.
-- **R7:** when a later schedule publication covers part of a decided interval, the decision keeps applying to the part that is still unscheduled (scheduled attribution always wins) and no exception signals the partial application. The day's hash changes and approval is invalidated as for any recompute.
+- **R5 (decided, OD-4.6C-1):** the C2 window applies to every new decision row, including a supersession or revocation, so a decision whose owner date is more than 62 days in the past can no longer be revoked or replaced through the API. The Owner kept this limit; no override.
+- **R6 (decided, OD-4.6C-2):** the history endpoint is a read; it applies ORGANIZATION `attendance.read`, MFA, age protection and the protected-read audit but no self-link check (a reader linked to the Person sees decisions about their own time), consistent with the existing attendance reads. The Owner allowed authorized self-reads; self-decisions and self-approval stay prohibited.
+- **R7 (decided, OD-4.6C-3):** when a later schedule publication covers part of a decided interval, the decision keeps applying to the part that is still unscheduled (scheduled attribution always wins) and no exception signals the partial application. The day's hash changes and approval is invalidated as for any recompute.
 - **R8 (B13-5):** the allocation guard's DECIDED branch checks the decision link, the interval and the Person but not the target's program against the context history; the derivation is the only writer of allocation rows and already enforces it. Defence in depth only.
 - **R9:** the session-covered check used by correction and void counts DECIDED rows as attributed time, consistent with attributed-piece semantics (a voided session's DECIDED rows disappear with its recompute).
 - **Unchanged:** TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
@@ -82,19 +82,19 @@ Results and the performance comparison: §8 and the PR description.
 
 Local, synthetic data only, disposable databases (never the shared ones); no GitHub Actions run was triggered manually.
 
-| Check                                                                               | Result                                                                                                           |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| API unit (`vitest.config.ts`)                                                       | 653 / 653 pass (35 derivation tests, golden hashes from `main`)                                                  |
-| Contracts unit                                                                      | 189 / 189 pass                                                                                                   |
-| Allocation-decision integration spec                                                | 29 / 29 pass                                                                                                     |
-| Full API integration (`pnpm run test:integration`, fresh database, final migration) | 133 files, 1934 / 1934 pass                                                                                      |
-| Browser regression (Playwright `e2e` project, own disposable PostgreSQL)            | 171 / 171 pass                                                                                                   |
-| Web unit                                                                            | 185 / 185 pass                                                                                                   |
-| Migration drift (`prisma migrate diff --exit-code`)                                 | no difference                                                                                                    |
-| Function inventory / `search_path` check                                            | 148 functions, all pinned                                                                                        |
-| ESLint (API, contracts) / Prettier (repository)                                     | clean                                                                                                            |
-| Web type check                                                                      | clean (the web does not render allocation roles)                                                                 |
-| Dependency audit (`pnpm audit`)                                                     | 1 critical (vite, dev only) and 1 low (minimatch via eslint), identical on `main`; this PR changes no dependency |
+| Check                                                                               | Result                                                                                                                                                             |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| API unit (`vitest.config.ts`)                                                       | 653 / 653 pass (35 derivation tests, golden hashes from `main`)                                                                                                    |
+| Contracts unit                                                                      | 189 / 189 pass                                                                                                                                                     |
+| Allocation-decision integration spec                                                | 29 / 29 pass                                                                                                                                                       |
+| Full API integration (`pnpm run test:integration`, fresh database, final migration) | 133 files, 1934 / 1934 pass                                                                                                                                        |
+| Browser regression (Playwright `e2e` project, own disposable PostgreSQL)            | 171 / 171 pass                                                                                                                                                     |
+| Web unit                                                                            | 185 / 185 pass                                                                                                                                                     |
+| Migration drift (`prisma migrate diff --exit-code`)                                 | no difference                                                                                                                                                      |
+| Function inventory / `search_path` check                                            | 148 functions, all pinned                                                                                                                                          |
+| ESLint (API, contracts) / Prettier (repository)                                     | clean                                                                                                                                                              |
+| Web type check                                                                      | clean (the web does not render allocation roles)                                                                                                                   |
+| Dependency audit (`pnpm audit`)                                                     | 1 critical (vite, dev only) and 1 low (minimatch via eslint), identical on `main`; this PR changes no dependency (vite later patched to 8.3.7 in a maintenance PR) |
 
 Two existing specs needed adapting to the new enum value and table; see §6.
 
@@ -124,6 +124,27 @@ A temporary diagnostic (not committed) re-derived the same 200 Person-days befor
 | L1: a superseded decision's interval could be re-decided by an overlapping item                          | Low      | Not reachable: items may not overlap, and any item overlapping a superseded decision overlaps its current head  |
 | L2: the allocation guard's `DECIDED` branch does not check program against the context history           | Low      | Documented (R8); the derivation enforces it                                                                     |
 | L3: the history read took the Person row lock                                                            | Low      | Fixed: the read does not lock                                                                                   |
-| Info: history has no self-link check; C2 blocks old revocations; no exception for partial application    | Info     | Open decisions R5–R7 (OPEN-DECISIONS OD-4.6C-1 to 3)                                                            |
+| Info: history has no self-link check; C2 blocks old revocations; no exception for partial application    | Info     | Decided by the Owner: OD-4.6C-1 to 3 (R5–R7)                                                                    |
 
 No Critical or High findings.
+
+## 9. Owner decisions at merge review (2026-12-16)
+
+Recorded in OPEN-DECISIONS §0ac. Each confirms the merged behaviour; no application logic changed.
+
+- **OD-4.6C-1:** the 62-day limit applies to supersession and revocation too; no override (R5).
+- **OD-4.6C-2:** authorized self-reads of the history are allowed, consistent with the existing attendance read permissions; self-decisions and self-approval remain prohibited (R6, C1).
+- **OD-4.6C-3:** a decision applies only to the time that remains unscheduled after a later publication; the full decision history is preserved; no new exception type or API expansion (R7).
+- **OD-4.6C-4:** recording and history stay ORGANIZATION-only (R2).
+
+**OD-4.6C-3 applicability check.** An ORGANIZATION administrator can identify:
+
+- every decision and its chain (current, superseded, revoking; interval, target, recorder, time) with `GET /attendance/people/:id/allocation-decisions`;
+- what a current decision attributes now: the FULL day view lists `DECIDED` allocations (assignment and interval). Each belongs to exactly one current decision by containment, because the database keeps a Person's current allocating decisions from overlapping and every `DECIDED` row inside a current decision. Time a later publication now covers appears as scheduled (`ORIGINAL` or `COVERAGE`) allocation;
+- a decision that does not apply at all: an `UNSCHEDULED_ATTENDANCE` or `AMBIGUOUS_ALLOCATION` exception with `details.decisionInapplicable: true` (exceptions API).
+
+Limitations (reported to the Owner before the merge):
+
+1. The day view does not return the decision id on a `DECIDED` piece; the link is inferred by interval containment, which is unambiguous.
+2. A partial application is not flagged; it shows as `DECIDED` pieces covering less than the decision's interval (accepted by OD-4.6C-3).
+3. Allocation rows are replaced on every recompute, so the derivation keeps only current applicability. What a since-superseded decision attributed, or what a decision attributed before a later publication, is not stored as derivation history; traces remain in superseded exceptions (read-only history), the decision history and the audit log.
