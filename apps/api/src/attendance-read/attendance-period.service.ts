@@ -281,12 +281,16 @@ export class AttendancePeriodService {
         },
         {
           isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
-          // Bounded pages (≤ 10 timesheets of ≤ 31 days, ≤ 100 day rows): explicit, not the default 5 s.
+          // Pages return ≤ 10 timesheets of ≤ 31 days or ≤ 100 day rows; explicit, not the default 5 s.
           maxWait: 10_000,
           timeout: 30_000,
         },
       );
     } catch (e) {
+      // A read that outran its bound (P2028) is the generic 503, never a 500.
+      if ((e as { code?: unknown }).code === 'P2028') {
+        throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+      }
       if (!(e instanceof DeniedRead)) throw e;
       await this.authz.recordDenied(auth, ['attendance.read'], e.resource);
       throw forbidden();

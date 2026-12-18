@@ -285,7 +285,8 @@ const myCorrectionCursorSchema = z
     // A real instant only: rejects rolled-over dates such as 02-30 (Date.parse accepts them).
     const at = c.slice(0, 24);
     const t = Date.parse(at);
-    return !Number.isNaN(t) && new Date(t).toISOString() === at;
+    // Year ≥ 2000: no request predates the system (and PostgreSQL rejects year 0).
+    return !Number.isNaN(t) && new Date(t).toISOString() === at && at >= '2000';
   });
 
 export const myAttendanceCorrectionListQuerySchema = z.strictObject({

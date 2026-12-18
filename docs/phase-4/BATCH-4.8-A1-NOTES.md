@@ -50,6 +50,8 @@ No Critical or High findings. Fixed in this PR:
 - **L1:** the own-requests cursor must round-trip as a real instant (a rolled-over `02-30` is `400`, never a `500`).
 - **L2:** pages are filled past any Person the per-date gate drops, and the cursor is always the last Person returned (`keysetPage`).
 
+**Re-review of the fixes:** no Critical, High or Medium. Fixed: a read that outruns its transaction bound (P2028) is the generic `503`, not a `500`; the own-requests cursor year must be ≥ 2000 (year 0 would reach PostgreSQL). Accepted Low (documented): the work per page is bounded by the 30 s transaction timeout rather than by a count of examined Persons; Persons are dropped only if the SQL route and the per-date gate disagree, which they are built not to do. Capping examined Persons would require a cursor naming a dropped Person, which L2 removed.
+
 ## 6. Residuals and gates (unchanged)
 
 TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open. Each listed day costs the same queries as one day-view read; program timesheets of 10 Persons over 31 days and 100-row daily lists are performance-gate items; batching `loadPairs` is a later optimisation (no new thresholds set).

@@ -1,7 +1,8 @@
 import type { AttendanceDayView, AttendanceTimesheetDay } from '@iok/contracts';
 import { attendanceTimesheetDaySchema, attendanceTimesheetSchema } from '@iok/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  AttendancePeriodService,
   datesOf,
   keysetPage,
   statusOf,
@@ -232,5 +233,32 @@ describe('keysetPage', () => {
     expect(seen).toEqual(['id-0']);
     expect(cursors).toEqual([null]);
     expect(await all(4, () => false)).toEqual({ seen: [], cursors: [null] });
+  });
+});
+
+describe('read transaction bound', () => {
+  it('a snapshot that outruns its timeout (P2028) is the generic 503, never a 500', async () => {
+    const recordDenied = vi.fn();
+    const prisma = {
+      $transaction: vi.fn(() =>
+        Promise.reject(Object.assign(new Error('Transaction already closed'), { code: 'P2028' })),
+      ),
+    };
+    const service = new AttendancePeriodService(
+      prisma as never,
+      { recordDenied } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const auth = { user: { id: PERSON } } as never;
+    await expect(service.dayList(auth, { date: '2027-03-01', limit: 50 })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ maxWait: 10_000, timeout: 30_000 }),
+    );
+    expect(recordDenied).not.toHaveBeenCalled();
   });
 });

@@ -122,6 +122,8 @@ describe('attendance read contracts', () => {
       `2027-13-01T10:00:00.123Z.${id}`,
       `2026-02-30T00:00:00.000Z.${id}`, // rolled over by Date.parse; rejected (never a 500)
       `2027-03-01T24:00:00.000Z.${id}`,
+      `0000-01-01T00:00:00.000Z.${id}`,
+      `1999-12-31T23:59:59.999Z.${id}`,
     ]) {
       expect(myAttendanceCorrectionListQuerySchema.safeParse({ cursor }).success).toBe(false);
     }
