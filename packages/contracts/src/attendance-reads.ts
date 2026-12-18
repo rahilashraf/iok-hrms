@@ -37,7 +37,7 @@ export const ATTENDANCE_READ_ROUTES = {
 /** P4-D23: a Monday–Sunday week, or a custom range of at most 31 days (inclusive). */
 export const ATTENDANCE_TIMESHEET_DAYS_MAX = 31;
 export const ATTENDANCE_DAY_LIST_PAGE_LIMIT = 100;
-export const ATTENDANCE_TIMESHEET_PAGE_LIMIT = 50;
+export const ATTENDANCE_TIMESHEET_PAGE_LIMIT = 10;
 
 const ms = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const count = z.number().int().min(0);
@@ -102,7 +102,7 @@ export const attendanceTimesheetListQuerySchema = z
   .strictObject({
     ...periodFields,
     programId: z.uuid(),
-    limit: z.coerce.number().int().min(1).max(ATTENDANCE_TIMESHEET_PAGE_LIMIT).default(25),
+    limit: z.coerce.number().int().min(1).max(ATTENDANCE_TIMESHEET_PAGE_LIMIT).default(10),
     cursor: personCursorSchema.optional(),
   })
   .superRefine(checkPeriod)
@@ -281,7 +281,12 @@ const myCorrectionCursorSchema = z
   .regex(
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
   )
-  .refine((c) => !Number.isNaN(Date.parse(c.slice(0, 24))));
+  .refine((c) => {
+    // A real instant only: rejects rolled-over dates such as 02-30 (Date.parse accepts them).
+    const at = c.slice(0, 24);
+    const t = Date.parse(at);
+    return !Number.isNaN(t) && new Date(t).toISOString() === at;
+  });
 
 export const myAttendanceCorrectionListQuerySchema = z.strictObject({
   status: z.enum(ATTENDANCE_CORRECTION_STATUSES).optional(),

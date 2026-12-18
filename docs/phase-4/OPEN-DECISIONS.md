@@ -851,6 +851,7 @@ After PR #64 merged (main `1e49bb0`), the Owner authorized **A1** only: G1 (dail
 - **Implementation record:** BATCH-4.8-A1-NOTES.md.
 - **Pending Owner decision A1-Q1:** API-CONTRACTS §6 lists a daily-list status for every reader, but `CLIPPED` views never show an open session (Q10, OD-3). A1 returns `status: null` for `CLIPPED` rows (recommended: keep).
 - **Pending Owner decision A1-Q2:** `programId` is optional on `GET /attendance/day` so ASSIGNED_PEOPLE readers can list supervised Persons; supervision never matches a program filter (no program inference). Recommended: keep.
+- **Pending Owner decision A1-Q3:** program timesheets are capped at 10 Persons per page (review finding M1), below the 50-Person page in TEST-AND-ACCEPTANCE-PLAN's performance target; the target and the performance gate are unchanged. Recommended: keep 10 until the gate measures a larger page.
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; F2–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 
 ## 1. Decisions

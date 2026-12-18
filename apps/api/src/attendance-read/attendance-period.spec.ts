@@ -1,7 +1,13 @@
 import type { AttendanceDayView, AttendanceTimesheetDay } from '@iok/contracts';
 import { attendanceTimesheetDaySchema, attendanceTimesheetSchema } from '@iok/contracts';
 import { describe, expect, it } from 'vitest';
-import { datesOf, statusOf, summarizeDay, summarizePeriod } from './attendance-period.service.js';
+import {
+  datesOf,
+  keysetPage,
+  statusOf,
+  summarizeDay,
+  summarizePeriod,
+} from './attendance-period.service.js';
 
 /**
  * Phase 4.8 A1: the pure timesheet and daily-list summaries. Only the day-view fields these
@@ -185,5 +191,46 @@ describe('statusOf', () => {
         view({ physical: { unresolvedSession: true } } as unknown as Partial<AttendanceDayView>),
       ),
     ).toBe('UNRESOLVED');
+  });
+});
+
+describe('keysetPage', () => {
+  const ids = Array.from({ length: 9 }, (_, i) => `id-${i}`);
+  const select = (cursor: string | undefined, n: number) =>
+    Promise.resolve(
+      ids
+        .filter((id) => cursor === undefined || id > cursor)
+        .slice(0, n)
+        .map((id) => ({ id })),
+    );
+  const all = async (limit: number, keep: (id: string) => boolean) => {
+    const seen: string[] = [];
+    const cursors: (string | null)[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const page = await keysetPage(select, cursor, limit, (id) =>
+        Promise.resolve(keep(id) ? id : null),
+      );
+      seen.push(...page.items);
+      cursors.push(page.nextCursor);
+      if (page.nextCursor === null) break;
+      cursor = page.nextCursor;
+    }
+    return { seen, cursors };
+  };
+
+  it('fills pages past skipped candidates; no duplicates or gaps; ends with null', async () => {
+    const keep = (id: string) => !['id-1', 'id-2', 'id-5'].includes(id);
+    const { seen, cursors } = await all(2, keep);
+    expect(seen).toEqual(ids.filter(keep));
+    // Every cursor is a returned Person, never a skipped one.
+    for (const c of cursors.filter((c) => c !== null)) expect(seen).toContain(c);
+  });
+
+  it('a skipped last candidate never becomes the cursor; all skipped is an empty final page', async () => {
+    const { seen, cursors } = await all(3, (id) => id === 'id-0');
+    expect(seen).toEqual(['id-0']);
+    expect(cursors).toEqual([null]);
+    expect(await all(4, () => false)).toEqual({ seen: [], cursors: [null] });
   });
 });

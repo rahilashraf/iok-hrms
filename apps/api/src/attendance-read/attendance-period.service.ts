@@ -168,11 +168,11 @@ export class AttendancePeriodService {
         return { result: empty, reads: [] };
       }
       const d = Prisma.sql`gd.d::date`;
-      const ids = await tx.$queryRaw<{ id: string }[]>`
+      const select = (cursor: string | undefined, n: number) => tx.$queryRaw<{ id: string }[]>`
         SELECT p.id FROM persons p
         WHERE p.status <> 'MERGED'
           AND ${minorOkSql(r.minors, Prisma.sql`p.id`, r.today)}
-          AND ${q.cursor ? Prisma.sql`p.id > ${q.cursor}::uuid` : Prisma.sql`TRUE`}
+          AND ${cursor ? Prisma.sql`p.id > ${cursor}::uuid` : Prisma.sql`TRUE`}
           AND EXISTS (
             SELECT 1 FROM assignments a
             CROSS JOIN generate_series(${q.from}::date, ${q.to}::date, interval '1 day') AS gd(d)
@@ -180,24 +180,16 @@ export class AttendancePeriodService {
               AND ${reliableProgramSql('a', r.tz, d)} = ${q.programId}::uuid
               AND ${this.programRoute(r, 'a', d)})
         ORDER BY p.id
-        LIMIT ${q.limit + 1}`;
-      const items: AttendanceTimesheet[] = [];
+        LIMIT ${n}`;
       const reads: ProtectedRead[] = [];
-      for (const { id } of ids.slice(0, q.limit)) {
+      const page = await keysetPage(select, q.cursor, q.limit, async (id) => {
         const out = await this.period(tx, r, id, this.kindFor(r, id), q);
-        if (out === null) continue; // defensive: the SQL and the day-view gate disagree
-        items.push(out.sheet);
+        if (out === null) return null; // defensive: the SQL and the day-view gate disagree
         if (out.protectedRead) reads.push(out.protectedRead);
-      }
-      const last = ids.slice(0, q.limit).at(-1);
+        return out.sheet;
+      });
       return {
-        result: {
-          from: q.from,
-          to: q.to,
-          period: q.period,
-          items,
-          nextCursor: ids.length > q.limit && last ? last.id : null,
-        },
+        result: { from: q.from, to: q.to, period: q.period, ...page },
         reads,
       };
     });
@@ -229,22 +221,21 @@ export class AttendancePeriodService {
         ? Prisma.sql`(${reliableProgramSql('a', r.tz, q.date)} = ${q.programId}::uuid
             AND ${this.programRoute(r, 'a', q.date)})`
         : this.anyRoute(r, 'a', q.date);
-      const ids = await tx.$queryRaw<{ id: string }[]>`
+      const select = (cursor: string | undefined, n: number) => tx.$queryRaw<{ id: string }[]>`
         SELECT p.id FROM persons p
         WHERE p.status <> 'MERGED'
           AND ${minorOkSql(r.minors, Prisma.sql`p.id`, r.today)}
-          AND ${q.cursor ? Prisma.sql`p.id > ${q.cursor}::uuid` : Prisma.sql`TRUE`}
+          AND ${cursor ? Prisma.sql`p.id > ${cursor}::uuid` : Prisma.sql`TRUE`}
           AND EXISTS (SELECT 1 FROM assignments a
                       WHERE a.person_id = p.id AND ${assignmentValidOnDateSql('a', q.date)}
                         AND ${covered})
         ORDER BY p.id
-        LIMIT ${q.limit + 1}`;
-      const items: AttendanceDayListItem[] = [];
+        LIMIT ${n}`;
       const reads: ProtectedRead[] = [];
-      for (const { id } of ids.slice(0, q.limit)) {
+      const page = await keysetPage(select, q.cursor, q.limit, async (id) => {
         const kind = this.kindFor(r, id);
         const pairs = await loadPairs(tx, r.read, id, r.tz, readDates(q.date));
-        if (kind === 'SCOPED' && !anyCoveredOnDate(pairs, q.date)) continue;
+        if (kind === 'SCOPED' && !anyCoveredOnDate(pairs, q.date)) return null;
         const visibility = kind === 'SCOPED' ? 'CLIPPED' : 'FULL';
         const protectedPerson = await isProtectedPerson(tx, id, r.today);
         const view = await buildViewFor(tx, {
@@ -257,7 +248,7 @@ export class AttendancePeriodService {
           pairs,
           readerPrograms: r.read.programs,
         });
-        items.push(await listItem(tx, view));
+        const item = await listItem(tx, view);
         if (protectedPerson) {
           reads.push({
             personId: id,
@@ -266,12 +257,9 @@ export class AttendancePeriodService {
             visibility,
           });
         }
-      }
-      const last = ids.slice(0, q.limit).at(-1);
-      return {
-        result: { date: q.date, items, nextCursor: ids.length > q.limit && last ? last.id : null },
-        reads,
-      };
+        return item;
+      });
+      return { result: { date: q.date, ...page }, reads };
     });
     if (reads.length > 0) {
       await this.auditProtected(auth, reads, { view: 'attendance_day_list', date: q.date }, null);
@@ -291,7 +279,12 @@ export class AttendancePeriodService {
           await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
           return body(tx);
         },
-        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+          // Bounded pages (≤ 10 timesheets of ≤ 31 days, ≤ 100 day rows): explicit, not the default 5 s.
+          maxWait: 10_000,
+          timeout: 30_000,
+        },
       );
     } catch (e) {
       if (!(e instanceof DeniedRead)) throw e;
@@ -449,6 +442,35 @@ function routeOf(
   pairs: ReadonlyMap<string, PairFacts>,
 ): Route {
   return kind === 'SCOPED' ? { kind: 'SCOPED', covered: coveredPairs(pairs) } : { kind };
+}
+
+/**
+ * One keyset page by Person id. Candidates the per-Person gate drops are skipped and further
+ * candidates are read until the page is full, so a page is short only at the end. The cursor is
+ * always the last Person returned (never a skipped one).
+ */
+export async function keysetPage<T>(
+  select: (cursor: string | undefined, n: number) => Promise<{ id: string }[]>,
+  start: string | undefined,
+  limit: number,
+  handle: (id: string) => Promise<T | null>,
+): Promise<{ items: T[]; nextCursor: string | null }> {
+  const items: T[] = [];
+  let lastItem: string | null = null;
+  let cursor = start;
+  for (;;) {
+    const ids = await select(cursor, limit + 1);
+    for (const { id } of ids) {
+      if (items.length === limit) return { items, nextCursor: lastItem };
+      const out = await handle(id);
+      if (out !== null) {
+        items.push(out);
+        lastItem = id;
+      }
+      cursor = id;
+    }
+    if (ids.length < limit + 1) return { items, nextCursor: null };
+  }
 }
 
 /** Every date from `from` to `to`, inclusive. */

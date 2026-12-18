@@ -70,7 +70,7 @@ describe('attendance read contracts', () => {
       to: '2027-03-07',
       period: 'WEEK',
       programId,
-      limit: 25,
+      limit: 10,
       cursor: undefined,
     });
     expect(attendanceTimesheetListQuerySchema.safeParse({ week: MONDAY }).success).toBe(false);
@@ -116,7 +116,13 @@ describe('attendance read contracts', () => {
     expect(
       myAttendanceCorrectionListQuerySchema.parse({ cursor: `2027-03-01T10:00:00.123Z.${id}` }),
     ).toMatchObject({ limit: 20 });
-    for (const cursor of [id, `2027-03-01T10:00:00Z.${id}`, `2027-13-01T10:00:00.123Z.${id}`]) {
+    for (const cursor of [
+      id,
+      `2027-03-01T10:00:00Z.${id}`,
+      `2027-13-01T10:00:00.123Z.${id}`,
+      `2026-02-30T00:00:00.000Z.${id}`, // rolled over by Date.parse; rejected (never a 500)
+      `2027-03-01T24:00:00.000Z.${id}`,
+    ]) {
       expect(myAttendanceCorrectionListQuerySchema.safeParse({ cursor }).success).toBe(false);
     }
     expect(myAttendanceCorrectionListQuerySchema.safeParse({ personId: id }).success).toBe(false);
