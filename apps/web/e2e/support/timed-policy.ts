@@ -103,12 +103,14 @@ export async function bindSyntheticTimedPolicy(
        WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
       [orgId],
     );
+    // The grace variant is never the organization default (other specs rely on no grace).
+    const defaultId = variant === 'CORRECTIONS_ON_GRACE' ? ids.get('CORRECTIONS_ON') : policyId;
     if (existing.rowCount === 0) {
       await client.query(
         `INSERT INTO attendance_policy_bindings
            (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
          VALUES ($1, $2, $3, 'ORGANIZATION', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-        [randomUUID(), randomUUID(), policyId, orgId, FROM, owner.account.id],
+        [randomUUID(), randomUUID(), defaultId, orgId, FROM, owner.account.id],
       );
     }
     await client.query('COMMIT');

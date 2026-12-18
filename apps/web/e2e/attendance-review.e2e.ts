@@ -424,6 +424,10 @@ test('correct a time, undo the correction, and refuse a stale chain head', async
   await clockIn().getByRole('button', { name: 'Correct time' }).click();
   const correct = page.getByRole('dialog', { name: 'Correct the time: Clock in' });
   await expect(correct.getByLabel('Corrected time (Toronto)')).toHaveValue('08:55');
+  // Saving the time unchanged would only drop seconds: refused before anything is sent.
+  await correct.getByLabel('Reason').fill('No real change');
+  await correct.getByRole('button', { name: 'Save correction' }).click();
+  await expect(correct.getByText('Enter a time different from the current one.')).toBeVisible();
   await correct.getByLabel('Corrected time (Toronto)').fill('08:50');
   await correct.getByLabel('Reason').fill('Arrived at ten to nine');
   await correct.getByRole('button', { name: 'Save correction' }).click();

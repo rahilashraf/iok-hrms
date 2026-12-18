@@ -287,9 +287,9 @@ export function AllocationDecisions({ personId }: { personId: string }) {
                   return problem !== null;
                 }
           }
-          onClose={() => {
+          onClose={(outcomeUnknown) => {
             setPending(null);
-            operation.reset();
+            if (!outcomeUnknown) operation.reset();
           }}
           onRefresh={refresh}
           onSubmit={async (reason, run) => {

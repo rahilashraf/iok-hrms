@@ -105,7 +105,8 @@ export function ReasonDialog({
   children?: ReactNode;
   /** Client-side checks of the extra fields (keyed messages are shown by the caller). */
   extraProblem?: () => boolean;
-  onClose: () => void;
+  /** `outcomeUnknown`: the last attempt failed without a definite answer (network or 5xx). */
+  onClose: (outcomeUnknown: boolean) => void;
   /** Runs the request; resolves with true when it succeeded (the dialog then closes). */
   onSubmit: (reason: string, run: ReturnType<typeof useAction>['run']) => Promise<boolean>;
   onRefresh?: () => void;
@@ -114,10 +115,14 @@ export function ReasonDialog({
   const [problem, setProblem] = useState<string | null>(null);
   const action = useAction();
   const close = () => {
+    // A network failure or server error leaves the outcome unknown: the caller keeps its
+    // Idempotency-Key so that sending the same change again replays instead of duplicating.
+    const outcomeUnknown =
+      action.error !== null && (action.error.status === 0 || action.error.status >= 500);
     setReason('');
     setProblem(null);
     action.reset();
-    onClose();
+    onClose(outcomeUnknown);
   };
   const submit = async () => {
     const p = reasonProblem(reason);

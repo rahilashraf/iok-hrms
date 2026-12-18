@@ -318,12 +318,18 @@ function ManualEventDialog({
   const [time, setTime] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const operation = useIdempotentOperation();
-  const close = () => {
+  // Start from the page's current date each time the dialog opens.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setDate(defaultDate);
+  }
+  const close = (outcomeUnknown = false) => {
     setType('');
     setDate(defaultDate);
     setTime('');
     setErrors({});
-    operation.reset();
+    if (!outcomeUnknown) operation.reset();
     onClose();
   };
   const check = () => {
@@ -426,9 +432,9 @@ function ChangeDialog({
     setScope('EVENT');
     setErrors({});
   }
-  const close = () => {
+  const close = (outcomeUnknown = false) => {
     setForRoot(null);
-    operation.reset();
+    if (!outcomeUnknown) operation.reset();
     onClose();
   };
   if (!change || !chain) return null;
@@ -449,8 +455,11 @@ function ChangeDialog({
         isCorrect
           ? () => {
               const b = buildEventCorrection({ date, time, reason: 'xxxxx' });
-              const errs = b.ok ? {} : { ...b.errors };
+              const errs: Record<string, string> = b.ok ? {} : { ...b.errors };
               delete errs.reason;
+              if (b.ok && sameMinute(b.body.correctedOccurredAt, chain.effectiveAt)) {
+                errs.time = 'Enter a time different from the current one.';
+              }
               setErrors(errs);
               return Object.keys(errs).length > 0;
             }
@@ -466,6 +475,7 @@ function ChangeDialog({
             setErrors(b.errors);
             return false;
           }
+          if (sameMinute(b.body.correctedOccurredAt, chain.effectiveAt)) return false;
           body = b.body;
         } else {
           body = { voidScope: scope, reason };
@@ -543,4 +553,13 @@ function ChangeDialog({
       ) : null}
     </ReasonDialog>
   );
+}
+
+/**
+ * The entry is to the minute: a time equal to the current one's minute would only drop its
+ * seconds (an unintended correction), so it is refused before sending.
+ */
+function sameMinute(iso: string, current: string | null): boolean {
+  if (current === null) return false;
+  return Date.parse(iso) === Math.floor(Date.parse(current) / 60_000) * 60_000;
 }
