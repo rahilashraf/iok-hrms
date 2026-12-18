@@ -1,5 +1,6 @@
 import type { EffectiveAccessResponse } from '@iok/contracts';
 import {
+  AlertTriangle,
   BarChart3,
   Award,
   Bell,
@@ -11,6 +12,7 @@ import {
   Building2,
   CalendarDays,
   ClipboardList,
+  FilePen,
   FileText,
   FolderCog,
   Clock,
@@ -91,6 +93,8 @@ export interface NavItem {
   readonly section?: 'admin' | 'workforce' | 'scheduling' | 'attendance';
   /** Active only on exactly `href` (an overview whose sub-pages have their own items). */
   readonly exact?: boolean;
+  /** With `exact`: further path prefixes that also make the item current (its detail pages). */
+  readonly alsoActive?: readonly string[];
   /** Shown only to people whose permissions cover the module (the API still decides). */
   readonly visible: (perms: PermissionSet) => boolean;
 }
@@ -242,7 +246,28 @@ export const NAV_ITEMS: readonly NavItem[] = [
     icon: Clock,
     href: '/attendance',
     section: 'attendance',
+    exact: true,
+    alsoActive: ['/attendance/people/'],
     visible: (p) => p.hasUnit('attendance.read'),
+  },
+  // Phase 4.8 F2: review queues. Exceptions are listed for any non-SELF attendance reader (the
+  // API decides which and how much each reader sees); correction requests are for reviewers
+  // holding attendance.manage. Usability only: the API authorizes every request.
+  {
+    key: 'attendance-exceptions',
+    label: 'Exceptions',
+    icon: AlertTriangle,
+    href: '/attendance/exceptions',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.read'),
+  },
+  {
+    key: 'attendance-corrections',
+    label: 'Correction requests',
+    icon: FilePen,
+    href: '/attendance/correction-requests',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.manage'),
   },
   {
     key: 'volunteers',
@@ -407,6 +432,24 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
     return [{ label: 'Scheduling' }, { label: page[pathname] ?? 'Scheduling' }];
   }
   if (pathname === '/attendance') return [{ label: 'Attendance' }];
+  if (pathname === '/attendance/exceptions')
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Exceptions' }];
+  if (pathname.startsWith('/attendance/exceptions/')) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Exceptions', href: '/attendance/exceptions' },
+      { label: 'Exception' },
+    ];
+  }
+  if (pathname === '/attendance/correction-requests') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Correction requests' }];
+  }
+  if (/^\/attendance\/people\/[^/]+\/events$/.test(pathname)) {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Attendance records' }];
+  }
+  if (/^\/attendance\/people\/[^/]+\/allocations$/.test(pathname)) {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Allocation decisions' }];
+  }
   if (pathname.startsWith('/attendance/people/')) {
     return [{ label: 'Attendance', href: '/attendance' }, { label: 'Person day' }];
   }

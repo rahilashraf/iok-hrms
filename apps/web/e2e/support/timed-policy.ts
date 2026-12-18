@@ -15,18 +15,19 @@ import { addDays, type Signed, today } from './scoped-world';
  * adding only their own bindings, which that check does not cover. The disposable e2e database is
  * recreated for every run (e2e/prepare-db.ts).
  */
-export type TimedPolicyVariant = 'CORRECTIONS_OFF' | 'CORRECTIONS_ON';
+/** `CORRECTIONS_ON_GRACE` (Phase 4.8 F2): as CORRECTIONS_ON, with 5-minute late/early grace. */
+export type TimedPolicyVariant = 'CORRECTIONS_OFF' | 'CORRECTIONS_ON' | 'CORRECTIONS_ON_GRACE';
 
 function rules(variant: TimedPolicyVariant) {
   return {
     rounding: 'NONE',
     approval: { required: true, blockingExceptionTypes: [] },
-    corrections: { employeeRequestsEnabled: variant === 'CORRECTIONS_ON' },
+    corrections: { employeeRequestsEnabled: variant !== 'CORRECTIONS_OFF' },
     recordingMethods: ['KIOSK', 'MANUAL'],
     kioskActions: ['CLOCK', 'BREAK'],
     timed: {
-      graceLateMinutes: null,
-      graceEarlyDepartureMinutes: null,
+      graceLateMinutes: variant === 'CORRECTIONS_ON_GRACE' ? 5 : null,
+      graceEarlyDepartureMinutes: variant === 'CORRECTIONS_ON_GRACE' ? 5 : null,
       earlyArrival: 'UNSCHEDULED',
       unscheduledTimed: 'FLAG',
     },
@@ -35,7 +36,11 @@ function rules(variant: TimedPolicyVariant) {
   };
 }
 
-const VARIANTS: readonly TimedPolicyVariant[] = ['CORRECTIONS_OFF', 'CORRECTIONS_ON'];
+const VARIANTS: readonly TimedPolicyVariant[] = [
+  'CORRECTIONS_OFF',
+  'CORRECTIONS_ON',
+  'CORRECTIONS_ON_GRACE',
+];
 const policyName = (variant: TimedPolicyVariant) => `Synthetic e2e TIMED policy (${variant})`;
 /** Fixed for the run: the policy covers the 30 days before the run started. */
 const FROM = addDays(today, -30);
@@ -98,12 +103,14 @@ export async function bindSyntheticTimedPolicy(
        WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
       [orgId],
     );
+    // The grace variant is never the organization default (other specs rely on no grace).
+    const defaultId = variant === 'CORRECTIONS_ON_GRACE' ? ids.get('CORRECTIONS_ON') : policyId;
     if (existing.rowCount === 0) {
       await client.query(
         `INSERT INTO attendance_policy_bindings
            (id, binding_key, policy_id, level, target_id, effective_from, reason, created_by_id)
          VALUES ($1, $2, $3, 'ORGANIZATION', $4, $5::date, 'Synthetic e2e fixture', $6)`,
-        [randomUUID(), randomUUID(), policyId, orgId, FROM, owner.account.id],
+        [randomUUID(), randomUUID(), defaultId, orgId, FROM, owner.account.id],
       );
     }
     await client.query('COMMIT');

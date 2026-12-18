@@ -23,7 +23,9 @@ export function SidebarNav({
   const attendance = items.filter((i) => i.href && i.section === 'attendance');
   const admin = items.filter((i) => i.href && i.section === 'admin');
   const link = (item: NavItem) => {
-    const active = isActive(item.href ?? '/', pathname, item.exact);
+    const active =
+      isActive(item.href ?? '/', pathname, item.exact) ||
+      (item.alsoActive ?? []).some((prefix) => pathname.startsWith(prefix));
     const Icon = item.icon;
     return (
       <li key={item.key}>
