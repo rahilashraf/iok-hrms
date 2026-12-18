@@ -855,6 +855,16 @@ After PR #64 merged (main `1e49bb0`), the Owner authorized **A1** only: G1 (dail
 - **Recorded:** the decisions were first recorded in the PR #65 metadata (merged as `42f8b19`) and are written here by the Phase 4.8 F2 documentation follow-up. No A1 behaviour or performance threshold changed.
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; F2–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 
+## 0af. Phase 4.8 F2 (attendance evidence and review operations frontend): AUTHORIZED (2026-12-18)
+
+After PR #65 merged (main `42f8b19`), the Owner authorized **F2** only: the exception queue, filters and detail; resolution, dismissal, bulk dismissal and reopening where authorized; correction-request review (accept and reject); manual attendance event entry; event history with correction and void; allocation-decision entry and history; reason-required confirmations, errors, loading and success feedback; and refresh and conflict handling for stale versions, hashes and pending recalculation. Existing components and backend APIs only.
+
+- **Not implemented:** the deferred exception-linking action (G4) and WRONG_ASSIGNMENT acceptance.
+- **Constraints:** backend authorization stays authoritative; historical program and supervision scope respected; allocation decisions organization-only; protected-Person safeguards preserved; no hidden exceptions, cross-program totals, unauthorized evidence, reasons or identities shown; existing MFA and idempotency helpers; no silent retry of a conflicting mutation; audit and separation of duties unchanged.
+- **Also in this PR:** the A1 documentation follow-up (§0ae decisions recorded; A1-Q3 provisional).
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; F3–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
+- **Record:** BATCH-4.8-F2-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
