@@ -70,6 +70,8 @@ Navigation adds **Exceptions** and **Correction requests** to the Attendance sec
 - Browser (`attendance-review.e2e.ts`, 16 tests, real API and production build, synthetic world in `e2e/support/review-world.ts`): navigation by permission; FULL queue; program reader (program required, SCOPED only, no Person-level, other-program or age-protected item, not-available detail pages); resolve and reopen with reasons; stale version refused and refreshed (never retried, other reviewer not named); self-review refused; program manager bulk dismissal; correction accept and reject (reject-only kinds explained); manual entry with validation; own-attendance entry refused; correct, undo and stale chain head; program reader refused records spanning another program and the protected Person; allocation decisions organization-only; allocation recorded and a stale derivation refused; keyboard; axe (WCAG 2.0–2.2 A/AA) on all five screens and an open dialog at 1440, 768, 390 and 320 CSS px with no horizontal scrolling.
 - Fixture change: `e2e/support/timed-policy.ts` adds a third synthetic policy variant (`CORRECTIONS_ON_GRACE`, 5-minute late/early grace) so LATE_START and EARLY_DEPARTURE exceptions exist; the existing variants are unchanged.
 
+- Results at the PR head (local, synthetic data, disposable databases dropped afterwards): contracts unit 195, API unit 665, web unit 228, API integration 1951 (133 files) on a fresh database, full browser regression 197/197 (production build, real API, disposable PostgreSQL 17 container), web typecheck/lint/format clean, no schema drift, gitleaks clean on the branch history, `pnpm audit --prod` clean.
+
 ## 7. Independent security review
 
 No Critical, High or Medium findings. Four Low findings, all fixed in this PR:
