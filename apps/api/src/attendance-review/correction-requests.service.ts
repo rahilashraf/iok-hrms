@@ -8,6 +8,8 @@ import {
   type AttendanceCorrectionRequest,
   attendanceCorrectionRequestSchema,
   type AttendanceCorrectionVersion,
+  type MyAttendanceCorrectionList,
+  type MyAttendanceCorrectionListQuery,
 } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
@@ -307,6 +309,76 @@ export class CorrectionRequestsService {
       case 'OTHER':
         return;
     }
+  }
+
+  /**
+   * Phase 4.8 A1 (G3): the caller's own requests, newest first (read only).
+   *
+   * Same rule as withdraw: SELF `attendance.read`, the linked Person, and only requests this
+   * account made for that Person. Requests by another account ever linked to the Person, and
+   * the caller's requests for a Person it is no longer linked to, are not listed. The decider is
+   * never named (P4-D19). One transaction under the shared access lock, so grants and the link
+   * are current; an age-protected Person's own read is recorded like the day view's (SELF
+   * included), and a failed audit write is a generic `503` with nothing released.
+   */
+  listMine(
+    auth: AuthContext,
+    q: MyAttendanceCorrectionListQuery,
+  ): Promise<MyAttendanceCorrectionList> {
+    return this.mutations.run(
+      auth,
+      [],
+      async (tx, grants) => {
+        const personId = await this.selfPerson(tx, auth, grants);
+        const after = q.cursor ? { at: q.cursor.slice(0, 24), id: q.cursor.slice(25) } : null;
+        // Millisecond keyset: the cursor carries the millisecond instant the response shows.
+        const at = Prisma.sql`date_trunc('milliseconds', r.created_at)`;
+        const rows = await tx.$queryRaw<RequestRow[]>`
+          SELECT ${COLUMNS} FROM attendance_correction_requests r
+          WHERE r.person_id = ${personId}::uuid
+            AND r.requested_by_user_id = ${auth.user.id}::uuid
+            AND ${q.status ? Prisma.sql`r.status = ${q.status}::attendance_correction_status` : Prisma.sql`TRUE`}
+            AND ${after ? Prisma.sql`(${at}, r.id) < (${after.at}::timestamptz, ${after.id}::uuid)` : Prisma.sql`TRUE`}
+          ORDER BY ${at} DESC, r.id DESC
+          LIMIT ${q.limit + 1}`;
+        const page = rows.slice(0, q.limit);
+        if (page.length > 0) {
+          try {
+            const tz = await organizationTimeZone(tx);
+            const today = localDate(this.clock.now(), tz);
+            const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+              SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, today)} AS protected`;
+            if (prot[0]?.protected === true) {
+              await this.audit.record(
+                {
+                  action: 'attendance.correction_request.protected_viewed',
+                  outcome: 'SUCCESS',
+                  actor: { type: 'USER', userId: auth.user.id },
+                  subject: { type: 'person', id: personId },
+                  details: {
+                    view: 'attendance_correction_requests',
+                    operation: 'own_list',
+                    items: page.length,
+                  },
+                },
+                tx,
+              );
+            }
+          } catch {
+            throw new AppException('SERVICE_UNAVAILABLE', { detail: UNAVAILABLE });
+          }
+        }
+        const last = page[page.length - 1];
+        return {
+          items: page.map((r) => toRequest(r, true)),
+          nextCursor:
+            rows.length > q.limit && last
+              ? `${new Date(Math.floor(last.created_at.getTime())).toISOString()}.${last.id}`
+              : null,
+        };
+      },
+      { lock: 'shared' },
+    );
   }
 
   // -------------------------------------------------------------------------------------

@@ -42,6 +42,9 @@ import {
   type AttendanceExceptionResolve,
   attendanceExceptionResolveSchema,
   idParamsSchema,
+  type MyAttendanceCorrectionList,
+  type MyAttendanceCorrectionListQuery,
+  myAttendanceCorrectionListQuerySchema,
 } from '@iok/contracts';
 import type { Response } from 'express';
 import { RequirePermissionsForResource } from '../access/access-decorators.js';
@@ -185,6 +188,17 @@ export class CorrectionRequestsController {
 @Controller('me/attendance/correction-requests')
 export class MyCorrectionRequestsController {
   constructor(private readonly requests: CorrectionRequestsService) {}
+
+  /** Phase 4.8 A1 (G3): the caller's own requests, read only, newest first. */
+  @Get()
+  @RequirePermissionsForResource('attendance.read')
+  @Header('Cache-Control', 'no-store')
+  listMine(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedQuery(myAttendanceCorrectionListQuerySchema) q: MyAttendanceCorrectionListQuery,
+  ): Promise<MyAttendanceCorrectionList> {
+    return this.requests.listMine(auth, q);
+  }
 
   @Post()
   @RequirePermissionsForResource('attendance.read')

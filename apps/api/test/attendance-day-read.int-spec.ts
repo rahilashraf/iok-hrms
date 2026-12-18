@@ -7,8 +7,15 @@ import {
   type AttendanceDayView,
   attendanceExceptionItemSchema,
   attendanceExceptionListSchema,
+  attendanceApprovalListSchema,
+  attendanceCorrectionRequestSchema,
+  attendanceDayListSchema,
   attendanceDayViewSchema,
   type AttendancePolicyRules,
+  type AttendanceTimesheet,
+  attendanceTimesheetListSchema,
+  attendanceTimesheetSchema,
+  myAttendanceCorrectionListSchema,
   attendanceIdentitySchema,
   createKioskDeviceResponseSchema,
   issuePinResponseSchema,
@@ -1449,6 +1456,724 @@ describe('attendance day reads (PostgreSQL)', () => {
         attendanceExceptionItemSchema.parse(v),
       );
       expect(resolved).toMatchObject({ status: 'RESOLVED', version: 2, visibility: 'FULL' });
+    });
+  });
+  // =============================================================================================
+  // Phase 4.8 A1: timesheets, the daily list, the approvals personId filter, own requests
+  // =============================================================================================
+  describe('Phase 4.8 A1 (G1–G3): attendance read APIs', () => {
+    /** These tests sign the same actors in many times: each MFA sign-in gets a fresh TOTP step. */
+    const as = async (a: Actor): Promise<Actor> => {
+      clock.advance(31_000);
+      return { user: a.user, session: await signIn(app, a.user) };
+    };
+    const readDay = async (a: Actor, personId: string, date: string) =>
+      call(await as(a))('get', `/attendance/people/${personId}/day?date=${date}`);
+    const MON = (date: string) => {
+      const wd = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
+      return addDays(date, -wd);
+    };
+    const sheetOf = (res: request.Response): AttendanceTimesheet =>
+      ok(res, 200, (v) => attendanceTimesheetSchema.parse(v));
+    const sheet = async (a: Actor, personId: string, query: string) =>
+      call(await as(a))('get', `/attendance/people/${personId}/timesheet?${query}`);
+    const mySheet = async (a: Actor, query: string) =>
+      call(await as(a))('get', `/me/attendance/timesheet?${query}`);
+    /** Every page of a keyset-paged GET (the cursor is followed to the end). */
+    async function pages<T extends { nextCursor: string | null }>(
+      a: Actor,
+      path: string,
+      parse: (v: unknown) => T,
+    ): Promise<T[]> {
+      const signed = await as(a);
+      const out: T[] = [];
+      let cursor: string | null = null;
+      do {
+        const sep = path.includes('?') ? '&' : '?';
+        const page: T = ok(
+          await call(signed)('get', `${path}${cursor ? `${sep}cursor=${cursor}` : ''}`),
+          200,
+          parse,
+        );
+        out.push(page);
+        cursor = page.nextCursor;
+      } while (cursor !== null && out.length < 200);
+      return out;
+    }
+    const dayItems = async (a: Actor, query: string) =>
+      (await pages(a, `/attendance/day?${query}`, (v) => attendanceDayListSchema.parse(v))).flatMap(
+        (p) => p.items,
+      );
+    const sheetItems = async (a: Actor, query: string) =>
+      (
+        await pages(a, `/attendance/timesheets?${query}`, (v) =>
+          attendanceTimesheetListSchema.parse(v),
+        )
+      ).flatMap((p) => p.items);
+    const stored = async (personId: string) =>
+      prisma.$queryRaw<{ local_date: Date; version: number | null; hash: string | null }[]>`
+        SELECT local_date, derivation_version AS version, encode(derivation_hash, 'hex') AS hash
+        FROM attendance_days WHERE person_id = ${personId}::uuid ORDER BY local_date`;
+    const pendingRequests = async (personId: string) =>
+      Number(
+        (
+          await prisma.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM attendance_recompute_requests
+            WHERE person_id = ${personId}::uuid AND processed_at IS NULL`
+        )[0]?.n ?? 0,
+      );
+    async function minor() {
+      await freshOwner();
+      const id = await t.person(owner, 'KNOWN_MINOR');
+      const eng = await t.engagement(owner, id, { kind: 'VOLUNTEER', startDate: d(-60) });
+      const a = (
+        await t.assignment(owner, eng.id, {
+          positionId: position,
+          programId: programs.school,
+          startDate: d(-60),
+        })
+      ).id;
+      const date = nextDay();
+      await duty(a, date, '08:30', '10:30');
+      await publish(programs.school, date);
+      await session(id, at(date, '08:30'), at(date, '10:30'));
+      await drain();
+      return { id, a, date };
+    }
+    const dayAudits = (personId: string, view: string) =>
+      prisma.auditEvent
+        .findMany({ where: { action: 'attendance.day.protected_viewed', subjectId: personId } })
+        .then((rows) => rows.filter((r) => (r.details as { view: string }).view === view));
+
+    describe('timesheets (G1, P4-D23)', () => {
+      it('FULL week (ORGANIZATION): every date Monday–Sunday, unique totals once per day, per-assignment sums equal to the day view; nothing recomputed', async () => {
+        const { m, date } = await schoolHifdh();
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        await drain();
+        const before = await stored(m.id);
+        const day = viewOf(await readDay(orgReader, m.id, date));
+        const week = MON(date);
+        const s = sheetOf(await sheet(orgReader, m.id, `week=${week}`));
+        expect(s).toMatchObject({
+          personId: m.id,
+          from: week,
+          to: addDays(week, 6),
+          period: 'WEEK',
+          visibility: 'FULL',
+          coveredSessionMs: null,
+        });
+        expect(s.days.map((x) => x.date)).toEqual(
+          Array.from({ length: 7 }, (_, i) => addDays(week, i)),
+        );
+        const listed = s.days.find((x) => x.date === date)!;
+        expect(listed.totals).toEqual({
+          netUniqueMs: day.totals!.netUniqueMs,
+          uniqueScheduledMs: day.totals!.uniqueScheduledMs,
+          physicalMs: day.totals!.physicalMs,
+          unscheduledMs: day.totals!.unscheduledMs,
+          presence: day.totals!.presence,
+        });
+        // AT21: 7 h unique, never 9 h; attributed 7 h + 2 h.
+        expect(s.totals).toMatchObject({ netUniqueMs: 7 * H, physicalMs: 7 * H });
+        expect(s.totals!.daysWithoutTotals).toBe(s.days.filter((x) => x.totals === null).length);
+        expect(
+          Object.fromEntries(s.assignments.map((a) => [a.assignmentId, a.attributedMs])),
+        ).toEqual({ [m.a.school!]: 7 * H, [m.a.hifdh!]: 2 * H });
+        // A pure read: stored derivations unchanged, no recompute requested.
+        expect(await stored(m.id)).toEqual(before);
+        expect(await pendingRequests(m.id)).toBe(0);
+      });
+
+      it('CLIPPED (PROGRAM): only covered assignments and covered time; no Person totals, other program or its id', async () => {
+        const { m, date } = await schoolHifdh();
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        await drain();
+        const q = `from=${addDays(date, -3)}&to=${addDays(date, 3)}`;
+        const school = sheetOf(await sheet(schoolReader, m.id, q));
+        expect(school).toMatchObject({
+          visibility: 'CLIPPED',
+          totals: null,
+          coveredSessionMs: 7 * H,
+        });
+        expect(school.assignments.map((a) => a.assignmentId)).toEqual([m.a.school]);
+        expect(school.days.every((x) => x.totals === null)).toBe(true);
+        const text = JSON.stringify(school);
+        expect(text).not.toContain(m.a.hifdh!);
+        expect(text).not.toContain(programs.hifdh);
+        expect(sheetOf(await sheet(hifdhReader, m.id, q)).coveredSessionMs).toBe(2 * H);
+      });
+
+      it('period validation: a Monday week; a custom range of at most 31 days; never both', async () => {
+        const m = await member(['school']);
+        const monday = MON(d(30));
+        expect((await sheet(orgReader, m.id, `week=${monday}`)).status).toBe(200);
+        expect((await sheet(orgReader, m.id, `week=${addDays(monday, 1)}`)).status).toBe(400);
+        expect((await sheet(orgReader, m.id, `from=${d(1)}&to=${d(31)}`)).status).toBe(200);
+        expect(sheetOf(await sheet(orgReader, m.id, `from=${d(1)}&to=${d(31)}`)).days).toHaveLength(
+          31,
+        );
+        expect((await sheet(orgReader, m.id, `from=${d(1)}&to=${d(32)}`)).status).toBe(400);
+        expect((await sheet(orgReader, m.id, `from=${d(5)}&to=${d(4)}`)).status).toBe(400);
+        expect(
+          (await sheet(orgReader, m.id, `week=${monday}&from=${monday}&to=${monday}`)).status,
+        ).toBe(400);
+        expect((await sheet(orgReader, m.id, '')).status).toBe(400);
+        expect((await sheet(orgReader, m.id, `from=${d(1)}&to=${d(1)}&extra=1`)).status).toBe(400);
+        const one = sheetOf(await sheet(orgReader, m.id, `from=${d(1)}&to=${d(1)}`));
+        expect(one).toMatchObject({ period: 'CUSTOM', from: d(1), to: d(1) });
+      });
+
+      it('historical scope: a CLIPPED reader gets only the dates its coverage reached; nothing covered is the generic 404', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '08:30', '10:30');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '08:30'), at(date, '10:30'));
+        await drain();
+        await prisma.$executeRaw`UPDATE assignments SET end_date = ${date}::date WHERE id = ${m.a.school!}::uuid`;
+        await prisma.$executeRaw`UPDATE assignments SET start_date = ${addDays(date, -2)}::date WHERE id = ${m.a.school!}::uuid`;
+        await prisma.$executeRaw`UPDATE engagements SET start_date = ${addDays(date, -2)}::date
+          WHERE id = (SELECT engagement_id FROM assignments WHERE id = ${m.a.school!}::uuid)`;
+        const s = sheetOf(
+          await sheet(schoolReader, m.id, `from=${addDays(date, -5)}&to=${addDays(date, 5)}`),
+        );
+        expect(s.days.map((x) => x.date)).toEqual([addDays(date, -2), addDays(date, -1), date]);
+        expect(s.coveredSessionMs).toBe(2 * H);
+        // FULL lists every date of the period.
+        expect(
+          sheetOf(await sheet(orgReader, m.id, `from=${addDays(date, -5)}&to=${addDays(date, 5)}`))
+            .days,
+        ).toHaveLength(11);
+        // Coverage of no date: identical to an unknown Person and to an uncovered one.
+        const none = await sheet(
+          schoolReader,
+          m.id,
+          `from=${addDays(date, 1)}&to=${addDays(date, 7)}`,
+        );
+        const unknown = await sheet(schoolReader, randomUUID(), `from=${date}&to=${date}`);
+        const hifdhOnly = await member(['hifdh']);
+        const uncovered = await sheet(schoolReader, hifdhOnly.id, `from=${date}&to=${date}`);
+        expect(refusal(none)).toEqual(refusal(unknown));
+        expect(refusal(uncovered)).toEqual(refusal(unknown));
+        expect(refusal(unknown)).toMatchObject({ status: 404, detail: 'No person with this ID.' });
+      });
+
+      it('OD-2: supervision lists only dates on which it was in effect', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        const worked = nextDay(); // date + 1: the first supervised date, with attendance
+        expect(worked).toBe(addDays(date, 1));
+        await duty(m.a.school!, worked, '08:30', '10:30');
+        await publish(programs.school, worked);
+        await session(m.id, at(worked, '08:30'), at(worked, '10:30'));
+        await drain();
+        const s = await member(['hifdh']);
+        const supervisor = await scopedActor(
+          app,
+          'Synthetic Timesheet Supervisor',
+          readerRole,
+          'ASSIGNED_PEOPLE',
+          s.id,
+          s.id,
+        );
+        await freshOwner();
+        ok(
+          await call(owner)(
+            'post',
+            `/assignments/${m.a.school!}/supervision`,
+            { supervisorPersonId: s.id, kind: 'PRIMARY', startDate: addDays(date, 1) },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+        const sh = sheetOf(await sheet(supervisor, m.id, `from=${date}&to=${addDays(date, 2)}`));
+        expect(sh.visibility).toBe('CLIPPED');
+        expect(sh.days.map((x) => x.date)).toEqual([addDays(date, 1), addDays(date, 2)]);
+        // The supervision route never shows a program id (L3).
+        expect(sh.assignments.map((a) => a.programId)).toEqual([null]);
+      });
+
+      it('SELF: own timesheet FULL on both routes; another Person 403; unlinked 404; no attendance.read 403', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '08:30', '15:30');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        await drain();
+        const employee = await actorWith(app, ['EMPLOYEE'], 'Synthetic Timesheet Employee');
+        expect(refusal(await mySheet(employee, `from=${date}&to=${date}`))).toMatchObject({
+          status: 404,
+          detail: 'No person is linked to your account.',
+        });
+        await linkTo(employee, m.id);
+        const mine = sheetOf(await mySheet(employee, `week=${MON(date)}`));
+        expect(mine).toMatchObject({ personId: m.id, visibility: 'FULL' });
+        expect(mine.totals?.physicalMs).toBe(7 * H);
+        expect(sheetOf(await sheet(employee, m.id, `from=${date}&to=${date}`)).visibility).toBe(
+          'FULL',
+        );
+        const other = await member(['school']);
+        expect((await sheet(employee, other.id, `from=${date}&to=${date}`)).status).toBe(403);
+        expect((await sheet(payroll, m.id, `from=${date}&to=${date}`)).status).toBe(403);
+        expect((await sheet(noRead, m.id, `from=${date}&to=${date}`)).status).toBe(403);
+      });
+
+      it('protected Persons: read_minors required (identical 404); every read audited with minimal metadata; a failed audit is a 503', async () => {
+        const w = await minor();
+        const q = `from=${w.date}&to=${w.date}`;
+        expect(refusal(await sheet(orgReader, w.id, q))).toEqual(
+          refusal(await sheet(orgReader, randomUUID(), q)),
+        );
+        expect(await dayAudits(w.id, 'attendance_timesheet')).toEqual([]);
+        expect(sheetOf(await sheet(orgMinors, w.id, q)).visibility).toBe('FULL');
+        const rows = await dayAudits(w.id, 'attendance_timesheet');
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.details).toEqual({
+          view: 'attendance_timesheet',
+          from: w.date,
+          to: w.date,
+          visibility: 'FULL',
+          route: 'ORGANIZATION',
+        });
+        await prisma.$executeRawUnsafe(`
+          CREATE OR REPLACE FUNCTION test_fail_sheet_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action = 'attendance.day.protected_viewed' THEN RAISE EXCEPTION 'synthetic'; END IF;
+            RETURN NEW;
+          END $$`);
+        await prisma.$executeRawUnsafe(
+          `CREATE TRIGGER test_fail_sheet_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION test_fail_sheet_audit()`,
+        );
+        try {
+          const res = await sheet(orgMinors, w.id, q);
+          expect(refusal(res)).toMatchObject({ status: 503, code: 'SERVICE_UNAVAILABLE' });
+          expect(res.text).not.toContain(w.a);
+          const list = await call(await as(orgMinors))(
+            'get',
+            `/attendance/day?date=${w.date}&programId=${programs.school}&limit=100`,
+          );
+          expect(list.status).toBe(503);
+          expect(list.text).not.toContain(w.id);
+        } finally {
+          await prisma.$executeRawUnsafe(`DROP TRIGGER test_fail_sheet_audit ON audit_events`);
+          await prisma.$executeRawUnsafe(`DROP FUNCTION test_fail_sheet_audit()`);
+        }
+      });
+
+      it('a grant revoked before the audit transaction completes prevents release (T2 revalidates)', async () => {
+        const w = await minor();
+        const reader = await actorWithPermissions(
+          app,
+          ['attendance.read', 'workforce.read', 'workforce.read_minors'],
+          'Synthetic Revocable Timesheet Reader',
+        );
+        const signed = await as(reader);
+        await holder.query('BEGIN');
+        await holder.query('SELECT pg_advisory_xact_lock($1::bigint)', [
+          ACCESS_CONTROL_LOCK_KEY.toString(),
+        ]);
+        const pending = call(signed)(
+          'get',
+          `/attendance/people/${w.id}/timesheet?from=${w.date}&to=${w.date}`,
+        ).then((r) => r);
+        await waitForLockWaiters();
+        await holder.query(
+          "UPDATE user_role_grants SET revoked_at = now(), revocation_reason = 'REVOKED' WHERE user_id = $1",
+          [reader.user.id],
+        );
+        await holder.query('COMMIT');
+        const res = await pending;
+        expect(refusal(res)).toMatchObject({ status: 404, detail: 'No person with this ID.' });
+        expect(res.text).not.toContain(w.a);
+      });
+
+      it('program timesheets: PROGRAM or ORGANIZATION only; other programs empty; paged without duplicates; protected Persons only with read_minors', async () => {
+        const { m, date } = await schoolHifdh();
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        await drain();
+        const w = await minor();
+        const q = `programId=${programs.school}&from=${date}&to=${addDays(date, 1)}`;
+        const school = await sheetItems(schoolReader, `${q}&limit=2`);
+        const ids = school.map((x) => x.personId);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect([...ids].sort()).toEqual(ids);
+        const mine = school.find((x) => x.personId === m.id)!;
+        expect(mine).toMatchObject({
+          visibility: 'CLIPPED',
+          totals: null,
+          coveredSessionMs: 7 * H,
+        });
+        expect(mine.assignments.map((a) => a.assignmentId)).toEqual([m.a.school]);
+        expect(ids).not.toContain(w.id);
+        // The reader's program only; another program is an empty page, not an error.
+        const other = ok(
+          await call(await as(schoolReader))(
+            'get',
+            `/attendance/timesheets?programId=${programs.hifdh}&from=${date}&to=${date}`,
+          ),
+          200,
+          (v) => attendanceTimesheetListSchema.parse(v),
+        );
+        expect(other).toMatchObject({ items: [], nextCursor: null });
+        // ORGANIZATION: FULL rows; read_minors adds the protected Person, audited.
+        const org = await sheetItems(orgReader, q);
+        expect(org.find((x) => x.personId === m.id)?.visibility).toBe('FULL');
+        expect(org.map((x) => x.personId)).not.toContain(w.id);
+        expect((await sheetItems(orgMinors, q)).map((x) => x.personId)).toContain(w.id);
+        expect(await dayAudits(w.id, 'attendance_timesheets')).toHaveLength(1);
+        // Supervision alone is not PROGRAM or ORGANIZATION scope: 403.
+        const s = await member(['hifdh']);
+        const supervisor = await scopedActor(
+          app,
+          'Synthetic Program Sheet Supervisor',
+          readerRole,
+          'ASSIGNED_PEOPLE',
+          s.id,
+          s.id,
+        );
+        expect(
+          (await call(await as(supervisor))('get', `/attendance/timesheets?${q}`)).status,
+        ).toBe(403);
+        expect((await call(await as(payroll))('get', `/attendance/timesheets?${q}`)).status).toBe(
+          403,
+        );
+        expect(
+          (await call(await as(orgReader))('get', `/attendance/timesheets?from=${date}&to=${date}`))
+            .status,
+        ).toBe(400);
+      });
+    });
+
+    describe('daily list (G1)', () => {
+      it('FULL rows (ORGANIZATION) carry the live status and totals; CLIPPED rows (PROGRAM) never do', async () => {
+        const { m, date } = await schoolHifdh();
+        moveTo(at(date, '09:00'));
+        await manual(m.id, 'CLOCK_IN', at(date, '08:30'));
+        await drain();
+        const org = (await dayItems(orgReader, `date=${date}&programId=${programs.school}`)).find(
+          (x) => x.personId === m.id,
+        )!;
+        expect(org).toMatchObject({ visibility: 'FULL', status: 'CLOCKED_IN' });
+        expect(org.sessions).toMatchObject({ count: 1, lastEndAt: null });
+        const clipped = (
+          await dayItems(schoolReader, `date=${date}&programId=${programs.school}`)
+        ).find((x) => x.personId === m.id)!;
+        expect(clipped).toMatchObject({ visibility: 'CLIPPED', status: null, totals: null });
+        // The open session is not shown in CLIPPED (no live status by another route).
+        expect(clipped.sessions).toEqual({ count: 0, firstStartAt: null, lastEndAt: null });
+        expect(clipped.assignments.map((a) => a.assignmentId)).toEqual([m.a.school]);
+        moveTo(at(date, '10:00'));
+        await manual(m.id, 'BREAK_START', at(date, '09:30'));
+        await drain();
+        expect(
+          (await dayItems(orgReader, `date=${date}&programId=${programs.school}`)).find(
+            (x) => x.personId === m.id,
+          )?.status,
+        ).toBe('ON_BREAK');
+      });
+
+      it('exception counts are only of exceptions the view shows; approval state and settlement stay distinct', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '09:00', '12:00');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '08:00'), at(date, '13:00'));
+        await drain();
+        const find = async (a: Actor) =>
+          (await dayItems(a, `date=${date}&programId=${programs.school}`)).find(
+            (x) => x.personId === m.id,
+          )!;
+        const full = await find(orgReader);
+        const day = viewOf(await readDay(orgReader, m.id, date));
+        expect(full.exceptions.open).toBe(day.exceptions.filter((e) => e.status === 'OPEN').length);
+        expect(full.exceptions.open).toBeGreaterThan(0);
+        const clipped = await find(schoolReader);
+        const clippedDay = viewOf(await readDay(schoolReader, m.id, date));
+        expect(clipped.exceptions.open).toBe(
+          clippedDay.exceptions.filter((e) => e.status === 'OPEN').length,
+        );
+        expect(clipped.exceptions.open).toBeLessThan(full.exceptions.open);
+        expect(full.status).toBe('CLOCKED_OUT');
+        expect(full.assignments[0]).toMatchObject({ approvalStatus: 'PENDING', settled: false });
+        // Approve (ORGANIZATION override: the owner recorded the manual evidence).
+        await freshOwner();
+        const result = ok(
+          await call(owner)(
+            'post',
+            '/attendance/approvals',
+            {
+              items: [
+                {
+                  personId: m.id,
+                  date,
+                  assignmentId: m.a.school!,
+                  derivationHash: day.assignments[0]!.assignmentDayHash!,
+                  separationOverride: { reason: 'Synthetic override for the read test' },
+                },
+              ],
+            },
+            randomUUID(),
+          ),
+          200,
+          (v) => v as { results: { outcome: string }[] },
+        );
+        if (result.results[0]?.outcome !== 'APPROVED') {
+          // Blocking exceptions keep this day PENDING; state and settlement still differ below.
+          expect(['BLOCKING_EXCEPTIONS']).toContain(result.results[0]?.outcome);
+          return;
+        }
+        expect((await find(orgReader)).assignments[0]).toMatchObject({
+          approvalStatus: 'APPROVED',
+          settled: true,
+        });
+        // New evidence: APPROVED is still stored but no longer settled until recomputation runs.
+        moveTo(at(date, '17:00'));
+        await manual(m.id, 'CLOCK_IN', at(date, '16:00'));
+        expect((await find(orgReader)).assignments[0]).toMatchObject({
+          approvalStatus: 'APPROVED',
+          settled: false,
+        });
+      });
+
+      it('program filter matches only ORGANIZATION or the reader’s PROGRAM grant; supervision lists its people without a program filter and learns no program', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        await duty(m.a.school!, date, '08:30', '10:30');
+        await publish(programs.school, date);
+        await session(m.id, at(date, '08:30'), at(date, '10:30'));
+        await drain();
+        const s = await member(['hifdh']);
+        const supervisor = await scopedActor(
+          app,
+          'Synthetic List Supervisor',
+          readerRole,
+          'ASSIGNED_PEOPLE',
+          s.id,
+          s.id,
+        );
+        await freshOwner();
+        ok(
+          await call(owner)(
+            'post',
+            `/assignments/${m.a.school!}/supervision`,
+            { supervisorPersonId: s.id, kind: 'PRIMARY', startDate: date },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+        const all = await dayItems(supervisor, `date=${date}`);
+        expect(all.map((x) => x.personId)).toContain(m.id);
+        expect(all.find((x) => x.personId === m.id)?.assignments.map((a) => a.programId)).toEqual([
+          null,
+        ]);
+        // A program filter never matches through supervision (no program inference).
+        expect(await dayItems(supervisor, `date=${date}&programId=${programs.school}`)).toEqual([]);
+        expect(await dayItems(schoolReader, `date=${date}&programId=${programs.hifdh}`)).toEqual(
+          [],
+        );
+        // Supervision begun later does not list earlier dates.
+        expect(
+          (await dayItems(supervisor, `date=${addDays(date, -1)}`)).map((x) => x.personId),
+        ).not.toContain(m.id);
+        expect((await call(await as(payroll))('get', `/attendance/day?date=${date}`)).status).toBe(
+          403,
+        );
+      });
+
+      it('protected Persons only with read_minors (audited per Person, minimal metadata); volunteers have no approval state', async () => {
+        const w = await minor();
+        const q = `date=${w.date}&programId=${programs.school}`;
+        expect((await dayItems(orgReader, q)).map((x) => x.personId)).not.toContain(w.id);
+        expect((await dayItems(schoolReader, q)).map((x) => x.personId)).not.toContain(w.id);
+        expect(await dayAudits(w.id, 'attendance_day_list')).toEqual([]);
+        const row = (await dayItems(orgMinors, q)).find((x) => x.personId === w.id)!;
+        expect(row.assignments).toEqual([
+          expect.objectContaining({ assignmentId: w.a, approvalStatus: null, settled: null }),
+        ]);
+        const audits = await dayAudits(w.id, 'attendance_day_list');
+        expect(audits).toHaveLength(1);
+        expect(audits[0]!.details).toEqual({
+          view: 'attendance_day_list',
+          date: w.date,
+          visibility: 'FULL',
+          route: 'ORGANIZATION',
+        });
+      });
+
+      it('pagination: keyset by Person, no duplicates or gaps; invalid queries are 400', async () => {
+        const date = nextDay();
+        for (let i = 0; i < 3; i++) await member(['school']);
+        const q = `date=${date}&programId=${programs.school}`;
+        const small = await dayItems(orgReader, `${q}&limit=1`);
+        const large = await dayItems(orgReader, `${q}&limit=100`);
+        expect(small.map((x) => x.personId)).toEqual(large.map((x) => x.personId));
+        expect(new Set(large.map((x) => x.personId)).size).toBe(large.length);
+        const signed = await as(orgReader);
+        for (const bad of [
+          '',
+          `date=${date}&limit=0`,
+          `date=${date}&limit=101`,
+          `date=${date}&cursor=nope`,
+          `date=2027-02-31`,
+          `date=${date}&programId=x`,
+        ]) {
+          expect((await call(signed)('get', `/attendance/day?${bad}`)).status).toBe(400);
+        }
+        // A date without assignments in effect is an empty page.
+        expect(await dayItems(orgReader, `date=1990-01-01`)).toEqual([]);
+        // Every list and timesheet response is no-store.
+        const res = await call(signed)('get', `/attendance/day?${q}&limit=1`);
+        expect(res.headers['cache-control']).toBe('no-store');
+      });
+    });
+
+    describe('approvals personId filter (G2)', () => {
+      it('only that Person; a hidden, protected or unknown Person is the same empty page; paging unchanged', async () => {
+        // Both Persons' duties precede publication (a published schedule refuses new duties).
+        const m = await member(['school', 'hifdh']);
+        const other = await member(['school']);
+        const date = nextDay();
+        await authorize(m, m.a.school!, m.a.hifdh!);
+        await duty(m.a.school!, date, '08:30', '15:30');
+        await duty(m.a.hifdh!, date, '11:00', '13:00');
+        await duty(other.a.school!, date, '08:30', '10:30');
+        await publish(programs.school, date);
+        await publish(programs.hifdh, date);
+        await session(m.id, at(date, '08:30'), at(date, '15:30'));
+        await drain();
+        await session(other.id, at(date, '08:30'), at(date, '10:30'));
+        await drain();
+        const list = async (a: Actor, query: string) =>
+          ok(await call(await as(a))('get', `/attendance/approvals?${query}`), 200, (v) =>
+            attendanceApprovalListSchema.parse(v),
+          );
+        const base = `from=${date}&to=${date}`;
+        const org = await list(orgReader, `${base}&personId=${m.id}`);
+        expect(new Set(org.items.map((i) => i.personId))).toEqual(new Set([m.id]));
+        expect(org.items.map((i) => i.assignmentId).sort()).toEqual(
+          [m.a.school!, m.a.hifdh!].sort(),
+        );
+        const unfiltered = await list(orgReader, `${base}&limit=100`);
+        expect(unfiltered.items.filter((i) => i.personId === m.id)).toEqual(org.items);
+        // PROGRAM: only covered assignment-days of that Person.
+        const school = await list(schoolReader, `${base}&personId=${m.id}`);
+        expect(school.items.map((i) => i.assignmentId)).toEqual([m.a.school]);
+        // Paging with the filter.
+        const first = await list(orgReader, `${base}&personId=${m.id}&limit=1`);
+        expect(first.items).toHaveLength(1);
+        const second = await list(
+          orgReader,
+          `${base}&personId=${m.id}&limit=1&cursor=${first.nextCursor!}`,
+        );
+        expect([...first.items, ...second.items]).toEqual(org.items);
+        // Hidden, unknown and protected: identical empty pages.
+        const hifdhOnly = await member(['hifdh']);
+        const w = await minor();
+        const empty = { items: [], nextCursor: null };
+        expect(await list(schoolReader, `${base}&personId=${hifdhOnly.id}`)).toEqual(empty);
+        expect(await list(schoolReader, `${base}&personId=${randomUUID()}`)).toEqual(empty);
+        expect(await list(orgReader, `from=${w.date}&to=${w.date}&personId=${w.id}`)).toEqual(
+          empty,
+        );
+        expect(
+          (await call(await as(orgReader))('get', `/attendance/approvals?${base}&personId=nope`))
+            .status,
+        ).toBe(400);
+      });
+    });
+
+    describe('own correction requests (G3)', () => {
+      it('only this account’s requests for its linked Person, newest first, paged; never the decider; others’ requests never listed', async () => {
+        const m = await member(['school']);
+        const date = nextDay();
+        moveTo(at(date, '12:00'));
+        const employee = await actorWith(app, ['EMPLOYEE'], 'Synthetic Requests Employee');
+        const listMine = async (a: Actor, query = '') =>
+          ok(
+            await call(await as(a))('get', `/me/attendance/correction-requests${query}`),
+            200,
+            (v) => myAttendanceCorrectionListSchema.parse(v),
+          );
+        expect(
+          refusal(await call(await as(employee))('get', '/me/attendance/correction-requests')),
+        ).toMatchObject({ status: 404, detail: 'No person is linked to your account.' });
+        await linkTo(employee, m.id);
+        const signed = await as(employee);
+        const created: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          clock.advance(1000);
+          created.push(
+            ok(
+              await call(signed)(
+                'post',
+                '/me/attendance/correction-requests',
+                { localDate: date, kind: 'OTHER', proposed: {}, reason: `Synthetic request ${i}` },
+                randomUUID(),
+              ),
+              201,
+              (v) => attendanceCorrectionRequestSchema.parse(v),
+            ).id,
+          );
+        }
+        const all = await listMine(employee);
+        expect(all.items.map((r) => r.id)).toEqual([...created].reverse());
+        expect(all.items.every((r) => r.decidedByUserId === null && r.personId === m.id)).toBe(
+          true,
+        );
+        const p1 = await listMine(employee, '?limit=2');
+        const p2 = await listMine(employee, `?limit=2&cursor=${p1.nextCursor!}`);
+        expect([...p1.items, ...p2.items].map((r) => r.id)).toEqual(all.items.map((r) => r.id));
+        expect(p2.nextCursor).toBeNull();
+        expect((await listMine(employee, '?status=WITHDRAWN')).items).toEqual([]);
+        // Another account linked to the same Person later sees none of these requests, and
+        // this account, once unlinked, sees none either.
+        await prisma.$executeRaw`UPDATE users SET person_id = NULL WHERE id = ${employee.user.id}::uuid`;
+        const successor = await actorWith(app, ['EMPLOYEE'], 'Synthetic Successor');
+        await linkTo(successor, m.id);
+        expect((await listMine(successor)).items).toEqual([]);
+        expect(
+          (await call(await as(employee))('get', '/me/attendance/correction-requests')).status,
+        ).toBe(404);
+        // Without SELF attendance.read: 403. Invalid queries: 400.
+        expect(
+          (await call(await as(orgReader))('get', '/me/attendance/correction-requests')).status,
+        ).toBe(403);
+        const ss = await as(successor);
+        for (const bad of ['?limit=0', '?status=NOPE', '?cursor=x', '?personId=x']) {
+          expect((await call(ss)('get', `/me/attendance/correction-requests${bad}`)).status).toBe(
+            400,
+          );
+        }
+        const res = await call(ss)('get', '/me/attendance/correction-requests');
+        expect(res.headers['cache-control']).toBe('no-store');
+      });
+
+      it('an age-protected Person’s own list is audited (SELF), minimal metadata', async () => {
+        const w = await minor();
+        moveTo(at(addDays(w.date, 1), '12:00'));
+        const self = await actorWith(app, ['EMPLOYEE'], 'Synthetic Minor Requests');
+        await linkTo(self, w.id);
+        const signed = await as(self);
+        ok(
+          await call(signed)(
+            'post',
+            '/me/attendance/correction-requests',
+            { localDate: w.date, kind: 'OTHER', proposed: {}, reason: 'Synthetic minor request' },
+            randomUUID(),
+          ),
+          201,
+          (v) => v,
+        );
+        ok(await call(signed)('get', '/me/attendance/correction-requests'), 200, (v) => v);
+        const rows = await prisma.auditEvent.findMany({
+          where: { action: 'attendance.correction_request.protected_viewed', subjectId: w.id },
+        });
+        expect(rows.map((r) => r.details)).toEqual([
+          { view: 'attendance_correction_requests', operation: 'own_list', items: 1 },
+        ]);
+      });
     });
   });
 });
