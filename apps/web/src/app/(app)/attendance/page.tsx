@@ -13,6 +13,7 @@ export default async function Page() {
     <AttendanceHome
       directory={perms.hasOrg('workforce.read')}
       team={perms.hasScoped('workforce.read')}
+      corrections={perms.hasUnit('attendance.manage')}
     />
   );
 }

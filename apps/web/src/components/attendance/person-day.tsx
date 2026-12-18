@@ -145,6 +145,22 @@ export function PersonAttendanceDay({ personId }: { personId: string }) {
         title={<span className="break-words">Attendance: {name}</span>}
         description="One day of clocked time, breaks and confirmations, as calculated by the system."
       />
+      <nav aria-label="Related pages" className="flex flex-wrap gap-x-4 text-sm">
+        <Link
+          href={`/attendance/people/${personId}/events${queryString({ from: date, to: date })}`}
+          className="inline-flex min-h-11 items-center font-medium text-brand-700 hover:underline"
+        >
+          Attendance records and corrections
+        </Link>
+        {perms.hasOrg('attendance.read') ? (
+          <Link
+            href={`/attendance/people/${personId}/allocations${queryString({ date })}`}
+            className="inline-flex min-h-11 items-center font-medium text-brand-700 hover:underline"
+          >
+            Allocation decisions
+          </Link>
+        ) : null}
+      </nav>
       <DayNav
         date={date}
         today={today}

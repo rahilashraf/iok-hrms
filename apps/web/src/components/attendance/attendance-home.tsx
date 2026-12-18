@@ -1,4 +1,4 @@
-import { Users, UsersRound } from 'lucide-react';
+import { AlertTriangle, FilePen, Users, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { Alert } from '@/components/ui/alert';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -8,11 +8,19 @@ const LINK =
   'inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-focus';
 
 /**
- * Attendance landing (Phase 4.8 F1). Only the Person-day view exists so far: the daily list,
- * timesheets and dashboard need read APIs that are not built yet (G1, batch A1), so nothing here
- * pretends to list or count attendance. People are opened from the directory or My Team.
+ * Attendance landing (Phase 4.8 F1, F2). The Person-day view and the review queues exist; the
+ * daily list, timesheets and dashboard are later batches, so nothing here lists or counts
+ * attendance. People are opened from the directory or My Team.
  */
-export function AttendanceHome({ directory, team }: { directory: boolean; team: boolean }) {
+export function AttendanceHome({
+  directory,
+  team,
+  corrections,
+}: {
+  directory: boolean;
+  team: boolean;
+  corrections: boolean;
+}) {
   return (
     <div className="space-y-5">
       <PageHeading
@@ -45,9 +53,24 @@ export function AttendanceHome({ directory, team }: { directory: boolean; team: 
           ) : null}
         </CardBody>
       </Card>
+      <Card>
+        <CardHeader title="Review" description="Records that need attention." />
+        <CardBody className="flex flex-wrap gap-2">
+          <Link href="/attendance/exceptions" className={LINK}>
+            <AlertTriangle aria-hidden className="size-4" />
+            Exceptions
+          </Link>
+          {corrections ? (
+            <Link href="/attendance/correction-requests" className={LINK}>
+              <FilePen aria-hidden className="size-4" />
+              Correction requests
+            </Link>
+          ) : null}
+        </CardBody>
+      </Card>
       <Alert tone="info" title="Coming later">
-        Daily attendance lists, timesheets, the attendance dashboard, exception queues and approvals
-        will appear here in later releases.
+        Daily attendance lists, timesheets, the attendance dashboard and approvals will appear here
+        in later releases.
       </Alert>
     </div>
   );
