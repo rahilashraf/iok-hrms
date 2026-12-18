@@ -348,6 +348,22 @@ describe('allocation decisions', () => {
     ]);
   });
 
+  it('does not offer a piece that already has a decision', () => {
+    const view = dayView({
+      allocations: [
+        piece({ role: 'DECIDED', ambiguous: true }),
+        piece({
+          role: 'UNSCHEDULED',
+          startAt: '2026-12-10T16:00:00Z',
+          endAt: '2026-12-10T17:00:00Z',
+        }),
+      ],
+    });
+    expect(allocationCandidates(view, '2026-12-10').map((c) => c.startAt)).toEqual([
+      '2026-12-10T16:00:00Z',
+    ]);
+  });
+
   it('offers nothing outside a FULL view', () => {
     const view = dayView({ visibility: 'CLIPPED', allocations: [piece({ role: 'UNSCHEDULED' })] });
     expect(allocationCandidates(view, '2026-12-10')).toEqual([]);

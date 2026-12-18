@@ -153,7 +153,7 @@ export function AllocationDecisions({ personId }: { personId: string }) {
       ) : null}
 
       {day.error && !day.loading ? (
-        <ReviewError error={day.error} onRefresh={refresh} />
+        <ReviewError read error={day.error} onRefresh={refresh} />
       ) : !view ? (
         <Spinner label="Loading the day" />
       ) : (
@@ -214,7 +214,7 @@ export function AllocationDecisions({ personId }: { personId: string }) {
         />
         <CardBody>
           {history.error && !history.loading ? (
-            <ReviewError error={history.error} onRefresh={refresh} />
+            <ReviewError read error={history.error} onRefresh={refresh} />
           ) : decisions === null ? (
             <Spinner label="Loading decisions" />
           ) : decisions.length === 0 ? (

@@ -153,7 +153,7 @@ export function PersonEvents({ personId }: { personId: string }) {
       ) : null}
 
       {query.error && !query.loading ? (
-        <ReviewError error={query.error} onRefresh={query.reload} />
+        <ReviewError read error={query.error} onRefresh={query.reload} />
       ) : !data ? (
         <Spinner label="Loading records" />
       ) : chains.length === 0 ? (

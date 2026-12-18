@@ -15,7 +15,26 @@ import { isStale, reasonProblem } from '@/lib/attendance-review';
  * date (a version, chain head or derivation changed, or a recalculation is pending), the reviewer
  * is asked to refresh; nothing is ever sent again automatically.
  */
-export function ReviewError({ error, onRefresh }: { error: ApiError; onRefresh?: () => void }) {
+export function ReviewError({
+  error,
+  onRefresh,
+  read = false,
+}: {
+  error: ApiError;
+  onRefresh?: () => void;
+  /**
+   * A refused read: "missing" and "not permitted" look the same, so a hidden or protected record
+   * is indistinguishable from one that does not exist.
+   */
+  read?: boolean;
+}) {
+  if (read && (error.code === 'NOT_FOUND' || error.code === 'FORBIDDEN')) {
+    return (
+      <Alert tone="info" title="This is not available">
+        It does not exist, or it is not visible with your access.
+      </Alert>
+    );
+  }
   if (isStale(error)) {
     return (
       <Alert

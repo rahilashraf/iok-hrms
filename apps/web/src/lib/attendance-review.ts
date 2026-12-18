@@ -386,7 +386,7 @@ export interface AllocationCandidate {
 
 /**
  * The pieces of the owner date's sessions that a decision may allocate: unscheduled or ambiguous
- * time, exactly as the FULL day view lists them (the API decides eligibility). Adjacent pieces
+ * time not already DECIDED, exactly as the FULL day view lists them (the API decides eligibility). Adjacent pieces
  * are not merged: each is offered as the API stored it.
  */
 export function allocationCandidates(
@@ -397,6 +397,8 @@ export function allocationCandidates(
   const out = new Map<string, AllocationCandidate>();
   for (const a of view.allocations) {
     if (a.ownerDate !== ownerDate) continue;
+    // Already decided: changed or revoked from the decision itself, never decided twice.
+    if (a.role === 'DECIDED') continue;
     if (a.role !== 'UNSCHEDULED' && !a.ambiguous) continue;
     const key = `${a.startAt}|${a.endAt}`;
     if (!out.has(key)) {

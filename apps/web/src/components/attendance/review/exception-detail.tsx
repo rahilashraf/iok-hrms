@@ -59,7 +59,7 @@ export function ExceptionDetail({ exceptionId }: { exceptionId: string }) {
     return (
       <div className="space-y-4">
         {back}
-        <ReviewError error={query.error} onRefresh={query.reload} />
+        <ReviewError read error={query.error} onRefresh={query.reload} />
       </div>
     );
   }

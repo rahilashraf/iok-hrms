@@ -178,7 +178,7 @@ export function ExceptionsQueue() {
             : 'Choose one of your programs, then select Show exceptions.'}
         </Alert>
       ) : list.error && !list.loading ? (
-        <ReviewError error={list.error} onRefresh={list.reload} />
+        <ReviewError read error={list.error} onRefresh={list.reload} />
       ) : list.loading || !list.data ? (
         <Spinner label="Loading exceptions" />
       ) : (
