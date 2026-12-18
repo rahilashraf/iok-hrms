@@ -112,6 +112,10 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   // or CLIPPED decided by the service).
   'GET /api/v1/attendance/people/:id/day': 'resource:attendance.read',
   'GET /api/v1/me/attendance/day': 'resource:attendance.read',
+  'GET /api/v1/attendance/people/:id/timesheet': 'resource:attendance.read',
+  'GET /api/v1/me/attendance/timesheet': 'resource:attendance.read',
+  'GET /api/v1/attendance/day': 'resource:attendance.read',
+  'GET /api/v1/attendance/timesheets': 'resource:attendance.read',
   // Phase 4, Batch 4.6-min A: exception review and correction requests (resource-scoped; D1/D2
   // coverage, age protection and separation of duties decided by the services).
   'GET /api/v1/attendance/exceptions': 'resource:attendance.read',
@@ -122,6 +126,7 @@ const EXPECTED_PROTECTED: Record<string, string> = {
   'GET /api/v1/attendance/correction-requests': 'resource:attendance.manage',
   'POST /api/v1/attendance/correction-requests/:id/reject': 'resource:attendance.manage',
   'POST /api/v1/attendance/correction-requests/:id/accept': 'resource:attendance.manage',
+  'GET /api/v1/me/attendance/correction-requests': 'resource:attendance.read',
   'POST /api/v1/me/attendance/correction-requests': 'resource:attendance.read',
   'POST /api/v1/me/attendance/correction-requests/:id/withdraw': 'resource:attendance.read',
   // Phase 4, Batch 4.6B PR-1: assignment-day approvals (coverage on the date, age protection,
@@ -436,6 +441,10 @@ describe('route protection', () => {
     // Still no timesheet route.
     const attendanceAllocation =
       /^(POST \/api\/v1\/attendance\/allocation-decisions|GET \/api\/v1\/attendance\/people\/:id\/allocation-decisions)$/;
+    // Phase 4.8 A1 (authorized, OPEN-DECISIONS §0ad G1–G3): exactly five read-only routes (the
+    // daily list, timesheets and the employee's own correction requests). No write route.
+    const attendanceReads =
+      /^GET \/api\/v1\/(attendance\/(day|timesheets|people\/:id\/timesheet)|me\/attendance\/(timesheet|correction-requests))$/;
     expect(
       routes
         .map((r) => `${r.method} ${r.path}`)
@@ -456,7 +465,8 @@ describe('route protection', () => {
             !attendanceCorrection.test(r) &&
             !attendanceApproval.test(r) &&
             !attendanceRecalculation.test(r) &&
-            !attendanceAllocation.test(r),
+            !attendanceAllocation.test(r) &&
+            !attendanceReads.test(r),
         ),
     ).toEqual([]);
     // The Batch 4.2 routes record no attendance (no capture, action, session, break or timesheet).

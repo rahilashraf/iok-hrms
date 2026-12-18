@@ -186,6 +186,11 @@ export const attendanceApprovalListQuerySchema = z
     to: calendarDateSchema,
     status: z.enum(ATTENDANCE_APPROVAL_STATUSES).optional(),
     programId: z.uuid().optional(),
+    /**
+     * Phase 4.8 A1 (G2): only this Person's assignment-days. A Person the caller may not see
+     * (uncovered, protected without `read_minors`, missing) is an empty page, never an error.
+     */
+    personId: z.uuid().optional(),
     limit: z.coerce.number().int().min(1).max(ATTENDANCE_APPROVAL_PAGE_LIMIT).default(50),
     cursor: listCursorSchema.optional(),
   })

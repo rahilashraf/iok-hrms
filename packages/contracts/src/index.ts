@@ -27,4 +27,5 @@ export * from './attendance-recalculations.js';
 export * from './attendance-allocation-decisions.js';
 export * from './attendance-exceptions.js';
 export * from './attendance-corrections.js';
+export * from './attendance-reads.js';
 export * from './kiosk.js';

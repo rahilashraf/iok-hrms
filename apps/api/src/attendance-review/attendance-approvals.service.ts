@@ -678,6 +678,11 @@ export class AttendanceApprovalsService {
         const programFilter = q.programId
           ? Prisma.sql`AND ${program} = ${q.programId}::uuid`
           : Prisma.empty;
+        // Phase 4.8 A1 (G2): one more predicate on the same scoped query. A hidden Person yields
+        // the same empty page as a Person without records (no count, error or timing branch).
+        const personFilter = q.personId
+          ? Prisma.sql`AND da.person_id = ${q.personId}::uuid`
+          : Prisma.empty;
         const rows = await tx.$queryRaw<
           (Partial<ApprovalRow> & {
             day_person_id: string;
@@ -711,7 +716,7 @@ export class AttendanceApprovalsService {
           WHERE da.local_date BETWEEN ${q.from}::date AND ${q.to}::date
             AND ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`da.person_id`, today)}
             AND ${assignmentDayCoveredSql(read, 'a', tz, d)}
-            ${status} ${programFilter} ${cursor}
+            ${status} ${programFilter} ${personFilter} ${cursor}
           ORDER BY da.local_date, da.person_id, da.assignment_id
           LIMIT ${q.limit + 1}`;
         const page = rows.slice(0, q.limit);
