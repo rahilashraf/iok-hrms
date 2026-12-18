@@ -849,9 +849,10 @@ After PR #63 merged (main `5102b0e`), the Owner approved the recommended readine
 After PR #64 merged (main `1e49bb0`), the Owner authorized **A1** only: G1 (daily list and timesheet reads per API-CONTRACTS §6 and P4-D23), G2 (optional `personId` on the approvals list) and G3 (`GET /me/attendance/correction-requests`, own requests only). G4 (exception linking) is not implemented. API and contracts only; no frontend pages; no migrations.
 
 - **Implementation record:** BATCH-4.8-A1-NOTES.md.
-- **Pending Owner decision A1-Q1:** API-CONTRACTS §6 lists a daily-list status for every reader, but `CLIPPED` views never show an open session (Q10, OD-3). A1 returns `status: null` for `CLIPPED` rows (recommended: keep).
-- **Pending Owner decision A1-Q2:** `programId` is optional on `GET /attendance/day` so ASSIGNED_PEOPLE readers can list supervised Persons; supervision never matches a program filter (no program inference). Recommended: keep.
-- **Pending Owner decision A1-Q3:** program timesheets are capped at 10 Persons per page (review finding M1), below the 50-Person page in TEST-AND-ACCEPTANCE-PLAN's performance target; the target and the performance gate are unchanged. Recommended: keep 10 until the gate measures a larger page.
+- **A1-Q1 — Owner decision (2026-12-18): APPROVED.** `CLIPPED` daily-list rows keep `status: null`: API-CONTRACTS §6 lists a status for every reader, but `CLIPPED` views never show an open session (Q10, OD-3).
+- **A1-Q2 — Owner decision (2026-12-18): APPROVED.** `programId` stays optional on `GET /attendance/day` so ASSIGNED_PEOPLE readers can list supervised Persons; supervision never matches a program filter (no program inference).
+- **A1-Q3 — Owner decision (2026-12-18): APPROVED, PROVISIONALLY.** Program timesheets stay capped at 10 Persons per page (review finding M1), below the 50-Person page in TEST-AND-ACCEPTANCE-PLAN's performance target. The 10-Person limit is provisional: it must be reassessed against measurements on reference hardware before production acceptance. The performance target and the performance gate are unchanged, and no gate is closed by this decision.
+- **Recorded:** the decisions were first recorded in the PR #65 metadata (merged as `42f8b19`) and are written here by the Phase 4.8 F2 documentation follow-up. No A1 behaviour or performance threshold changed.
 - **Unchanged:** repository public; $0 testing; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; F2–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 
 ## 1. Decisions
