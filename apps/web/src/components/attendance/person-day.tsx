@@ -152,6 +152,12 @@ export function PersonAttendanceDay({ personId }: { personId: string }) {
         >
           Attendance records and corrections
         </Link>
+        <Link
+          href={`/attendance/people/${personId}/approvals${queryString({ date })}`}
+          className="inline-flex min-h-11 items-center font-medium text-brand-700 hover:underline"
+        >
+          Approvals
+        </Link>
         {perms.hasOrg('attendance.read') ? (
           <Link
             href={`/attendance/people/${personId}/allocations${queryString({ date })}`}

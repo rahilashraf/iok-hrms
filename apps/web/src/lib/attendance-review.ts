@@ -163,6 +163,7 @@ export const STALE_CODES: ReadonlySet<string> = new Set([
   'ATTENDANCE_CHANGED',
   'ATTENDANCE_RECOMPUTE_PENDING',
   'EVENT_VOIDED',
+  'APPROVAL_STATE',
 ]);
 
 export function isStale(error: ApiError | null): boolean {
