@@ -89,6 +89,7 @@ export function ReasonDialog({
   tone = 'primary',
   reasonLabel = 'Reason',
   reasonHint,
+  reasonOptional = false,
   children,
   extraProblem,
   onClose,
@@ -102,6 +103,8 @@ export function ReasonDialog({
   tone?: 'primary' | 'danger';
   reasonLabel?: string;
   reasonHint?: string;
+  /** The API accepts no reason here: a blank reason is sent as none (an entered one is checked). */
+  reasonOptional?: boolean;
   children?: ReactNode;
   /** Client-side checks of the extra fields (keyed messages are shown by the caller). */
   extraProblem?: () => boolean;
@@ -125,7 +128,7 @@ export function ReasonDialog({
     onClose(outcomeUnknown);
   };
   const submit = async () => {
-    const p = reasonProblem(reason);
+    const p = reasonOptional && reason.trim() === '' ? null : reasonProblem(reason);
     const extra = extraProblem ? extraProblem() : false;
     setProblem(p);
     if (p || extra) return;

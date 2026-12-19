@@ -1,4 +1,4 @@
-import { AlertTriangle, FilePen, Users, UsersRound } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, FilePen, Users, UsersRound } from 'lucide-react';
 import Link from 'next/link';
 import { Alert } from '@/components/ui/alert';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -8,7 +8,7 @@ const LINK =
   'inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-focus';
 
 /**
- * Attendance landing (Phase 4.8 F1, F2). The Person-day view and the review queues exist; the
+ * Attendance landing (Phase 4.8 F1, F2, F3). The Person-day view and the review queues exist; the
  * daily list, timesheets and dashboard are later batches, so nothing here lists or counts
  * attendance. People are opened from the directory or My Team.
  */
@@ -54,7 +54,10 @@ export function AttendanceHome({
         </CardBody>
       </Card>
       <Card>
-        <CardHeader title="Review" description="Records that need attention." />
+        <CardHeader
+          title="Review"
+          description="Records that need attention, and approval decisions."
+        />
         <CardBody className="flex flex-wrap gap-2">
           <Link href="/attendance/exceptions" className={LINK}>
             <AlertTriangle aria-hidden className="size-4" />
@@ -66,11 +69,15 @@ export function AttendanceHome({
               Correction requests
             </Link>
           ) : null}
+          <Link href="/attendance/approvals" className={LINK}>
+            <CheckCircle2 aria-hidden className="size-4" />
+            Approvals
+          </Link>
         </CardBody>
       </Card>
       <Alert tone="info" title="Coming later">
-        Daily attendance lists, timesheets, the attendance dashboard and approvals will appear here
-        in later releases.
+        Daily attendance lists, timesheets and the attendance dashboard will appear here in later
+        releases.
       </Alert>
     </div>
   );

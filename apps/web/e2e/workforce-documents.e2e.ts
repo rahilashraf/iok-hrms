@@ -586,6 +586,11 @@ test.describe('A14: qualifications, evidence and eligibility', () => {
     await again.getByLabel('Expiry date').fill(addDays(today, 15));
     await again.getByLabel('Reason (required)').fill('Renewed (synthetic)');
     await again.getByRole('button', { name: 'Save correction' }).click();
+    // Wait for the saved correction before switching accounts: clearing the session while the
+    // request is in flight can lose it (the later verification would then be of version 2).
+    await expect(
+      page.getByText(`${type.name} was corrected (version 3). It needs verification again.`),
+    ).toBeVisible();
     await open(page, w.hr, profile(w.people.T.id));
     const hrItem = qualifications(page).getByRole('listitem').filter({ hasText: type.name });
     await hrItem.getByRole('button', { name: `Verify: ${type.name}` }).click();

@@ -6,6 +6,7 @@ import {
   Bell,
   Briefcase,
   CalendarCheck,
+  CheckCircle2,
   GitMerge,
   LifeBuoy,
   CalendarClock,
@@ -269,6 +270,16 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'attendance',
     visible: (p) => p.hasUnit('attendance.manage'),
   },
+  // Phase 4.8 F3: approvals. Listed for any non-SELF attendance reader (the list shows decision
+  // and settlement state); decisions need attendance.approve. Usability only: the API decides.
+  {
+    key: 'attendance-approvals',
+    label: 'Approvals',
+    icon: CheckCircle2,
+    href: '/attendance/approvals',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.read'),
+  },
   {
     key: 'volunteers',
     label: 'Volunteers',
@@ -446,6 +457,16 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
   }
   if (/^\/attendance\/people\/[^/]+\/events$/.test(pathname)) {
     return [{ label: 'Attendance', href: '/attendance' }, { label: 'Attendance records' }];
+  }
+  if (pathname === '/attendance/approvals') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Approvals' }];
+  }
+  if (/^\/attendance\/people\/[^/]+\/approvals$/.test(pathname)) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Approvals', href: '/attendance/approvals' },
+      { label: 'Day approvals' },
+    ];
   }
   if (/^\/attendance\/people\/[^/]+\/allocations$/.test(pathname)) {
     return [{ label: 'Attendance', href: '/attendance' }, { label: 'Allocation decisions' }];

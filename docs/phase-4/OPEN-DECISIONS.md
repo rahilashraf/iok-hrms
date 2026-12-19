@@ -865,6 +865,14 @@ After PR #65 merged (main `42f8b19`), the Owner authorized **F2** only: the exce
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no manual GitHub Actions runs; no merge without separate Owner approval; F3–F6 and Phase 4.9 not begun; PR #50 unchanged; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open.
 - **Record:** BATCH-4.8-F2-NOTES.md.
 
+## 0ag. Phase 4.8 F3 (attendance approvals frontend): AUTHORIZED (2026-12-19)
+
+After PR #66 (F2) merged (main `b1771b4`), the Owner authorized **F3** only: the attendance approvals queue (approved API filters including `personId`, paging, loading, empty and error states, approval status and settlement shown separately); the Person-day approval view (current derivation version, links to the Person-day, evidence and exception views, blocking exceptions from backend-authorized data only, pending recalculation distinguished from a completed derivation); approve against the current hash; reject with a reason; reopen with authorization and a reason, showing the existing decision record (no history API invented); backend-authorized separation overrides with a reason and confirmation, never for self-approval; navigation. Existing application, components and backend APIs only.
+
+- **Constraints:** backend authorization authoritative; no self-approval; historical supervision and program scope respected; protected-Person restrictions preserved; no hidden exceptions, identities, assignments or cross-program information; no browser-side totals or eligibility rules; existing MFA and idempotency helpers; `409` and stale hashes refreshed with explicit feedback; no automatic retry of an uncertain mutation; `APPROVED`, `settled` and `recomputePending` shown accurately; an unsettled approval never described as payroll-ready; no sensitive attendance data in browser storage.
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F4–F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
+- **Record:** BATCH-4.8-F3-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
