@@ -69,6 +69,8 @@ The shared F2 components are reused: `ReasonDialog` (with a new optional-reason 
   - keyboard use (select, open and Escape, with focus restored);
   - axe (WCAG 2.0–2.2 A/AA) on the queue, the one-Person queue, the day page, a result and a reject dialog, at 1440, 768, 390 and 320 CSS px, with no horizontal scrolling.
 
+- **Results at the PR head** (local, synthetic data, disposable databases and container removed afterwards): contracts unit 195, API unit 665, web unit 245, API integration 1951 (133 files) on a fresh database, full browser regression 211/211 (production build, real API, disposable PostgreSQL 17), web typecheck, lint and format clean, no schema drift (`db:drift`), gitleaks clean on the full history, `pnpm audit --prod` clean (full audit: one pre-existing low in a development dependency).
+
 ## 7. Independent security review
 
 One independent review of the final diff found **no Critical, High or Medium** issues. Lows:
