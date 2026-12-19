@@ -33,6 +33,7 @@ export function ApprovalItem({
   title,
   subtitle,
   result,
+  resultHash,
   select,
   canDecide,
   canReopen,
@@ -47,6 +48,8 @@ export function ApprovalItem({
   title: string;
   subtitle?: string;
   result?: AttendanceApprovalResultItem;
+  /** The derivation hash the stored result was decided against. */
+  resultHash?: string;
   select?: ReactNode;
   canDecide: boolean;
   canReopen: boolean;
@@ -145,7 +148,17 @@ export function ApprovalItem({
           ) : null}
         </div>
         {result ? (
-          <OutcomeNote result={result} orgApprover={orgApprover} onOverride={onOverride} />
+          <OutcomeNote
+            result={result}
+            orgApprover={orgApprover}
+            // An override is offered only for the figures the refusal was about, and only while
+            // the day can still be decided; otherwise the reviewer must look again first.
+            onOverride={
+              blocker === null && resultHash !== undefined && resultHash === item.derivationHash
+                ? onOverride
+                : undefined
+            }
+          />
         ) : null}
       </div>
     </li>

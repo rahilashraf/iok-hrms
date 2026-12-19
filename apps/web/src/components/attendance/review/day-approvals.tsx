@@ -78,9 +78,9 @@ export function DayApprovals({ personId }: { personId: string }) {
   };
 
   const [pending, setPending] = useState<ApprovalPending | null>(null);
-  const [results, setResults] = useState<ReadonlyMap<string, AttendanceApprovalResultItem>>(
-    new Map(),
-  );
+  const [results, setResults] = useState<
+    ReadonlyMap<string, { result: AttendanceApprovalResultItem; hash: string | undefined }>
+  >(new Map());
   const [batch, setBatch] = useState<{
     results: readonly AttendanceApprovalResultItem[];
     replayed: boolean;
@@ -191,9 +191,9 @@ export function DayApprovals({ personId }: { personId: string }) {
                   </dd>
                 </div>
               </dl>
-              {view.derivation.recomputePending ? null : view.derivation.current ? (
+              {view.derivation.state === 'FULL' && view.derivation.current ? (
                 <p className="text-sm text-ink-muted">
-                  The calculation is complete for now: nothing is waiting to be recalculated.
+                  Completely calculated, and nothing is waiting to be recalculated.
                 </p>
               ) : null}
               {notices.map((n) => (
@@ -249,7 +249,8 @@ export function DayApprovals({ personId }: { personId: string }) {
                       item={item}
                       me={userId}
                       title={assignment(item.assignmentId)}
-                      result={results.get(key)}
+                      result={results.get(key)?.result}
+                      resultHash={results.get(key)?.hash}
                       canDecide={canApprove}
                       canReopen={canReopen}
                       orgApprover={orgApprover}
@@ -270,10 +271,13 @@ export function DayApprovals({ personId }: { personId: string }) {
         pending={pending}
         onClose={() => setPending(null)}
         onRefresh={refresh}
-        onResults={(res, replayed) => {
+        onResults={(res, replayed, sentHashes) => {
           setResults((prev) => {
             const next = new Map(prev);
-            for (const r of res) next.set(itemKey(r), r);
+            for (const r of res) {
+              const k = itemKey(r);
+              next.set(k, { result: r, hash: sentHashes.get(k) });
+            }
             return next;
           });
           setBatch({ results: res, replayed });

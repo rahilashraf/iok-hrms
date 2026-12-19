@@ -68,9 +68,9 @@ export function ApprovalsQueue() {
   const pages = useCursorStack();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [pending, setPending] = useState<ApprovalPending | null>(null);
-  const [results, setResults] = useState<ReadonlyMap<string, AttendanceApprovalResultItem>>(
-    new Map(),
-  );
+  const [results, setResults] = useState<
+    ReadonlyMap<string, { result: AttendanceApprovalResultItem; hash: string | undefined }>
+  >(new Map());
   const [batch, setBatch] = useState<{
     results: readonly AttendanceApprovalResultItem[];
     replayed: boolean;
@@ -259,7 +259,8 @@ export function ApprovalsQueue() {
                       item={item}
                       me={userId}
                       title={title}
-                      result={results.get(key)}
+                      result={results.get(key)?.result}
+                      resultHash={results.get(key)?.hash}
                       select={
                         decidable(item) ? (
                           <input
@@ -306,10 +307,13 @@ export function ApprovalsQueue() {
         pending={pending}
         onClose={() => setPending(null)}
         onRefresh={list.reload}
-        onResults={(res, replayed) => {
+        onResults={(res, replayed, sentHashes) => {
           setResults((prev) => {
             const next = new Map(prev);
-            for (const r of res) next.set(itemKey(r), r);
+            for (const r of res) {
+              const k = itemKey(r);
+              next.set(k, { result: r, hash: sentHashes.get(k) });
+            }
             return next;
           });
           setBatch({ results: res, replayed });

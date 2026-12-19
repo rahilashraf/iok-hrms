@@ -12,10 +12,11 @@ import { useState } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/ui/feedback';
-import { apiRequest } from '@/lib/api-client';
+import { ApiError, apiRequest } from '@/lib/api-client';
 import {
   APPROVAL_OUTCOME,
   decisionItem,
+  itemKey,
   overrideOffered,
   summarizeResults,
 } from '@/lib/attendance-approvals';
@@ -47,7 +48,15 @@ export function ApprovalDialogs({
 }: {
   pending: ApprovalPending | null;
   onClose: () => void;
-  onResults: (results: readonly AttendanceApprovalResultItem[], replayed: boolean) => void;
+  /**
+   * `sentHashes`: each item's derivation hash as sent (keyed by `itemKey`), so a later action on
+   * a stored result is offered only while the day still has the same figures.
+   */
+  onResults: (
+    results: readonly AttendanceApprovalResultItem[],
+    replayed: boolean,
+    sentHashes: ReadonlyMap<string, string>,
+  ) => void;
   onReopened: () => void;
   onRefresh: () => void;
 }) {
@@ -138,7 +147,23 @@ export function ApprovalDialogs({
       onRefresh={onRefresh}
       onSubmit={async (reason, run) => {
         const built = items.map(decisionItem);
-        if (built.some((b) => b === null)) return false;
+        if (built.some((b) => b === null)) {
+          // The day changed since the dialog opened (decided, reopened or recalculating): say so
+          // and offer a refresh; nothing is sent.
+          await run(() =>
+            Promise.reject(
+              new ApiError(
+                409,
+                'ATTENDANCE_CHANGED',
+                'This day changed since you opened this dialog. Nothing was sent.',
+                [],
+                null,
+                null,
+              ),
+            ),
+          );
+          return false;
+        }
         const base = built as NonNullable<(typeof built)[number]>[];
         const body = override
           ? { items: base.map((b) => ({ ...b, separationOverride: { reason } })) }
@@ -161,7 +186,11 @@ export function ApprovalDialogs({
         );
         if (!res) return false;
         operation.reset();
-        onResults(res.data.results, res.replayed);
+        onResults(
+          res.data.results,
+          res.replayed,
+          new Map(base.map((b) => [itemKey(b), b.derivationHash])),
+        );
         return true;
       }}
     >
