@@ -19,12 +19,12 @@ import { addDays, call, customRole, insertGrant, type Signed, today } from './sc
  * linked to the worker, and a Program A reader without `workforce.read_minors`). Only synthetic
  * people and accounts. Added here:
  *
- * - `supervisee` (adult, Program B) with closed sessions 6 days ago and yesterday. `boss`
- *   (a Person) supervised the supervisee's assignment from 30 days ago until 4 days ago only.
+ * - `supervisee` (adult, Program B) with closed sessions 12 days ago and yesterday. `boss`
+ *   (a Person) supervised the supervisee's assignment from 30 days ago until 10 days ago only.
  *   `supervisor` is boss's account (attendance.read and workforce.read, ASSIGNED_PEOPLE),
- *   linked through the API: it covers 6 days ago but not yesterday (historical supervision).
- * - `open` (adult, Program B): a clock-in two days ago with no clock-out (incomplete).
- * - `pending` (adult, Program B): a session three days ago recorded after the last derivation
+ *   linked through the API: it covers 12 days ago but not yesterday (historical supervision).
+ * - `open` (adult, Program B): a clock-in 9 days ago with no clock-out (incomplete).
+ * - `pending` (adult, Program B): a session 8 days ago recorded after the last derivation
  *   drain, so that day's recalculation is pending.
  * - Program C with 27 adults (assignments only, no attendance): more than one page of the daily
  *   list (25 per page) and three pages of program timesheets (10 per page, the API's limit).
@@ -39,11 +39,16 @@ export interface DailyWorld extends AttendanceWorld {
   readonly pending: { id: string; name: string };
   readonly approved: { id: string; name: string };
   readonly programC: { id: string; name: string; people: readonly string[] };
-  /** 6 days ago (covered by the supervisor) and 4 days ago (the supervision's last day). */
+  /**
+   * Fixture dates are 8–12 days ago, outside the 7-day default window of the existing exception
+   * and approval queues, so this world never changes what those specs expect (the suite shares
+   * one disposable database). 12 days ago is covered by the supervisor; the supervision's last
+   * day is 10 days ago; the open session is 9 days ago; the pending recalculation 8 days ago.
+   */
   readonly covered: string;
   readonly supervisionEnd: string;
-  readonly twoDaysAgo: string;
-  readonly threeDaysAgo: string;
+  readonly openDay: string;
+  readonly pendingDay: string;
 }
 
 function letters(n = 10): string {
@@ -111,10 +116,10 @@ async function linkedAccount(
 
 export async function buildDailyWorld(): Promise<DailyWorld> {
   const w = await buildAttendanceWorld();
-  const covered = addDays(today, -6);
-  const supervisionEnd = addDays(today, -4);
-  const twoDaysAgo = addDays(today, -2);
-  const threeDaysAgo = addDays(today, -3);
+  const covered = addDays(today, -12);
+  const supervisionEnd = addDays(today, -10);
+  const openDay = addDays(today, -9);
+  const pendingDay = addDays(today, -8);
 
   const supervisee = await adult(w, 'Superviseetest', w.programs.b.id, w.positions.b);
   const boss = await adult(w, 'Bosstest', w.programs.b.id, w.positions.b);
@@ -141,7 +146,7 @@ export async function buildDailyWorld(): Promise<DailyWorld> {
   );
   await session(w.owner, supervisee.id, covered, '09:00', '12:00');
   await session(w.owner, supervisee.id, w.yesterday, '09:00', '11:00');
-  await manualEvent(w.owner, open.id, 'CLOCK_IN', at(twoDaysAgo, '09:00'));
+  await manualEvent(w.owner, open.id, 'CLOCK_IN', at(openDay, '09:00'));
   await call(
     w.owner,
     'POST',
@@ -203,8 +208,8 @@ export async function buildDailyWorld(): Promise<DailyWorld> {
     throw new Error(`fixture: approval not recorded (${JSON.stringify(decided)})`);
   }
 
-  // Recorded after the last drain: three days ago stays "recalculation pending".
-  await session(w.owner, pending.id, threeDaysAgo, '09:00', '10:00');
+  // Recorded after the last drain: 8 days ago stays "recalculation pending".
+  await session(w.owner, pending.id, pendingDay, '09:00', '10:00');
 
   const role = await customRole(
     'Attendance supervisor',
@@ -229,7 +234,7 @@ export async function buildDailyWorld(): Promise<DailyWorld> {
     programC: { id: c.id, name: nameC, people },
     covered,
     supervisionEnd,
-    twoDaysAgo,
-    threeDaysAgo,
+    openDay,
+    pendingDay,
   };
 }

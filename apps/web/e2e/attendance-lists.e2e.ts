@@ -315,7 +315,7 @@ test('historical supervision: a supervisor sees only the dates the supervision c
   await expect(page.getByRole('heading', { name: 'Period summary' })).toBeVisible();
   await expect(
     page.getByRole('list', { name: 'Days', exact: true }).locator(':scope > li'),
-  ).toHaveCount(7);
+  ).toHaveCount(13);
   await expect(page.getByRole('main').getByText('Limited view', { exact: true })).toHaveCount(0);
   await expect(page.getByText(/not approved figures and not payroll figures/)).toBeVisible();
 });
@@ -343,10 +343,10 @@ test('pending recalculation and an incomplete session are flagged, not guessed',
   page,
 }) => {
   await as(page, w.owner);
-  await daily(page, { date: w.threeDaysAgo, programId: w.programs.b.id });
+  await daily(page, { date: w.pendingDay, programId: w.programs.b.id });
   await expect(row(page, w.pending.name)).toContainText('Recalculation pending');
 
-  await daily(page, { date: w.twoDaysAgo, programId: w.programs.b.id });
+  await daily(page, { date: w.openDay, programId: w.programs.b.id });
   const open = row(page, w.open.name);
   await expect(open).toBeVisible();
   await expect(open).toContainText(/Still clocked in|Unresolved/);
