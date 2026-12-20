@@ -15,6 +15,8 @@ export default async function Page() {
       team={perms.hasScoped('workforce.read')}
       corrections={perms.hasUnit('attendance.manage')}
       policies={perms.hasOrg('attendance.read') || perms.hasOrg('attendance.policies.manage')}
+      kiosks={perms.hasOrg('kiosks.manage')}
+      pins={perms.hasUnit('attendance.manage_pins')}
     />
   );
 }
