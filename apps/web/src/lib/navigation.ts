@@ -16,6 +16,7 @@ import {
   FilePen,
   FileText,
   FolderCog,
+  History,
   Clock,
   HandHeart,
   IdCard,
@@ -23,6 +24,7 @@ import {
   LayoutDashboard,
   Layers,
   ListChecks,
+  SlidersHorizontal,
   MailPlus,
   MapPin,
   UserCog,
@@ -280,6 +282,25 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'attendance',
     visible: (p) => p.hasUnit('attendance.read'),
   },
+  // Phase 4.8 F4: policy administration. Policies and recalculations are readable by
+  // organization-wide attendance readers and policy managers (the API decides; changes need
+  // organization-wide attendance.policies.manage with MFA). Usability only.
+  {
+    key: 'attendance-policies',
+    label: 'Policies',
+    icon: SlidersHorizontal,
+    href: '/attendance/policies',
+    section: 'attendance',
+    visible: (p) => p.hasOrg('attendance.read') || p.hasOrg('attendance.policies.manage'),
+  },
+  {
+    key: 'attendance-recalculations',
+    label: 'Recalculations',
+    icon: History,
+    href: '/attendance/recalculations',
+    section: 'attendance',
+    visible: (p) => p.hasOrg('attendance.read') || p.hasOrg('attendance.policies.manage'),
+  },
   {
     key: 'volunteers',
     label: 'Volunteers',
@@ -466,6 +487,32 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
       { label: 'Attendance', href: '/attendance' },
       { label: 'Approvals', href: '/attendance/approvals' },
       { label: 'Day approvals' },
+    ];
+  }
+  if (pathname === '/attendance/policies') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Policies' }];
+  }
+  if (pathname.startsWith('/attendance/policies/')) {
+    const policies = { label: 'Policies', href: '/attendance/policies' };
+    const last = pathname.endsWith('/revise')
+      ? 'New revision'
+      : pathname.endsWith('/recalculate')
+        ? 'Recalculate'
+        : pathname === '/attendance/policies/new'
+          ? 'New policy'
+          : pathname === '/attendance/policies/effective'
+            ? 'Effective policy'
+            : 'Policy';
+    return [{ label: 'Attendance', href: '/attendance' }, policies, { label: last }];
+  }
+  if (pathname === '/attendance/recalculations') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Recalculations' }];
+  }
+  if (pathname.startsWith('/attendance/recalculations/')) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Recalculations', href: '/attendance/recalculations' },
+      { label: 'Recalculation' },
     ];
   }
   if (/^\/attendance\/people\/[^/]+\/allocations$/.test(pathname)) {

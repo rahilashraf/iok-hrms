@@ -15,8 +15,14 @@ import { addDays, type Signed, today } from './scoped-world';
  * adding only their own bindings, which that check does not cover. The disposable e2e database is
  * recreated for every run (e2e/prepare-db.ts).
  */
-/** `CORRECTIONS_ON_GRACE` (Phase 4.8 F2): as CORRECTIONS_ON, with 5-minute late/early grace. */
-export type TimedPolicyVariant = 'CORRECTIONS_OFF' | 'CORRECTIONS_ON' | 'CORRECTIONS_ON_GRACE';
+/**
+ * `CORRECTIONS_ON_GRACE` (Phase 4.8 F2): as CORRECTIONS_ON, with 5-minute late/early grace.
+ * `F4_RECALC` (Phase 4.8 F4): the same rules as CORRECTIONS_ON, as a separate policy bound only to
+ * the F4 suite's own assignments, so the suite's historical recalculation re-derives no other
+ * suite's attendance. Never the organization default.
+ */
+export type TimedPolicyVariant =
+  'CORRECTIONS_OFF' | 'CORRECTIONS_ON' | 'CORRECTIONS_ON_GRACE' | 'F4_RECALC';
 
 function rules(variant: TimedPolicyVariant) {
   return {
@@ -40,8 +46,10 @@ const VARIANTS: readonly TimedPolicyVariant[] = [
   'CORRECTIONS_OFF',
   'CORRECTIONS_ON',
   'CORRECTIONS_ON_GRACE',
+  'F4_RECALC',
 ];
-const policyName = (variant: TimedPolicyVariant) => `Synthetic e2e TIMED policy (${variant})`;
+export const policyName = (variant: TimedPolicyVariant) =>
+  `Synthetic e2e TIMED policy (${variant})`;
 /** Fixed for the run: the policy covers the 30 days before the run started. */
 const FROM = addDays(today, -30);
 /** Arbitrary constant key that serializes fixture policy creation within the e2e database. */
@@ -103,8 +111,12 @@ export async function bindSyntheticTimedPolicy(
        WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
       [orgId],
     );
-    // The grace variant is never the organization default (other specs rely on no grace).
-    const defaultId = variant === 'CORRECTIONS_ON_GRACE' ? ids.get('CORRECTIONS_ON') : policyId;
+    // The grace and F4 variants are never the organization default (other specs rely on no grace;
+    // F4 recalculates its own policy).
+    const defaultId =
+      variant === 'CORRECTIONS_ON_GRACE' || variant === 'F4_RECALC'
+        ? ids.get('CORRECTIONS_ON')
+        : policyId;
     if (existing.rowCount === 0) {
       await client.query(
         `INSERT INTO attendance_policy_bindings

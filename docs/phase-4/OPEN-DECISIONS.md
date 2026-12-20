@@ -873,6 +873,15 @@ After PR #66 (F2) merged (main `b1771b4`), the Owner authorized **F3** only: the
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F4–F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
 - **Record:** BATCH-4.8-F3-NOTES.md.
 
+## 0ah. Phase 4.8 F4 (attendance policy administration and recalculation frontend): AUTHORIZED (2026-12-20)
+
+After PR #67 (F3) merged (main `c22c70b`), the Owner authorized **F4** only. Scope: the policy list (paging, status, the filters the API supports); policy detail with settings, effective dates and revision history; new-policy and new-revision forms limited to backend-supported fields; bindings with assignment and organization scope; the effective-policy viewer; clear read-only versus manage behaviour; the recalculation preview (estimated Person-day and approval-invalidation counts, labelled as estimates; the 62-day and 500-Person-day limits; token expiry; explicit confirmation); commit with the exact previewed proposal and token; history, detail and recomputation progress; and Attendance navigation. Existing application, components and backend APIs only.
+
+- **Constraints:** backend authorization authoritative; policy changes need the existing organization-level permission and MFA; historical scope and protected-Person privacy respected; no unauthorized bindings or Person information; prospective-only bindings; recalculation never changes TIMED, PRESENCE or NONE modes; the session-rule restriction and the next-eligible-revision rule preserved; recorded evidence never changed; previews never presented as guaranteed; stale or expired previews need a new preview; no automatic retry of uncertain commits with a new key, and the original key reused; pending recomputation and unsettled approvals shown accurately; recalculated attendance never described as payroll-ready.
+- **Gaps:** no essential backend API is missing. Not built because no endpoint exists: archiving a policy and an assignment text search. Presentation choice for Owner review: organization-wide `attendance.read` holders see the policy pages read-only, as the API allows; FRONTEND-AND-UX lists them as visible with `attendance.policies.manage` (BATCH-4.8-F4-NOTES §3).
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F5, F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
+- **Record:** BATCH-4.8-F4-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
