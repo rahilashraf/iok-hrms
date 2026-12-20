@@ -214,6 +214,10 @@ test('today: the open session is shown in FULL and never in a program reader’s
   await expect(clipped).not.toContainText('Still clocked in');
   await expect(clipped).not.toContainText('On break');
   await expect(clipped).toContainText('Clocked within your duties');
+  // A CLIPPED row's times are boundaries within covered duties, never labelled as clock events.
+  await expect(clipped).not.toContainText('First clock-in');
+  await expect(clipped).not.toContainText('Last clock-out');
+  await expect(clipped).toContainText('Earliest time within your duties');
   await expect(page.getByText('Some rows are a limited view')).toBeVisible();
   // The age-protected minor is never listed, named or sent.
   await expect(page.getByText(w.minor.name)).toHaveCount(0);

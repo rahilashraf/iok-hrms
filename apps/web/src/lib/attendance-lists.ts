@@ -51,26 +51,40 @@ export function rowStatus(item: AttendanceDayListItem): Chip | null {
 }
 
 export interface RowTimes {
+  /** "First clock-in" (FULL) or a neutral label for a CLIPPED row's derived boundary. */
+  readonly startTerm: string;
+  readonly endTerm: string;
   readonly start: string;
   readonly end: string;
 }
+
+const FULL_TERMS = { startTerm: 'First clock-in', endTerm: 'Last clock-out' } as const;
+/**
+ * A CLIPPED row's times are the boundaries of clocked pieces inside the reader's covered duties
+ * (the API's clipped sessions), not clock events, so they are never labelled as clock-in/out.
+ */
+const CLIPPED_TERMS = {
+  startTerm: 'Earliest time within your duties',
+  endTerm: 'Latest time within your duties',
+} as const;
 
 /**
  * The recorded first start and last end, as the API sent them. A missing end is described from
  * the row's own status only when the row is FULL; a CLIPPED row never says a session is open.
  */
 export function rowTimes(item: AttendanceDayListItem): RowTimes {
+  const terms = item.visibility === 'FULL' ? FULL_TERMS : CLIPPED_TERMS;
   const { count, firstStartAt, lastEndAt } = item.sessions;
-  if (count === 0) return { start: 'None recorded', end: 'None recorded' };
+  if (count === 0) return { ...terms, start: 'None recorded', end: 'None recorded' };
   const start = firstStartAt ? formatTime(firstStartAt) : 'Not recorded';
-  if (lastEndAt) return { start, end: formatTime(lastEndAt) };
+  if (lastEndAt) return { ...terms, start, end: formatTime(lastEndAt) };
   if (item.visibility === 'FULL') {
     if (item.status === 'CLOCKED_IN' || item.status === 'ON_BREAK') {
-      return { start, end: 'Still clocked in' };
+      return { ...terms, start, end: 'Still clocked in' };
     }
-    if (item.status === 'UNRESOLVED') return { start, end: 'Unresolved' };
+    if (item.status === 'UNRESOLVED') return { ...terms, start, end: 'Unresolved' };
   }
-  return { start, end: 'Not recorded' };
+  return { ...terms, start, end: 'Not recorded' };
 }
 
 export interface Figure {

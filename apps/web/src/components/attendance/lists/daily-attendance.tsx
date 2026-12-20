@@ -135,7 +135,8 @@ function DayNavWithList({
   const personName = usePersonNames(items.map((i) => i.personId));
   const assignmentName = useAssignmentNames(
     items.flatMap((i) => i.assignments.map((a) => a.assignmentId)),
-    programId || null,
+    // Per-assignment lookups for the rows shown only (no program-wide prefetch).
+    null,
   );
   const assignmentLabel = (id: string) => {
     const n = assignmentName(id);
@@ -230,11 +231,11 @@ function DayRow({
       </div>
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
         <div className="flex justify-between gap-3 border-b border-line py-1">
-          <dt className="text-ink-muted">First clock-in</dt>
+          <dt className="text-ink-muted">{times.startTerm}</dt>
           <dd className="font-medium whitespace-nowrap text-ink">{times.start}</dd>
         </div>
         <div className="flex justify-between gap-3 border-b border-line py-1">
-          <dt className="text-ink-muted">Last clock-out</dt>
+          <dt className="text-ink-muted">{times.endTerm}</dt>
           <dd className="font-medium whitespace-nowrap text-ink">{times.end}</dd>
         </div>
         <div className="flex justify-between gap-3 border-b border-line py-1">
@@ -246,7 +247,7 @@ function DayRow({
       <Chips chips={chips} />
       {item.assignments.length > 0 ? (
         <ul className="space-y-1 text-sm" aria-label={`Approval by assignment for ${name}`}>
-          {item.assignments.map((a, index) => {
+          {item.assignments.map((a) => {
             const chip = approvalChip(a);
             return (
               <li
@@ -254,7 +255,7 @@ function DayRow({
                 className="flex flex-wrap items-center justify-between gap-2"
               >
                 <span className="text-ink-muted [overflow-wrap:anywhere]">
-                  {assignmentLabel(a.assignmentId) ?? `Assignment ${index + 1}`}
+                  {assignmentLabel(a.assignmentId) ?? 'Assignment (name not available)'}
                 </span>
                 <StatusBadge tone={chip.tone} wrap>
                   {chip.label}

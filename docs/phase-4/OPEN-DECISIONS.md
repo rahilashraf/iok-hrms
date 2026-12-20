@@ -892,6 +892,15 @@ After PR #68 (F4) merged (main `7e6ee27`), the Owner authorized **F5** only. Sco
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
 - **Record:** BATCH-4.8-F5-NOTES.md.
 
+## 0aj. Phase 4.8 F6-MVP (daily attendance list and timesheets frontend): AUTHORIZED (2026-12-20)
+
+After PR #70 (MVP readiness audit) merged (main `a76c3c3`), the Owner authorized a narrowly scoped **F6-MVP** only: a daily attendance list (`GET /attendance/day`) and employee timesheets (`GET /attendance/people/:id/timesheet`, `GET /attendance/timesheets`, `GET /me/attendance/timesheet`), integrated into the Attendance navigation. Frontend only, on existing APIs.
+
+- **Constraints:** backend authorization authoritative; historical supervision and program scope respected; protected-Person and minor privacy preserved; no cross-program identities, counts or assignment information; no membership inferred from program filters; no live or open-session status on program-scoped rows; existing cursor and page-size limits respected (the 10-person program timesheet limit unchanged and not described as performance-validated); no aggregation of unavailable or unsettled totals; clock events distinguished from derived attendance and approval state; nothing unapproved or unsettled labelled payroll-ready; attendance evidence never changed; no absent or present classification invented from missing records; no fetching of every Person to calculate hidden counts.
+- **Gaps (not built):** payroll, exports and the dashboard (out of scope); an expected-duties column (no field in the daily-list API); approval state on timesheets (none in the timesheet API); names of Persons whose supervision has ended (the people read uses current scope). No backend dependency is reported as missing for the MVP.
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
+- **Record:** BATCH-4.8-F6-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

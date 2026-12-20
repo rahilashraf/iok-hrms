@@ -84,8 +84,7 @@ export function TimesheetDays({
       </p>
     );
   }
-  const name = (id: string, index: number) => assignmentLabel(id) ?? `Assignment ${index + 1}`;
-  const order = new Map(sheet.assignments.map((a, i) => [a.assignmentId, i]));
+  const name = (id: string) => assignmentLabel(id) ?? 'Assignment (name not available)';
   return (
     <ul className="divide-y divide-line" aria-label="Days">
       {sheet.days.map((day) => {
@@ -109,7 +108,7 @@ export function TimesheetDays({
                 {day.assignments.map((a) => (
                   <li key={a.assignmentId} className="flex flex-wrap justify-between gap-x-3">
                     <span className="text-ink-muted [overflow-wrap:anywhere]">
-                      {name(a.assignmentId, order.get(a.assignmentId) ?? 0)}
+                      {name(a.assignmentId)}
                     </span>
                     <span className="font-medium text-ink">
                       {formatDuration(a.attributedMs) ?? 'Not calculated'}
@@ -138,12 +137,12 @@ export function TimesheetAssignments({
   }
   return (
     <ul className="space-y-3" aria-label="By assignment">
-      {sheet.assignments.map((a, index) => {
+      {sheet.assignments.map((a) => {
         const note = assignmentPeriodNote(a);
         return (
           <li key={a.assignmentId} className="rounded-control border border-line p-3">
             <p className="text-sm font-medium text-ink [overflow-wrap:anywhere]">
-              {assignmentLabel(a.assignmentId) ?? `Assignment ${index + 1}`}
+              {assignmentLabel(a.assignmentId) ?? 'Assignment (name not available)'}
             </p>
             <div className="mt-2">
               <Figures figures={assignmentPeriodFigures(a)} />

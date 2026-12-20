@@ -43,6 +43,7 @@ export function ProgramTimesheets() {
   const requested = params.get('programId');
   const programId = requested && UUID.test(requested) ? requested.toLowerCase() : '';
   const [refreshes, setRefreshes] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
 
   const setProgram = (id: string) =>
     router.replace(
@@ -59,11 +60,12 @@ export function ProgramTimesheets() {
         description={`Calculated time for the people in one program, ${ATTENDANCE_TIMESHEET_PAGE_LIMIT} people per page. These figures are not approved and are not payroll figures.`}
       />
       <PeriodPicker
+        key={JSON.stringify(period)}
         period={period}
         today={today}
         onPeriod={setPeriod}
         onRefresh={() => setRefreshes((n) => n + 1)}
-        refreshing={false}
+        refreshing={refreshing}
         problem={problem}
       >
         <Select
@@ -83,6 +85,7 @@ export function ProgramTimesheets() {
           programId={programId}
           period={period}
           refreshes={refreshes}
+          onLoading={setRefreshing}
         />
       ) : (
         <Alert tone="info" title="Choose a program">
@@ -97,11 +100,14 @@ function ProgramPage({
   programId,
   period,
   refreshes,
+  onLoading,
 }: {
   programId: string;
   period: Period;
   /** Incremented by the Refresh button: reload the current page (the cursor is kept). */
   refreshes: number;
+  /** Reports loading to the period controls (the Refresh button's busy state). */
+  onLoading: (loading: boolean) => void;
 }) {
   const pages = useCursorStack();
   const list = useApiQuery(
@@ -113,6 +119,7 @@ function ProgramPage({
     })}`,
     attendanceTimesheetListSchema,
   );
+  useEffect(() => onLoading(list.loading), [list.loading, onLoading]);
   const seen = useRef(refreshes);
   const { reload } = list;
   useEffect(() => {
@@ -125,7 +132,8 @@ function ProgramPage({
   const personName = usePersonNames(items.map((i) => i.personId));
   const assignmentName = useAssignmentNames(
     items.flatMap((i) => i.assignments.map((a) => a.assignmentId)),
-    programId,
+    // Per-assignment lookups for the people shown only (no program-wide prefetch).
+    null,
   );
   const assignmentLabel: AssignmentLabel = (id) => {
     const n = assignmentName(id);

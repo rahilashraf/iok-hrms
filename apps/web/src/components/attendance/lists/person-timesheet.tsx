@@ -96,6 +96,7 @@ export function PersonTimesheet({ personId }: { personId: string }) {
         description="Calculated time for each day of the period. These figures are not approved and are not payroll figures."
       />
       <PeriodPicker
+        key={JSON.stringify(period)}
         period={period}
         today={today}
         onPeriod={setPeriod}

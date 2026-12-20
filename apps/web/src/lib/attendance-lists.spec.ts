@@ -86,10 +86,20 @@ describe('daily list rows', () => {
     expect(rowTimes(row({ status: 'UNRESOLVED', sessions: open })).end).toBe('Unresolved');
     // CLIPPED never says a session is open.
     expect(rowTimes(clipped({ status: 'CLOCKED_IN', sessions: open })).end).toBe('Not recorded');
-    expect(rowTimes(row({ sessions: { count: 0, firstStartAt: null, lastEndAt: null } }))).toEqual({
-      start: 'None recorded',
-      end: 'None recorded',
+    expect(
+      rowTimes(row({ sessions: { count: 0, firstStartAt: null, lastEndAt: null } })),
+    ).toMatchObject({ start: 'None recorded', end: 'None recorded' });
+  });
+
+  it('labels FULL times as clock events and CLIPPED times as boundaries within duties', () => {
+    expect(rowTimes(row())).toMatchObject({
+      startTerm: 'First clock-in',
+      endTerm: 'Last clock-out',
     });
+    const c = rowTimes(clipped());
+    expect(c.startTerm).toBe('Earliest time within your duties');
+    expect(c.endTerm).toBe('Latest time within your duties');
+    expect(`${c.startTerm} ${c.endTerm}`).not.toMatch(/clock/i);
   });
 
   it('shows the API figures, or "Not calculated", and only covered time when CLIPPED', () => {
