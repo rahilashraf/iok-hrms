@@ -241,9 +241,24 @@ test('bind and replace a binding (prospective, one per target)', async ({ page }
   await replace.getByRole('button', { name: 'Replace' }).click();
   await expect(replace.getByText(`Choose a date after ${addDays(today, 2)}`)).toBeVisible();
   await replace.getByLabel('Takes effect on').fill(addDays(today, 4));
+  // The replacement is made but its answer is lost. A versioned replacement has no idempotency
+  // key, so the dialog asks for a reload instead of offering to send it again.
+  let patches = 0;
+  await page.route('**/api/v1/attendance/policy-bindings/*', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    patches += 1;
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
   await replace.getByRole('button', { name: 'Replace' }).click();
+  await expect(replace.getByText('We could not confirm whether this was saved')).toBeVisible();
+  await expect(replace.getByText(/Reload to see whether it was made/)).toBeVisible();
+  await expect(replace.getByLabel('Takes effect on')).toBeDisabled();
+  await replace.getByRole('button', { name: 'Replace' }).click();
+  expect(patches).toBe(1);
+  await page.unroute('**/api/v1/attendance/policy-bindings/*');
+  await replace.getByRole('button', { name: 'Reload the policy' }).click();
   await expect(replace).toBeHidden();
-  await expect(page.getByText(/^Binding replaced\./)).toBeVisible();
   await expect(bindings.getByRole('button', { name: /Replace the binding/ })).toHaveCount(0);
   const rows = await db().query<{
     policy_id: string;
@@ -537,9 +552,8 @@ test('unknown outcome: the same commit is sent again with the same key and repla
   await expect(page.getByText('Recalculation finished')).toBeVisible();
   const after = await approvalsFor(w.approver, w.people.late.id, w.yesterday);
   expect(after.items[0]?.recomputePending).toBe(false);
-  if (preview.counts.approvalsInvalidated.approved > 0) {
-    expect(after.items[0]?.approvalStatus).toBe('PENDING');
-  }
+  expect(preview.counts.approvalsInvalidated.approved).toBeGreaterThan(0);
+  expect(after.items[0]?.approvalStatus).toBe('PENDING');
 
   // Only the next revision can be recalculated: it must start after revision 2 (yesterday).
   await page.goto(`/attendance/policies/${w.recalcPolicy.id}/recalculate`);

@@ -34,11 +34,38 @@ export function PolicyError({
   error,
   onRefresh,
   refreshLabel = 'Reload',
+  resendable = true,
 }: {
   error: ApiError;
   onRefresh?: () => void;
   refreshLabel?: string;
+  /** False for a change without an idempotency key (a versioned replacement): reload, not resend. */
+  resendable?: boolean;
 }) {
+  if (outcomeUnknown(error) && !resendable) {
+    return (
+      <Alert tone="warning" title="We could not confirm whether this was saved">
+        <p>
+          The connection failed or the server did not answer. The change may or may not have been
+          made. Nothing was sent again.
+        </p>
+        <p className="mt-1">
+          Reload to see whether it was made before trying again: sending it again could be refused
+          because the record already changed.
+        </p>
+        {onRefresh ? (
+          <Button
+            variant="secondary"
+            className="mt-2"
+            icon={<RefreshCw aria-hidden className="size-4" />}
+            onClick={onRefresh}
+          >
+            {refreshLabel}
+          </Button>
+        ) : null}
+      </Alert>
+    );
+  }
   if (outcomeUnknown(error)) {
     return (
       <Alert tone="warning" title="We could not confirm whether this was saved">

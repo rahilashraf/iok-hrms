@@ -92,7 +92,13 @@ export function AddBindingDialog({
   const locked = action.busy || outcomeUnknown(action.error);
 
   const close = () => {
-    if (!outcomeUnknown(action.error)) operation.reset();
+    // After an unknown outcome the key and the values are kept, so reopening the dialog and sending
+    // it again unchanged replays the change the API may already have made.
+    if (outcomeUnknown(action.error)) {
+      onClose();
+      return;
+    }
+    operation.reset();
     action.reset();
     setLevel('');
     setProgram('');
@@ -293,6 +299,7 @@ export function ReplaceBindingDialog({
   const [reason, setReason] = useState('');
   const [problems, setProblems] = useState<Record<string, string | null>>({});
   if (!binding) return null;
+  const replaceLocked = action.busy || outcomeUnknown(action.error);
   const earliest = earliestProspective(today, binding.effectiveFrom);
   const close = () => {
     action.reset();
@@ -303,6 +310,8 @@ export function ReplaceBindingDialog({
     onClose();
   };
   const submit = async () => {
+    // Without an idempotency key a resend after an unknown outcome is not replayed: reload instead.
+    if (outcomeUnknown(action.error)) return;
     const p = {
       policy: policyId ? null : 'Choose the policy that applies from this date.',
       date: prospectiveProblem(date, today, binding.effectiveFrom),
@@ -335,6 +344,7 @@ export function ReplaceBindingDialog({
           <PolicyError
             error={action.error}
             refreshLabel="Reload the policy"
+            resendable={false}
             onRefresh={() => {
               close();
               onReload();
@@ -348,7 +358,7 @@ export function ReplaceBindingDialog({
       <Select
         label="Policy from that date"
         value={policyId}
-        disabled={action.busy || policies.loading}
+        disabled={replaceLocked || policies.loading}
         error={problems.policy}
         onChange={(e) => setPolicyId(e.target.value)}
         options={[
@@ -362,7 +372,7 @@ export function ReplaceBindingDialog({
           type="date"
           min={earliest}
           value={date}
-          disabled={action.busy}
+          disabled={replaceLocked}
           hint={`${formatCalendarDate(earliest)} or later.`}
           error={problems.date}
           onChange={(e) => setDate(e.target.value)}
@@ -373,7 +383,7 @@ export function ReplaceBindingDialog({
         value={reason}
         onChange={setReason}
         error={problems.reason}
-        disabled={action.busy}
+        disabled={replaceLocked}
       />
     </FormDialog>
   );

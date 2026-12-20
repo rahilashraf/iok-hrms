@@ -149,7 +149,9 @@ export function RecalculationDetail({ id }: { id: string }) {
     attendanceJobsStatusSchema,
   );
   const name = usePolicyNames();
-  const committed = params.get('committed');
+  const committedParam = params.get('committed');
+  const committed =
+    committedParam === 'new' || committedParam === 'replayed' ? committedParam : null;
   const [dismissed, setDismissed] = useState(false);
   const r = rec.data;
 
