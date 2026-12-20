@@ -264,7 +264,7 @@ function DayRow({
           })}
         </ul>
       ) : null}
-      <nav aria-label={`Pages for ${name}`} className="flex flex-wrap gap-x-4 text-sm">
+      <nav aria-label={`Links for ${name}`} className="flex flex-wrap gap-x-4 text-sm">
         <Link href={`${base}${queryString({ date })}`} className={LINK}>
           Day detail and exceptions{forName}
         </Link>
