@@ -7,7 +7,7 @@ import {
   MY_SCHEDULE_ROUTES,
   myScheduleResponseSchema,
 } from '@iok/contracts';
-import { KeyRound, MessageSquareWarning } from 'lucide-react';
+import { KeyRound, MessageSquareWarning, Table2 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
@@ -17,6 +17,7 @@ import { Card, CardBody } from '@/components/ui/card';
 import { PageHeading, Spinner } from '@/components/ui/feedback';
 import { ErrorWithReload } from '@/components/workforce/ui';
 import { currentStatus, isCalendarDateParam } from '@/lib/attendance';
+import { mondayOf } from '@/lib/attendance-lists';
 import { formatDateTime, formatTime, todayInToronto } from '@/lib/format';
 import { formatLongDate } from '@/lib/scheduling';
 import { useSession } from '@/lib/session-context';
@@ -101,10 +102,19 @@ export function MyAttendance() {
       title="My Attendance"
       description="Your clocked time, breaks and confirmations as recorded at the kiosk."
       actions={
-        <Link href="/my-attendance/pin" className={LINK_BUTTON}>
-          <KeyRound aria-hidden className="size-4" />
-          Kiosk PIN
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href={`/my-attendance/timesheet${queryString({ week: mondayOf(date) })}`}
+            className={LINK_BUTTON}
+          >
+            <Table2 aria-hidden className="size-4" />
+            My timesheet
+          </Link>
+          <Link href="/my-attendance/pin" className={LINK_BUTTON}>
+            <KeyRound aria-hidden className="size-4" />
+            Kiosk PIN
+          </Link>
+        </div>
       }
     />
   );

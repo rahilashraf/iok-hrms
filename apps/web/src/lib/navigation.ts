@@ -76,6 +76,11 @@ export class PermissionSet {
     return (this.scopes.get(key) ?? []).some((s) => s === 'PROGRAM' || s === 'ASSIGNED_PEOPLE');
   }
 
+  /** Held at a program scope (whether or not also organisation-wide). */
+  hasProgram(key: string): boolean {
+    return (this.scopes.get(key) ?? []).includes('PROGRAM');
+  }
+
   /** Held only at unit scopes (PROGRAM or ASSIGNED_PEOPLE), not organisation-wide. */
   hasUnitOnly(key: string): boolean {
     return this.hasUnit(key) && !this.hasOrg(key);
@@ -84,6 +89,14 @@ export class PermissionSet {
   anyWithPrefix(prefix: string): boolean {
     return [...this.scopes.keys()].some((k) => k.startsWith(prefix));
   }
+}
+
+/**
+ * Program timesheets (`GET /attendance/timesheets`) are for organization-wide or program
+ * attendance readers; supervision alone never lists a program. Usability only: the API decides.
+ */
+export function programTimesheetsVisible(p: PermissionSet): boolean {
+  return p.hasOrg('attendance.read') || p.hasProgram('attendance.read');
 }
 
 export interface NavItem {
@@ -254,6 +267,25 @@ export const NAV_ITEMS: readonly NavItem[] = [
     exact: true,
     alsoActive: ['/attendance/people/'],
     visible: (p) => p.hasUnit('attendance.read'),
+  },
+  // Phase 4.8 F6-MVP: the daily list (any non-SELF reader; the API decides who is listed and
+  // how much) and program timesheets (organization-wide or program readers only: supervision
+  // alone never lists a program). Usability only: the API authorizes every request.
+  {
+    key: 'attendance-daily',
+    label: 'Daily attendance',
+    icon: ListChecks,
+    href: '/attendance/daily',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.read'),
+  },
+  {
+    key: 'attendance-timesheets',
+    label: 'Timesheets',
+    icon: Table2,
+    href: '/attendance/timesheets',
+    section: 'attendance',
+    visible: (p) => programTimesheetsVisible(p),
   },
   // Phase 4.8 F2: review queues. Exceptions are listed for any non-SELF attendance reader (the
   // API decides which and how much each reader sees); correction requests are for reviewers
@@ -484,6 +516,19 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
     return [{ label: 'Scheduling' }, { label: page[pathname] ?? 'Scheduling' }];
   }
   if (pathname === '/attendance') return [{ label: 'Attendance' }];
+  if (pathname === '/attendance/daily') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Daily attendance' }];
+  }
+  if (pathname === '/attendance/timesheets') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Timesheets' }];
+  }
+  if (/^\/attendance\/people\/[^/]+\/timesheet$/.test(pathname)) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Daily attendance', href: '/attendance/daily' },
+      { label: 'Timesheet' },
+    ];
+  }
   if (pathname === '/attendance/exceptions')
     return [{ label: 'Attendance', href: '/attendance' }, { label: 'Exceptions' }];
   if (pathname.startsWith('/attendance/exceptions/')) {
@@ -562,6 +607,9 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
     return [{ label: 'Attendance', href: '/attendance' }, { label: 'Person day' }];
   }
   if (pathname === '/my-attendance') return [{ label: 'My attendance' }];
+  if (pathname === '/my-attendance/timesheet') {
+    return [{ label: 'My attendance', href: '/my-attendance' }, { label: 'My timesheet' }];
+  }
   if (pathname === '/my-attendance/pin') {
     return [{ label: 'My attendance', href: '/my-attendance' }, { label: 'Kiosk PIN' }];
   }
