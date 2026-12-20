@@ -14,6 +14,7 @@ export default async function Page() {
       directory={perms.hasOrg('workforce.read')}
       team={perms.hasScoped('workforce.read')}
       corrections={perms.hasUnit('attendance.manage')}
+      policies={perms.hasOrg('attendance.read') || perms.hasOrg('attendance.policies.manage')}
     />
   );
 }

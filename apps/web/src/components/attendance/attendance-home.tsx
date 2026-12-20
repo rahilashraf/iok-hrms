@@ -1,4 +1,13 @@
-import { AlertTriangle, CheckCircle2, FilePen, Users, UsersRound } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FilePen,
+  History,
+  Search,
+  SlidersHorizontal,
+  Users,
+  UsersRound,
+} from 'lucide-react';
 import Link from 'next/link';
 import { Alert } from '@/components/ui/alert';
 import { Card, CardBody, CardHeader } from '@/components/ui/card';
@@ -8,7 +17,7 @@ const LINK =
   'inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-focus';
 
 /**
- * Attendance landing (Phase 4.8 F1, F2, F3). The Person-day view and the review queues exist; the
+ * Attendance landing (Phase 4.8 F1–F4). The Person-day view and the review queues exist; the
  * daily list, timesheets and dashboard are later batches, so nothing here lists or counts
  * attendance. People are opened from the directory or My Team.
  */
@@ -16,10 +25,13 @@ export function AttendanceHome({
   directory,
   team,
   corrections,
+  policies,
 }: {
   directory: boolean;
   team: boolean;
   corrections: boolean;
+  /** Organization-wide attendance readers and policy managers (the API decides). */
+  policies: boolean;
 }) {
   return (
     <div className="space-y-5">
@@ -72,6 +84,30 @@ export function AttendanceHome({
           <Link href="/attendance/approvals" className={LINK}>
             <CheckCircle2 aria-hidden className="size-4" />
             Approvals
+          </Link>
+        </CardBody>
+      </Card>
+      <Card>
+        <CardHeader
+          title="Settings"
+          description="Attendance policies, where they apply, and changes applied to past days."
+        />
+        <CardBody className="flex flex-wrap gap-2">
+          {policies ? (
+            <>
+              <Link href="/attendance/policies" className={LINK}>
+                <SlidersHorizontal aria-hidden className="size-4" />
+                Policies
+              </Link>
+              <Link href="/attendance/recalculations" className={LINK}>
+                <History aria-hidden className="size-4" />
+                Recalculations
+              </Link>
+            </>
+          ) : null}
+          <Link href="/attendance/policies/effective" className={LINK}>
+            <Search aria-hidden className="size-4" />
+            Effective policy
           </Link>
         </CardBody>
       </Card>
