@@ -25,6 +25,8 @@ import {
   Layers,
   ListChecks,
   SlidersHorizontal,
+  KeyRound,
+  Tablet,
   MailPlus,
   MapPin,
   UserCog,
@@ -301,6 +303,24 @@ export const NAV_ITEMS: readonly NavItem[] = [
     section: 'attendance',
     visible: (p) => p.hasOrg('attendance.read') || p.hasOrg('attendance.policies.manage'),
   },
+  // Phase 4.8 F5: kiosk devices (organization-wide kiosks.manage with MFA) and kiosk PINs
+  // (attendance.manage_pins; the API decides each Person). Usability only.
+  {
+    key: 'attendance-kiosks',
+    label: 'Kiosks',
+    icon: Tablet,
+    href: '/attendance/kiosks',
+    section: 'attendance',
+    visible: (p) => p.hasOrg('kiosks.manage'),
+  },
+  {
+    key: 'attendance-pins',
+    label: 'Kiosk PINs',
+    icon: KeyRound,
+    href: '/attendance/pins',
+    section: 'attendance',
+    visible: (p) => p.hasUnit('attendance.manage_pins'),
+  },
   {
     key: 'volunteers',
     label: 'Volunteers',
@@ -513,6 +533,26 @@ export function crumbsFor(pathname: string, perms?: PermissionSet): readonly Cru
       { label: 'Attendance', href: '/attendance' },
       { label: 'Recalculations', href: '/attendance/recalculations' },
       { label: 'Recalculation' },
+    ];
+  }
+  if (pathname === '/attendance/kiosks') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Kiosks' }];
+  }
+  if (pathname.startsWith('/attendance/kiosks/')) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Kiosks', href: '/attendance/kiosks' },
+      { label: pathname === '/attendance/kiosks/networks' ? 'Location networks' : 'Device' },
+    ];
+  }
+  if (pathname === '/attendance/pins') {
+    return [{ label: 'Attendance', href: '/attendance' }, { label: 'Kiosk PINs' }];
+  }
+  if (pathname.startsWith('/attendance/pins/')) {
+    return [
+      { label: 'Attendance', href: '/attendance' },
+      { label: 'Kiosk PINs', href: '/attendance/pins' },
+      { label: 'Person' },
     ];
   }
   if (/^\/attendance\/people\/[^/]+\/allocations$/.test(pathname)) {

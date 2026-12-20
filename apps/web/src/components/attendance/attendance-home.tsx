@@ -3,8 +3,10 @@ import {
   CheckCircle2,
   FilePen,
   History,
+  KeyRound,
   Search,
   SlidersHorizontal,
+  Tablet,
   Users,
   UsersRound,
 } from 'lucide-react';
@@ -26,12 +28,18 @@ export function AttendanceHome({
   team,
   corrections,
   policies,
+  kiosks,
+  pins,
 }: {
   directory: boolean;
   team: boolean;
   corrections: boolean;
   /** Organization-wide attendance readers and policy managers (the API decides). */
   policies: boolean;
+  /** Organization-wide kiosks.manage (the API decides). */
+  kiosks: boolean;
+  /** attendance.manage_pins at any non-self scope (the API decides each Person). */
+  pins: boolean;
 }) {
   return (
     <div className="space-y-5">
@@ -111,6 +119,28 @@ export function AttendanceHome({
           </Link>
         </CardBody>
       </Card>
+      {kiosks || pins ? (
+        <Card>
+          <CardHeader
+            title="Kiosks and PINs"
+            description="Tablets for on-site attendance, and the numbers and PINs people use at them."
+          />
+          <CardBody className="flex flex-wrap gap-2">
+            {kiosks ? (
+              <Link href="/attendance/kiosks" className={LINK}>
+                <Tablet aria-hidden className="size-4" />
+                Kiosk devices
+              </Link>
+            ) : null}
+            {pins ? (
+              <Link href="/attendance/pins" className={LINK}>
+                <KeyRound aria-hidden className="size-4" />
+                Kiosk PINs
+              </Link>
+            ) : null}
+          </CardBody>
+        </Card>
+      ) : null}
       <Alert tone="info" title="Coming later">
         Daily attendance lists, timesheets and the attendance dashboard will appear here in later
         releases.
