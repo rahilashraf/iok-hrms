@@ -8,6 +8,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { ErrorWithReload } from '@/components/workforce/ui';
 import type { ApiError } from '@/lib/api-client';
 import { outcomeUnknown } from '@/lib/attendance-policies';
+import { type IdempotentOperation, useIdempotentOperation } from '@/lib/idempotency';
 import {
   formatCountdown,
   groupCode,
@@ -254,5 +255,56 @@ export function OneTimeSecretDialog({
         ) : null}
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * A one-time-secret request whose outcome is not yet known, kept by the page rather than the
+ * dialog (review F5-L1): closing and reopening the dialog after a network failure or server
+ * error must not silently start a new request with a new key (a second PIN or code). Until the
+ * outcome is known, the dialog can only send the same body again with the same key. Memory
+ * only; never stored.
+ */
+export interface PendingSecretRequest<B> {
+  readonly operation: IdempotentOperation;
+  readonly pending: B | null;
+  readonly setPending: (body: B | null) => void;
+}
+
+export function usePendingSecretRequest<B>(): PendingSecretRequest<B> {
+  const operation = useIdempotentOperation();
+  const [pending, setPending] = useState<B | null>(null);
+  return { operation, pending, setPending };
+}
+
+/**
+ * Follows a secret request's error: an unknown outcome keeps the sent body pending (same key on
+ * the next send); a definite answer (refusal, replay or validation) settles it, and the key is
+ * released.
+ */
+export function useSettleOnError<B>(
+  error: ApiError | null,
+  sent: B | null,
+  request: PendingSecretRequest<B>,
+): void {
+  const { operation, setPending } = request;
+  useEffect(() => {
+    if (!error) return;
+    if (outcomeUnknown(error)) {
+      if (sent !== null) setPending(sent);
+      return;
+    }
+    operation.reset();
+    setPending(null);
+  }, [error, sent, operation, setPending]);
+}
+
+/** Shown when a dialog reopens with an unconfirmed earlier request. */
+export function PendingSecretNotice({ what }: { what: string }) {
+  return (
+    <Alert tone="warning" title="The last request was not confirmed">
+      It may already have been done. Send the same request again, unchanged, to find out. If it was
+      already done, the {what} cannot be shown again.
+    </Alert>
   );
 }

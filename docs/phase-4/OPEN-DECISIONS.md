@@ -883,6 +883,15 @@ After PR #67 (F3) merged (main `c22c70b`), the Owner authorized **F4** only. Sco
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F5, F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
 - **Record:** BATCH-4.8-F4-NOTES.md.
 
+## 0ai. Phase 4.8 F5 (kiosk and PIN administration frontend): AUTHORIZED (2026-12-20)
+
+After PR #68 (F4) merged (main `7e6ee27`), the Owner authorized **F5** only. Scope: kiosk device registration and management; kiosk status and configuration; suspension, resumption and revocation; employee PIN issuance, reset and suspension (no revoke endpoint exists); confirmation dialogs; loading, empty, success and error states; and navigation from Attendance. Existing backend APIs only, and the existing employee kiosk capture app (`/kiosk`) left unchanged.
+
+- **Constraints:** backend authorization authoritative; organization boundaries and kiosk-device restrictions preserved; the approved kiosk-only, onsite policy respected; existing PINs never shown; new PINs and enrollment codes shown only once, as the API returns them; no PINs, tokens or secrets logged or kept in browser storage; no self-issuance; MFA preserved; Person and device identifiers scoped; existing idempotency handling reused; uncertain credential mutations never retried with a new key; audit and security refusals preserved; kiosk authentication and network restrictions not weakened.
+- **Gaps (no endpoint; not built):** PIN revoke or delete (suspend and restore are used instead); an attendance-identity list or search (Person search uses `GET /people`); rotation enrollment codes for active devices (the kiosk app cannot use them, so a lost key means revoke and register again); the REFUSE network mode (not authorized, P4-D7).
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; F6 and Phase 4.9 not begun; TF1–TF6, P4-R4, P4-R5, B13-5 and the four performance gates stay open; Phase 4 not production-ready; no merge without separate Owner approval.
+- **Record:** BATCH-4.8-F5-NOTES.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

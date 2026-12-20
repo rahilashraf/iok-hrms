@@ -21,12 +21,19 @@ import { FormDialog, useAction } from '@/components/workforce/ui';
 import { apiRequest } from '@/lib/api-client';
 import { outcomeUnknown } from '@/lib/attendance-policies';
 import { formatDateTime } from '@/lib/format';
-import { useIdempotentOperation } from '@/lib/idempotency';
 import { ACTION_LABEL, DEVICE_HEALTH, DEVICE_STATUS, deviceOperations } from '@/lib/kiosk-admin';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { ActionsField, LocationSelect, NetworkModeNote, useLocationNames } from './device-fields';
-import { KioskError, KioskReadError, OneTimeSecretDialog } from './kiosk-ui';
+import {
+  KioskError,
+  KioskReadError,
+  OneTimeSecretDialog,
+  type PendingSecretRequest,
+  PendingSecretNotice,
+  usePendingSecretRequest,
+  useSettleOnError,
+} from './kiosk-ui';
 
 type Lifecycle = 'suspend' | 'resume' | 'revoke';
 
@@ -68,6 +75,7 @@ export function DeviceDetail({ id }: { id: string }) {
   const device = useApiQuery(KIOSK_ROUTES.device(id), kioskDeviceSchema);
   const { name: locationName } = useLocationNames();
   const [dialog, setDialog] = useState<Lifecycle | 'edit' | 'code' | null>(null);
+  const codeRequest = usePendingSecretRequest<CodeBody>();
   const [notice, setNotice] = useState<string | null>(null);
   const d = device.data;
 
@@ -258,6 +266,7 @@ export function DeviceDetail({ id }: { id: string }) {
       {dialog === 'code' ? (
         <NewCodeDialog
           device={d}
+          request={codeRequest}
           onClose={() => setDialog(null)}
           onDone={() => done('The new enrollment code was shown once.')}
           onReload={() => {
@@ -480,22 +489,28 @@ function LifecycleDialog({
  */
 function NewCodeDialog({
   device,
+  request,
   onClose,
   onDone,
   onReload,
 }: {
   device: KioskDevice;
+  request: PendingSecretRequest<CodeBody>;
   onClose: () => void;
   onDone: () => void;
   onReload: () => void;
 }) {
   const { csrfToken } = useSession();
   const action = useAction();
-  const operation = useIdempotentOperation();
-  const [reason, setReason] = useState('');
+  const { operation, pending, setPending } = request;
+  const [reason, setReason] = useState(pending?.reason ?? '');
   const [problem, setProblem] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ code: string; expiresAt: string } | null>(null);
-  const unknown = outcomeUnknown(action.error);
+  const [sent, setSent] = useState<CodeBody | null>(null);
+  useSettleOnError(action.error, sent, request);
+  // Until the earlier outcome is known, only the identical request can be sent (same key and
+  // the same device version, even if the device has been reloaded since).
+  const unknown = outcomeUnknown(action.error) || (pending !== null && action.error === null);
 
   if (issued) {
     return (
@@ -513,10 +528,11 @@ function NewCodeDialog({
   }
 
   const submit = async () => {
-    const p = policyReasonProblem(reason);
+    const body = pending ?? { version: device.version, reason: reason.trim() };
+    const p = policyReasonProblem(body.reason);
     setProblem(p);
     if (p) return;
-    const body = { version: device.version, reason: reason.trim() };
+    setSent(body);
     const res = await action.run(() =>
       apiRequest(KIOSK_ROUTES.reEnroll(device.id), {
         method: 'POST',
@@ -528,9 +544,13 @@ function NewCodeDialog({
     );
     if (!res) return;
     operation.reset();
+    setPending(null);
     if (res.data.purpose !== 'ENROLLMENT') {
-      // Never expected for a device waiting for setup; a rotation code cannot be used here.
-      setProblem('The device changed state. Reload it.');
+      // The device was set up meanwhile, so the API issued a rotation code, which the kiosk app
+      // cannot use: it is not shown (it expires unused), and the audit log records it.
+      setProblem(
+        'The device was set up in the meantime, so the code issued now cannot be used and is not shown. It expires unused. Reload the device.',
+      );
       return;
     }
     setIssued({ code: res.data.enrollmentCode, expiresAt: res.data.expiresAt });
@@ -560,6 +580,9 @@ function NewCodeDialog({
       }}
       onSubmit={() => void submit()}
     >
+      {pending !== null && action.error === null ? (
+        <PendingSecretNotice what="enrollment code" />
+      ) : null}
       <PolicyReason
         value={reason}
         onChange={setReason}
@@ -568,4 +591,9 @@ function NewCodeDialog({
       />
     </FormDialog>
   );
+}
+
+interface CodeBody {
+  readonly version: number;
+  readonly reason: string;
 }

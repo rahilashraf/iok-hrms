@@ -23,12 +23,19 @@ import { FormDialog, useAction } from '@/components/workforce/ui';
 import { apiRequest } from '@/lib/api-client';
 import { outcomeUnknown } from '@/lib/attendance-policies';
 import { formatDateTime } from '@/lib/format';
-import { useIdempotentOperation } from '@/lib/idempotency';
 import { identityOperations, identitySummary } from '@/lib/kiosk-admin';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { queryString } from '@/lib/workforce';
-import { KioskError, KioskReadError, OneTimeSecretDialog } from './kiosk-ui';
+import {
+  KioskError,
+  KioskReadError,
+  OneTimeSecretDialog,
+  type PendingSecretRequest,
+  PendingSecretNotice,
+  usePendingSecretRequest,
+  useSettleOnError,
+} from './kiosk-ui';
 
 /**
  * Find a Person for PIN administration (FRONTEND-AND-UX §2.9). Results come from `GET /people`,
@@ -154,6 +161,7 @@ export function PinPerson({ personId }: { personId: string }) {
     attendanceIdentitySchema,
   );
   const [op, setOp] = useState<Op | null>(null);
+  const pinRequest = usePendingSecretRequest<{ reason: string }>();
   const [notice, setNotice] = useState<string | null>(null);
   const id = identity.data;
 
@@ -307,6 +315,7 @@ export function PinPerson({ personId }: { personId: string }) {
           personId={personId}
           name={name}
           reset={ops.pin === 'RESET'}
+          request={pinRequest}
           onClose={() => setOp(null)}
           onDone={() => done('The new PIN was shown once.')}
           onReload={reload}
@@ -426,6 +435,7 @@ function IssuePinDialog({
   personId,
   name,
   reset,
+  request,
   onClose,
   onDone,
   onReload,
@@ -433,17 +443,21 @@ function IssuePinDialog({
   personId: string;
   name: string;
   reset: boolean;
+  request: PendingSecretRequest<{ reason: string }>;
   onClose: () => void;
   onDone: () => void;
   onReload: () => void;
 }) {
   const { csrfToken } = useSession();
   const action = useAction();
-  const operation = useIdempotentOperation();
-  const [reason, setReason] = useState('');
+  const { operation, pending, setPending } = request;
+  const [reason, setReason] = useState(pending?.reason ?? '');
   const [problem, setProblem] = useState<string | null>(null);
   const [pin, setPin] = useState<string | null>(null);
-  const unknown = outcomeUnknown(action.error);
+  const [sent, setSent] = useState<{ reason: string } | null>(null);
+  useSettleOnError(action.error, sent, request);
+  // Until the earlier outcome is known, only the identical request can be sent (same key).
+  const unknown = outcomeUnknown(action.error) || (pending !== null && action.error === null);
 
   if (pin !== null) {
     return (
@@ -460,10 +474,11 @@ function IssuePinDialog({
   }
 
   const submit = async () => {
-    const p = policyReasonProblem(reason);
+    const body = pending ?? { reason: reason.trim() };
+    const p = policyReasonProblem(body.reason);
     setProblem(p);
     if (p) return;
-    const body = { reason: reason.trim() };
+    setSent(body);
     const res = await action.run(() =>
       apiRequest(KIOSK_ROUTES.identityPin(personId), {
         method: 'POST',
@@ -475,6 +490,7 @@ function IssuePinDialog({
     );
     if (!res) return;
     operation.reset();
+    setPending(null);
     setPin(res.data.pin);
   };
 
@@ -508,6 +524,7 @@ function IssuePinDialog({
       }}
       onSubmit={() => void submit()}
     >
+      {pending !== null && action.error === null ? <PendingSecretNotice what="PIN" /> : null}
       {action.error?.code === 'REPLAY_NOT_ALLOWED' ? (
         <Alert tone="info" title="What to do next">
           The PIN was changed, but nobody has seen the new one. Reload, then reset the PIN again to

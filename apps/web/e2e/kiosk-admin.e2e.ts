@@ -435,6 +435,13 @@ test('unknown outcome: a PIN reset is resent with the same key and refused as a 
   await dialog.getByRole('button', { name: 'Reset the PIN' }).click();
   await expect(dialog.getByText('We could not confirm whether this was done')).toBeVisible();
   expect(keys).toHaveLength(1);
+  // Closing and reopening does not start a new request: only the same one can be sent.
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole('button', { name: 'Reset the PIN' }).click();
+  await expect(dialog.getByText('The last request was not confirmed')).toBeVisible();
+  await expect(dialog.getByLabel('Reason for this change')).toBeDisabled();
+  await expect(dialog.getByLabel('Reason for this change')).toHaveValue('Synthetic: forgotten PIN');
   await dialog.getByRole('button', { name: 'Send the same request again' }).click();
   await expect(dialog.getByText('This was already done')).toBeVisible();
   await expect(dialog.getByText(/nobody has seen the new one/)).toBeVisible();
