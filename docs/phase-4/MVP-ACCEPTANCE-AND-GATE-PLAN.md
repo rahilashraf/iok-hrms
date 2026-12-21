@@ -1,0 +1,444 @@
+# MVP acceptance assessment and gate remediation plan
+
+**Status:** investigation and planning only. Owner authorization of 2026-12-21 (OPEN-DECISIONS §0ak). Baseline `main` `e7cde81`, after PR #71 (F6-MVP). PRs #64–#71 are merged. Draft PR #50 is open, unmerged and untouched at `2d0ca3b`.
+
+**What was and was not done:**
+
+- No application code changed, nothing was deployed, and no tablet was enrolled.
+- No live record was read, no shared database was reset, and no workflow was run manually.
+- No gate was closed, lowered or waived. TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates **stay open**.
+- This is **not** a pilot-readiness or production-readiness decision.
+
+**Evidence:**
+
+- the governing documents;
+- the code on `main`;
+- the existing automated tests, with their results as recorded in the merged batch notes and in the CI runs of PRs #64–#71.
+
+No test was re-run for this report, because the recorded evidence covers unchanged code.
+
+It builds on [MVP-READINESS-AUDIT.md](MVP-READINESS-AUDIT.md) (the "audit") and does not repeat its tables.
+
+## 1. Overall assessment
+
+1. **Software: complete for the eight MVP requirements.** Every step exists in the UI and is enforced by the API, with automated evidence. The largest gap found by the audit was the missing daily list and timesheets. It is closed by F6 (PR #71, `attendance-lists.e2e.ts`, 14 tests).
+2. **Cross-feature evidence: one gap.** No single automated test walks the whole chain:
+   - Person → account → work → policy → PIN → kiosk → capture → derivation → daily list → timesheet.
+
+   Each link is tested separately, with API fixtures for set-up. One browser fixture is a database row: policies take effect only from tomorrow (P4-D34), and the API process uses the real clock. §4 proposes one deterministic API-level test. That is the smallest addition that closes this gap.
+
+3. **Real-data use: blocked by approved gates, not by code.**
+   - The four performance gates and P4-R4 are required "before any real-data pilot or production use" (§0y; §0n items 4 and 6). They fail on the development container.
+   - Nothing is deployed, so checklist D-1 to D-16 is unverified.
+   - The kiosk network control depends on D-4 and P4-R2, which are not done.
+4. **Hardware and network acceptance: outstanding, and possible only on IOK's tablets and network.** This covers:
+   - the Samsung tablet and kiosk-mode MDM;
+   - IOK egress IPs;
+   - the back/forward-cache check;
+   - a screen-reader pass;
+   - a presence capture at the kiosk.
+
+**Readiness by stage** (stages defined in §8):
+
+| Stage | Name                        | Readiness                                                                        |
+| ----- | --------------------------- | -------------------------------------------------------------------------------- |
+| 1     | Synthetic-data testing      | Can proceed now.                                                                 |
+| 2     | Infrastructure deployment   | Needs a deployment authorization and a hosting budget.                           |
+| 3     | Real-device acceptance      | Needs stage 2, IOK tablets and the IOK network.                                  |
+| 4     | Limited real-employee pilot | Blocked by the performance gates and P4-R4, and by the Owner dispositions in §9. |
+| 5     | Full operational use        | Blocked by P4-R1 to P4-R5 and by Phase 4.9 acceptance.                           |
+
+## 2. MVP acceptance matrix (deliverable A)
+
+Classifications:
+
+- **VERIFIED**: verified by existing automated tests, against synthetic data.
+- **NEW TEST**: requires a new integration test.
+- **HW/NET**: requires validation on real hardware or the real network.
+- **GATE**: blocked by a security or operational gate.
+
+One workflow can carry several classifications. GATE applies to **every** row for real data, through the performance gates and the undeployed system (§5). The column below names only gates specific to the row.
+
+| #   | MVP requirement                                    | Classification                    | Evidence (existing)                                                                                                                                                                                                                  | Remaining                                                                                                                                                           |
+| --- | -------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Create employees and user accounts                 | VERIFIED per step; NEW TEST chain | `workforce.e2e.ts` add Person; `admin.e2e.ts` invitations; `auth.e2e.ts` MFA enrolment; `workforce.e2e.ts` "A8: link through a suggestion"; `first-run.int-spec.ts` bootstrap → second Owner → first Employee                        | The chain from Person to a working kiosk PIN (§4). First Owner bootstrap on the deployment (D-11)                                                                   |
+| 2   | Edit employee profiles                             | VERIFIED                          | `workforce.e2e.ts` profile edit, stale edit, "protected details: hidden by default, audited reveal"; `scoped-access.int-spec.ts`                                                                                                     | None in software. Protected details, emergency contacts and account links need the Owner or a custom role (§3 B)                                                    |
+| 3   | Assign employees to programs and schedules         | VERIFIED                          | `organization.e2e.ts`; `workforce.e2e.ts` "A1–A3 … two programs"; `scheduling.e2e.ts`; `phase3-lifecycle.e2e.ts`; `work.int-spec.ts`                                                                                                 | None                                                                                                                                                                |
+| 4   | Enroll Samsung kiosk tablets                       | VERIFIED (Chromium); HW/NET       | `kiosk-admin.e2e.ts` "register a device: the enrollment code is shown once…"; `kiosk.e2e.ts` "enrollment stores only the non-extractable device key"; `kiosk-authentication.int-spec.ts`                                             | Real tablet, MDM kiosk mode, storage retention across sleep and reboot, time zone, IOK network (§3 C)                                                               |
+| 5   | Issue and manage employee PINs                     | VERIFIED; HW/NET (one item)       | `kiosk-admin.e2e.ts` issue, reset, replay, self-issuance refusal, MFA; `attendance.e2e.ts` employee sets own PIN                                                                                                                     | Back/forward-cache restoration of a one-time dialog on real browsers (§5.5)                                                                                         |
+| 6   | Clock employees in and out                         | VERIFIED (simulated); HW/NET      | `kiosk.e2e.ts` identify, confirm, clock in, breaks, "Not confirmed" / "Not recorded"; `attendance-capture.int-spec.ts` AT8–AT11, AT17, network flag mode; `attendance-capture-concurrency.int-spec.ts`                               | On the tablet over IOK's network: no `NETWORK_UNEXPECTED` (D-4, P4-R2). Presence (Salah) at the kiosk is tested in the API only (`attendance-presence.int-spec.ts`) |
+| 7   | View daily attendance and employee timesheets      | VERIFIED                          | `attendance-lists.e2e.ts` (14: FULL and CLIPPED rows, supervision history, minors, pending, paging, keyboard, a11y); `attendance-day-read.int-spec.ts`; A1 timesheet contract tests                                                  | Response times of the 100-row list and of 10-Person × 31-day program timesheets are not performance-validated (BATCH-4.8-A1-NOTES). Part of the perf work           |
+| 8   | Resolve missing punches and attendance corrections | VERIFIED                          | `attendance-review.e2e.ts` manual entry, correct and undo; `attendance.e2e.ts` correction request; `attendance-administration.int-spec.ts` 4.3B-D1/D2; `attendance-correction-acceptance.int-spec.ts`; `attendance-approvals.e2e.ts` | TF1 and TF2 (manual entry) are open security follow-ups (§5.1)                                                                                                      |
+| X   | Whole chain, one deterministic run                 | NEW TEST                          | None                                                                                                                                                                                                                                 | §4                                                                                                                                                                  |
+
+## 3. Workflow findings (§3 A–D of the authorization)
+
+### A. Organization setup
+
+- **Model.** IOK Foundation is the single Organization and LegalEmployer. "IOK Islamic School" is a Program created in the UI. Work locations and positions are created in the UI, and assignments join a Person's engagement to a position and program.
+  - Verified by `organization.e2e.ts` and `workforce.e2e.ts`.
+  - If the school is a separate payroll employer, that is a Phase 6 question.
+- **Attendance policy and bindings.** Policies, revisions and bindings are created at `/attendance/policies` (`attendance-policies.e2e.ts`, `attendance-policies.int-spec.ts`).
+  - They need ORGANIZATION `attendance.policies.manage` with MFA. The built-in Owner and Admin both have it.
+  - **Timing constraint (P4-D34):** a policy and a binding take effect from **tomorrow** at the earliest, in the organization time zone. An ORGANIZATION binding must therefore exist before the first punch. Without one, capture fails closed with `NO_ORGANIZATION_BINDING`.
+  - **Operational rule:** finish set-up at least one full day before go-live, and check the effective policy for each assignment on the Person page.
+- **Scheduling.** Schedules are optional for capture.
+  - Unscheduled TIMED time is recorded and flagged `UNSCHEDULED_ATTENDANCE`.
+  - With two TIMED assignments it is AMBIGUOUS, and needs an allocation decision (4.6C).
+  - **Rule:** pilot staff with more than one TIMED assignment should have published schedules.
+
+### B. Employee onboarding (synthetic identities)
+
+| Step                                    | Who                                                             | Owner or database intervention?                                                                                                                                |
+| --------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First Owner                             | Operator                                                        | **Yes, once.** CLI `bootstrap-owner` in a Railway shell (by design; no HTTP endpoint). This is not SQL. A second Owner is invited through the UI (decision Q4) |
+| Create the Person                       | Admin or Owner                                                  | No                                                                                                                                                             |
+| Invite, activate, enrol MFA             | Admin or Owner issues the invitation; the employee activates it | No. The link is handed over manually (no email delivery). Privileged accounts must enrol TOTP                                                                  |
+| Link the account to the Person          | **Owner** or a custom role with `workforce.read_protected`      | Owner intervention unless a custom HR role is created (§9 E6)                                                                                                  |
+| Engagement, program, position, location | Admin or Owner                                                  | No                                                                                                                                                             |
+| Permissions                             | Admin or Owner                                                  | No. Invitations grant only ORGANIZATION or SELF roles; PROGRAM and supervisor grants are added after activation                                                |
+| Attendance number and PIN               | Admin or Owner (`attendance.manage_pins`)                       | No. The PIN is shown once. The employee can also set their own PIN with password and TOTP. There is no separate HR employee number (§9 E9)                     |
+| Ordinary profile edits                  | Admin or Owner                                                  | No                                                                                                                                                             |
+| Protected details, minors' records      | **Owner** or a custom role                                      | Owner intervention. The built-in Admin lacks `read_protected` and `read_minors`                                                                                |
+
+**No step after the first Owner bootstrap needs database access.**
+
+### C. Kiosk enrollment
+
+| Step                                     | Simulated in automated tests                                                   | Needs a real Samsung tablet or IOK's network                                                                                                                                                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Register; one-time enrollment code       | Yes (`kiosk-admin.e2e.ts`)                                                     | No                                                                                                                                                                                                                                                                  |
+| Enrol the kiosk app; non-extractable key | Yes, desktop Chromium (`kiosk.e2e.ts`)                                         | **Yes.** WebCrypto key persistence in Samsung Internet or Chrome on Android under MDM, across sleep, reboot and app updates. Behaviour if MDM clears site data. Kiosk pinning, no browser chrome or zoom, screen awake, time zone `America/Toronto`                 |
+| Assign the work location                 | Yes                                                                            | No                                                                                                                                                                                                                                                                  |
+| Authorized networks (FLAG mode)          | Yes, by injected addresses (`attendance-capture.int-spec.ts`)                  | **Yes.** IOK egress IPs (P4-R2). The client address must survive the Railway edge, the web forwarder and the API (`WEB_TRUSTED_PROXY_HOPS`, `TRUST_PROXY_HOPS`; D-4). Until D-4 passes, every capture may be flagged. FLAG mode records and flags; it never refuses |
+| Signed requests, nonces, replay          | Yes (`kiosk-authentication.int-spec.ts`; forwarder boundary in `kiosk.e2e.ts`) | Clock skew of the real tablet against the server (nonce expiry)                                                                                                                                                                                                     |
+| Suspend, resume, revoke                  | Yes (`kiosk-admin.e2e.ts`, `kiosk.e2e.ts`)                                     | A lost-device drill on the real tablet                                                                                                                                                                                                                              |
+
+### D. Attendance operations
+
+Each of these is VERIFIED in software (audit §2 D):
+
+- capture, breaks, duplicates and invalid sequences;
+- unscheduled time;
+- missing clock-out;
+- derivation;
+- the daily list and timesheets;
+- exceptions and corrections;
+- approvals and settlement;
+- historical scope and protected-Person privacy.
+
+Operational notes:
+
+- **Derivation lag.** Totals lag by up to `ATTENDANCE_JOBS_INTERVAL_MS` (15 min by default). The daily list and timesheets show pending derivation; they do not invent figures.
+- **Monitoring.** The job status (`GET /attendance/jobs/status`) is visible only on the recalculation pages. There is no alert for a stalled backlog.
+- **Missing clock-out.** The job closes the session as UNRESOLVED and raises `MISSING_CLOCK_OUT`.
+
+**Normal workday (administrator):**
+
+1. Morning: open `/attendance/daily` for today. Check that expected staff appear and that no row says "derivation pending" for long. The job status on the recalculation page shows the last tick.
+2. During the day: answer kiosk problems (§7 procedures). Never record your own time: manual self-entry is refused.
+3. Next morning:
+   - open `/attendance/exceptions` and resolve `MISSING_CLOCK_OUT`, `UNSCHEDULED_ATTENDANCE` or `AMBIGUOUS` items, and `NETWORK_UNEXPECTED` flags;
+   - answer correction requests at `/attendance/correction-requests`.
+4. Weekly:
+   - review `/attendance/timesheets` per program;
+   - approve clean days at `/attendance/approvals`, never your own;
+   - reconcile against the parallel record (§7).
+
+**Common failures:**
+
+| Failure                                          | Handling                                                                                                                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Forgot to clock out                              | Next day: the `MISSING_CLOCK_OUT` exception. Manual entry of the clock-out, within the horizon, with a reason, or accept the employee's MISSING_PUNCH request |
+| Forgot to clock in                               | The employee's correction request, or a manual entry by another administrator                                                                                 |
+| Wrong time recorded                              | Correct the event (audited; can be undone), or accept a WRONG_TIME request                                                                                    |
+| Punch on the wrong Person                        | Void the event with a reason; record the right Person by manual entry                                                                                         |
+| Forgotten or locked PIN                          | Reset or unlock at `/attendance/pins` (shown once), or the employee sets a new one                                                                            |
+| Tablet offline, or the kiosk says "Not recorded" | Paper sign-in sheet at the location. Manual entries from the sheet the same or next day (no offline submission, P4-D8)                                        |
+| Tablet lost or stolen                            | Revoke at once. Register and enrol a replacement. Rotation is not supported                                                                                   |
+| Every capture flagged `NETWORK_UNEXPECTED`       | Suspected D-4 or egress-IP misconfiguration. Captures are still recorded. Escalate to the operator; do not change networks ad hoc                             |
+| An administrator's own time                      | Recorded by a second administrator (self-entry refused)                                                                                                       |
+| Derivation pending for hours                     | Check the job status; escalate to the operator (§7 worker monitoring)                                                                                         |
+
+## 4. Evidence matrix and the proposed acceptance test
+
+**Cross-feature gaps.** The existing tests share fixtures but never connect these hand-offs in one run:
+
+1. **Account activation and linking → attendance self-service.** Activation is in `first-run.int-spec.ts`, but the account is never linked to a Person who then sets a PIN.
+2. **UI-created policy → capture.** The browser suites insert a policy row in force today, because the API accepts only future dates.
+3. **Admin-issued PIN on an admin-registered device → capture → job → daily list → timesheet.** `kiosk.e2e.ts` stops at capture, and `attendance-lists.e2e.ts` builds its days through the API, not the kiosk.
+
+**Proposed test: `apps/api/test/mvp-acceptance.int-spec.ts`.** One API integration spec, using the existing integration harness and a `ManualClock`. 51 integration specs already use `ManualClock`; `kiosk-authentication.int-spec.ts` already signs kiosk requests.
+
+**Every step goes through HTTP.** The only exception is the first Owner, created by the bootstrap function that `first-run.int-spec.ts` already uses. There are no SQL fixtures.
+
+1. Bootstrap an Owner with the operator CLI function (`runCli(['bootstrap-owner', …])`, as `first-run.int-spec.ts` does); activate the account; enrol TOTP.
+2. Create a program, position and work location. Create an ORGANIZATION policy and binding effective tomorrow.
+3. Create a synthetic Person. Invite, activate and enrol. Link the account. Add an engagement and assignment. Grant a PROGRAM supervisor role to a second synthetic account.
+4. Issue an attendance number and PIN (Owner). The employee also sets their own PIN through `/me`.
+5. Register a kiosk. Enrol it with a generated non-extractable-equivalent test key, as in the existing signing helper. Add a location network.
+6. **Advance the clock to tomorrow.** Identify, then clock in. Break start and end. A duplicate clock-in is refused. Clock out. Check the network flag for an allowed and an unexpected address.
+7. Run the derivation job once. Read `GET /attendance/day`: FULL for the Owner, CLIPPED for the supervisor. Read the Person timesheet and the program timesheet. Check that the totals agree with the captured times and that nothing is labelled approved.
+8. **Second day:** clock in only; run the job; `MISSING_CLOCK_OUT` appears. Make a manual clock-out by the Owner. The supervisor's self-approval of their own time is refused. Approve the day.
+
+**Assertions on outcomes only:** status codes, derived totals and audit rows present. No timing assertion.
+
+**Cost:**
+
+- about 300–450 lines, one file, no production code;
+- about 10–20 s added to the existing integration job;
+- CI is free for this public repository, so **$0**;
+- risk Low.
+
+**Why not a browser test first.** The web and API processes use the real clock, so a browser chain must insert a policy row or wait a day. The API spec proves the hand-offs; the UI pages are already covered one by one. A thin browser walkthrough stays in operator acceptance (§8 stage 3).
+
+## 5. Gate remediation register (deliverable B)
+
+**Pilot column.** "Yes" means the governing documents require the item before a real-data pilot. "Owner ruling" means the documents gate it on attendance **production**, and whether a pilot counts as production is undecided (§9 E1). "Recommended" is this report's advice, not a ruling.
+
+**Type:** C code, D documentation, I infrastructure, H hardware, P IOK policy.
+
+### 5.1 Tracked security follow-ups TF1–TF6 (P4-R5)
+
+| ID  | Exact requirement (§0y)                                                                                    | Status | Existing evidence                                                                                                                                   | Remaining work                                                                                                                                                                                                                                                                             | Blocks pilot?                                                                    | Type           | Complexity | Minimal remediation                                                                               | $0?                                 |
+| --- | ---------------------------------------------------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- | -------------- | ---------- | ------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Open   | The event-keyed `attendance.event.recorded` row exists. The Person-keyed pattern exists for correct, void and accept (BATCH-4.6MIN-B-NOTES item 17) | Write the Person-keyed protected-view row on manual entry, as correct and void do                                                                                                                                                                                                          | Owner ruling. Recommended yes if any minor is in the cohort; not otherwise       | C              | Small      | Reuse the existing helper in the manual-entry transaction, plus an integration test               | Yes                                 |
+| TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Open   | The replay pattern for correct, void and accept re-authorizes (item 17)                                                                             | Apply the same replay re-authorization to manual entry                                                                                                                                                                                                                                     | Owner ruling. Recommended yes: same endpoint and same PR as TF1                  | C              | Small      | Same PR as TF1                                                                                    | Yes                                 |
+| TF3 | B13-5 database role separation (design D-10; DEPLOYMENT D-14)                                              | Open   | Approved procedure (SECURITY-OPERATIONS "Database roles"). Never rehearsed                                                                          | (a) Rehearse locally: create `iok_owner` and `iok_app` on a disposable database; run the integration suite and the backup rehearsal as `iok_app`; confirm `ALTER TABLE … DISABLE TRIGGER` fails. (b) Apply at the first deployment                                                         | Owner ruling. **Recommended yes:** cheapest at first deployment, before any data | I + D (script) | Medium     | A local rehearsal script plus a written runbook step; production application in the deployment PR | Yes for (a); (b) is part of hosting |
+| TF4 | Database-level protection of exception reopening (enforced by the API only)                                | Open   | API guard and tests (`attendance-review.int-spec.ts`)                                                                                               | Store the reopening actor and add a guard trigger (migration)                                                                                                                                                                                                                              | Owner ruling. Recommended no: defence in depth that depends on TF3               | C (migration)  | Medium     | Defer to after TF3. Owner disposition                                                             | Yes                                 |
+| TF5 | Historical-link remediation for unattributable records                                                     | Open   | Procedure drafted (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md); fail-closed behaviour tested                                                          | The Owner approves the procedure (§0q item 4). A **fresh** pilot database has no pre-history records. New ones arise only from link writes outside the API, which TF3 blocks                                                                                                               | Owner ruling. Recommended no, if the procedure is approved and TF3 applied       | D + P          | Small      | Approve the procedure                                                                             | Yes                                 |
+| TF6 | Production-scale migration rehearsal on a restored backup (DEPLOYMENT §4)                                  | Open   | Migrations rehearsed on fresh and test databases. Durations unmeasured at scale                                                                     | For a **first** deployment, the migrations run on an empty database, so no production backup exists. Meaningful form now: an S31-scale **synthetic** database, dump and restore, then time `migrate deploy` of the attendance migrations. Repeat before every later migration on real data | Owner ruling on the fresh-database interpretation (§9 E8)                        | I + D          | Medium     | A local synthetic rehearsal recorded in a doc, possibly with the backup-coverage PR               | Yes (local)                         |
+
+### 5.2 Production prerequisites P4-R1–P4-R5 (ROADMAP §3)
+
+| ID    | Exact requirement                                                                                                                    | Status                           | Evidence                                                               | Remaining work                                           | Blocks pilot?                                                                    | Type  | Complexity      | Minimal remediation                                                  | $0?                              |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------- | ----- | --------------- | -------------------------------------------------------------------- | -------------------------------- |
+| P4-R1 | Documented, Owner-approved records and privacy policy for attendance-evidence retention; nothing deleted automatically until then    | Open                             | No automatic deletion exists (verified in the audit)                   | IOK writes and approves the policy                       | Owner ruling. Recommended no for a short adult pilot, because nothing is deleted | P     | Policy work     | A one-page interim statement: "retain everything during the pilot"   | Yes                              |
+| P4-R2 | IOK egress IP ranges recorded for the flag-mode allowlist, and the kiosk runbook (enrollment, loss, revocation, pepper, device keys) | Open                             | Location networks UI and FLAG tests                                    | (a) IOK provides egress IPs. (b) Write the kiosk runbook | **Practically yes:** the network control is meaningless without it               | D + H | Small           | Docs PR for the runbook. IOK supplies the IPs; enter them at stage 3 | Yes                              |
+| P4-R3 | F3 privacy sign-off extended to attendance and kiosk data, including cross-program aggregate visibility                              | Open                             | Privacy tests (`attendance-lists.e2e.ts`, `scoped-review.int-spec.ts`) | IOK privacy review and sign-off                          | Owner ruling. Recommended yes before any minor's data                            | P     | Review          | A reviewer checklist from the existing privacy rules                 | Yes                              |
+| P4-R4 | The four gates passed in enforce mode on a reference environment (PERF-TIMING-POLICY §4), plus the S31-scale attendance run          | Open; fails on the dev container | §6                                                                     | Software remediation, then a reference run               | **Yes** (ROADMAP §3; §0n item 6)                                                 | C + I | Medium to large | §6                                                                   | Only on an Owner-controlled host |
+| P4-R5 | TF1–TF6 resolved or dispositioned; TF3 and TF6 complete                                                                              | Open                             | §5.1                                                                   | §5.1                                                     | Owner ruling; TF3 recommended                                                    | Mixed | —               | §5.1                                                                 | Yes                              |
+
+### 5.3 Performance gates (P4-D26; §0n)
+
+| Gate                   | Threshold | Last measurements (dev container; not acceptance)                                                                                             | Blocks pilot? |
+| ---------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Presence consumer      | ≥ 50 PD/s | 4.5P: 55–60 (10/10) in a fast session; 25.6–28.6 after a container restart (§3.7)                                                             | **Yes**       |
+| Presence lock hold p95 | ≤ 15 ms   | 4/10 runs on both 4.5P and `main` (11.3–20.2 ms); 24–34 ms in the slow session. PR #50 O1+O2: 8–9/10 against `main` 6/10 (not on `main`)      | **Yes**       |
+| Full derivation        | ≥ 50 PD/s | 4.5P: 7/10 (48–54) fast; 23.6–24.9 slow. Later batches added work: 4.6C paired runs 33–40 PD/s on both sides; capture +1–3 ms p50 (4.6-min B) | **Yes**       |
+| Backlog recovery       | ≥ 50 PD/s | 4.5P: 7/10 (48–53) fast; 24.2–24.9 slow                                                                                                       | **Yes**       |
+
+For each gate:
+
+- **Type:** C + I.
+- **Remediation:** §6.
+- **$0:** only with an Owner-controlled reference host.
+
+### 5.4 Deployment checklist D-1 to D-16 (DEPLOYMENT §8)
+
+**Shared attributes:**
+
+- Every item is "NOT YET VERIFIED", because no deployment exists.
+- Every item needs infrastructure: a Railway deployment, which needs authorization and a hosting budget (§9 E4).
+- Each blocks stage 2 and therefore every later stage.
+- The checks themselves are documented, and most are minutes of operator work.
+
+| ID   | Requirement                                     | Existing evidence                                                                 | Note                                                                                                           |
+| ---- | ----------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| D-1  | Startup validation refuses unsafe settings      | `app-config.spec.ts`                                                              | Trivial                                                                                                        |
+| D-2  | `__Host-` session cookie attributes             | `auth.e2e.ts`, `proxy.e2e.ts` locally                                             | Trivial                                                                                                        |
+| D-3  | Security headers                                | `proxy.e2e.ts`                                                                    | Trivial                                                                                                        |
+| D-4  | The edge appends the client IP                  | None possible locally                                                             | **Critical for the kiosk network flag.** Start with `WEB_TRUSTED_PROXY_HOPS=0`; set hops only after D-4 passes |
+| D-5  | Web reachable only through the edge             | —                                                                                 | Railway configuration                                                                                          |
+| D-6  | API private                                     | —                                                                                 | Railway configuration                                                                                          |
+| D-7  | CSRF and Origin                                 | `proxy.e2e.ts`                                                                    | Trivial                                                                                                        |
+| D-8  | Rate-limit identity                             | Unit and integration tests                                                        | Depends on D-4                                                                                                 |
+| D-9  | Migrations applied                              | CI migrate job                                                                    | Trivial                                                                                                        |
+| D-10 | Backup and restore drill on a separate database | Local synthetic rehearsals only. **The script has no attendance or kiosk checks** | The backup-coverage PR (§7 PR-2) first                                                                         |
+| D-11 | First run with real Owners                      | `first-run.int-spec.ts`                                                           | Real Owner accounts, not employee data                                                                         |
+| D-12 | Accessibility on devices                        | axe in e2e                                                                        | Needs real devices and a screen reader                                                                         |
+| D-13 | Production mode and the document gate (503)     | Not confirmed for this report                                                     | Trivial                                                                                                        |
+| D-14 | Database roles                                  | None                                                                              | = TF3 (b)                                                                                                      |
+| D-15 | Exception identifier check                      | Migration test                                                                    | Run the SQL check                                                                                              |
+| D-16 | Function `search_path` pins (148)               | Migration test                                                                    | Run the SQL check                                                                                              |
+
+**Documentation inconsistencies.** These are flagged, not resolved here. None changes a policy.
+
+1. **Two meanings of "D-10".** The TF3 tracker cites "D-10", which is the Batch 4.6-min B **design** decision D-10. DEPLOYMENT checklist D-10 is the backup drill, and the database-roles check is **D-14**.
+2. **The checklist range in DEPLOYMENT §5 step 6.** It says "Run checklist §8 (D-1 to D-12)", but the checklist now runs to D-16.
+
+Both should be clarified in the pilot runbook PR.
+
+### 5.5 Other operational and security items
+
+| Item                                      | Requirement                                         | Status                                                                                                   | Remaining                                                                                                                                                             | Blocks pilot?                       | Type               | Complexity      | Minimal remediation                                          | $0?                              |
+| ----------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------------ | --------------- | ------------------------------------------------------------ | -------------------------------- |
+| Kiosk security and network verification   | KIOSK-SECURITY; BATCH-4.7A-NOTES §7 item 6          | Simulated only                                                                                           | Real tablet, MDM, network (§3 C)                                                                                                                                      | **Yes**, before real capture        | H + I              | Medium          | The stage 3 checklist (§8)                                   | Yes, with IOK-owned tablets      |
+| Back/forward-cache credential restoration | A one-time PIN or enrollment code must not reappear | Cleared on dismissal; restoration with the dialog open is unverified (automated Chromium never restores) | Check on the tablet and the admin browsers. If a restore shows the dialog, clear it on `pagehide`                                                                     | Recommended before real PINs        | H, then maybe C    | Small           | A manual check at stage 3; a tiny frontend PR only if needed | Yes                              |
+| Backup, restore, disaster recovery        | BACKUP-RECOVERY; RPO 24 h and RTO 4 h are proposals | Local synthetic drills only. Attendance and kiosk tables are not fingerprinted                           | (a) Extend the rehearsal script. (b) Provider backups. (c) One drill on the deployment. (d) Escrow the MFA key and `KIOSK_PIN_PEPPER`. (e) Owner approves RPO and RTO | **Yes** (D-10)                      | C (script) + I + P | Small to medium | §7 PR-2, then a stage 2 drill                                | (a) yes; (b) depends on the plan |
+| Attendance worker monitoring              | Operational                                         | Job status visible only on the recalculation pages; no alert                                             | A daily manual check (runbook). An optional backlog indicator on the Attendance home                                                                                  | Recommended (manual check suffices) | D (+ optional C)   | Small           | Runbook step                                                 | Yes                              |
+
+## 6. Performance remediation
+
+**What the measurements show:**
+
+1. **The environment is a large factor.**
+   - The same code moved by about 2× across a container restart: 55–60 PD/s became 25–29 PD/s for the consumer on the 4.5P code (§3.6 vs §3.7).
+   - A shared development container cannot accept or reject a gate (PERF-TIMING-POLICY §4).
+2. **Software margins are thin even in fast sessions.** Profiling found the consumer latency-bound per statement (§3.5): it does not wait on I/O or locks; the time goes to:
+   - 34–44 statements per Person-day;
+   - about 5–6 ms of planning;
+   - about 0.17 ms of ORM and driver cost per statement.
+
+   In fast sessions:
+   - 4.5P (C1–C3) met the consumer gate in 10 of 10 runs;
+   - derivation passed in 7 of 10;
+   - lock hold passed in 4 of 10.
+
+3. **Later batches added work on the measured paths:**
+   - capture +1–3 ms at p50 (4.6-min B);
+   - an approvals invalidation trigger (4.6B);
+   - allocation-decision reads (4.6C).
+
+   Each was paired against `main` and found no measurable regression. The absolute numbers moved, but the newest derivation figures are 33–40 PD/s on both sides.
+
+4. **The lock-hold gate measures the PRESENCE_CONFIRM capture transaction, which 4.5P did not touch.**
+   - PR #50's O1 and O2 cut statements under the Person lock from 21 to 14, and improved passes from 6 to 8–9 of 10.
+   - PR #50 is based on `2a42e76` and is now well behind `main`.
+5. **Production adds network latency.**
+   - On Railway, the API and PostgreSQL are separate services. An RTT of 0.3–1 ms multiplies by 34–44 statements.
+   - Statement count, not query speed, is the production risk (§3.5 production note).
+
+**Conclusion:** both causes apply. Better hardware alone would probably pass the consumer gate, and might pass derivation narrowly, but the lock hold stays marginal. Hardware-only acceptance would also be fragile once production round-trip latency is added.
+
+**Least expensive credible path:**
+
+1. **P-1 (code, $0): lock-hold remediation.**
+   - Bring O1 and O2 onto current `main`, under the decision in §9 E3.
+   - Paired comparison against `main` on the dev container, as condition §0n(a) requires.
+   - Diagnostic only.
+2. **P-2 (code, $0, only if P-1 is not enough): derivation statement reduction.**
+   - C4: plan reuse for the 6–8 most-planned statements.
+   - Further merging of reads.
+   - Equivalence and race tests as in 4.5P.
+3. **P-3 (verification, $0 only with an Owner-controlled host):**
+   - **The host:** dedicated cores, at least 2 and preferably 4, at ≥ 3 GHz; SSD; Node 24; PostgreSQL 17; no other load. It must meet PERF-TIMING-POLICY §4 (§0n item 7).
+   - **The runs:** 10 runs per gate on the candidate commit and on `main`, every run reported. Calibrate with the CPU micro-benchmark, `pg` round trip and `pg_test_fsync`.
+   - **Option:** add artificial RTT (`tc netem` 0.5 ms) as a **diagnostic** of Railway-like latency.
+   - **Which hosts qualify:** GitHub-hosted runners, free-tier cloud VMs and shared or burstable instances **do not** meet "dedicated CPU" and can give diagnostics only (assumption: typical free tiers are shared or burstable; the Owner can confirm any specific offer).
+4. **P-4 (only if no such host exists):** the R2 plan in Draft PR #50, about $5–15 with a $50 cap. This needs an explicit budget exception (§0n condition e). It is **not** authorized here.
+
+**A passing local benchmark does not satisfy acceptance.** Only an enforce-mode run on a documented reference environment closes a gate. Locally passing numbers only decide whether a reference session is worth spending.
+
+## 7. Minimal implementation plan (deliverable C)
+
+Each PR is separate, narrow, and needs its own Owner authorization. Ordered by value and risk; high-risk changes are never combined.
+
+| #    | PR                                                                                                                                                                                                                                | Kind                | Risk   | Depends on                  | $0           |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------ | --------------------------- | ------------ |
+| PR-1 | **MVP chain acceptance test** (`mvp-acceptance.int-spec.ts`, §4)                                                                                                                                                                  | Test only           | Low    | —                           | Yes          |
+| PR-2 | **Backup rehearsal coverage:** attendance, kiosk and PIN fingerprints and append-only probes, and the invariant view, in `scripts/backup-restore-rehearsal.sh`. Records a TF6-style synthetic timing of the attendance migrations | Script and test     | Low    | —                           | Yes          |
+| PR-3 | **Pilot and kiosk runbook** (P4-R2 part b): ordered set-up, the §3 D procedures, MDM settings, lost device, pepper and key escrow, worker check, parallel records, exit and rollback, and the two D-10 / D-12 doc clarifications  | Docs only           | Low    | —                           | Yes          |
+| PR-4 | **B13-5 local rehearsal** (TF3 a): a script that creates the two roles on a disposable database and runs the integration suite and rehearsal as `iok_app`                                                                         | Ops script and doc  | Medium | PR-2 (probes)               | Yes          |
+| PR-5 | **TF1 + TF2** (manual-entry protected-view audit and replay re-authorization)                                                                                                                                                     | Backend security    | Medium | Owner disposition (E1)      | Yes          |
+| PR-6 | **Lock-hold remediation** (O1 and O2 on current `main`)                                                                                                                                                                           | Backend performance | Medium | Owner decision E3           | Yes          |
+| PR-7 | **Derivation statement reduction** (C4), only if P-3 diagnostics need it                                                                                                                                                          | Backend performance | Medium | PR-6 measured               | Yes          |
+| PR-8 | **Optional:** clear one-time dialogs on `pagehide`; a job-backlog indicator for organization managers                                                                                                                             | Frontend            | Low    | The stage 3 finding         | Yes          |
+| —    | **Deployment preparation** (Railway services, variables, roles, backups): an operator task, not a code PR                                                                                                                         | Infrastructure      | High   | E4 authorization and budget | No (hosting) |
+
+## 8. MVP rollout checklist by stage (deliverable D)
+
+Each stage needs its own Owner authorization. Nothing below is authorized by this report.
+
+### Stage 1: synthetic-data testing (local and CI)
+
+- [ ] PR-1: the chain test, green in CI.
+- [ ] PR-2: backup rehearsal with attendance coverage, run on a disposable database.
+- [ ] PR-4: the B13-5 rehearsal passes; the guard probes are refused for `iok_app`.
+- [ ] PR-5 and PR-6 (as ruled): merged with paired performance comparisons.
+- [ ] P-3: reference-host runs. All four gates pass 10 of 10 in enforce mode, and the S31-scale attendance run is done. **This closes P4-R4 only by a separate Owner acceptance.**
+
+### Stage 2: infrastructure deployment (synthetic data only)
+
+- [ ] Deployment authorization and budget (E4).
+- [ ] Two roles from the first migration (TF3 b, D-14). Provider backups or PITR on. MFA key and `KIOSK_PIN_PEPPER` escrowed separately from dumps.
+- [ ] First Owner by CLI bootstrap; second Owner invited (D-11).
+- [ ] D-1 to D-16 recorded with date and operator. `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
+- [ ] One restore drill of the deployed database with attendance tables (D-10), timed against the RPO and RTO (E10).
+- [ ] Optional diagnostic: the presence and derivation specs against the deployment's database latency. This is not acceptance.
+
+### Stage 3: real-device acceptance (synthetic people, IOK tablets, IOK network)
+
+- [ ] IOK egress IPs recorded and entered as location networks (P4-R2 a). The kiosk runbook is approved.
+- [ ] Each tablet:
+  - MDM kiosk mode, time zone `America/Toronto`, screen awake;
+  - register, enrol, Active; the code cannot be retrieved afterwards;
+  - the key survives sleep and reboot.
+- [ ] Clock in, break, clock out and presence on IOK Wi-Fi: no `NETWORK_UNEXPECTED`. From a hotspot: flagged.
+- [ ] Suspend, resume, revoke. A lost-device drill. With Wi-Fi off, the kiosk says "Not recorded", and the manual entry from a paper sheet is audited.
+- [ ] Back/forward-cache check on the tablet and the admin browsers (PR-8 if needed). A screen-reader pass (D-12).
+- [ ] An operator walkthrough of the full chain through the UI, with set-up done the day before.
+
+### Stage 4: limited real-employee pilot
+
+- [ ] **P4-R4 accepted by the Owner** (performance gates).
+- [ ] Owner dispositions recorded for TF1–TF6 and P4-R1–P4-R3 (E1). TF3 complete.
+- [ ] A small **adult** cohort (E5). Existing attendance records remain the record of truth (E7). Nothing feeds payroll.
+- [ ] Policy and binding effective at least one day before the first punch. Schedules for staff with more than one TIMED assignment.
+- [ ] Daily: check exceptions and the job status. Weekly: reconcile against existing records. Defined exit and rollback: stop kiosk use and keep existing records; the IOK data is kept, not deleted (P4-R1).
+
+### Stage 5: full operational use
+
+- [ ] P4-R1 to P4-R5 complete. Phase 4.9 acceptance, including the S31-scale run, passed.
+- [ ] Production-readiness decision by the Owner.
+- [ ] Quarterly restore drills.
+- [ ] TF6 rehearsal before every later migration on real data.
+
+## 9. Owner decisions (deliverable E)
+
+Only unresolved items are listed. Each item gives a recommendation and the consequence.
+
+| #   | Decision                                                                                         | Recommendation                                                                                                                                                                             | Consequence                                                                                                                                                      |
+| --- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E1  | Does a limited real-employee pilot count as "attendance production" for TF1–TF6 and P4-R1–P4-R3? | **Yes for TF1, TF2 and TF3.** TF6 in the fresh-database form (E8). TF4 deferred. TF5 by approving the procedure. P4-R1 by an interim "retain everything" statement. P4-R3 before any minor | Adds PR-4 and PR-5 before stage 4. It avoids running real data on a database whose guards an owner-role credential can bypass                                    |
+| E2  | How the performance gates will be verified at $0                                                 | Software first (PR-6, then PR-7 if needed). Then an Owner-controlled host meeting PERF-TIMING-POLICY §4. R2 spend only as a last resort                                                    | Without a qualifying host, P4-R4 cannot close and stage 4 cannot start at $0                                                                                     |
+| E3  | PR #50: how its O1 and O2 lock-hold work reaches `main`                                          | Authorize a **new** narrow PR porting O1 and O2 onto current `main`. Keep PR #50 unchanged as the historical record and R2 plan, until the Owner closes it                                 | Alternative: authorize updating PR #50 itself. It is 13 commits on an old base, and also carries the timing-gate script and CI changes, so it is a larger review |
+| E4  | Deployment authorization and hosting budget for stage 2 (hosting is not testing spend)           | Authorize a synthetic-data deployment with a monthly cost cap, only after stage 1                                                                                                          | No D-check, restore drill or device acceptance is possible without it                                                                                            |
+| E5  | Pilot cohort                                                                                     | Adults only. No age-protected Persons until TF1 and P4-R3 are closed                                                                                                                       | Reduces the privacy exposure; the minors' workflow stays unproven in operation                                                                                   |
+| E6  | Who links accounts and edits protected details                                                   | Owners only for the pilot. A custom HR role later if workload requires it                                                                                                                  | Owner involvement in each onboarding; the smallest privileged group                                                                                              |
+| E7  | Parallel records during the pilot                                                                | Existing records stay the record of truth. Weekly reconciliation. IOK figures never feed payroll during the pilot                                                                          | Double entry for staff for the pilot period                                                                                                                      |
+| E8  | TF6 for a first deployment, where no production backup exists                                    | Accept a synthetic S31-scale rehearsal (PR-2) for the first deployment. Require the full TF6 before every later migration on real data                                                     | Otherwise TF6 cannot be satisfied before the first deployment                                                                                                    |
+| E9  | Is the attendance number the MVP "employee number"?                                              | Yes, for the MVP. An HR employee number is a later enhancement                                                                                                                             | No new field. Payroll identifiers stay a Phase 6 decision                                                                                                        |
+| E10 | RPO, RTO and the backup plan (PITR may cost more)                                                | Daily backups (RPO 24 h) and RTO 4 h for the pilot; PITR before full use                                                                                                                   | Up to one day of attendance re-entered from the parallel record after a restore                                                                                  |
+| E11 | Approval of the TF5 remediation procedure (§0q item 4)                                           | Approve it as written                                                                                                                                                                      | Allows disposing of TF5 without code                                                                                                                             |
+
+## 10. Hardware, infrastructure and spend
+
+**Actual IOK hardware or network:**
+
+- the Samsung tablets with MDM;
+- IOK egress IPs and on-site Wi-Fi;
+- key persistence across sleep and reboot;
+- presence at the kiosk;
+- the back/forward-cache and screen-reader checks;
+- the lost-device drill.
+
+**Paid infrastructure, if unavoidable:**
+
+- Hosting for stage 2 and later (Railway). This is outside the $0 testing budget and needs E4.
+- R2 (about $5–15) only if no Owner-controlled reference host exists (E2).
+
+**Everything in stage 1 is $0.**
+
+## 11. Recommended next implementation task
+
+**PR-1, the MVP chain acceptance test.** It is:
+
+- test-only;
+- Low risk;
+- $0;
+- about 10–20 s of CI.
+
+It closes the only identified end-to-end evidence gap, and it needs no Owner policy ruling.
+
+In parallel, the Owner can decide E1–E3, which unblock PR-4 to PR-6, the work that moves the real blockers.

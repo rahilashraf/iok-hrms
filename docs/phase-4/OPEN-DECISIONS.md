@@ -901,6 +901,26 @@ After PR #70 (MVP readiness audit) merged (main `a76c3c3`), the Owner authorized
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
 - **Record:** BATCH-4.8-F6-NOTES.md.
 
+## 0ak. MVP end-to-end acceptance assessment and gate remediation planning: AUTHORIZED (2026-12-21)
+
+After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verification, investigation and planning task only. Scope: the eight MVP requirements (create employees and accounts; edit profiles; assign to programs and schedules; enrol Samsung kiosk tablets; issue and manage PINs; clock in and out; daily attendance and timesheets; missing punches and corrections), an evidence matrix, a gate remediation register, a minimal PR plan, a staged rollout checklist and the remaining Owner decisions. No application change, deployment, gate closure or real-data pilot.
+
+- **Findings:** MVP-ACCEPTANCE-AND-GATE-PLAN.md. Every MVP workflow is implemented with automated evidence. One cross-feature test gap (the whole chain in one deterministic run). Real-data use is blocked by approved gates, not by code.
+- **Remaining Owner decisions (unresolved; recommendations in the plan §9):**
+  - E1: whether a limited real-employee pilot counts as attendance production for TF1–TF6 and P4-R1–P4-R3;
+  - E2: the $0 route to verify the four performance gates;
+  - E3: how PR #50's O1 and O2 reach `main`;
+  - E4: deployment authorization and hosting budget;
+  - E5: pilot cohort (adults only);
+  - E6: who links accounts and edits protected details;
+  - E7: parallel records;
+  - E8: TF6 for a first deployment with no production backup;
+  - E9: the attendance number as the MVP employee number;
+  - E10: RPO, RTO and backup plan;
+  - E11: approval of the TF5 remediation procedure.
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
+- **Record:** MVP-ACCEPTANCE-AND-GATE-PLAN.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
