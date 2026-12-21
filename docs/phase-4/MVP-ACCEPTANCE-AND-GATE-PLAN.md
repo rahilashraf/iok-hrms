@@ -27,6 +27,8 @@ It builds on [MVP-READINESS-AUDIT.md](MVP-READINESS-AUDIT.md) (the "audit") and 
 
    Each link is tested separately, with API fixtures for set-up. One browser fixture is a database row: policies take effect only from tomorrow (P4-D34), and the API process uses the real clock. §4 proposes one deterministic API-level test. That is the smallest addition that closes this gap.
 
+   **Update (PR-1, Draft):** `mvp-acceptance.int-spec.ts` now walks the chain once at API level with synthetic data (§4.1). It closes the API-level evidence gap only. It does not replace the browser walkthrough, the Samsung tablet acceptance or deployment readiness, and it closes no gate.
+
 3. **Real-data use: blocked by approved gates, not by code.**
    - The four performance gates and P4-R4 are required "before any real-data pilot or production use" (§0y; §0n items 4 and 6). They fail on the development container.
    - Nothing is deployed, so checklist D-1 to D-16 is unverified.
@@ -69,7 +71,7 @@ One workflow can carry several classifications. GATE applies to **every** row fo
 | 6   | Clock employees in and out                         | VERIFIED (simulated); HW/NET      | `kiosk.e2e.ts` identify, confirm, clock in, breaks, "Not confirmed" / "Not recorded"; `attendance-capture.int-spec.ts` AT8–AT11, AT17, network flag mode; `attendance-capture-concurrency.int-spec.ts`                               | On the tablet over IOK's network: no `NETWORK_UNEXPECTED` (D-4, P4-R2). Presence (Salah) at the kiosk is tested in the API only (`attendance-presence.int-spec.ts`) |
 | 7   | View daily attendance and employee timesheets      | VERIFIED                          | `attendance-lists.e2e.ts` (14: FULL and CLIPPED rows, supervision history, minors, pending, paging, keyboard, a11y); `attendance-day-read.int-spec.ts`; A1 timesheet contract tests                                                  | Response times of the 100-row list and of 10-Person × 31-day program timesheets are not performance-validated (BATCH-4.8-A1-NOTES). Part of the perf work           |
 | 8   | Resolve missing punches and attendance corrections | VERIFIED                          | `attendance-review.e2e.ts` manual entry, correct and undo; `attendance.e2e.ts` correction request; `attendance-administration.int-spec.ts` 4.3B-D1/D2; `attendance-correction-acceptance.int-spec.ts`; `attendance-approvals.e2e.ts` | TF1 and TF2 (manual entry) are open security follow-ups (§5.1)                                                                                                      |
-| X   | Whole chain, one deterministic run                 | NEW TEST                          | None                                                                                                                                                                                                                                 | §4                                                                                                                                                                  |
+| X   | Whole chain, one deterministic run                 | VERIFIED (synthetic, API level)   | `mvp-acceptance.int-spec.ts` (PR-1, Draft; §4.1)                                                                                                                                                                                     | A UI walkthrough of the chain (§8 stage 3); Samsung tablet and IOK network acceptance; deployment and operations (§5)                                               |
 
 ## 3. Workflow findings (§3 A–D of the authorization)
 
@@ -189,6 +191,35 @@ Operational notes:
 - about 10–20 s added to the existing integration job;
 - CI is free for this public repository, so **$0**;
 - risk Low.
+
+### 4.1 PR-1 result: synthetic API-level acceptance (Draft)
+
+`apps/api/test/mvp-acceptance.int-spec.ts` implements the proposal above in one file. It runs on a scratch PostgreSQL database that it creates and drops. Its clock is a `ManualClock`, which the operator CLI also uses. Each step depends on the one before; after a failure the later steps are skipped and not reported as follow-on failures. No production code, contract, schema, migration or dependency changed.
+
+| Step | What runs (HTTP unless stated)                                                                                                                                                                                                                                                                                       | Main assertions                                                                                                                                                                                                                                                                                                                                                                      |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A    | First Owner by `runCli bootstrap-owner` (the documented first-run procedure); activation; MFA. Two programs, a position, a location. A TIMED ORGANIZATION policy and binding effective the next day. Three Persons, invited and linked accounts, work, a custom PROGRAM supervisor role and grant. Published duties. | A same-day policy is refused (`RETROACTIVE_CHANGE_REQUIRES_RECALCULATION`). Linking signs the account out (B13-8). The supervisor enrols MFA on the grant.                                                                                                                                                                                                                           |
+| B    | Numbers and PINs (Owner). The employee enrols an authenticator and sets their own PIN. Kiosk registration, one-time enrolment with a non-extractable P-256 key, location network.                                                                                                                                    | The enrolment code works once. The device is ACTIVE. Before the policy's first day a valid PIN is refused (stored attempt `INELIGIBLE`), and nothing is recorded.                                                                                                                                                                                                                    |
+| C–D  | The clock moves to day 1. Signed kiosk identification and capture: clock in, break, clock out; a third Person from outside the network.                                                                                                                                                                              | Wrong PIN refused. A replayed nonce is refused before the PIN check, even with the right PIN. `ALREADY_CLOCKED_IN`, `NO_OPEN_BREAK`. Recorded instants equal the punches. `NETWORK_UNEXPECTED` only for the off-network capture.                                                                                                                                                     |
+| E    | The attendance jobs (the scheduler's own service) drain the queue. Daily list, Person, own and program timesheets.                                                                                                                                                                                                   | Owner: FULL, 8 h present, 7.5 h net, `PENDING`, not settled. Supervisor: CLIPPED (no status, no Person totals; covered time only); no other program's Person; an ungranted program lists nothing; another program's Person's timesheet is 404, and the employee's is CLIPPED. The undutied Person's time is flagged `UNSCHEDULED_ATTENDANCE`. Totals agree with the captured events. |
+| F    | Day 1 approval. Day 2: clock in only; the job marks the session UNRESOLVED. The Owner records the clock-out manually and resolves `MISSING_CLOCK_OUT`.                                                                                                                                                               | The supervisor's own day is `SELF_APPROVAL`. The employee cannot record a manual event (403). The open exception blocks approval until resolved. The corrected derivation and the two-day timesheet agree. Audit rows for every step; the invariant views are empty.                                                                                                                 |
+
+Findings recorded while writing the test (behaviour as designed, no change made):
+
+- **Exact instants.** There is no tolerance at duty edges. A capture 1 ms after a duty's end is unscheduled time and raises `UNSCHEDULED_ATTENDANCE`, which blocks approval. The test places punches on exact instants; it does not resolve or dismiss that exception.
+- **Approval states.** Before a decision the day list reports `approvalStatus: 'PENDING'`, not `null`. After a current approval it reports `settled: true` (§0aa decision 5): the decision still matches the derivation, and nothing is pending or blocking. That is eligibility for later consumers. Phase 4 produces no payroll output.
+- **Program timesheet.** A supervisor's program timesheet shows their own row FULL (SELF), and other Persons' rows CLIPPED.
+
+**What this is, and what it is not:**
+
+| Evidence                                        | Status                                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Complete synthetic API-level acceptance         | PR-1 (Draft): the chain above, at API level, with synthetic data.                                                               |
+| Browser coverage of each workflow               | Existing per-workflow suites only (§2). No browser test walks the whole chain; that stays an operator walkthrough (§8 stage 3). |
+| Real Samsung tablet and IOK network acceptance  | **Outstanding** (§8 stage 3; HW/NET rows).                                                                                      |
+| Production deployment and operational readiness | **Outstanding** (§5; D-1 to D-16; P4-R1 to P4-R5).                                                                              |
+
+PR-1 does not complete Phase 4.9 and closes no gate. TF1–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open.
 
 **Why not a browser test first.** The web and API processes use the real clock, so a browser chain must insert a policy row or wait a day. The API spec proves the hand-offs; the UI pages are already covered one by one. A thin browser walkthrough stays in operator acceptance (§8 stage 3).
 
@@ -352,7 +383,7 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
 
 ### Stage 1: synthetic-data testing (local and CI)
 
-- [ ] PR-1: the chain test, green in CI.
+- [ ] PR-1: the chain test, green in CI. (Draft PR open; ticked only after the Owner merges it.)
 - [ ] PR-2: backup rehearsal with attendance coverage, run on a disposable database.
 - [ ] PR-4: the B13-5 rehearsal passes; the guard probes are refused for `iok_app`.
 - [ ] PR-5 and PR-6 (as ruled): merged with paired performance comparisons.

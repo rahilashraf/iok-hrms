@@ -921,6 +921,22 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
 - **Record:** MVP-ACCEPTANCE-AND-GATE-PLAN.md.
 
+## 0al. MVP chain acceptance test (PR-1): AUTHORIZED (2026-12-21)
+
+After PR #72 merged (main `deb43a6`), the Owner authorized the first task of the MVP acceptance and gate remediation plan: PR-1, one deterministic end-to-end acceptance test, with test code and directly related documentation only.
+
+- **Scope:** `apps/api/test/mvp-acceptance.int-spec.ts`, one API integration spec. It covers the whole chain from first Owner to approved timesheet: synthetic identities, a disposable database, a `ManualClock`, HTTP for every workflow operation and the existing test helpers.
+- **Not changed:** production application behaviour, API, contracts, schema, migrations, permissions, dependencies and infrastructure.
+- **Result:** MVP-ACCEPTANCE-AND-GATE-PLAN.md §4.1. Matrix row X is VERIFIED at the synthetic API level only.
+- **Unchanged:**
+  - the repository stays public; testing stays at $0; synthetic data only;
+  - no deployment and no production kiosk enrollment;
+  - no shared or persistent database resets; no manual GitHub Actions runs;
+  - PR #50 unchanged; no other remediation PR started;
+  - Phase 4.9 not completed;
+  - TF1–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open;
+  - no pilot or production readiness declared; no merge without separate Owner approval.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
