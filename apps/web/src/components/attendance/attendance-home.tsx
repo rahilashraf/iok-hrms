@@ -4,8 +4,10 @@ import {
   FilePen,
   History,
   KeyRound,
+  ListChecks,
   Search,
   SlidersHorizontal,
+  Table2,
   Tablet,
   Users,
   UsersRound,
@@ -19,11 +21,12 @@ const LINK =
   'inline-flex min-h-11 items-center gap-2 rounded-control border border-line-strong bg-surface px-4 text-sm font-medium text-ink hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-focus';
 
 /**
- * Attendance landing (Phase 4.8 F1–F4). The Person-day view and the review queues exist; the
- * daily list, timesheets and dashboard are later batches, so nothing here lists or counts
- * attendance. People are opened from the directory or My Team.
+ * Attendance landing (Phase 4.8 F1–F6-MVP). Links to the daily list, timesheets, the Person-day
+ * view, the review queues and settings. Nothing here counts attendance: the dashboard is a later
+ * batch. People are also opened from the directory or My Team.
  */
 export function AttendanceHome({
+  timesheets,
   directory,
   team,
   corrections,
@@ -31,6 +34,8 @@ export function AttendanceHome({
   kiosks,
   pins,
 }: {
+  /** Organization-wide or program attendance readers (the API decides). */
+  timesheets: boolean;
   directory: boolean;
   team: boolean;
   corrections: boolean;
@@ -47,6 +52,24 @@ export function AttendanceHome({
         title="Attendance"
         description="Review one person's attendance for a day: clocked time, breaks, presence confirmations and anything that needs attention."
       />
+      <Card>
+        <CardHeader
+          title="Daily attendance and timesheets"
+          description="Everyone your access covers for one day, and calculated time over a week or a custom range."
+        />
+        <CardBody className="flex flex-wrap gap-2">
+          <Link href="/attendance/daily" className={LINK}>
+            <ListChecks aria-hidden className="size-4" />
+            Daily attendance
+          </Link>
+          {timesheets ? (
+            <Link href="/attendance/timesheets" className={LINK}>
+              <Table2 aria-hidden className="size-4" />
+              Program timesheets
+            </Link>
+          ) : null}
+        </CardBody>
+      </Card>
       <Card>
         <CardHeader
           title="Open a person's attendance"
@@ -142,8 +165,7 @@ export function AttendanceHome({
         </Card>
       ) : null}
       <Alert tone="info" title="Coming later">
-        Daily attendance lists, timesheets and the attendance dashboard will appear here in later
-        releases.
+        The attendance dashboard will appear here in a later release.
       </Alert>
     </div>
   );

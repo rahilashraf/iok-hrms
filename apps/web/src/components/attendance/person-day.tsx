@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { PageHeading, Spinner } from '@/components/ui/feedback';
 import { ErrorWithReload } from '@/components/workforce/ui';
 import { isCalendarDateParam } from '@/lib/attendance';
+import { mondayOf } from '@/lib/attendance-lists';
 import { todayInToronto } from '@/lib/format';
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
@@ -151,6 +152,12 @@ export function PersonAttendanceDay({ personId }: { personId: string }) {
           className="inline-flex min-h-11 items-center font-medium text-brand-700 hover:underline"
         >
           Attendance records and corrections
+        </Link>
+        <Link
+          href={`/attendance/people/${personId}/timesheet${queryString({ week: mondayOf(date) })}`}
+          className="inline-flex min-h-11 items-center font-medium text-brand-700 hover:underline"
+        >
+          Timesheet
         </Link>
         <Link
           href={`/attendance/people/${personId}/approvals${queryString({ date })}`}
