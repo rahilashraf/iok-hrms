@@ -98,24 +98,83 @@ All commands run from the repository root, at the commit under assessment.
    - The database guard only accepts a local `*_test` database.
    - Every perf spec creates and drops its own scratch database.
 
-4. **Calibration.** Record the results; they are never used to filter runs. Run these before and after each gate's 10 runs:
-
-   ```bash
-   docker exec iok-perf-pg sh -c 'cd /tmp && pg_test_fsync -s 2'
-   node -e "const c=require('node:crypto');let h=Buffer.alloc(32);const t=process.hrtime.bigint();for(let i=0;i<1e6;i++)h=c.createHash('sha256').update(h).digest();const a=Array.from({length:1e6},(_,i)=>(i*2654435761)%1000003);a.sort((x,y)=>x-y);console.log(Math.round(Number(process.hrtime.bigint()-t)/1e6)+' ms')"
-   ```
-
-   - `pg_test_fsync` is run inside the container, so it measures Docker's storage.
+4. **Calibration: measurement and recording.** Calibration qualifies or disqualifies the **whole session**. It is never used to choose, drop or rerun individual gate runs.
+   - **What is measured:**
+     - **CPU:** the fixed benchmark below. Three consecutive executions form one _calibration point_, and every execution is recorded individually.
+     - **Storage:** `pg_test_fsync` fdatasync latency in µs, inside the database container.
+   - **When:**
+     - **CPU:** a calibration point immediately before every gate run, and one after the last run of each spec (11 points, 33 values per spec).
+     - **Storage:** an fsync measurement before the first and after the last run of each spec.
+   - **Where it is recorded:** every value is appended, unfiltered, to `perf-results/calibration.csv`. The columns are `utc_time,spec,position,metric,sample,value`, where `metric` is `cpu_ms` or `fsync_us`. Nothing is deleted or edited.
+   - **Session median:** the median of **every** `cpu_ms` value recorded in the session, across all specs and points. Sort the values; with an odd count, take the middle one; with an even count, take the mean of the two middle ones.
+   - **±5% condition:** the session qualifies only if **every** `cpu_ms` value satisfies `|value − median| ≤ 0.05 × median`, and every `fsync_us` value is ≤ 1000 µs. A single value outside these bounds makes the whole session **not qualifying**. Its gate results are then still recorded and reported, but cannot be used for acceptance. The session is repeated in full, never partially.
    - The CPU figure is only compared within a session. Its absolute value is not comparable between machines.
 
-5. **Gate runs (enforce mode is the default).** Run each spec **10 times consecutively**, keeping every log (bash; on Windows use WSL 2):
+   Define the recording helpers once per shell session, from the repository root:
 
    ```bash
-   cd apps/api
-   for i in $(seq 1 10); do
-     pnpm exec vitest run --config vitest.perf.config.ts test/attendance-presence-performance.perf-spec.ts 2>&1 | tee ../../perf-presence-$i.log
-   done
+   set -o pipefail
+   export OUT="$PWD/perf-results"
+   mkdir -p "$OUT"
+   cpu_ms() {
+     node -e "const c=require('node:crypto');let h=Buffer.alloc(32);const t=process.hrtime.bigint();for(let i=0;i<1e6;i++)h=c.createHash('sha256').update(h).digest();const a=Array.from({length:1e6},(_,i)=>(i*2654435761)%1000003);a.sort((x,y)=>x-y);console.log(Math.round(Number(process.hrtime.bigint()-t)/1e6))"
+   }
+   calibrate_cpu() { # $1 spec name, $2 position (for example before-run-3)
+     for s in 1 2 3; do
+       echo "$(date -u +%FT%TZ),$1,$2,cpu_ms,$s,$(cpu_ms)" >> "$OUT/calibration.csv"
+     done
+   }
+   calibrate_fsync() { # $1 spec name, $2 position (start or end)
+     us=$(docker exec iok-perf-pg sh -c 'cd /tmp && pg_test_fsync -s 2' | awk '/^ +fdatasync/ {print $(NF-1); exit}')
+     echo "$(date -u +%FT%TZ),$1,$2,fsync_us,1,${us:-MISSING}" >> "$OUT/calibration.csv"
+   }
    ```
+
+   After the session, evaluate the calibration. It prints the sample counts, median, minimum, maximum and the number of values out of bounds, and exits non-zero if the session does not qualify:
+
+   ```bash
+   node -e "
+   const r=require('fs').readFileSync(process.env.OUT+'/calibration.csv','utf8').trim().split('\\n').map(l=>l.split(','));
+   const cpu=r.filter(x=>x[3]==='cpu_ms').map(x=>+x[5]), fs=r.filter(x=>x[3]==='fsync_us').map(x=>+x[5]);
+   const s=[...cpu].sort((a,b)=>a-b), n=s.length, med=n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2;
+   const out=cpu.filter(v=>!(Math.abs(v-med)<=0.05*med)), slow=fs.filter(v=>!(v<=1000));
+   console.log(JSON.stringify({cpuSamples:n,median:med,min:s[0],max:s[n-1],outsideFivePercent:out.length,fsyncSamples:fs.length,fsyncOver1ms:slow.length}));
+   process.exit(out.length||slow.length||!n||!fs.length?1:0)"
+   ```
+
+5. **Gate runs (enforce mode is the default; bash, or WSL 2 on Windows).** In the same shell, run each spec **10 times consecutively**.
+   - **How the exit status is captured:**
+     - `set -o pipefail` (from step 4) makes a pipeline fail when any command in it fails.
+     - `${PIPESTATUS[0]}` takes **Vitest's own exit status**, not `tee`'s, so a failed run can never be recorded as passed because its output was piped.
+     - Every run's status is appended to `perf-results/exit-status.csv`.
+   - **No early stop:** the loop deliberately does not use `set -e`, so all 10 runs execute and every failure is recorded.
+
+   ```bash
+   run_gate() { # $1 short name, $2 spec path relative to apps/api
+     calibrate_fsync "$1" start
+     for i in $(seq 1 10); do
+       calibrate_cpu "$1" "before-run-$i"
+       (cd apps/api && pnpm exec vitest run --config vitest.perf.config.ts "$2") 2>&1 | tee "$OUT/$1-$i.log"
+       status=${PIPESTATUS[0]}
+       echo "$(date -u +%FT%TZ),$1,$i,$status" >> "$OUT/exit-status.csv"
+     done
+     calibrate_cpu "$1" after-run-10
+     calibrate_fsync "$1" end
+   }
+   gate_verdict() { # $1 short name: passes only with exactly 10 recorded runs, all with exit status 0
+     awk -F, -v n="$1" '$2==n{c++; if($4!=0)f++} END{printf "%s: runs=%d failed=%d\n", n, c, f; exit !(c==10 && f==0)}' "$OUT/exit-status.csv"
+   }
+
+   run_gate presence    test/attendance-presence-performance.perf-spec.ts
+   run_gate derivation  test/attendance-derivation-performance.perf-spec.ts
+   run_gate capture     test/attendance-capture-performance.perf-spec.ts
+   run_gate jobs        test/attendance-jobs-performance.perf-spec.ts
+   run_gate day-read    test/attendance-day-read-performance.perf-spec.ts
+   run_gate kiosk       test/kiosk-performance.perf-spec.ts
+   for g in presence derivation capture jobs day-read kiosk; do gate_verdict "$g"; done
+   ```
+
+   A spec passes only if `gate_verdict` reports `runs=10 failed=0`, and each of its 10 logs shows every test passing. Any non-zero status, missing run or missing log is a failure.
 
    Repeat for each spec:
 
@@ -128,16 +187,27 @@ All commands run from the repository root, at the commit under assessment.
    | `test/attendance-day-read-performance.perf-spec.ts`   | Day read targets                                                     |
    | `test/kiosk-performance.perf-spec.ts`                 | Identify targets                                                     |
 
-   Also run, for PERF-TIMING-POLICY §4.1:
-   - `pnpm test:perf:smoke`, the scheduling smoke, in enforce mode;
-   - `pnpm --filter @iok/api test:perf:s31`, when the Phase 3 S31 run is required.
+   Also run, for PERF-TIMING-POLICY §4.1, in the same shell (same capture rules):
+   - the scheduling smoke, in enforce mode:
+
+     ```bash
+     pnpm test:perf:smoke 2>&1 | tee "$OUT/smoke.log"
+     echo "$(date -u +%FT%TZ),smoke,1,${PIPESTATUS[0]}" >> "$OUT/exit-status.csv"
+     ```
+
+   - the Phase 3 S31 run, when it is required:
+
+     ```bash
+     pnpm --filter @iok/api test:perf:s31 2>&1 | tee "$OUT/s31.log"
+     echo "$(date -u +%FT%TZ),s31,1,${PIPESTATUS[0]}" >> "$OUT/exit-status.csv"
+     ```
 
 6. **Comparison.** When a change is assessed, run `main` alternately with the change, in the same session (paired A-B-B-A).
 7. **Record** (PERF-TIMING-POLICY §4):
    - the commit;
    - the §2 environment table;
-   - the calibration values;
-   - every run's result and every miss, including failed runs.
+   - `perf-results/calibration.csv` in full, and the step 4 evaluation output (median, min, max, values out of bounds);
+   - `perf-results/exit-status.csv` in full, and every run's log, with every result and every miss, including failed runs and non-qualifying sessions.
    - A gate passes only if **all 10** runs pass. Rerunning until it passes is not acceptance.
    - The record goes in a dated verification document in a PR, reported as **local reference-machine verification**, never as CI.
 8. **Clean up.**
