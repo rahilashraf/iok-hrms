@@ -1,6 +1,6 @@
 # Zero-cost testing and verification policy
 
-**Status:** permanent project constraint, set by the Owner on 2026-12-22 (DECISIONS.md, "Project-wide: $0 testing and verification"). It applies to every remaining phase (Phase 4 onwards) and to every PR, batch, gate and acceptance run. Only an explicit, recorded Owner exception can change it.
+**Status:** permanent project constraint, set by the Owner on 2026-12-22 and clarified the same day (DECISIONS.md, "Project-wide: $0 testing and verification"). It applies to every remaining phase (Phase 4 onwards) and to every PR, batch, gate and acceptance run. Only an explicit, recorded Owner exception can change it.
 
 ## 1. The rule
 
@@ -54,6 +54,8 @@ The testing and development-verification budget is **$0**. Paid testing infrastr
 - **Rules for workflow changes:**
   - no larger runners;
   - no paid marketplace actions or services.
+  - No change to repository visibility, billing settings, runner types or spending limits (Owner, 2026-12-22).
+  - The existing CI coverage and the post-merge verification procedure are retained.
   - Any schedule or artifact upload needs Owner review.
 - **If Actions is unavailable or would stop being free** (for example, the repository were made private, or GitHub changes its terms):
   - do not buy minutes;
@@ -64,39 +66,65 @@ The testing and development-verification budget is **$0**. Paid testing infrastr
 
 ## 4. Verification activities and their $0 route
 
-| Activity                                                                                                             | Possible cost                                                 | $0 route                                                                                                                                                                                          | Status                                                                                       |
-| -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| PR and post-merge CI (4 jobs)                                                                                        | Minutes, if private or on larger runners                      | Public repository, standard runners (§3); local equivalent if unavailable                                                                                                                         | $0                                                                                           |
-| Unit, contract, integration, regression, browser and accessibility tests                                             | None                                                          | Local Docker PostgreSQL, Vitest, Playwright and axe-core                                                                                                                                          | $0                                                                                           |
-| Scheduling performance smoke                                                                                         | None                                                          | CI in diagnostic mode; local runs in enforce mode                                                                                                                                                 | $0                                                                                           |
-| Four attendance performance gates and the S31-scale run (P4-R4)                                                      | A dedicated reference host; the R2 plan estimated about $5–15 | An **Owner-controlled machine** that meets PERF-TIMING-POLICY §4: dedicated CPU and storage, documented hardware and versions, no competing load. For example, an idle IOK desktop running Docker | **Blocked until such a machine is identified** (§5 L1). R2 spend needs an explicit exception |
-| Concurrency, load and database-integrity tests                                                                       | Paid load services                                            | The existing local perf and concurrency specs; optional k6 open-source locally                                                                                                                    | $0                                                                                           |
-| Backup rehearsal (PR-2), B13-5 role rehearsal (PR-4), migration rehearsal on synthetic S31-scale data (TF6, E8 form) | None                                                          | Local disposable containers                                                                                                                                                                       | $0                                                                                           |
-| TF6 on a restored real backup (later migrations)                                                                     | A cloud restore target                                        | Restore into a local disposable container on an IOK-controlled machine                                                                                                                            | $0, but it handles real data (§5 L3)                                                         |
-| Deployment checks D-1 to D-16 (for example, D-4 client address through Railway's edge)                               | A Railway environment                                         | A local reverse-proxy simulation as a diagnostic only. The authoritative checks run on the Owner-authorized deployment. No separate paid test environment                                         | Limitation (§5 L2)                                                                           |
-| Railway backup or PITR restore drill                                                                                 | Hosting (E10)                                                 | On the authorized deployment only; local `pg_dump`/`pg_restore` drills meanwhile                                                                                                                  | Limitation (§5 L2)                                                                           |
-| Samsung tablet, kiosk mode, IOK network                                                                              | Device farms or MDM licences                                  | IOK's existing tablets and network. Android's built-in app pinning if no MDM licence exists. No device-farm services                                                                              | $0 with existing hardware                                                                    |
-| Dependency and secret scanning                                                                                       | Paid scanners                                                 | `pnpm audit`, gitleaks; optional OSV-Scanner or Semgrep open-source CLI                                                                                                                           | $0                                                                                           |
-| Google Drive document storage                                                                                        | A Google Cloud billing account                                | The mocked Drive API (default). Optional live tests on a synthetic test Shared Drive, in a project with **no billing account attached**                                                           | $0                                                                                           |
-| Malware scanning (P30, future)                                                                                       | Commercial scanning APIs                                      | ClamAV in a local container for tests                                                                                                                                                             | Future, $0                                                                                   |
-| Email notifications (future)                                                                                         | Paid email APIs                                               | A local SMTP catcher (for example, Mailpit) in Docker                                                                                                                                             | Future, $0                                                                                   |
-| QuickBooks (Phase 7)                                                                                                 | —                                                             | The Intuit developer sandbox is believed to be free. **Unverified assumption:** confirm before Phase 7. The manual export fallback needs no service                                               | Future                                                                                       |
+| Activity                                                                                                             | Possible cost                                                          | $0 route                                                                                                                                                  | Status                                                                     |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| PR and post-merge CI (4 jobs)                                                                                        | Minutes, if private or on larger runners                               | Public repository, standard runners (§3); local equivalent if unavailable                                                                                 | $0                                                                         |
+| Unit, contract, integration, regression, browser and accessibility tests                                             | None                                                                   | Local Docker PostgreSQL, Vitest, Playwright and axe-core                                                                                                  | $0                                                                         |
+| Scheduling performance smoke                                                                                         | None                                                                   | CI in diagnostic mode; local runs in enforce mode                                                                                                         | $0                                                                         |
+| Four attendance performance gates and the S31-scale run (P4-R4)                                                      | A paid reference host. The R2 plan (about $5–15) is **not authorized** | The Owner's development computer, or an existing IOK computer, temporarily dedicated and qualified as in `docs/perf/REFERENCE-MACHINE.md`                 | **Outstanding verification requirement** (§5 L1); no machine qualified yet |
+| Concurrency, load and database-integrity tests                                                                       | Paid load services                                                     | The existing local perf and concurrency specs; optional k6 open-source locally                                                                            | $0                                                                         |
+| Backup rehearsal (PR-2), B13-5 role rehearsal (PR-4), migration rehearsal on synthetic S31-scale data (TF6, E8 form) | None                                                                   | Local disposable containers                                                                                                                               | $0                                                                         |
+| TF6 on a restored real backup (later migrations)                                                                     | A cloud restore target                                                 | Synthetic data by default. Real data is never downloaded, transferred or restored to a local machine without explicit Owner approval                      | Synthetic only, until approved (§5 L3)                                     |
+| Deployment checks D-1 to D-16 (for example, D-4 client address through Railway's edge)                               | A Railway environment                                                  | A local reverse-proxy simulation as a diagnostic only. The authoritative checks run on the Owner-authorized deployment. No separate paid test environment | Limitation (§5 L2)                                                         |
+| Railway backup or PITR restore drill                                                                                 | Hosting (E10)                                                          | On the authorized deployment only; local `pg_dump`/`pg_restore` drills meanwhile                                                                          | Limitation (§5 L2)                                                         |
+| Samsung tablet, kiosk mode, IOK network                                                                              | Device farms or MDM licences                                           | IOK's existing tablets and network. Android's built-in app pinning if no MDM licence exists. No device-farm services                                      | $0 with existing hardware                                                  |
+| Dependency and secret scanning                                                                                       | Paid scanners                                                          | `pnpm audit`, gitleaks; optional OSV-Scanner or Semgrep open-source CLI                                                                                   | $0                                                                         |
+| Google Drive document storage                                                                                        | A Google Cloud billing account                                         | The mocked Drive API (default). Optional live tests on a synthetic test Shared Drive, in a project with **no billing account attached**                   | $0                                                                         |
+| Malware scanning (P30, future)                                                                                       | Commercial scanning APIs                                               | ClamAV in a local container for tests                                                                                                                     | Future, $0                                                                 |
+| Email notifications (future)                                                                                         | Paid email APIs                                                        | A local SMTP catcher (for example, Mailpit) in Docker                                                                                                     | Future, $0                                                                 |
+| QuickBooks (Phase 7)                                                                                                 | —                                                                      | The Intuit developer sandbox is believed to be free. **Unverified assumption:** confirm before Phase 7. The manual export fallback needs no service       | Future                                                                     |
 
 Hosting for a deployment authorized by the Owner is an operating cost, not a testing cost. It needs its own Owner decision (MVP plan §9 E4). It is never provisioned as a test environment under this policy.
 
-## 5. Genuine limitations (Owner decisions)
+## 5. Genuine limitations and Owner rulings (2026-12-22)
 
-- **L1. Performance reference host.**
-  - P4-R4 and PERF-TIMING-POLICY §4 need a dedicated, documented, otherwise idle machine. The development container and shared CI runners do not qualify; this is the policy's existing rule, not a new one.
-  - The $0 route is an Owner-controlled machine.
-  - If none exists, P4-R4 stays open. Stages that need it cannot start without an explicit exception, such as the R2 plan. The thresholds and the policy are not relaxed.
-- **L2. Platform-specific deployment checks.**
-  - Railway edge behaviour (D-4), Railway roles and backups, and PITR restores can only be observed on a real Railway deployment.
-  - Local simulation is diagnostic only. The authoritative checks happen on the Owner-authorized deployment, with synthetic data, before any real data.
-  - No separate paid staging environment is created.
+- **L1. Performance reference machine (P4-R4).**
+  - **Rulings:** the testing budget stays $0, and the R2 paid-host plan is not authorized.
+  - **$0 route:** the Owner's development computer or an existing IOK computer can qualify, temporarily dedicated for the session.
+    - The exact requirements are in `docs/perf/REFERENCE-MACHINE.md` §1–§2, which separates necessary requirements from unnecessary infrastructure assumptions.
+    - The reproducible procedure is in §3.
+  - **Until a machine is qualified and the runs pass 10 of 10,** P4-R4 is an **outstanding verification requirement**, not a passed or waived gate.
+  - **Unchanged:** thresholds, workloads and the measurement method. No result is claimed without a recorded run.
+- **L2. Railway-specific checks.**
+  - **Ruling:** approved in principle.
+    1. Complete all possible verification locally.
+    2. Perform Railway-specific checks (D-4 client address through the edge, database roles, backups, PITR restore) on the existing or eventually authorized deployment, as appropriate.
+  - **Conditions:** synthetic data; safe, isolated procedures; no additional paid test infrastructure; no interference with production operations or employee data.
+  - **Not authorized by this ruling:** deploying, or modifying production.
 - **L3. Real-data rehearsals.**
-  - A restored production backup can be rehearsed locally at $0. It still places real employee data on a machine, so the Owner must approve which machine and the data-handling rules.
-  - The first deployment uses the synthetic E8 form instead.
+  - Synthetic data is used for development and migration rehearsals wherever possible.
+  - Real employee data is never downloaded, transferred or restored onto a local machine without the Owner's explicit approval.
+  - The first deployment uses the synthetic E8 form (MVP plan §9).
+
+## 5a. Effect on the roadmap
+
+**Can proceed without P4-R4**, each still needing its own authorization:
+
+- PR-2: backup rehearsal;
+- PR-3: pilot and kiosk runbook;
+- PR-4: the B13-5 local rehearsal;
+- PR-6 and PR-7: lock-hold and derivation remediation, with paired local comparisons as diagnostics;
+- implementing the S31-scale attendance run spec (Phase 4.9 work);
+- the TF4 and TF5 dispositions;
+- other Phase 4 integration work under the §0n development-only deferral.
+
+**Blocked until P4-R4 is accepted** (ROADMAP P4-R4, P4-D26, OPEN-DECISIONS §0n, PERF-TIMING-POLICY §4.1):
+
+- Phase 4.9 final acceptance, including AT68;
+- MVP stage 4 (pilot with real employees or on real premises);
+- stage 5 and any production release.
+
+**Phase 5.** It starts only after Phase 4 approval (CLAUDE.md phase gates). Whether Phase 4 can be approved for development with P4-R4 still outstanding, as §0n did for merging, is an Owner decision. It is not assumed here.
 
 ## 6. Exceptions
 

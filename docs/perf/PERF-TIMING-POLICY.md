@@ -74,6 +74,7 @@ Rule for misses: a miss is reported, never discarded. Rerunning until the run pa
 **Status:**
 
 - No such environment is provisioned yet. The candidate plan is the R2 reference-environment plan in Draft PR #50 (`docs/phase-4/KIOSK-PERF-R2-PLAN.md`), not provisioned and not on `main`.
+- **Update, 2026-12-22:** the R2 paid plan is not authorized ($0 testing policy). The route is an existing computer, temporarily dedicated and qualified as in `docs/perf/REFERENCE-MACHINE.md`. The rules in this section are unchanged.
 - Until it exists, timing acceptance for any change listed in §4.1 stays **open**. A green CI run, which is diagnostic, does not close it.
 
 ### 4.1 When reference-environment acceptance is mandatory
