@@ -264,6 +264,7 @@ PR-1 does not complete Phase 4.9 and closes no gate. TF1–TF6, P4-R1–P4-R5, B
     Also: a replay of a clock-out that closed an UNRESOLVED session; a fingerprint mismatch; a failed audit write on replay (`503`, no replayed row); four concurrent same-key requests (one event).
 
   - **Regressions.** The correct, void and acceptance behaviour is unchanged. In `attendance-corrections.int-spec.ts`, three exact-set assertions on a protected Person's rows now also list the two `record` rows that its manual set-up entries write. The `correct`, `void`, `replayed` and `list` rows they check are unchanged.
+
 - **Limitations:**
   - A caller with no `attendance.manage` anywhere is refused by the route guard (`403 FORBIDDEN`) before the service runs, as before. This was already the case and is not TF2 evidence.
   - A replay is also refused when the Person's assignments on a relied-on date changed, even if the caller's grants did not. This matches correct and void, and fails closed.
@@ -486,7 +487,7 @@ Only unresolved items are listed. Each item gives a recommendation and the conse
 **Paid infrastructure, if unavoidable:**
 
 - Hosting for stage 2 and later (Railway). This is outside the $0 testing budget and needs E4.
-- R2 (about $5–15) only if no Owner-controlled reference host exists (E2).
+- R2 (about $5–15) only if no Owner-controlled reference host exists (E2). **Since 2026-12-22, this needs an explicit Owner exception under the permanent $0 testing policy (`docs/TESTING-COST-POLICY.md` §5 L1, §6).** Without a qualifying host or an exception, P4-R4 stays open; thresholds are not relaxed.
 
 **Everything in stage 1 is $0.**
 

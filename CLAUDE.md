@@ -32,6 +32,15 @@ Work on a feature branch and open a pull request. Do not push directly to main, 
 ## Security and change hygiene
 Never commit real employee/volunteer data, credentials, PINs, certificates, OAuth tokens, or production secrets. Use synthetic fixtures. Protect minors' data, payroll information, documents and device secrets with scoped authorization, least privilege, and audit trails. Do not treat a kiosk PIN as a full user session. Seed Owner and Payroll Staff via a secure activation flow, never committed passwords.
 
+## Zero-cost testing (permanent constraint)
+The testing and development-verification budget is **$0** (`docs/TESTING-COST-POLICY.md`; DECISIONS.md "Project-wide: $0 testing and verification").
+- Never buy CI minutes, larger runners, compute, storage, paid testing, scanning or load services, or test-only Railway/database/Redis resources.
+- Never enable billing or overages, or make financial commitments.
+- Never change repository visibility, billing, production infrastructure or deployment configuration without explicit Owner approval.
+- Use local Docker, local suites, Playwright, free open-source tools, and GitHub Actions only where confirmed free (public repository, standard runners). If Actions is unavailable, verify locally and report it as local, never as CI.
+- $0 never lowers the bar: no skipped mandatory tests, weakened thresholds, reduced security coverage or disabled tests.
+- If a mandatory check cannot be done for free, name the blocker, propose a free alternative, and stop for Owner approval if none exists.
+
 ## Response format for each task
 State: scope, design assumptions, files touched, migrations, verification commands/results, risks, and whether approval is needed. If an external API feature (especially QuickBooks Payroll Canada) is unverified, label it an assumption and provide a safe manual fallback.
 

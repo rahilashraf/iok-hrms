@@ -9,6 +9,21 @@ The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on
 
 All four must pass. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four jobs passed on the PR head.
 
+## Cost ($0 policy)
+
+CI runs at $0 because the repository is public and every job uses a standard GitHub-hosted runner (`ubuntu-24.04`); see `docs/TESTING-COST-POLICY.md` §3.
+
+**Do not add, without Owner review:**
+
+- larger runners;
+- paid services or marketplace actions;
+- scheduled runs;
+- artifact uploads.
+
+**Keep** `timeout-minutes` on every job.
+
+**If Actions is unavailable, do not buy minutes.** Run the same checks locally and report them as local verification.
+
 ## Lint heap limit (CI maintenance, 2026-12-01)
 
 **Symptom.** On the first CI run in weeks (security PR #51, 2026-12-01), the lint step failed with `FATAL ERROR: Ineffective mark-compacts near heap limit … JavaScript heap out of memory` (exit 134). Every later step in that job was skipped.
