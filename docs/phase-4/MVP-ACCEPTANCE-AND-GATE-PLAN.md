@@ -240,6 +240,35 @@ PR-1 does not complete Phase 4.9 and closes no gate. TF1–TF6, P4-R1–P4-R5, B
 | TF5 | Historical-link remediation for unattributable records                                                     | Open   | Procedure drafted (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md); fail-closed behaviour tested                                                          | The Owner approves the procedure (§0q item 4). A **fresh** pilot database has no pre-history records. New ones arise only from link writes outside the API, which TF3 blocks                                                                                                               | Owner ruling. Recommended no, if the procedure is approved and TF3 applied       | D + P          | Small      | Approve the procedure                                                                             | Yes                                 |
 | TF6 | Production-scale migration rehearsal on a restored backup (DEPLOYMENT §4)                                  | Open   | Migrations rehearsed on fresh and test databases. Durations unmeasured at scale                                                                     | For a **first** deployment, the migrations run on an empty database, so no production backup exists. Meaningful form now: an S31-scale **synthetic** database, dump and restore, then time `migrate deploy` of the attendance migrations. Repeat before every later migration on real data | Owner ruling on the fresh-database interpretation (§9 E8)                        | I + D          | Medium     | A local synthetic rehearsal recorded in a doc, possibly with the backup-coverage PR               | Yes (local)                         |
 
+**TF1 and TF2: remediation in PR-5 (Draft; OPEN-DECISIONS §0am).** Both stay **Open** until the Owner rules on closure after merge. Writing the code does not close them.
+
+- **TF1.** `POST /attendance/events` for a Person age-protected today writes one minimal Person-keyed `attendance.event.protected_viewed` row (`{view: 'attendance_events', operation: 'record', items: 1}`, actor = caller). It is written in the same transaction, after the event-keyed `attendance.event.recorded` row, which is unchanged. A failed write returns `503` and records nothing. This reuses the correct/void helper pattern. Access is not broadened.
+- **TF2.** An idempotent replay re-runs the first attempt's checks, in the same order, before returning the stored response:
+  1. the current link and link history (`SELF_ENTRY`);
+  2. the Person reachable;
+  3. minors access;
+  4. coverage of the event date and of every date from the session's start date to the event date.
+
+  An allowed replay of an entry for a protected Person writes the row with `replayed: true`. A refused replay returns the first-attempt refusal, with no stored body and no `Idempotency-Replayed` header. It writes no evidence; a `403` writes only the standard `access.denied` row. The key and fingerprint rules are unchanged: a different body under the same key is still `409 CONFLICT`.
+
+- **Tests** (`attendance-administration.int-spec.ts`, block "manual entry: protected-view audit (TF1) and replay re-authorization (TF2)"):
+  - **TF1:** the protected row for Owner and scoped-manager entries; the event rows intact; adults unchanged; refusal without minors access (no evidence, no row); a failed protected-view or event audit write is never an unaudited success, and a retry succeeds; break entries.
+  - **TF2:** an authorized replay; a replay refused after:
+    - program grant revocation;
+    - minors access removed;
+    - a scope change on the event date;
+    - a scope change on the session's earlier start date (history), for clock-out and for breaks;
+    - supervision ended (ASSIGNED_PEOPLE);
+    - the caller linked to, then unlinked from, the Person.
+
+    Also: a replay of a clock-out that closed an UNRESOLVED session; a fingerprint mismatch; a failed audit write on replay (`503`, no replayed row); four concurrent same-key requests (one event).
+
+  - **Regressions.** The correct, void and acceptance behaviour is unchanged. In `attendance-corrections.int-spec.ts`, three exact-set assertions on a protected Person's rows now also list the two `record` rows that its manual set-up entries write. The `correct`, `void`, `replayed` and `list` rows they check are unchanged.
+- **Limitations:**
+  - A caller with no `attendance.manage` anywhere is refused by the route guard (`403 FORBIDDEN`) before the service runs, as before. This was already the case and is not TF2 evidence.
+  - A replay is also refused when the Person's assignments on a relied-on date changed, even if the caller's grants did not. This matches correct and void, and fails closed.
+  - Each manual entry adds one protection read, and each replay repeats the authorization reads. No paired performance comparison was run (§8 stage 1 expects one before the PR-5 item is ticked).
+
 ### 5.2 Production prerequisites P4-R1–P4-R5 (ROADMAP §3)
 
 | ID    | Exact requirement                                                                                                                    | Status                           | Evidence                                                               | Remaining work                                           | Blocks pilot?                                                                    | Type  | Complexity      | Minimal remediation                                                  | $0?                              |
@@ -386,7 +415,7 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
 - [ ] PR-1: the chain test, green in CI. (Draft PR open; ticked only after the Owner merges it.)
 - [ ] PR-2: backup rehearsal with attendance coverage, run on a disposable database.
 - [ ] PR-4: the B13-5 rehearsal passes; the guard probes are refused for `iok_app`.
-- [ ] PR-5 and PR-6 (as ruled): merged with paired performance comparisons.
+- [ ] PR-5 and PR-6 (as ruled): merged with paired performance comparisons. (PR-5: Draft PR open; no paired performance comparison run yet.)
 - [ ] P-3: reference-host runs. All four gates pass 10 of 10 in enforce mode, and the S31-scale attendance run is done. **This closes P4-R4 only by a separate Owner acceptance.**
 
 ### Stage 2: infrastructure deployment (synthetic data only)

@@ -29,6 +29,7 @@ import {
   coverageFor,
   minorOkSql,
   nonSelf,
+  protectedPersonSql,
 } from '../workforce/scope-coverage.js';
 import {
   authorizeDates,
@@ -39,6 +40,7 @@ import {
 } from './manual-authority.js';
 
 type Tx = Prisma.TransactionClient;
+type Grants = Parameters<typeof nonSelf>[0];
 type ManualType = ManualAttendanceEventRequest['type'];
 
 const SELF_ENTRY_DETAIL = 'You cannot record your own attendance. Use a correction request.';
@@ -84,6 +86,18 @@ interface SessionRow {
  * (`409 ATTENDANCE_CHRONOLOGY`; back-dated evidence only through an accepted correction request). A CLOCK_OUT closes the OPEN
  * session or, failing one, the latest UNRESOLVED session, at or before its recorded horizon; an
  * abandoned session followed by a later clock-in can therefore never be closed here.
+ *
+ * **Protected Persons (TF1):** for a Person age-protected today, one minimal
+ * `attendance.event.protected_viewed` row keyed to the Person (`{view: 'attendance_events',
+ * operation: 'record', items: 1}`) in the same transaction, because `attendance.event.recorded` is
+ * keyed to the event (as correct and void, OPEN-DECISIONS §0r item 2); a failed write is `503`.
+ *
+ * **Replay (TF2):** an idempotent replay releases the stored response again, so it needs the
+ * caller's current authority (IdempotencyService contract), as correct, void and accept do: the
+ * same Person checks in the same order as a first attempt, every date the stored response relied
+ * on (the session's start date to the event's date), the self-entry rule with link history, and
+ * the protected-view row with `replayed: true`. Any refusal rolls back; a replay writes no
+ * evidence.
  */
 @Injectable()
 export class ManualAttendanceService {
@@ -102,25 +116,64 @@ export class ManualAttendanceService {
     return this.mutations.run(
       auth,
       [],
-      async (tx, grants) =>
-        this.idempotency.run(
+      async (tx, grants) => {
+        const result = await this.idempotency.run(
           tx,
           { actorUserId: auth.user.id, key, scope: 'POST /attendance/events', body },
           (stored) => manualAttendanceEventResponseSchema.parse(stored),
           async () => ({ status: 201, body: await this.apply(tx, auth, grants, body) }),
-        ),
+        );
+        if (result.replayed) await this.authorizeReplay(tx, auth, grants, body, result.body);
+        return result;
+      },
       // As long as capture: detection and the consumer hold the same Person lock.
       { lock: 'shared', transaction: { maxWait: 10_000, timeout: 15_000 } },
     );
   }
 
-  private async apply(
+  /**
+   * TF2: the replay's checks, in a first attempt's order (see the class comment). The stored
+   * response was released for its event's date and its session's dates, so all of them must
+   * still be covered now; the session row is never deleted (database guard), so a missing one
+   * fails closed.
+   */
+  private async authorizeReplay(
     tx: Tx,
     auth: AuthContext,
-    grants: Parameters<typeof nonSelf>[0],
+    grants: Grants,
     body: ManualAttendanceEventRequest,
-  ): Promise<ManualAttendanceEventResponse> {
+    stored: ManualAttendanceEventResponse,
+  ): Promise<void> {
     const personId = body.personId;
+    const p = await this.authorizePerson(tx, auth, grants, personId);
+    await authorizeDates(tx, p.manage, personId, p.tz, [stored.localDate]);
+    await refuseSelf(tx, auth, personId);
+    const session = await tx.$queryRaw<{ local_date: Date }[]>`
+      SELECT local_date FROM timed_sessions
+      WHERE id = ${stored.sessionId}::uuid AND person_id = ${personId}::uuid`;
+    const start = session[0];
+    if (!start) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
+    await authorizeDates(
+      tx,
+      p.manage,
+      personId,
+      p.tz,
+      datesBetween(dateOf(start.local_date), stored.localDate),
+    );
+    await this.protectedView(tx, auth, personId, p.now, p.tz, true);
+  }
+
+  /**
+   * The Person-level checks, in the approved order: the current link first, then the Person
+   * (locked), reach of `attendance.manage`, and `workforce.read_minors` for a protected Person.
+   * A Person the caller cannot reach is `404`, whatever the reason.
+   */
+  private async authorizePerson(
+    tx: Tx,
+    auth: AuthContext,
+    grants: Grants,
+    personId: string,
+  ): Promise<{ manage: Coverage; tz: string; now: Date }> {
     if (typeof auth.user.personId === 'string' && auth.user.personId === personId) {
       throw new AppException('SELF_ENTRY', { detail: SELF_ENTRY_DETAIL });
     }
@@ -141,6 +194,56 @@ export class ManualAttendanceService {
     const minors = await tx.$queryRaw<{ ok: boolean }[]>`
       SELECT ${minorOkSql(cov['workforce.read_minors'], Prisma.sql`${personId}::uuid`, today)} AS ok`;
     if (minors[0]?.ok !== true) throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
+    return { manage, tz, now };
+  }
+
+  /**
+   * TF1: a response about a Person age-protected today is also recorded by Person, because
+   * `attendance.event.recorded` is keyed to the event (as correct and void; OPEN-DECISIONS §0r
+   * item 2). Minimal details only. A failure is a `503` and rolls the whole request back.
+   */
+  private async protectedView(
+    tx: Tx,
+    auth: AuthContext,
+    personId: string,
+    now: Date,
+    tz: string,
+    replayed: boolean,
+  ): Promise<void> {
+    try {
+      const prot = await tx.$queryRaw<{ protected: boolean }[]>`
+        SELECT ${protectedPersonSql(Prisma.sql`${personId}::uuid`, localDate(now, tz))} AS protected`;
+      if (prot[0]?.protected !== true) return;
+      await this.audit.record(
+        {
+          action: 'attendance.event.protected_viewed',
+          outcome: 'SUCCESS',
+          actor: { type: 'USER', userId: auth.user.id },
+          subject: { type: 'person', id: personId },
+          details: {
+            view: 'attendance_events',
+            operation: 'record',
+            items: 1,
+            ...(replayed ? { replayed: true } : {}),
+          },
+        },
+        tx,
+      );
+    } catch {
+      throw new AppException('SERVICE_UNAVAILABLE', {
+        detail: 'The entry could not be recorded. Nothing was changed; try again.',
+      });
+    }
+  }
+
+  private async apply(
+    tx: Tx,
+    auth: AuthContext,
+    grants: Grants,
+    body: ManualAttendanceEventRequest,
+  ): Promise<ManualAttendanceEventResponse> {
+    const personId = body.personId;
+    const { manage, tz, now } = await this.authorizePerson(tx, auth, grants, personId);
 
     const at = new Date(body.occurredAt);
     const eventDate = localDate(at, tz);
@@ -152,22 +255,7 @@ export class ManualAttendanceService {
     // and an unverifiable history fails closed. Under the shared access lock (link changes
     // take it exclusively), after the Person is shown reachable: a refusal never reveals a
     // Person the caller cannot see. The current link was refused above, before anything.
-    const basis = selfBasis(
-      await selfLinks(tx, auth.user.id),
-      personId,
-      await unattributedPersons(tx, [personId]),
-    );
-    if (basis !== null) {
-      throw new AccessRefusal(
-        'SELF_ENTRY',
-        basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_ENTRY_DETAIL,
-        {
-          action: 'access.denied',
-          details: { required: ['attendance.manage'], where: 'self_entry', basis },
-          subject: { type: 'person', id: personId },
-        },
-      );
-    }
+    await refuseSelf(tx, auth, personId);
     if (at.getTime() >= now.getTime()) {
       throw new AppException('ATTENDANCE_TIME_INVALID', {
         detail: 'A manual attendance time must be in the past.',
@@ -190,16 +278,23 @@ export class ManualAttendanceService {
     }
 
     const ctx: EventContext = { tx, auth, body, personId, at, now, tz, eventDate };
+    let recorded: ManualAttendanceEventResponse;
     switch (body.type) {
       case 'CLOCK_IN':
-        return this.clockIn(ctx, manage, open[0] ?? null);
+        recorded = await this.clockIn(ctx, manage, open[0] ?? null);
+        break;
       case 'CLOCK_OUT':
-        return this.clockOut(ctx, manage, open[0] ?? null, chronology);
+        recorded = await this.clockOut(ctx, manage, open[0] ?? null, chronology);
+        break;
       case 'BREAK_START':
-        return this.breakStart(ctx, manage, open[0] ?? null);
+        recorded = await this.breakStart(ctx, manage, open[0] ?? null);
+        break;
       case 'BREAK_END':
-        return this.breakEnd(ctx, manage, open[0] ?? null);
+        recorded = await this.breakEnd(ctx, manage, open[0] ?? null);
+        break;
     }
+    await this.protectedView(tx, auth, personId, now, tz, false);
+    return recorded;
   }
 
   private async clockIn(
@@ -461,6 +556,26 @@ export class ManualAttendanceService {
         },
       },
       c.tx,
+    );
+  }
+}
+
+/** D3 with link history: never an account that is or was linked to the Person (fail closed). */
+async function refuseSelf(tx: Tx, auth: AuthContext, personId: string): Promise<void> {
+  const basis = selfBasis(
+    await selfLinks(tx, auth.user.id),
+    personId,
+    await unattributedPersons(tx, [personId]),
+  );
+  if (basis !== null) {
+    throw new AccessRefusal(
+      'SELF_ENTRY',
+      basis === 'unverified' ? LINK_HISTORY_UNVERIFIED : SELF_ENTRY_DETAIL,
+      {
+        action: 'access.denied',
+        details: { required: ['attendance.manage'], where: 'self_entry', basis },
+        subject: { type: 'person', id: personId },
+      },
     );
   }
 }
