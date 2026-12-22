@@ -79,6 +79,15 @@ Kiosk routes are mounted under a separate guard. **No web route accepts device o
 - invalidate affected approvals;
 - audit `attendance.event.manual`, `.corrected` or `.voided` with the reason.
 
+**Manual entry: protected-view audit and replay re-authorization (4.6B-TF1, TF2; MVP-ACCEPTANCE-AND-GATE-PLAN §5.1, PR-5; OPEN-DECISIONS §0am).** These rules govern `POST /attendance/events`, as correct and void already do. The request, response, status codes and permissions are unchanged.
+
+- **Protected-view row.** An entry for a Person age-protected today writes one minimal `attendance.event.protected_viewed` row keyed to the Person (`{view: 'attendance_events', operation: 'record', items: 1}`), in the same transaction. The event-keyed `attendance.event.recorded` row is unchanged. A failed write returns `503` and records nothing.
+- **Idempotent replay.** A replay re-checks the caller's current authority before returning the stored response:
+  - the self-entry rule (current link, then link history);
+  - the Person reachable, with `workforce.read_minors` for a protected Person;
+  - every date the stored response relied on: the event date, and for a clock-out or break, each date from the session's start date to the event date.
+- **Replay results.** A refused replay gets the same `404` or `403` as a first attempt. It gets no stored response and no `Idempotency-Replayed` header, and it writes no evidence. Only the standard `access.denied` audit row is written, for a `403`. An allowed replay of an entry for a protected Person writes the row with `replayed: true`.
+
 **Batch 4.6-min B (implemented; BATCH-4.6MIN-B-DESIGN.md §2–§5, §12, §14; BATCH-4.6MIN-B-NOTES.md).** Schemas are in `packages/contracts/src/attendance-admin.ts`. Every route returns `Cache-Control: no-store`.
 
 - **`POST /attendance/events/:id/correct`** `{correctedOccurredAt, reason}` and **`POST /attendance/events/:id/void`** `{voidScope: EVENT or LAST_CORRECTION, reason}`:

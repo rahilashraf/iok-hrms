@@ -23,8 +23,8 @@ import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { uuid7 } from '../src/scheduling/uuid7.js';
 import { startApp, testConfig } from './helpers.js';
-import { type Actor, actorWith } from './support/access.js';
-import { signIn } from './support/identity.js';
+import { type Actor, actorWith, grantRole } from './support/access.js';
+import { createTestUser, signIn } from './support/identity.js';
 import { linkClient } from './support/link.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
@@ -710,6 +710,455 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
       expect(again.body).toEqual(first);
       problem(await manual(owner, { ...body, reason: 'A different reason' }, key), 409, 'CONFLICT');
       expect(await events(id)).toHaveLength(1);
+    });
+  });
+
+  /**
+   * TF1 and TF2 (MVP-ACCEPTANCE-AND-GATE-PLAN §5.1): manual entry writes the Person-keyed
+   * protected-view row for an age-protected Person, as correct and void do, and an idempotent
+   * replay needs the caller's current authority over the Person and every date the stored
+   * response relied on. Grants are changed through the API.
+   */
+  describe('manual entry: protected-view audit (TF1) and replay re-authorization (TF2)', () => {
+    let manageRole: string;
+    let minorsRole: string;
+    const entry = (personId: string, type: string, ms: number) => ({
+      personId,
+      type,
+      occurredAt: isoAt(ms),
+      reason: 'Synthetic reason',
+    });
+    const viewed = async (personId: string) =>
+      (
+        await prisma.auditEvent.findMany({
+          where: { action: 'attendance.event.protected_viewed', subjectId: personId },
+          orderBy: { occurredAt: 'asc' },
+        })
+      ).map((a) => ({ actor: a.actorUserId, type: a.subjectType, details: a.details }));
+    /** A School attendance manager whose grants are returned for revocation through the API. */
+    async function manager(name: string, withMinors: boolean) {
+      const user = await createTestUser(app, { displayName: name });
+      const manage = await grantRole(app, user.id, { id: manageRole }, 'PROGRAM', {
+        scopeId: programs.school,
+      });
+      const minors = withMinors
+        ? await grantRole(app, user.id, { id: minorsRole }, 'PROGRAM', { scopeId: programs.school })
+        : null;
+      return { actor: { user, session: await signIn(app, user) } as Actor, manage, minors };
+    }
+    async function revoke(grantId: string): Promise<void> {
+      await freshOwner();
+      const res = await call(owner)('post', `/access/grants/${grantId}/revoke`, {
+        reason: 'Synthetic revocation',
+      });
+      expect({ status: res.status, body: res.text.slice(0, 300) }).toMatchObject({ status: 200 });
+    }
+    const again = async (a: Actor): Promise<Actor> => ({
+      user: a.user,
+      session: await signIn(app, a.user),
+    });
+    async function midnight(): Promise<number> {
+      return (
+        await prisma.$queryRaw<{ mid: Date }[]>`
+          SELECT (date_trunc('day', ${clock.now()}::timestamptz AT TIME ZONE 'America/Toronto')
+                  AT TIME ZONE 'America/Toronto') AS mid`
+      )[0]!.mid.getTime();
+    }
+
+    beforeAll(async () => {
+      manageRole = await customRole(
+        app,
+        'TF manager',
+        ['attendance.read', 'attendance.manage', 'workforce.read'],
+        ['PROGRAM'],
+      );
+      minorsRole = await customRole(app, 'TF minors', ['workforce.read_minors'], ['PROGRAM']);
+    });
+
+    it('TF1: an entry for a protected Person writes one Person-keyed protected-view row, besides the event row', async () => {
+      await freshOwner();
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const t = clock.now().getTime() - 3 * HOUR;
+      const opened = recorded(await manual(owner, entry(minor, 'CLOCK_IN', t)));
+      const closed = recorded(await manual(owner, entry(minor, 'CLOCK_OUT', t + HOUR)));
+      const row = {
+        actor: owner.user.id,
+        type: 'person',
+        details: { view: 'attendance_events', operation: 'record', items: 1 },
+      };
+      expect(await viewed(minor)).toEqual([row, row]);
+      // The event-keyed evidence rows are unchanged: one per event, no Person data in them.
+      const rec = await prisma.auditEvent.findMany({
+        where: {
+          action: 'attendance.event.recorded',
+          subjectId: { in: [opened.eventId, closed.eventId] },
+        },
+      });
+      expect(rec.map((a) => [a.subjectType, a.actorUserId])).toEqual([
+        ['attendance_event', owner.user.id],
+        ['attendance_event', owner.user.id],
+      ]);
+      // A scoped manager with minors access may record too; the row names that manager.
+      const m = await manager('TF minors manager', true);
+      const minor2 = await person([programs.school], { age: 'KNOWN_MINOR' });
+      recorded(await manual(m.actor, entry(minor2, 'CLOCK_IN', t)));
+      expect(await viewed(minor2)).toEqual([{ ...row, actor: m.actor.user.id }]);
+      // An adult's entry writes none.
+      const adult = await person([programs.school]);
+      recorded(await manual(owner, entry(adult, 'CLOCK_IN', t)));
+      expect(await viewed(adult)).toEqual([]);
+    });
+
+    it('TF1: without minors access the entry is refused as unknown; no evidence, no protected-view row', async () => {
+      const m = await manager('TF plain manager', false);
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      problem(
+        await manual(m.actor, entry(minor, 'CLOCK_IN', clock.now().getTime() - HOUR)),
+        404,
+        'NOT_FOUND',
+      );
+      expect(await events(minor)).toHaveLength(0);
+      expect(await viewed(minor)).toEqual([]);
+    });
+
+    it('TF1: a failed audit write fails the request closed (503); nothing is recorded', async () => {
+      await freshOwner();
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const adult = await person([programs.school]);
+      const t = clock.now().getTime() - HOUR;
+      const auditService = app.get(AuditService);
+      const original = auditService.record.bind(auditService);
+      const failing = { action: 'attendance.event.protected_viewed' };
+      const spy = vi.spyOn(auditService, 'record').mockImplementation(async (event, tx) => {
+        if (event.action === failing.action) throw new Error('synthetic audit outage');
+        return original(event, tx);
+      });
+      try {
+        problem(await manual(owner, entry(minor, 'CLOCK_IN', t)), 503, 'SERVICE_UNAVAILABLE');
+        // The protected-view write is not attempted for an adult: unaffected.
+        recorded(await manual(owner, entry(adult, 'CLOCK_IN', t)));
+        // The event row itself failing is also never an unaudited success.
+        failing.action = 'attendance.event.recorded';
+        const res = await manual(owner, entry(minor, 'CLOCK_IN', t));
+        expect(res.status).toBeGreaterThanOrEqual(500);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await events(minor)).toHaveLength(0);
+      expect(await sessions(minor)).toHaveLength(0);
+      expect(await prisma.attendanceRecomputeRequest.count({ where: { personId: minor } })).toBe(0);
+      expect(await viewed(minor)).toEqual([]);
+      // Afterwards the same entry succeeds, audited.
+      recorded(await manual(owner, entry(minor, 'CLOCK_IN', t)));
+      expect(await viewed(minor)).toHaveLength(1);
+    });
+
+    it('TF2: an authorized replay returns the stored response; a protected replay is audited as replayed', async () => {
+      const m = await manager('TF replay manager', true);
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const key = randomUUID();
+      const body = entry(minor, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      const first = recorded(await manual(m.actor, body, key));
+      const replay = await manual(m.actor, body, key);
+      expect(replay.headers['idempotency-replayed']).toBe('true');
+      expect(recorded(replay)).toEqual(first);
+      // The test clock stands still, so both rows share an instant: compared as a set.
+      const details = (await viewed(minor))
+        .map((v) => v.details)
+        .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+      expect(details).toEqual([
+        { view: 'attendance_events', operation: 'record', items: 1 },
+        { view: 'attendance_events', operation: 'record', items: 1, replayed: true },
+      ]);
+      expect(await events(minor)).toHaveLength(1);
+      // A different body under the key is still a conflict.
+      problem(await manual(m.actor, { ...body, reason: 'Another reason' }, key), 409, 'CONFLICT');
+    });
+
+    it('TF2: a replay after the attendance grant for the Person’s program is revoked is refused; nothing is written', async () => {
+      // The caller keeps attendance.manage for another program, so the route's permission guard
+      // still lets the request in: the refusal is the replay's own re-authorization.
+      const m = await manager('TF revoked manager', false);
+      await grantRole(app, m.actor.user.id, { id: manageRole }, 'PROGRAM', {
+        scopeId: programs.office,
+      });
+      const p = await person([programs.school]);
+      const key = randomUUID();
+      const body = entry(p, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      recorded(await manual(m.actor, body, key));
+      await revoke(m.manage);
+      const res = await manual(await again(m.actor), body, key);
+      problem(res, 404, 'NOT_FOUND');
+      expect(res.headers['idempotency-replayed']).toBeUndefined();
+      expect(res.text).not.toContain(p);
+      expect(await events(p)).toHaveLength(1);
+      // With no attendance.manage left anywhere, the route itself refuses (as before).
+      const other = await manager('TF fully revoked', false);
+      const q = await person([programs.school]);
+      const qkey = randomUUID();
+      const qbody = entry(q, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      recorded(await manual(other.actor, qbody, qkey));
+      await revoke(other.manage);
+      problem(await manual(await again(other.actor), qbody, qkey), 403, 'FORBIDDEN');
+      expect(await events(q)).toHaveLength(1);
+    });
+
+    it('TF2: a replay after minors access is removed is refused as unknown (404)', async () => {
+      const m = await manager('TF minors revoked', true);
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const key = randomUUID();
+      const body = entry(minor, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      recorded(await manual(m.actor, body, key));
+      await revoke(m.minors!);
+      problem(await manual(await again(m.actor), body, key), 404, 'NOT_FOUND');
+      expect(await events(minor)).toHaveLength(1);
+      // Only the original entry's row: the refused replay released nothing.
+      expect((await viewed(minor)).map((v) => v.details)).toEqual([
+        { view: 'attendance_events', operation: 'record', items: 1 },
+      ]);
+    });
+
+    it('TF2: a replay after the scope changes on the event date is refused (403); nothing is written', async () => {
+      await freshOwner();
+      const m = await manager('TF scope manager', false);
+      const p = await person([programs.school]);
+      const key = randomUUID();
+      const t = clock.now().getTime() - HOUR;
+      const body = entry(p, 'CLOCK_IN', t);
+      const first = recorded(await manual(m.actor, body, key));
+      // An Office assignment on that date, outside the manager's authority (through the API).
+      const eng = await prisma.engagement.findFirstOrThrow({ where: { personId: p } });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: first.localDate,
+        endDate: first.localDate,
+      });
+      problem(await manual(m.actor, body, key), 403, 'FORBIDDEN');
+      expect(await events(p)).toHaveLength(1);
+    });
+
+    it('TF2: a replay re-authorizes the session’s earlier start date, not only the event date', async () => {
+      if (clock.now().getTime() - (await midnight()) < 2 * HOUR) clock.advance(3 * HOUR);
+      await freshOwner();
+      const m = await manager('TF history manager', false);
+      const mid = await midnight();
+      const p = await person([programs.school]);
+      // Yesterday evening to this morning: the stored CLOCK_OUT response spans both dates.
+      recorded(await manual(owner, entry(p, 'CLOCK_IN', mid - HOUR)));
+      const key = randomUUID();
+      const body = entry(p, 'CLOCK_OUT', mid + 30 * MIN);
+      const out = recorded(await manual(m.actor, body, key));
+      const yesterday = addDays(out.localDate, -1);
+      expect(recorded(await manual(m.actor, body, key))).toEqual(out);
+      // Yesterday only, an Office assignment: today's coverage is unchanged.
+      const eng = await prisma.engagement.findFirstOrThrow({ where: { personId: p } });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: yesterday,
+        endDate: yesterday,
+      });
+      problem(await manual(m.actor, body, key), 403, 'FORBIDDEN');
+      expect(await events(p)).toHaveLength(2);
+    });
+
+    it('TF2: a replay after the caller is linked to the Person is refused (current link, then history)', async () => {
+      const lc = linkClient(app, w);
+      const m = await manager('TF link manager', false);
+      const p = await person([programs.school]);
+      const key = randomUUID();
+      const body = entry(p, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      recorded(await manual(m.actor, body, key));
+      await freshOwner();
+      await lc.link(owner, m.actor.user.id, p);
+      const linked = await lc.signInAgain(m.actor);
+      problem(await manual(linked, body, key), 403, 'SELF_ENTRY');
+      await freshOwner();
+      expect((await lc.unlinkCall(owner, p, m.actor.user.id)).status).toBe(200);
+      problem(await manual(await again(m.actor), body, key), 403, 'SELF_ENTRY');
+      expect(await events(p)).toHaveLength(1);
+    });
+
+    it('TF2: concurrent same-key requests record once; every response is the same', async () => {
+      const m = await manager('TF concurrent manager', true);
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const key = randomUUID();
+      const body = entry(minor, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      const all = await Promise.all(Array.from({ length: 4 }, () => manual(m.actor, body, key)));
+      const bodies = all.map((r) => recorded(r));
+      expect(new Set(bodies.map((b) => JSON.stringify(b))).size).toBe(1);
+      expect(all.filter((r) => r.headers['idempotency-replayed'] === 'true')).toHaveLength(3);
+      expect(await events(minor)).toHaveLength(1);
+      // One row per release: the original and each replay.
+      const details = (await viewed(minor)).map((v) => v.details as { replayed?: boolean });
+      expect(details.filter((d) => d.replayed === true)).toHaveLength(3);
+      expect(details).toHaveLength(4);
+    });
+
+    it('TF1/TF2: break entries and their replays across midnight are audited and re-authorized like clock entries', async () => {
+      if (clock.now().getTime() - (await midnight()) < 2 * HOUR) clock.advance(3 * HOUR);
+      await freshOwner();
+      const m = await manager('TF break manager', true);
+      const mid = await midnight();
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      // Opened yesterday evening: each break response relies on yesterday and today.
+      recorded(await manual(owner, entry(minor, 'CLOCK_IN', mid - HOUR)));
+      const k1 = randomUUID();
+      const start = entry(minor, 'BREAK_START', mid + 10 * MIN);
+      const b1 = recorded(await manual(m.actor, start, k1));
+      const k2 = randomUUID();
+      const end = entry(minor, 'BREAK_END', mid + 20 * MIN);
+      const b2 = recorded(await manual(m.actor, end, k2));
+      for (const [body, key, first] of [
+        [start, k1, b1],
+        [end, k2, b2],
+      ] as const) {
+        const replay = await manual(m.actor, body, key);
+        expect(replay.headers['idempotency-replayed']).toBe('true');
+        expect(recorded(replay)).toEqual(first);
+      }
+      const rows = await viewed(minor);
+      // Two first attempts and two replays by the manager; the Owner's clock-in is the fifth.
+      const mine = rows
+        .filter((r) => r.actor === m.actor.user.id)
+        .map((r) => {
+          const { replayed, ...rest } = r.details as { replayed?: boolean };
+          return [rest, replayed === true] as const;
+        })
+        .sort((x, y) => Number(x[1]) - Number(y[1]));
+      const record = { view: 'attendance_events', operation: 'record', items: 1 };
+      expect(mine).toEqual([
+        [record, false],
+        [record, false],
+        [record, true],
+        [record, true],
+      ]);
+      expect(rows).toHaveLength(5);
+      expect(await events(minor)).toHaveLength(3);
+      // Yesterday only, an Office assignment: both break replays are refused; nothing is added.
+      const eng = await prisma.engagement.findFirstOrThrow({ where: { personId: minor } });
+      await w.assignment(owner, eng.id, {
+        positionId: position,
+        programId: programs.office,
+        startDate: addDays(b1.localDate, -1),
+        endDate: addDays(b1.localDate, -1),
+      });
+      problem(await manual(m.actor, start, k1), 403, 'FORBIDDEN');
+      problem(await manual(m.actor, end, k2), 403, 'FORBIDDEN');
+      expect(await events(minor)).toHaveLength(3);
+      expect(await viewed(minor)).toHaveLength(5);
+    });
+
+    it('TF2: a replayed CLOCK_OUT that closed an UNRESOLVED session returns the stored response', async () => {
+      await freshOwner();
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const t = clock.now().getTime() - HOUR;
+      recorded(await manual(owner, entry(minor, 'CLOCK_IN', t)));
+      const [opened] = await sessions(minor);
+      clock.advance(17 * HOUR);
+      await jobs.detection.run();
+      expect((await sessions(minor))[0]).toMatchObject({ status: 'UNRESOLVED' });
+      const m = await manager('TF unresolved manager', true);
+      const key = randomUUID();
+      const body = entry(minor, 'CLOCK_OUT', t + 8 * HOUR);
+      const out = recorded(await manual(m.actor, body, key));
+      expect(out).toMatchObject({ sessionId: opened!.id, sessionStatus: 'CLOSED' });
+      const replay = await manual(m.actor, body, key);
+      expect(replay.headers['idempotency-replayed']).toBe('true');
+      expect(recorded(replay)).toEqual(out);
+      expect(
+        (await viewed(minor))
+          .filter((r) => r.actor === m.actor.user.id)
+          .map((r) => r.details)
+          .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+      ).toEqual([
+        { view: 'attendance_events', operation: 'record', items: 1 },
+        { view: 'attendance_events', operation: 'record', items: 1, replayed: true },
+      ]);
+      // Minors access removed: the same replay is refused as unknown.
+      await revoke(m.minors!);
+      problem(await manual(await again(m.actor), body, key), 404, 'NOT_FOUND');
+      expect((await sessions(minor)).map((s) => s.status)).toEqual(['CLOSED']);
+    });
+
+    it('TF2: a replay by a supervisor after the supervision ends is refused; nothing is written', async () => {
+      await freshOwner();
+      const lc = linkClient(app, w);
+      const supRole = await customRole(
+        app,
+        'TF supervisor',
+        ['attendance.read', 'attendance.manage', 'workforce.read'],
+        ['ASSIGNED_PEOPLE'],
+      );
+      const sup = await person([programs.school]);
+      const user = await createTestUser(app, { displayName: 'TF supervisor user' });
+      await lc.link(owner, user.id, sup);
+      await grantRole(app, user.id, { id: supRole }, 'ASSIGNED_PEOPLE', { scopeId: sup });
+      const p = await person([programs.school]);
+      const assignment = await prisma.assignment.findFirstOrThrow({ where: { personId: p } });
+      const rel = ok(
+        await call(owner)(
+          'post',
+          `/assignments/${assignment.id}/supervision`,
+          { supervisorPersonId: sup, kind: 'PRIMARY', startDate: d(-30) },
+          randomUUID(),
+        ),
+        201,
+        (v) => v as { supervision: { id: string; version: number } },
+      ).supervision;
+      const actor: Actor = { user, session: await signIn(app, user) };
+      const key = randomUUID();
+      const body = entry(p, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      const first = recorded(await manual(actor, body, key));
+      expect(recorded(await manual(actor, body, key))).toEqual(first);
+      // The relationship ends before the event date (through the API).
+      ok(
+        await call(owner)('post', `/supervision/${rel.id}/end`, {
+          version: rel.version,
+          endDate: addDays(first.localDate, -1),
+          reason: 'Synthetic supervisor change',
+        }),
+        200,
+        (v) => v,
+      );
+      const res = await manual(await again(actor), body, key);
+      problem(res, 404, 'NOT_FOUND');
+      expect(res.headers['idempotency-replayed']).toBeUndefined();
+      expect(res.text).not.toContain(p);
+      expect(await events(p)).toHaveLength(1);
+    });
+
+    it('TF2: a failed protected-view write on a replay fails closed (503); no replayed row, no new event', async () => {
+      const m = await manager('TF replay audit manager', true);
+      const minor = await person([programs.school], { age: 'KNOWN_MINOR' });
+      const key = randomUUID();
+      const body = entry(minor, 'CLOCK_IN', clock.now().getTime() - HOUR);
+      const first = recorded(await manual(m.actor, body, key));
+      const auditService = app.get(AuditService);
+      const original = auditService.record.bind(auditService);
+      const spy = vi.spyOn(auditService, 'record').mockImplementation(async (event, tx) => {
+        if (event.action === 'attendance.event.protected_viewed') {
+          throw new Error('synthetic audit outage');
+        }
+        return original(event, tx);
+      });
+      try {
+        const res = await manual(m.actor, body, key);
+        problem(res, 503, 'SERVICE_UNAVAILABLE');
+        expect(res.headers['idempotency-replayed']).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await viewed(minor)).map((v) => v.details)).toEqual([
+        { view: 'attendance_events', operation: 'record', items: 1 },
+      ]);
+      expect(await events(minor)).toHaveLength(1);
+      // Afterwards the replay succeeds and is audited.
+      const replay = await manual(m.actor, body, key);
+      expect(replay.headers['idempotency-replayed']).toBe('true');
+      expect(recorded(replay)).toEqual(first);
+      expect(await viewed(minor)).toHaveLength(2);
     });
   });
 

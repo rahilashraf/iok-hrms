@@ -791,6 +791,9 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
           .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
       ).toEqual([
         [owner.user.id, { view: 'attendance_events', operation: 'correct', items: 1 }],
+        // The two manual entries that set the session up (TF1).
+        [owner.user.id, { view: 'attendance_events', operation: 'record', items: 1 }],
+        [owner.user.id, { view: 'attendance_events', operation: 'record', items: 1 }],
         [owner.user.id, { view: 'attendance_events', operation: 'void', items: 1 }],
       ]);
       expect(voided.result).toBe('VOIDED');
@@ -907,6 +910,9 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
           .map((a) => a.details)
           .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
       ).toEqual([
+        // The two manual entries that set the session up (TF1).
+        { view: 'attendance_events', operation: 'record', items: 1 },
+        { view: 'attendance_events', operation: 'record', items: 1 },
         { view: 'attendance_events', operation: 'void', items: 1 },
         { view: 'attendance_events', operation: 'void', items: 1, replayed: true },
       ]);
@@ -1070,8 +1076,13 @@ describe('attendance corrections and voids (PostgreSQL)', () => {
           subjectId: minor,
         },
       });
-      expect(viewed).toHaveLength(1);
-      expect(viewed[0]!.details).toMatchObject({ view: 'attendance_events', items: 2 });
+      // One row for the read; the other two are the manual entries that set it up (TF1).
+      const ops = (r: (typeof viewed)[number]) => (r.details as { operation: string }).operation;
+      expect(viewed.map(ops).sort()).toEqual(['list', 'record', 'record']);
+      expect(viewed.find((r) => ops(r) === 'list')!.details).toMatchObject({
+        view: 'attendance_events',
+        items: 2,
+      });
     });
 
     it('authorizes the date each event was received (review L2)', async () => {

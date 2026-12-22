@@ -937,6 +937,25 @@ After PR #72 merged (main `deb43a6`), the Owner authorized the first task of the
   - TF1–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open;
   - no pilot or production readiness declared; no merge without separate Owner approval.
 
+## 0am. TF1/TF2 manual attendance security remediation (PR-5): AUTHORIZED (2026-12-21)
+
+After PR #73 merged (main `97dc268`), the Owner authorized one narrowly scoped remediation PR for 4.6B-TF1 and 4.6B-TF2. Its objective: close the underlying security gaps in `POST /attendance/events` without changing attendance functionality, business rules or the external API contract.
+
+- **TF1 (implemented).** A manual entry for a Person age-protected today writes one minimal Person-keyed `attendance.event.protected_viewed` row (`operation: 'record'`) in the same transaction. A failed write is `503`, with nothing recorded. The event-keyed row is unchanged.
+- **TF2 (implemented).** An idempotent replay re-runs the first attempt's authorization before returning the stored response: self-entry with history, reachability, minors access, and every date the response relied on. A protected replay is audited with `replayed: true`. A refused replay discloses nothing and writes no evidence.
+- **Pattern.** Both mirror correct and void (BATCH-4.6MIN-B-NOTES items 16 and 17).
+- **Details and tests:** MVP-ACCEPTANCE-AND-GATE-PLAN.md §5.1 (note after the table) and API-CONTRACTS §5.
+- **Not changed:** request and response schemas, status codes, headers, permissions, schema, migrations, dependencies and infrastructure.
+- **Independent security review:** no Critical, High or Medium findings. The Low findings were resolved in this PR: the extra tests, these documentation updates, and the wording "no evidence; standard `access.denied` audit only".
+- **Status: TF1 and TF2 stay Open** in the §0y table. Proposing closure is for the Owner after merge; writing the code does not close them.
+- **Unchanged:**
+  - TF3–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open;
+  - the repository stays public; testing stays at $0; synthetic data only;
+  - no deployment and no production kiosk enrollment;
+  - no shared or persistent database resets; no manual GitHub Actions runs;
+  - PR #50 unchanged; no other remediation PR started; Phase 5 not begun; personal-device clock-in/out deferred;
+  - no pilot or production readiness declared; no merge without separate Owner authorization.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)
