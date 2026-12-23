@@ -41,6 +41,14 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
     url: target.toString(),
     env,
     async drop() {
+      // Local backup-rehearsal aid (docs/BACKUP-RECOVERY.md, PR-2): keep the synthetic data a
+      // spec produced so that scripts/backup-restore-rehearsal.sh can dump and restore it. Off
+      // unless set explicitly; the kept database is a guarded local *_test database and is
+      // dropped by the operator afterwards.
+      if (process.env.IOK_KEEP_SCRATCH_DATABASES === '1') {
+        process.stderr.write(`Kept scratch database ${name} (IOK_KEEP_SCRATCH_DATABASES=1)\n`);
+        return;
+      }
       const client = new PrismaClient({
         adapter: new PrismaPg({ connectionString: base.toString() }),
       });

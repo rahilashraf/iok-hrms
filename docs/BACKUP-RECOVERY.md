@@ -107,6 +107,89 @@ following, and only accepts a **local `*_test` database**:
    - `prisma migrate status` reports it up to date.
 5. **Clean up.** Drop the restored database and delete the dump.
 
+#### Phase 4 attendance, kiosk and PIN coverage (PR-2)
+
+PR-2 extends the drill. Nothing above was removed or weakened.
+
+- **Fail-closed target guard, before any database is touched.**
+  - The source must be a local (`localhost`, `127.0.0.1` or `::1`) `*_test` database. The
+    script checks the URL itself and also runs `apps/api/scripts/test-database-guard.ts`
+    (production-like `NODE_ENV`, Railway variables and hosts, and `host=`/`hostaddr=`
+    overrides are refused). `TEST_DATABASE_ALLOWED_HOSTS` is ignored here.
+  - `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` are refused, and the connected database
+    name is confirmed.
+  - The restore target is a new random `iok_restore_<time>_<hex>_test` name. It must not
+    exist yet. Cleanup drops it only if this run created it.
+  - `pg_dump` must be at least the server's major version. A PostgreSQL 17 server needs a 17
+    client.
+- **Attendance, kiosk and PIN fingerprint (printed).** For each of the 33 attendance, kiosk
+  and PIN tables: a row count and a checksum over every row without its secret columns.
+  Secret columns are PIN hashes, enrollment and rotation code hashes, device public keys,
+  nonce and token hashes, attendance-number HMACs, source addresses and security-event
+  details. Also: PIN, kiosk, event-type and session-status summaries, and an audit-log
+  checksum.
+- **Unprinted row digest of every table.** Secret columns are included, so a corrupted PIN
+  hash or device key fails. Only the names of tables that differ are printed. The source is
+  digested again after the dump, so a concurrent write is reported as such, not as a restore
+  defect.
+- **Schema catalogue fingerprint.** Tables, columns, constraints (validated), foreign keys,
+  indexes (valid), triggers (enabled), views, functions, enums, row-level-security policies,
+  extensions and sequences. Definitions are normalised for cast re-deparsing only.
+- **Required objects.** These must be present, enabled and valid after the restore:
+  - 106 attendance, kiosk and PIN guard triggers;
+  - the exclusion, check and foreign-key constraints that carry the invariants;
+  - the unique indexes;
+  - the `attendance_invariant_violations` view.
+- **Invariant view.** `attendance_invariant_violations` must be empty. A failure prints only
+  the count and the invariant codes.
+- **Append-only probes.** There are 69 behavioural probes (TRUNCATE, DELETE, UPDATE of a row
+  and forbidden column changes, including removing a PIN or lowering its version). All run
+  in one transaction that is always rolled back. A probe passes only when a guard function
+  raised the refusal.
+  - A core table with no row to probe fails the run.
+  - `--allow-empty-attendance` turns that failure into a note. The run is then not evidence.
+  - Expired idempotency keys may be deleted by design (P4-D24), so their DELETE probe uses an
+    unexpired key.
+- **`--verify-only <source> <restored>`.** Runs every comparison and check on two existing
+  local `*_test` databases. Nothing is created or dropped. It is meant for disposable copies.
+
+**Synthetic data sets.** The attendance integration specs build complete synthetic attendance
+data in scratch databases and normally drop them. Set `IOK_KEEP_SCRATCH_DATABASES=1` (off by
+default; local only) to keep them, then pass a kept database to the drill. Drop the kept
+databases afterwards. They are disposable and synthetic, but they accumulate.
+
+**Self-test.** `scripts/backup-restore-rehearsal-selftest.sh <source> [more sources]`
+(`pnpm ops:backup-rehearsal-selftest`) proves that the drill cannot pass falsely:
+
+- every guard refusal exits 2 and creates nothing;
+- full rehearsals pass on each data set, and every probe is refused on at least one data set;
+- a missing, corrupted or inconsistent restore fails. The defects include lost rows, changed
+  rows, corrupted secret columns, a lost table, trigger, index, foreign key, constraint or
+  view, a disabled trigger, and an empty restore. Defects present on both sides are caught
+  by the absolute checks: missing guards, a neutralised guard function, and a K2 invariant
+  violation;
+- no secret value from the source appears in any output;
+- every database copy it made is dropped.
+
+It works on `CREATE DATABASE … TEMPLATE` copies and never changes the sources.
+
+**TF6-style synthetic migration timing.** `scripts/attendance-migration-timing-rehearsal.sh
+<local *_test url>` (`pnpm ops:attendance-migration-timing`) does the following:
+
+1. Creates a database migrated up to the last pre-attendance migration.
+2. Seeds it with synthetic S31-scale data (`scripts/fixtures/tf6-synthetic-s31-pre-attendance.sql`).
+3. Dumps it and restores the dump into a second new database.
+4. Times `prisma migrate deploy` of the 19 attendance migrations on the restore.
+5. Checks the result: row counts, context and link history backfills, empty invariant views,
+   no drift.
+6. Drops both databases.
+
+This is **diagnostic** evidence for a first deployment (MVP plan §9 E8). It is not a formal
+performance acceptance. It is also not TF6 on a restored real backup, which remains required
+before every later migration on real data.
+
+Results: [`phase-4/PR-2-BACKUP-REHEARSAL-NOTES.md`](phase-4/PR-2-BACKUP-REHEARSAL-NOTES.md).
+
 Batch 10 rehearsal result (synthetic data in the e2e database after the performance test):
 
 - **Data:** 6,026 accounts and 100,212 audit events.
