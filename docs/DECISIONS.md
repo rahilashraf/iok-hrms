@@ -2,6 +2,19 @@
 
 Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implementation authorization.
 
+## Project-wide: $0 testing and verification (Owner, 2026-12-22; permanent)
+
+- The testing and development-verification budget is $0 for every remaining phase. Paid testing infrastructure is never a prerequisite for development.
+- Engineering standards, thresholds and security coverage are not lowered to fit it.
+- Rules, the free route for each verification activity, and the known limitations: `docs/TESTING-COST-POLICY.md`.
+- Exceptions only by explicit Owner decision recorded here, with activity, cap, duration and reason.
+- **Clarifications (Owner, 2026-12-22):**
+  - The R2 paid reference-host plan and every other paid testing service are not authorized.
+  - P4-R4 is verified on an existing, temporarily dedicated computer, qualified as in `docs/perf/REFERENCE-MACHINE.md`. Until then it is an outstanding verification requirement; thresholds are unchanged.
+  - Railway-specific checks run on the existing or eventually authorized deployment, with synthetic data. This is not authorization to deploy or modify production.
+  - No real employee data on a local machine without explicit approval.
+  - CI coverage, post-merge verification, repository visibility, billing, runner types and spending limits are unchanged.
+
 ## Product and implementation
 
 - New standalone IOK-HRMS in a separate repository, not a portfolio-HRMS fork.
