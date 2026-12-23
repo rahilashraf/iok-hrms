@@ -293,11 +293,21 @@ if [[ -z "$UNEXERCISED" ]]; then
 else
   bad "attendance probes never exercised on these data sets: $(tr '\n' ';' <<<"$UNEXERCISED")"
 fi
-LEGACY_UNEXERCISED="$(comm -13 "$WORK/refused.txt" "$WORK/all-legacy.txt" | grep -v '^document_verifications S ' || true)"
-if [[ -z "$LEGACY_UNEXERCISED" ]]; then
-  ok "all $(wc -l <"$WORK/all-legacy.txt") Phase 2/3 probes refused on at least one data set (the document_verifications UPDATE only where a verification exists)"
-else
+# Every Phase 2/3 probe must be refused on some data set, except the document_verifications
+# UPDATE probe, which needs a verification row that none of the synthetic data sets has. When
+# it is not exercised, the line says so: its guard is then verified structurally only (pinned
+# trigger, function, events, definition and enabled state), never counted as exercised.
+LEGACY_TOTAL="$(wc -l <"$WORK/all-legacy.txt")"
+LEGACY_MISSING="$(comm -13 "$WORK/refused.txt" "$WORK/all-legacy.txt")"
+LEGACY_UNEXERCISED="$(grep -v '^document_verifications S ' <<<"$LEGACY_MISSING" || true)"
+LEGACY_STRUCTURAL="$(grep -c '^document_verifications S ' <<<"$LEGACY_MISSING" || true)"
+LEGACY_EXERCISED=$((LEGACY_TOTAL - $(grep -c . <<<"$LEGACY_MISSING" || true)))
+if [[ -n "$LEGACY_UNEXERCISED" ]]; then
   bad "Phase 2/3 probes never exercised: $(tr '\n' ';' <<<"$LEGACY_UNEXERCISED")"
+elif [[ "$LEGACY_STRUCTURAL" -gt 0 ]]; then
+  ok "$LEGACY_EXERCISED of $LEGACY_TOTAL Phase 2/3 probes dynamically exercised (refused on at least one data set); the document_verifications UPDATE guard is verified structurally only (no data set has a verification)"
+else
+  ok "all $LEGACY_TOTAL of $LEGACY_TOTAL Phase 2/3 probes dynamically exercised (refused on at least one data set)"
 fi
 copy_of clean
 CLEAN_URL="$(secret_url "$COPY_DB")"

@@ -310,10 +310,12 @@ falsely:
   others) exits 2 and runs no database tool. The same applies to the self-test and the timing
   rehearsal;
 - **positive runs:** a full rehearsal passes with complete evidence on the first data set and
-  exits 0 or 3, consistently with its evidence line, on the others. Every one of the 69
-  attendance probes and 35 of the 36 Phase 2/3 probes is refused on at least one data set.
-  The exception is the `document_verifications` UPDATE probe: none of the seven data sets has
-  a document verification, so that guard is verified structurally only (a NOTE says so);
+  exits 0 or 3, consistently with its evidence line, on the others (exit 3 is partial
+  evidence). Every one of the 69 attendance probes and 35 of the 36 Phase 2/3 probes is
+  dynamically exercised (refused on at least one data set). The exception is the
+  `document_verifications` UPDATE probe: none of the seven data sets has a document
+  verification, so that guard is verified structurally only, and the self-test's coverage
+  line and a NOTE say so;
 - **ownership:** pre-existing name collisions, a forged registry entry, a marker without a
   registry entry, a database dropped and recreated under a registered name with the visible
   marker, failed creation, registration from a subshell, a signal held during creation, two
