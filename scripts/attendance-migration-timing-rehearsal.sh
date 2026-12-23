@@ -71,9 +71,9 @@ ADMIN_URL="$(rs_url BASE postgres)"
 rs_owner_init "$WORK" "$ADMIN_URL"
 SRC_DB="iok_tf6_src_${RS_TOKEN}_test"
 RST_DB="iok_tf6_rst_${RS_TOKEN}_test"
-for name in postgres "$BASE_DB" "$SRC_DB" "$RST_DB"; do rs_passfile_add BASE "$name"; done
-SRC_URL="$(rs_url BASE "$SRC_DB")"
-RST_URL="$(rs_url BASE "$RST_DB")"
+# The operator's password is offered for postgres and the target only, never for the two
+# role-owned databases (review finding F1, below).
+for name in postgres "$BASE_DB"; do rs_passfile_add BASE "$name"; done
 rs_connected "$(rs_url BASE "$BASE_DB")" "$BASE_DB" || rs_refuse "the target could not be reached, or the server answered for another database than $BASE_DB."
 rs_require_dump_version "$ADMIN_URL"
 SERVER_MAJOR="$RS_SERVER_MAJOR"; DUMP_MAJOR="$RS_DUMP_MAJOR"
@@ -81,6 +81,11 @@ SERVER_MAJOR="$RS_SERVER_MAJOR"; DUMP_MAJOR="$RS_DUMP_MAJOR"
 # the two databases are owned by a single-use role of this run, which migrates them. The role
 # can log in only while one of its commands runs (rs_role_open / rs_role_close, each with a
 # fresh password) and is dropped with the databases.
+# Because that role's password is exposed while Prisma runs, anything it owns may have been
+# planted (triggers, views, functions, database settings). So, once a database is handed to
+# the role, EVERY connection to it (seed, counts, dump, restore, ANALYZE, checks) is made as
+# the role itself, never as the operator: planted code can then only ever run with the role's
+# own privileges, in its own two databases. The operator only creates, hands over and drops.
 OWNER_ROLE="iok_tf6_${RS_TOKEN}_owner"
 rs_create_role "$OWNER_ROLE"
 owner_prisma() { # <db> <prisma arguments>: one Prisma command as the owner role
@@ -91,14 +96,25 @@ owner_prisma() { # <db> <prisma arguments>: one Prisma command as the owner role
   rs_role_close "$OWNER_ROLE"
   return "$code"
 }
+owner_url() { echo "postgresql://$OWNER_ROLE@${BASE_URLHOST}${BASE_PORT:+:$BASE_PORT}/$1"; } # no password: pgpass
+as_owner() { # <db> <command...>: one libpq command as the owner role, during an open window
+  local db="$1" code=0
+  shift
+  rs_role_open BASE "$OWNER_ROLE" "$db"
+  "$@" || code=$?
+  rs_role_close "$OWNER_ROLE"
+  return "$code"
+}
 create_db() {
   rs_create_db "$1"
   psql "$ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null <<<"ALTER DATABASE \"$1\" OWNER TO \"$OWNER_ROLE\";" \
     || fail "could not hand $1 to the single-use role"
   rs_role_uses_db "$OWNER_ROLE" "$1"
-  rs_connected "$(rs_url BASE "$1")" "$1" || fail "the server did not answer for $1"
+  as_owner "$1" rs_connected "$(owner_url "$1")" "$1" || fail "the server did not answer for $1"
 }
 q() { psql "$1" -qAtX -v ON_ERROR_STOP=1 <<<"$2"; } # <url> <sql>: fails closed
+oq() { as_owner "$1" q "$(owner_url "$1")" "$2"; } # <db> <sql>: as the owner role
+timed() { local t0; t0=$(date +%s%N); "$@" || return; ELAPSED_MS="$(ms_since "$t0")"; } # sets ELAPSED_MS
 ms_since() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
 
 mkdir "$WORK/migrations"
@@ -120,32 +136,30 @@ echo "1. Source $SRC_DB: $PRE_COUNT migrations through $CUTOFF"
 create_db "$SRC_DB"
 owner_prisma "$SRC_DB" migrate deploy --config "$WORK/prisma.config.ts" >/dev/null \
   || fail "migrate deploy of the pre-attendance migrations failed"
-T=$(date +%s%N)
-psql "$SRC_URL" -qX -v ON_ERROR_STOP=1 -f "$SEED" >/dev/null
-echo "   seeded synthetic S31 data in $(ms_since "$T") ms"
+as_owner "$SRC_DB" timed psql "$(owner_url "$SRC_DB")" -qX -v ON_ERROR_STOP=1 -f "$SEED" >/dev/null \
+  || fail "the synthetic seed failed"
+echo "   seeded synthetic S31 data in $ELAPSED_MS ms"
 COUNTS_SQL="SELECT 'persons=' || (SELECT count(*) FROM persons) || ' assignments=' || (SELECT count(*) FROM assignments)
   || ' duties=' || (SELECT count(*) FROM shift_occurrences) || ' duty_revisions=' || (SELECT count(*) FROM shift_occurrence_revisions)
   || ' templates=' || (SELECT count(*) FROM schedule_templates) || ' overlap_authorizations=' || (SELECT count(*) FROM overlap_authorizations)
   || ' users=' || (SELECT count(*) FROM users) || ' linked=' || (SELECT count(*) FROM users WHERE person_id IS NOT NULL)
   || ' audit_events=' || (SELECT count(*) FROM audit_events);"
-BEFORE="$(q "$SRC_URL" "$COUNTS_SQL")" || fail "the source could not be counted"
+BEFORE="$(oq "$SRC_DB" "$COUNTS_SQL")" || fail "the source could not be counted"
 echo "   $BEFORE"
-echo "   database size $(q "$SRC_URL" "SELECT pg_size_pretty(pg_database_size(current_database()));")"
+SIZE="$(oq "$SRC_DB" "SELECT pg_size_pretty(pg_database_size(current_database()));")" || fail "the source size could not be read"
+echo "   database size $SIZE"
 
 echo "2. Backup and restore"
-T=$(date +%s%N)
-pg_dump --format=custom --no-owner --no-privileges --file="$WORK/s31.dump" "$SRC_URL"
-echo "   dump $(du -h "$WORK/s31.dump" | cut -f1) in $(ms_since "$T") ms"
+as_owner "$SRC_DB" timed pg_dump --format=custom --no-owner --no-privileges --file="$WORK/s31.dump" "$(owner_url "$SRC_DB")" \
+  || fail "pg_dump failed"
+echo "   dump $(du -h "$WORK/s31.dump" | cut -f1) in $ELAPSED_MS ms"
 create_db "$RST_DB"
 # Restored as the owner role, so that its migrations may alter every object.
-rs_role_open BASE "$OWNER_ROLE" "$RST_DB"
-T=$(date +%s%N)
-pg_restore --no-owner --no-privileges --exit-on-error --dbname="postgresql://$OWNER_ROLE@${BASE_URLHOST}${BASE_PORT:+:$BASE_PORT}/$RST_DB" "$WORK/s31.dump" \
+as_owner "$RST_DB" timed pg_restore --no-owner --no-privileges --exit-on-error --dbname="$(owner_url "$RST_DB")" "$WORK/s31.dump" \
   || fail "pg_restore failed"
-echo "   restore into $RST_DB in $(ms_since "$T") ms"
-rs_role_close "$OWNER_ROLE"
-[[ "$(q "$RST_URL" "$COUNTS_SQL")" == "$BEFORE" ]] || fail "the restore lost rows"
-q "$RST_URL" "ANALYZE;" >/dev/null
+echo "   restore into $RST_DB in $ELAPSED_MS ms"
+[[ "$(oq "$RST_DB" "$COUNTS_SQL")" == "$BEFORE" ]] || fail "the restore lost rows"
+oq "$RST_DB" "ANALYZE;" >/dev/null || fail "ANALYZE failed"
 
 echo "3. prisma migrate deploy of the attendance migrations on the restored database"
 rs_role_open BASE "$OWNER_ROLE" "$RST_DB"
@@ -154,31 +168,33 @@ T=$(date +%s%N)
   || { tail -20 "$WORK/deploy.log" >&2; fail "migrate deploy failed on the restored synthetic database"; }
 DEPLOY_MS="$(ms_since "$T")"
 rs_role_close "$OWNER_ROLE"
-APPLIED="$(q "$RST_URL" "SELECT count(*) FROM _prisma_migrations WHERE migration_name > '$CUTOFF' AND finished_at IS NOT NULL AND rolled_back_at IS NULL;")" || fail "the applied migrations could not be counted"
+APPLIED="$(oq "$RST_DB" "SELECT count(*) FROM _prisma_migrations WHERE migration_name > '$CUTOFF' AND finished_at IS NOT NULL AND rolled_back_at IS NULL;")" || fail "the applied migrations could not be counted"
 (( APPLIED == ALL_COUNT - PRE_COUNT )) || fail "$APPLIED of $((ALL_COUNT - PRE_COUNT)) migrations applied"
 echo "   $APPLIED migrations applied; wall time including the Prisma CLI: $DEPLOY_MS ms"
 echo "   per migration (finished_at - started_at, server-side):"
-q "$RST_URL" "SELECT lpad(round(extract(epoch FROM finished_at - started_at) * 1000)::text, 8) || ' ms  ' || migration_name
+oq "$RST_DB" "SELECT lpad(round(extract(epoch FROM finished_at - started_at) * 1000)::text, 8) || ' ms  ' || migration_name
   FROM _prisma_migrations WHERE migration_name > '$CUTOFF' ORDER BY migration_name;" | sed 's/^/     /'
-echo "   sum of migrations: $(q "$RST_URL" "SELECT round(sum(extract(epoch FROM finished_at - started_at)) * 1000) FROM _prisma_migrations WHERE migration_name > '$CUTOFF';") ms"
+SUM_MS="$(oq "$RST_DB" "SELECT round(sum(extract(epoch FROM finished_at - started_at)) * 1000) FROM _prisma_migrations WHERE migration_name > '$CUTOFF';")" \
+  || fail "the migration times could not be summed"
+echo "   sum of migrations: $SUM_MS ms"
 
 echo "4. Checks on the migrated database"
-AFTER="$(q "$RST_URL" "$COUNTS_SQL")" || fail "the migrated database could not be counted"
+AFTER="$(oq "$RST_DB" "$COUNTS_SQL")" || fail "the migrated database could not be counted"
 [[ "$AFTER" == "$BEFORE" ]] || fail "rows changed during migration: $BEFORE -> $AFTER"
 echo "   PASS: row counts preserved ($AFTER)"
-MISSING_CONTEXT="$(q "$RST_URL" "SELECT count(*) FROM assignments a WHERE NOT EXISTS (SELECT 1 FROM assignment_context_history h WHERE h.assignment_id = a.id);")" || fail "context history could not be checked"
+MISSING_CONTEXT="$(oq "$RST_DB" "SELECT count(*) FROM assignments a WHERE NOT EXISTS (SELECT 1 FROM assignment_context_history h WHERE h.assignment_id = a.id);")" || fail "context history could not be checked"
 [[ "$MISSING_CONTEXT" == "0" ]] || fail "$MISSING_CONTEXT assignment(s) without context history"
-MISSING_LINK="$(q "$RST_URL" "SELECT count(*) FROM users u WHERE u.person_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_person_link_history l WHERE l.user_id = u.id AND l.person_id = u.person_id AND l.linked);")" || fail "link history could not be checked"
+MISSING_LINK="$(oq "$RST_DB" "SELECT count(*) FROM users u WHERE u.person_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_person_link_history l WHERE l.user_id = u.id AND l.person_id = u.person_id AND l.linked);")" || fail "link history could not be checked"
 [[ "$MISSING_LINK" == "0" ]] || fail "$MISSING_LINK linked account(s) without link history"
 echo "   PASS: every assignment has context history; every linked account has link history"
 for view in attendance_invariant_violations schedule_invariant_violations; do
-  N="$(q "$RST_URL" "SELECT count(*) FROM $view;")" || fail "$view could not be read"
+  N="$(oq "$RST_DB" "SELECT count(*) FROM $view;")" || fail "$view could not be read"
   [[ "$N" == "0" ]] || fail "$view reports $N row(s) after migration"
 done
 echo "   PASS: attendance_invariant_violations and schedule_invariant_violations are empty"
 owner_prisma "$RST_DB" migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code >/dev/null \
   || fail "schema drift after migration"
-rs_migrations_current "$RST_URL" "$ROOT/apps/api/prisma/migrations" \
+as_owner "$RST_DB" rs_migrations_current "$(owner_url "$RST_DB")" "$ROOT/apps/api/prisma/migrations" \
   || fail "the migrated database is not up to date with prisma/migrations"
 echo "   PASS: no schema drift; every migration applied with its committed checksum"
 echo "Synthetic TF6-style rehearsal complete (diagnostic only, local, partial S31 workload); both databases and the dump are being removed."

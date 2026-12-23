@@ -176,12 +176,23 @@ NOBYPASSRLS CONNECTION LIMIT 4` with **no password**, and only on PostgreSQL 15 
     run's two scratch databases;
   - the role is registered, OID-recorded and marked like a database (below) and dropped at the
     end.
+  - closing a role ends its sessions and waits for them (a password change, `NOLOGIN` or
+    `VALID UNTIL` alone does not end an established session), and fails the run if a session
+    survives, or if the role owns or holds anything in a database it was not given (for
+    example a large object created through `PUBLIC` connect). Failing to drop a database or
+    role this run created fails the run (exit 1);
+  - the timing rehearsal never connects to its role-owned databases as the operator: after
+    the handover, the seed, counts, dump, restore, `ANALYZE` and checks all run as the owner
+    role, so anything planted there can only run with that role's own privileges;
   - **Limitation:** while a Prisma command runs, its single-use password is visible in that
     process's arguments to other local users. It stops working when the command ends, but
-    until then another local user could connect with it to any database that grants
-    `CONNECT` to `PUBLIC` (detected for sessions still open at close, not prevented). Use the
-    drill only on a machine whose local users are trusted. The rehearsal login needs
-    `CREATEDB` and `CREATEROLE`.
+    until then another local user could log in as that role: as the drift role, with only
+    `REFERENCES` and the `PUBLIC` defaults (it can connect to any database that grants
+    `CONNECT` to `PUBLIC`); as the timing owner role, with full rights in that run's two
+    scratch databases. Use from another database is detected, not prevented. Use the drill
+    only on a disposable server whose local users are trusted; it is not designed for shared
+    hosts or real data. The rehearsal login needs `CREATEDB` and `CREATEROLE` (in practice
+    the local superuser); never grant them to `iok_app` for this drill.
 - **Ownership: only what this run created is ever dropped.**
   - Each run draws a 16-byte (32-hex) token from `/dev/urandom`. The restore target is
     `iok_restore_<token>_test`.
@@ -276,12 +287,17 @@ replica` disables ordinary triggers. The run fails if any `iok.*` or
   - Expired idempotency keys may be deleted by design (P4-D24), so their DELETE probe uses an
     unexpired key.
   - **Which guards are exercised.** The 105 probes exercise behaviour on the tables and events
-    they name (on data sets that have rows for them). Most Phase 2/3 probes are TRUNCATE
+    they name, on data sets that have rows for them: across the seven synthetic data sets, 104
+    are dynamically exercised; the `document_verifications` UPDATE probe is not (no data set
+    has a verification), so that guard is verified structurally only. Most Phase 2/3 probes are TRUNCATE
     only; the PASS lines say which events were probed. Every other pinned trigger and function
     is verified **structurally only**: present, enabled and byte-for-byte unchanged.
-- **Evidence line.** A run ends with `EVIDENCE: COMPLETE for this data set` (exit 0), or
-  `EVIDENCE: INCOMPLETE (diagnostic only)` with its reason (exit 3). Only a complete run, on
-  representative data, is acceptance-quality evidence.
+- **Evidence line.** A full run ends with `EVIDENCE: COMPLETE for this data set` (exit 0:
+  complete evidence for that data set), or `EVIDENCE: INCOMPLETE (diagnostic only)` with its
+  reason (exit 3: partial evidence, not evidence on its own). A `--verify-only` run ends with
+  `EVIDENCE: VERIFY-ONLY` (exit 0): no dump or restore took place, so it is not backup or
+  restore evidence. Only a complete full run, on representative data, is acceptance-quality
+  evidence; on synthetic data it does not pass TF6, B13-5, P4-R4 or any other gate.
 - **`--verify-only`** (`REHEARSAL_SOURCE_URL` and `REHEARSAL_RESTORED_URL`). Runs every
   comparison and check on two existing local `*_test` databases on one server. Nothing is
   dumped, created or dropped except the drift check's single-use role. It is meant for

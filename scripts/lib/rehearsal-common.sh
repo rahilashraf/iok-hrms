@@ -190,10 +190,12 @@ rs_create_db() {
   # A signal arriving now is held until the name is registered, so cleanup cannot miss it.
   local error oid
   RS_IN_CRITICAL=1
-  # The OID is read in the same session, right after this run's own CREATE: cleanup later
-  # requires the database to still be that object, not one recreated under the same name.
+  # The marker and the OID are written and read in the same session, right after this run's
+  # own CREATE and before any held signal is acted on: cleanup later requires the database to
+  # still be that object (not one recreated under the same name) and to carry the marker.
   if oid="$(psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 2>"$RS_REGISTRY.err" \
        <<<"CREATE DATABASE \"$name\"${template:+ TEMPLATE \"$template\"};
+COMMENT ON DATABASE \"$name\" IS '$(rs_marker)';
 SELECT oid FROM pg_database WHERE datname = '$name';")"; then
     echo "$name" >>"$RS_REGISTRY"
     echo "database $name $oid" >>"$RS_REGISTRY.oids"
@@ -201,19 +203,14 @@ SELECT oid FROM pg_database WHERE datname = '$name';")"; then
   else
     RS_IN_CRITICAL=0
     error="$(tr '\n' ' ' <"$RS_REGISTRY.err")"
-    # If the CREATE itself succeeded but the session failed afterwards, the database stays
-    # unregistered: this run never drops it (the safe direction), and the failure is reported.
+    # If the CREATE itself succeeded but the session failed afterwards (e.g. the COMMENT), the
+    # database stays unregistered: this run never drops it (the safe direction), and the
+    # failure is reported.
     rs_signal_pending
     rs_fail "could not create $name: $error"
   fi
-  [[ "$oid" =~ ^[0-9]+$ ]] || rs_fail "internal: no OID for $name"
   rs_signal_pending
-  if ! psql "$RS_ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null <<<"COMMENT ON DATABASE \"$name\" IS '$(rs_marker)';"; then
-    # This run's own CREATE succeeded an instant ago; drop it now rather than leave it unmarked.
-    psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"DROP DATABASE IF EXISTS \"$name\" WITH (FORCE);" \
-      || echo "WARNING: could not drop $name; drop it by hand" >&2
-    rs_fail "could not mark $name as created by this run"
-  fi
+  [[ "$oid" =~ ^[0-9]+$ ]] || rs_fail "internal: no OID for $name"
 }
 rs_owned() { # <name>: registered by this run, still the object it created (OID), and marked
   local marker
@@ -233,7 +230,7 @@ rs_drop_owned() {
     [[ "$(rs_db_count "$name" 2>/dev/null)" == 1 ]] || continue
     if rs_owned "$name"; then
       psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"DROP DATABASE IF EXISTS \"$name\" WITH (FORCE);" \
-        || echo "WARNING: could not drop $name; drop it by hand" >&2
+        || rs_cleanup_failed "could not drop $name, which this run created; drop it by hand"
     else
       echo "WARNING: $name was not dropped: it does not carry this run's ownership marker" >&2
     fi
@@ -251,10 +248,18 @@ rs_signal_pending() {
 }
 rs_install_traps() { # <cleanup-function> (it should call rs_drop_owned, then rs_drop_owned_roles)
   # shellcheck disable=SC2064
-  trap "trap '' INT TERM HUP; $1" EXIT
+  trap "trap '' INT TERM HUP; $1; rs_cleanup_status" EXIT
   trap 'rs_on_signal INT' INT
   trap 'rs_on_signal TERM' TERM
   trap 'rs_on_signal HUP' HUP
+}
+
+# Cleanup that could not remove something this run created fails the run (exit 1), whatever
+# the run's result was: a leftover is never reported as a clean pass.
+RS_CLEANUP_FAILED=0
+rs_cleanup_failed() { echo "FAIL (cleanup): $*" >&2; RS_CLEANUP_FAILED=1; }
+rs_cleanup_status() { # last in the EXIT trap; without an exit here, the run's own status stands
+  if ((RS_CLEANUP_FAILED)); then exit 1; fi
 }
 
 # rs_connected <url> <expected-name>: the server answered for exactly that database.
@@ -315,6 +320,7 @@ rs_create_role() { # <name>: exits 1 unless this run created the role (NOLOGIN, 
   RS_IN_CRITICAL=1
   if oid="$(psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 2>"$RS_REGISTRY.err" \
        <<<"CREATE ROLE \"$name\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 4 PASSWORD NULL;
+COMMENT ON ROLE \"$name\" IS '$(rs_marker)';
 SELECT oid FROM pg_roles WHERE rolname = '$name';")"; then
     echo "$name" >>"$RS_REGISTRY.roles"
     echo "role $name $oid" >>"$RS_REGISTRY.oids"
@@ -326,9 +332,6 @@ SELECT oid FROM pg_roles WHERE rolname = '$name';")"; then
   fi
   rs_signal_pending
   [[ "$oid" =~ ^[0-9]+$ ]] || rs_fail "internal: no OID for role $name"
-  psql "$RS_ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null <<<"COMMENT ON ROLE \"$name\" IS '$(rs_marker)';" \
-    || { psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"DROP ROLE IF EXISTS \"$name\";" || true
-         rs_fail "could not mark role $name as created by this run"; }
 }
 rs_role_uses_db() { echo "$1 $2" >>"$RS_REGISTRY.role-databases"; } # <role> <db>: grants to revoke
 rs_passfile_without() { # <role>: rewrite the password file without that role's lines
@@ -371,10 +374,33 @@ rs_role_close() {
   elsewhere="$(psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 -v name="$name" -v dbs="$RS_ROLE_OPEN_DBS" \
     <<<"SELECT coalesce(string_agg(DISTINCT datname, ' '), '') FROM pg_stat_activity WHERE usename = :'name' AND NOT (datname = ANY (string_to_array(:'dbs', ' ')));")" \
     || rs_fail "could not check the sessions of role $name"
-  psql "$RS_ADMIN_URL" -qAtX -v name="$name" >/dev/null 2>&1 \
-    <<<"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = :'name';" || true
+  rs_role_end_sessions "$name" || rs_fail "could not end every session of role $name"
   RS_ROLE_OPEN_DBS=""
   [[ -z "$elsewhere" ]] || rs_fail "single-use role $name was connected to another database ($elsewhere) while it was open"
+  elsewhere="$(rs_role_objects_elsewhere "$name")" || rs_fail "could not check the objects of role $name"
+  [[ -z "$elsewhere" ]] || rs_fail "single-use role $name owns or holds objects in a database it was not given ($elsewhere)"
+}
+# rs_role_end_sessions <role>: terminates every session of the role and waits until none is
+# left. Login checks (NOLOGIN, no password, VALID UNTIL) do not end established sessions, so
+# this is what ends them; an error (e.g. no privilege to terminate) or a survivor fails.
+rs_role_end_sessions() {
+  local left
+  psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 -v name="$1" >/dev/null \
+    <<<"SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = :'name';" || return 1
+  left="$(psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 -v name="$1" \
+    <<<"SELECT count(*) FROM pg_stat_activity WHERE usename = :'name';")" || return 1
+  [[ "$left" == 0 ]]
+}
+# rs_role_objects_elsewhere <role>: databases, other than those recorded for the role with
+# rs_role_uses_db, in which it owns objects or holds privileges (pg_shdepend; large objects
+# included), e.g. something left behind through PUBLIC CONNECT on another database.
+rs_role_objects_elsewhere() {
+  local given=""
+  [[ -f "$RS_REGISTRY.role-databases" ]] && given="$(awk -v r="$1" '$1 == r { print $2 }' "$RS_REGISTRY.role-databases" | tr '\n' ' ')"
+  psql "$RS_ADMIN_URL" -qAtX -v ON_ERROR_STOP=1 -v name="$1" -v dbs="$given" \
+    <<<"SELECT coalesce(string_agg(DISTINCT d.datname, ' '), '') FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid
+  WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid = (SELECT oid FROM pg_roles WHERE rolname = :'name')
+    AND NOT (d.datname = ANY (string_to_array(:'dbs', ' ')));"
 }
 rs_role_owned() { # registered by this run, still the role it created (OID), and marked
   local marker
@@ -391,17 +417,18 @@ rs_drop_role() { # <name>: close it, revoke its grants in the databases it used,
     echo "WARNING: role $name was not dropped: it is not the role this run created and marked" >&2
     return 0
   fi
-  psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"ALTER ROLE \"$name\" NOLOGIN PASSWORD NULL;" || true
-  psql "$RS_ADMIN_URL" -qAtX -v name="$name" >/dev/null 2>&1 \
-    <<<"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = :'name';" || true
+  psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"ALTER ROLE \"$name\" NOLOGIN PASSWORD NULL;" \
+    || rs_cleanup_failed "could not disable role $name"
+  rs_role_end_sessions "$name" 2>/dev/null || rs_cleanup_failed "could not end every session of role $name"
   if [[ -f "$RS_REGISTRY.role-databases" ]]; then
     while read -r role db; do
       [[ "$role" == "$name" && "$(rs_db_count "$db" 2>/dev/null)" == 1 ]] || continue
-      psql "${RS_ADMIN_URL%/*}/$db" -qX >/dev/null 2>&1 <<<"DROP OWNED BY \"$name\";" || true
+      psql "${RS_ADMIN_URL%/*}/$db" -qX -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<<"DROP OWNED BY \"$name\";" \
+        || rs_cleanup_failed "could not drop the objects of role $name in $db"
     done <"$RS_REGISTRY.role-databases"
   fi
-  psql "$RS_ADMIN_URL" -qX >/dev/null 2>&1 <<<"DROP ROLE IF EXISTS \"$name\";" \
-    || echo "WARNING: could not drop role $name; drop it by hand" >&2
+  psql "$RS_ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<<"DROP ROLE IF EXISTS \"$name\";" \
+    || rs_cleanup_failed "could not drop role $name, which this run created (objects elsewhere?); drop it by hand"
 }
 rs_drop_owned_roles() {
   local name

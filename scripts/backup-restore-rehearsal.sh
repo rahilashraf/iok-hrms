@@ -936,4 +936,9 @@ if [[ -n "$CORE_EMPTY" || "$PINS_OVERRIDDEN" == 1 ]]; then
   fi
   exit 3
 fi
+if [[ "$MODE" != full ]]; then
+  # Guards, pins and probes on an existing database: no dump or restore took place.
+  echo "EVIDENCE: VERIFY-ONLY (guards, pins and probes checked; no dump or restore was performed, so this is not backup or restore evidence; $OTHER_EMPTY_COUNT non-core attendance probe(s) not exercised, listed above)"
+  exit 0
+fi
 echo "EVIDENCE: COMPLETE for this data set ($OTHER_EMPTY_COUNT non-core attendance probe(s) not exercised, listed above)"

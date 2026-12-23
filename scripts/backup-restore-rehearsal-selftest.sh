@@ -311,7 +311,7 @@ else
 fi
 copy_of clean
 CLEAN_URL="$(secret_url "$COPY_DB")"
-expect "verify-only on an untouched copy passes" 0 "Verification complete" p2 "$SEC_URL" "$CLEAN_URL" --verify-only
+expect "verify-only on an untouched copy passes, labelled not backup evidence" 0 "EVIDENCE: VERIFY-ONLY" p2 "$SEC_URL" "$CLEAN_URL" --verify-only
 expect "verify-only again: the probes changed nothing" 0 "Verification complete" p3 "$SEC_URL" "$CLEAN_URL" --verify-only
 
 echo "O. Database ownership (subshells sourcing scripts/lib/rehearsal-common.sh)"
@@ -388,6 +388,31 @@ owner_shell "$ROLE_HOST
   wait; rs_drop_owned_roles; echo DONE"
 check "a single-use role used on another database while open fails the run" \
   eval '[[ "$OWNER_OUT" == *"was connected to another database (postgres)"* && "$OWNER_OUT" != *CLOSED-QUIETLY* && "$OWNER_OUT" == *DONE* ]] && ! role_exists "$OWN_ROLE"'
+# Login checks do not end an established session; closing the role must end it, and wait.
+owner_shell "$ROLE_HOST
+  rs_create_role $OWN_ROLE; rs_role_open SH $OWN_ROLE postgres
+  psql '$ROLE_LOGIN/postgres' -qAtX <<<'SELECT pg_sleep(30);' >/dev/null 2>&1 & bg=\$!
+  for i in \$(seq 50); do [[ \"\$(psql \"\$RS_ADMIN_URL\" -qAtX <<<\"SELECT count(*) FROM pg_stat_activity WHERE usename = '$OWN_ROLE';\")\" == 1 ]] && break; sleep 0.1; done
+  echo \"CONNECTED=\$(psql \"\$RS_ADMIN_URL\" -qAtX <<<\"SELECT count(*) FROM pg_stat_activity WHERE usename = '$OWN_ROLE';\")\"
+  rs_role_close $OWN_ROLE && echo CLOSED
+  echo \"LEFT=\$(psql \"\$RS_ADMIN_URL\" -qAtX <<<\"SELECT count(*) FROM pg_stat_activity WHERE usename = '$OWN_ROLE';\")\"
+  wait \$bg || echo SESSION-ENDED
+  rs_drop_owned_roles; echo DONE"
+check "closing a single-use role ends its established sessions before returning" \
+  eval '[[ "$OWNER_OUT" == *CONNECTED=1* && "$OWNER_OUT" == *CLOSED* && "$OWNER_OUT" == *LEFT=0* && "$OWNER_OUT" == *SESSION-ENDED* && "$OWNER_OUT" == *DONE* ]] && ! role_exists "$OWN_ROLE"'
+# Something left behind in a database the role was not given (here a large object in postgres,
+# reachable through PUBLIC CONNECT) fails the close, and the role then cannot be dropped: that
+# also fails the run instead of a warning.
+owner_shell "$ROLE_HOST
+  rs_install_traps 'rs_drop_owned_roles'
+  rs_create_role $OWN_ROLE; rs_role_open SH $OWN_ROLE postgres
+  psql '$ROLE_LOGIN/postgres' -qAtX <<<'SELECT lo_create(0);' >/dev/null && echo PLANTED
+  ( rs_role_close $OWN_ROLE ) && echo CLOSED-QUIETLY
+  exit 0"
+check "a single-use role that leaves an object in another database fails the close and the run (exit 1)" \
+  eval '[[ "$OWNER_CODE" == 1 && "$OWNER_OUT" == *PLANTED* && "$OWNER_OUT" == *"owns or holds objects in a database it was not given (postgres)"* && "$OWNER_OUT" != *CLOSED-QUIETLY* && "$OWNER_OUT" == *"FAIL (cleanup): could not drop role $OWN_ROLE"* ]] && role_exists "$OWN_ROLE"'
+psql "$ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null <<<"SELECT lo_unlink(l.oid) FROM pg_largeobject_metadata l JOIN pg_roles r ON r.oid = l.lomowner WHERE r.rolname = '$OWN_ROLE'; DROP ROLE \"$OWN_ROLE\";"
+check "the self-test removed that large object and role" eval '! role_exists "$OWN_ROLE"'
 OID_NAME="iok_st_${FOREIGN_TOKEN}_oid_test"
 echo "$OID_NAME" >>"$FOREIGN_LIST"
 owner_shell "rs_create_db $OID_NAME
@@ -399,6 +424,16 @@ check "a database dropped and recreated under a registered name with the visible
 owner_shell "rs_install_traps true; RS_IN_CRITICAL=1; kill -TERM \$\$; echo HELD; RS_IN_CRITICAL=0; rs_signal_pending; echo NOT-REACHED"
 check "a signal during database or role creation is held until registration, then ends the run (143)" \
   eval '[[ "$OWNER_CODE" == 143 && "$OWNER_OUT" == *HELD* && "$OWNER_OUT" != *NOT-REACHED* ]]'
+# A signal held while CREATE DATABASE / CREATE ROLE runs is acted on as soon as the object is
+# registered: the object must already carry its marker then, or cleanup refuses to drop it.
+HELD_DB="iok_st_${FOREIGN_TOKEN}_held_test"; HELD_ROLE="iok_st_${FOREIGN_TOKEN}_held"
+echo "$HELD_DB" >>"$FOREIGN_LIST"; echo "$HELD_ROLE" >>"$FOREIGN_LIST.roles"
+owner_shell "rs_install_traps 'rs_drop_owned; rs_drop_owned_roles'; RS_PENDING_SIGNAL=TERM; rs_create_db $HELD_DB; echo NOT-REACHED"
+check "a signal held during CREATE DATABASE ends the run (143) and its cleanup drops the new database" \
+  eval '[[ "$OWNER_CODE" == 143 && "$OWNER_OUT" != *NOT-REACHED* && "$OWNER_OUT" != *"does not carry"* ]] && ! db_exists "$HELD_DB"'
+owner_shell "rs_install_traps 'rs_drop_owned; rs_drop_owned_roles'; RS_PENDING_SIGNAL=INT; rs_create_role $HELD_ROLE; echo NOT-REACHED"
+check "a signal held during CREATE ROLE ends the run (130) and its cleanup drops the new role" \
+  eval '[[ "$OWNER_CODE" == 130 && "$OWNER_OUT" != *NOT-REACHED* && "$OWNER_OUT" != *"not the role this run created"* ]] && ! role_exists "$HELD_ROLE"'
 owner_shell "printf 'NODE_ENV=test\\nexport PGHOST=db.example.com\\n' >\"\$RS_DIR/env\"; rs_check_dotenv \"\$RS_DIR/env\"; echo PASSED"
 check "a libpq override in apps/api/.env (which Prisma loads) is refused" \
   eval '[[ "$OWNER_CODE" == 2 && "$OWNER_OUT" == *PGHOST* && "$OWNER_OUT" != *PASSED* ]]'
