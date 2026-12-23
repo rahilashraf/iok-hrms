@@ -4,11 +4,17 @@
 -- Runs on a disposable local *_test database migrated only up to the last migration BEFORE
 -- the attendance migrations (20261124120000_notifications), i.e. the state a database would
 -- be in before Phase 4 is deployed onto it. SYNTHETIC DATA ONLY: generated names, example.test
--- addresses, no credentials. Volumes follow S31 (TEST-AND-ACCEPTANCE-PLAN §5, as seeded by
--- apps/api/test/s31-acceptance.perf-spec.ts): 400 Persons, 20 programs, 800 assignments,
--- 1,500 templates, about 995,000 duties with their revisions, 2,000 overlap authorizations;
--- plus 400 linked accounts (the account-link history backfill) and 200,000 audit events
--- (the audit_events column and foreign key the attendance migrations add).
+-- addresses, no credentials.
+--
+-- PARTIAL S31 workload (review finding M5). It represents these S31 volumes
+-- (TEST-AND-ACCEPTANCE-PLAN §5, as seeded by apps/api/test/s31-acceptance.perf-spec.ts):
+-- 400 Persons, 20 programs, 800 assignments, 1,500 templates, about 995,000 duties with their
+-- revisions, and 2,000 overlap authorizations. It does NOT seed S31's 10,000 coverage
+-- requests, 12,000 coverage assignments, four published weeks per program (publications and
+-- their items) or their notifications. It ADDS what S31 does not have, because the attendance
+-- migrations touch it: 401 accounts (400 linked, for the account-link history backfill) and
+-- 200,000 audit events (for the audit_events column and foreign key those migrations add).
+-- Timings measured on it are diagnostic only; the full S31 workload is its own roadmap batch.
 --
 -- As in the S31 performance spec, the schedule and overlap guards are disabled only while the
 -- bulk rows are inserted (they validate one interactive change at a time) and re-enabled before

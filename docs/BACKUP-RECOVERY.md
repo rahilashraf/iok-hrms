@@ -63,8 +63,21 @@ age --recipient "<IOK backup public key>" --output iok-hrms-<stamp>.dump.age iok
 
 ### Restore drill (implemented; rehearsed)
 
-`scripts/backup-restore-rehearsal.sh <source-url>` (`pnpm ops:backup-rehearsal`) does the
-following, and only accepts a **local `*_test` database**:
+`scripts/backup-restore-rehearsal.sh` (`pnpm ops:backup-rehearsal`) works only on
+**disposable local `*_test` databases**. The connection URL is passed in the environment,
+because process arguments are visible to every user of the machine:
+
+```bash
+REHEARSAL_SOURCE_URL='postgresql://user:password@127.0.0.1:5432/iok_example_test' pnpm ops:backup-rehearsal
+```
+
+A URL without a password may be given as an argument instead; one with a password is refused
+there. Exit status: **0** passed, and evidence for this data set; **1** failed; **2** refused
+before any database was changed; **3** passed only as a diagnostic (see
+`--allow-empty-attendance` and pin overrides below), **not** evidence; 130/143/129 on
+INT/TERM/HUP.
+
+The drill does the following:
 
 1. **Fingerprint the source:**
    - migrations (count and last name);
@@ -84,8 +97,8 @@ following, and only accepts a **local `*_test` database**:
      and checksums), and idempotency keys;
    - checksums of the permission catalogue, role-permission links and grants;
    - the constraint count and the trigger names.
-2. **Dump and restore.** `pg_dump --format=custom` to a private (0600) file, then `pg_restore`
-   into a new database.
+2. **Dump and restore.** `pg_dump --format=custom` into a private (0700) temporary directory,
+   then `pg_restore` into a new database that this run creates.
 3. **Compare.** Fingerprint the restore and compare it with the source.
 4. **Check the restored database:**
    - the audit log still rejects UPDATE and DELETE;
@@ -103,90 +116,257 @@ following, and only accepts a **local `*_test` database**:
      position-deactivation triggers are present (Batch 2.4);
    - the account-link unique index and guard trigger and the `ACCOUNT_UNLINKED` revocation
      reason are present (Batch 2.5);
-   - there is no schema drift (`prisma migrate diff`);
-   - `prisma migrate status` reports it up to date.
-5. **Clean up.** Drop the restored database and delete the dump.
+   - there is no schema drift (`prisma migrate diff`, run as a single-use catalogue-only role;
+     see below);
+   - every migration in `prisma/migrations` is applied, finished, not rolled back, and has the
+     checksum of its `migration.sql`, and no unfinished migration exists (read from
+     `_prisma_migrations` with `psql`; this replaces `prisma migrate status`, which needs the
+     password in its process arguments).
+5. **Clean up.** Drop only what this run created (below) and delete the private directory.
+   The source is digested again and must be unchanged.
 
 #### Phase 4 attendance, kiosk and PIN coverage (PR-2)
 
-PR-2 extends the drill. Nothing above was removed or weakened.
+PR-2 extends the drill. Nothing above was removed or weakened. The PR #76 corrective
+follow-up replaced several mechanisms; this section describes the current behaviour.
 
-- **Fail-closed target guard, before any database is touched.**
-  - The source must be a local (`localhost`, `127.0.0.1` or `::1`) `*_test` database. The
-    script checks the URL itself and also runs `apps/api/scripts/test-database-guard.ts`
-    (production-like `NODE_ENV`, Railway variables and hosts, and `host=`/`hostaddr=`
-    overrides are refused). `TEST_DATABASE_ALLOWED_HOSTS` is ignored here.
-  - `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` are refused, and the connected database
-    name is confirmed.
-  - The restore target is a new random `iok_restore_<time>_<hex>_test` name. It must not
-    exist yet. Cleanup drops it only if this run created it.
+- **One fail-closed target validation for all three scripts** (drill, self-test, timing
+  rehearsal; `scripts/lib/rehearsal-common.sh`), before any database is touched:
+  - one strict grammar, `postgres[ql]://user[:password]@host[:port]/name`. Query strings,
+    fragments, whitespace, a second `@` and unknown characters are refused, so no URL
+    parameter (`host=`, `hostaddr=`, `dbname=`, `service=`, `options=` …) can redirect a
+    connection. Connection strings are then rebuilt from the parsed parts;
+  - the host must be `localhost`, `127.0.0.1` or `[::1]`. IPv6 `[::1]` is accepted by the
+    grammar and the project guard; it was not exercised end to end in the PR #76 runs, which
+    used IPv4;
+  - the name must match `^[a-z][a-z0-9_]*_test$` (at most 63 characters);
+  - the project guard `apps/api/scripts/test-database-guard.ts` must also accept it
+    (production-like `NODE_ENV`, Railway variables and hosts are refused;
+    `TEST_DATABASE_ALLOWED_HOSTS` is ignored here);
+  - libpq environment overrides are refused: `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`,
+    `PGSERVICE`, `PGSERVICEFILE`, `PGSYSCONFDIR`, `PGOPTIONS`, `PGTARGETSESSIONATTRS`,
+    `PGLOADBALANCEHOSTS`. They are also refused in `apps/api/.env`, which Prisma's config
+    loads;
+  - a password that percent-decodes to a control character (which would split the password
+    file) is refused;
+  - after connecting, `current_database()` must equal the expected name. For the restore
+    target that is the name this run generated, not anything derived from input;
+  - source and restore must be distinct databases on the same server before anything is
+    restored;
   - `pg_dump` must be at least the server's major version. A PostgreSQL 17 server needs a 17
     client.
-- **Attendance, kiosk and PIN fingerprint (printed).** For each of the 33 attendance, kiosk
-  and PIN tables: a row count and a checksum over every row without its secret columns.
-  Secret columns are PIN hashes, enrollment and rotation code hashes, device public keys,
-  nonce and token hashes, attendance-number HMACs, source addresses and security-event
-  details. Also: PIN, kiosk, event-type and session-status summaries, and an audit-log
-  checksum.
+- **Credentials.** No password is passed in a process argument by these scripts. Passwords go
+  into a 0600 `PGPASSFILE` in the private directory, and every client gets a passwordless URL.
+  Prisma 7 passes its datasource URL, password included, in the schema engine's arguments, so
+  Prisma is never given the operator's password. It runs as a **single-use role** instead:
+  - name `iok_rs_<run token>_drift` (drift check) or `iok_tf6_<run token>_owner` (timing
+    rehearsal), created `NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION
+NOBYPASSRLS CONNECTION LIMIT 4` with **no password**, and only on PostgreSQL 15 or later
+    (earlier versions let every role create objects in `public`);
+  - for each Prisma command (and the timing rehearsal's `pg_restore`) the role is opened: a
+    fresh random password, `LOGIN`, `VALID UNTIL` 15 minutes ahead. Right after the command it
+    is closed again: `NOLOGIN`, `PASSWORD NULL`, its sessions ended. A password read from a
+    process list during one command therefore stops working when the command ends;
+  - closing fails the run if the role was connected to any database other than the one it was
+    opened for (every role can connect to databases that grant `CONNECT` to `PUBLIC`);
+  - the SQL that sets the password carries only its SCRAM-SHA-256 verifier, never the
+    password, so it cannot reach a server log;
+  - the drift role is granted only `REFERENCES` on the restored tables (enough for
+    introspection; it cannot read rows or create objects). The timing role owns only that
+    run's two scratch databases;
+  - the role is registered, OID-recorded and marked like a database (below) and dropped at the
+    end.
+  - **Limitation:** while a Prisma command runs, its single-use password is visible in that
+    process's arguments to other local users. It stops working when the command ends, but
+    until then another local user could connect with it to any database that grants
+    `CONNECT` to `PUBLIC` (detected for sessions still open at close, not prevented). Use the
+    drill only on a machine whose local users are trusted. The rehearsal login needs
+    `CREATEDB` and `CREATEROLE`.
+- **Ownership: only what this run created is ever dropped.**
+  - Each run draws a 16-byte (32-hex) token from `/dev/urandom`. The restore target is
+    `iok_restore_<token>_test`.
+  - `rs_create_db` refuses a name that already exists and fails the run immediately if
+    `CREATE DATABASE` fails. Only then does it record the name, and the OID read in the same
+    session, in registry files in the private directory (which subshells share), and set
+    `COMMENT ON DATABASE` to `iok-rehearsal-owner:<token>`.
+  - Cleanup drops a database only if it is in this run's registry, **still has the recorded
+    OID** (so one dropped and recreated under the same name, even with a copied marker, is
+    not dropped), **and** carries this run's marker. No name prefix or pattern is ever enough.
+    Other databases, including concurrent runs' and unrelated ones, are left alone. Roles
+    follow the same rules.
+  - Cleanup runs on exit and on INT, TERM and HUP. A signal that arrives while a database or
+    role is being created is held until it is registered; otherwise it is acted on after the
+    current database command returns. **`SIGKILL` cannot be trapped**: a killed run can
+    leave its restore database, its single-use role and its private directory
+    (`iok-rehearsal.*` under `REHEARSAL_TMPDIR`, `TMPDIR` or `/tmp`). Their names carry the
+    run token; check the marker comment and remove them by hand.
+- **Attendance, kiosk and PIN fingerprint (printed).** For each of the attendance, kiosk and
+  PIN tables: a row count and a checksum over every row without its secret columns. Secret
+  columns are PIN hashes, enrollment and rotation code hashes, device public keys, nonce and
+  token hashes, attendance-number HMACs, source addresses and security-event details. Also:
+  PIN, kiosk, event-type and session-status summaries, and an audit-log checksum.
 - **Unprinted row digest of every table.** Secret columns are included, so a corrupted PIN
-  hash or device key fails. Only the names of tables that differ are printed. The source is
+  hash or device key fails. Only the names of tables that differ are printed. Table names
+  must be plain lower-case identifiers (anything else fails, so a crafted name cannot inject
+  SQL). The source is
   digested again after the dump, so a concurrent write is reported as such, not as a restore
-  defect.
-- **Schema catalogue fingerprint.** Tables, columns, constraints (validated), foreign keys,
-  indexes (valid), triggers (enabled), views, functions, enums, row-level-security policies,
-  extensions and sequences. Definitions are normalised for cast re-deparsing only.
-- **Required objects.** These must be present, enabled and valid after the restore:
-  - 106 attendance, kiosk and PIN guard triggers;
-  - the exclusion, check and foreign-key constraints that carry the invariants;
-  - the unique indexes;
-  - the `attendance_invariant_violations` view.
-- **Invariant view.** `attendance_invariant_violations` must be empty. A failure prints only
-  the count and the invariant codes.
-- **Append-only probes.** There are 69 behavioural probes (TRUNCATE, DELETE, UPDATE of a row
-  and forbidden column changes, including removing a PIN or lowering its version). All run
-  in one transaction that is always rolled back. A probe passes only when a guard function
-  raised the refusal.
-  - A core table with no row to probe fails the run.
-  - `--allow-empty-attendance` turns that failure into a note. The run is then not evidence.
+  defect. After the probes, the restore's digest must equal its digest before them.
+- **Schema catalogue comparison** (`scripts/lib/catalogue-canonical.mjs`). Sixteen categories
+  are compared object by object: schemas, relations, types, columns, constraints (with
+  validation state), foreign keys, indexes (with validity), triggers (with enabled state),
+  views, rules, functions (full `pg_get_functiondef`), enums, row-level-security policies,
+  extensions, sequences and event triggers. A difference prints the category and object key.
+  Definitions are compared **exactly**, except for two re-deparsings that PostgreSQL 17 was
+  measured to produce on restore. Both are applied to **constraints only**; every other
+  category is compared exactly as printed:
+  1. a `varchar` literal list printed `ANY ((ARRAY['a'::character varying, …])::text[])` by a
+     migration is re-deparsed after a restore as `ANY (ARRAY[('a'::character varying)::text,
+…])`. The first form is rewritten into the second, only for a list of plain literals and
+     only where the list itself is outside every string literal and quoted identifier;
+  2. a left-nested conjunction `(((a) AND (b)) AND (c))` is re-deparsed as
+     `((a) AND (b) AND (c))`. A nested conjunction is flattened only when every operand of
+     both levels is a complete parenthesised group, outside string literals and quoted
+     identifiers.
+
+  Nothing else is normalised: parentheses, whitespace, casts, literals, operator precedence,
+  `AND`/`OR`, `NOT`, `ANY`/`ALL` and list contents all count. The canonicaliser has its own
+  self-test (`node scripts/lib/catalogue-canonical.mjs --self-test`) with must-differ and
+  must-equal cases, including a weakened `timed_sessions_interval_check` and list-shaped text
+  inside a literal or a quoted identifier.
+
+- **Pinned guards** (`scripts/lib/rehearsal-guard-pins.tsv`). The migrated schema's 269
+  non-internal triggers, its 148 functions (every non-extension function in `public`: trigger
+  functions and the helpers they call) and its 2 views are pinned: triggers by table, name,
+  function, events and an MD5 of their definition; functions by name and argument types and an
+  MD5 of `pg_get_functiondef`; views by an MD5 of their definition. After the restore the set
+  must be **exactly** the pinned one: each pinned object present, enabled (`O`) and unchanged,
+  and no unpinned trigger, function or view (an extra trigger that fires after a guard and
+  rewrites the row fails, even when it is in both databases). Regenerate the file only after a
+  reviewed migration changes one of them:
+  `REHEARSAL_SOURCE_URL=<freshly migrated *_test> scripts/backup-restore-rehearsal.sh --print-guard-pins > scripts/lib/rehearsal-guard-pins.tsv`,
+  and review the diff. `REHEARSAL_GUARD_PINS_FILE` overrides the file for the self-test only;
+  a run with an override always exits 3 (not evidence).
+- **Guard-bypass settings.** Guards honour `iok.*` switches, and `session_replication_role =
+replica` disables ordinary triggers. The run fails if any `iok.*` or
+  `session_replication_role` setting is preset (`ALTER DATABASE … SET` or `ALTER ROLE … SET`)
+  for the restored database or for any role, or is in effect in the checking session.
+- **Required objects.** The exclusion, check and foreign-key constraints that carry the
+  invariants, the unique indexes, and both `attendance_invariant_violations` and
+  `schedule_invariant_violations` views must be present and valid.
+- **Invariant views.** Both views must be empty. A failure prints only the count and the
+  invariant codes.
+- **Behavioural probes: 105 in total.** 69 attendance, kiosk and PIN probes and 36 Phase 2
+  and 3 probes (audit log, organization, legal employer, Persons, workforce, supervision,
+  documents and schedules): TRUNCATE, DELETE, UPDATE of a row, and forbidden column changes
+  such as removing a PIN or lowering its version. They run in one transaction that is always
+  rolled back, each in its own subtransaction.
+  - The run fails unless `session_replication_role` is `origin`, because `replica` silently
+    disables ordinary triggers.
+  - Inside each probe's subtransaction, user triggers on **every other table** are disabled,
+    so a refusal cannot come from a child table (for example through a cascading TRUNCATE).
+    The subtransaction rollback re-enables them.
+  - A probe passes only when the refusal was raised by the function of an **enabled trigger
+    on the probed table for the probed event**. A same-named no-op trigger, a trigger with
+    `WHEN (false)`, or a refusal from another table's guard is reported as `MISATTRIBUTED`,
+    `ACCEPTED` or `ERROR`, and fails. A refusal shows that the table's guard refused that
+    change, not which rule inside the guard did; the rules themselves are covered by the
+    function pins.
+  - A core table with no row to probe fails the run. `--allow-empty-attendance` turns that
+    failure into a note and the run exits 3: not evidence.
   - Expired idempotency keys may be deleted by design (P4-D24), so their DELETE probe uses an
     unexpired key.
-- **`--verify-only <source> <restored>`.** Runs every comparison and check on two existing
-  local `*_test` databases. Nothing is created or dropped. It is meant for disposable copies.
+  - **Which guards are exercised.** The 105 probes exercise behaviour on the tables and events
+    they name (on data sets that have rows for them). Most Phase 2/3 probes are TRUNCATE
+    only; the PASS lines say which events were probed. Every other pinned trigger and function
+    is verified **structurally only**: present, enabled and byte-for-byte unchanged.
+- **Evidence line.** A run ends with `EVIDENCE: COMPLETE for this data set` (exit 0), or
+  `EVIDENCE: INCOMPLETE (diagnostic only)` with its reason (exit 3). Only a complete run, on
+  representative data, is acceptance-quality evidence.
+- **`--verify-only`** (`REHEARSAL_SOURCE_URL` and `REHEARSAL_RESTORED_URL`). Runs every
+  comparison and check on two existing local `*_test` databases on one server. Nothing is
+  dumped, created or dropped except the drift check's single-use role. It is meant for
+  disposable copies, because it does touch the restored database: the drift role's
+  `REFERENCES` grants are added and then revoked (`DROP OWNED BY`), and the probes take
+  `ACCESS EXCLUSIVE` locks on every table with triggers. Their row changes are rolled back;
+  sequence advances would not be (no current guard advances a sequence, and sequences are not
+  in the row digest).
 
 **Synthetic data sets.** The attendance integration specs build complete synthetic attendance
-data in scratch databases and normally drop them. Set `IOK_KEEP_SCRATCH_DATABASES=1` (off by
-default; local only) to keep them, then pass a kept database to the drill. Drop the kept
-databases afterwards. They are disposable and synthetic, but they accumulate.
+data in scratch databases and normally drop them. `IOK_KEEP_SCRATCH_DATABASES=1` keeps them,
+so a kept database can be passed to the drill.
 
-**Self-test.** `scripts/backup-restore-rehearsal-selftest.sh <source> [more sources]`
-(`pnpm ops:backup-rehearsal-selftest`) proves that the drill cannot pass falsely:
+- The safe default is **off**: scratch databases are dropped. CI never sets it.
+- Use it only locally, on a disposable server. The kept databases are synthetic, but they
+  accumulate (one per spec run) and are never dropped automatically. Drop them by hand
+  afterwards.
 
-- every guard refusal exits 2 and creates nothing;
-- full rehearsals pass on each data set, and every probe is refused on at least one data set;
-- a missing, corrupted or inconsistent restore fails. The defects include lost rows, changed
-  rows, corrupted secret columns, a lost table, trigger, index, foreign key, constraint or
-  view, a disabled trigger, and an empty restore. Defects present on both sides are caught
-  by the absolute checks: missing guards, a neutralised guard function, and a K2 invariant
-  violation;
-- no secret value from the source appears in any output;
-- every database copy it made is dropped.
+**Self-test.** `scripts/backup-restore-rehearsal-selftest.sh` (`pnpm
+ops:backup-rehearsal-selftest`) takes the data sets in `REHEARSAL_SOURCE_URLS`
+(space-separated), or passwordless URLs as arguments, and proves that the drill cannot pass
+falsely:
+
+- **refusals:** every unsafe target (remote host, non-`_test` name, query string, fragment,
+  extra `@`, environment override, a password argument, the same source and restore, and
+  others) exits 2 and runs no database tool. The same applies to the self-test and the timing
+  rehearsal;
+- **positive runs:** a full rehearsal passes with complete evidence on the first data set and
+  exits 0 or 3, consistently with its evidence line, on the others. Every one of the 69
+  attendance probes and 35 of the 36 Phase 2/3 probes is refused on at least one data set.
+  The exception is the `document_verifications` UPDATE probe: none of the seven data sets has
+  a document verification, so that guard is verified structurally only (a NOTE says so);
+- **ownership:** pre-existing name collisions, a forged registry entry, a marker without a
+  registry entry, a database dropped and recreated under a registered name with the visible
+  marker, failed creation, registration from a subshell, a signal held during creation, two
+  concurrent rehearsals with unrelated database churn, and SIGTERM, SIGINT and a double
+  SIGTERM during the run. An unrelated sentinel database is unchanged afterwards. Single-use
+  roles: collisions and forgeries, no login until opened, an old password refused once closed,
+  and use on another database while open failing the run;
+- **false-pass regressions:** same-named no-op TRUNCATE triggers, a `WHEN (false)` trigger,
+  an emptied guard function and a no-op parent guard masked by a child guard's cascade, each
+  tested with the default pins and again with regenerated pins, so the probe engine alone must
+  catch it; and, caught by the pins and settings checks, `session_replication_role = replica`,
+  an extra trigger that rewrites a PIN after its guard, an extra function, an invariant view
+  that can never report, and an `iok.*` bypass switch preset for the database or for a role;
+- **catalogue regressions:** a constraint change of operator precedence, `AND`/`OR`, a cast,
+  literal whitespace, a list or list-shaped text inside a literal, and a weakened interval
+  check, each present on one side only, must fail; an identical constraint on both sides must
+  not;
+- **defects:** a missing, corrupted or inconsistent restore fails (lost or changed rows,
+  corrupted secret columns, a lost table, trigger, index, foreign key, constraint or view, a
+  disabled trigger, a changed function, an empty restore). Defects present on both sides are
+  caught by the absolute checks: missing guards, a neutralised guard function, and a K2
+  invariant violation;
+- **exposure:** the operator password (decoded and as written) appears in no sampled process
+  arguments and in no wrapped `psql`, `pg_dump`, `pg_restore` or `node` arguments (a source
+  without a password fails this section rather than skipping it); no secret value from the
+  source (including source addresses, audit IPs and security-event details) appears in any
+  output; a crafted source table name is refused;
+- **cleanup:** every database and role it created is dropped, no database or role carrying a
+  rehearsal marker is left on the server (in any mode), the sources are unchanged, and no
+  private directory is left.
 
 It works on `CREATE DATABASE … TEMPLATE` copies and never changes the sources.
 
-**TF6-style synthetic migration timing.** `scripts/attendance-migration-timing-rehearsal.sh
-<local *_test url>` (`pnpm ops:attendance-migration-timing`) does the following:
+**TF6-style synthetic migration timing.** `scripts/attendance-migration-timing-rehearsal.sh`
+(`pnpm ops:attendance-migration-timing`; `REHEARSAL_BASE_URL=<local *_test url>`, used only
+for the server and credentials) does the following:
 
-1. Creates a database migrated up to the last pre-attendance migration.
-2. Seeds it with synthetic S31-scale data (`scripts/fixtures/tf6-synthetic-s31-pre-attendance.sql`).
-3. Dumps it and restores the dump into a second new database.
+1. Creates `iok_tf6_src_<token>_test`, owned by a single-use role, migrated up to the last
+   pre-attendance migration.
+2. Seeds it with a **partial** synthetic S31 workload
+   (`scripts/fixtures/tf6-synthetic-s31-pre-attendance.sql`): S31's Persons, programs,
+   assignments, templates, duties and revisions, and overlap authorizations. It does **not**
+   seed S31's coverage requests and assignments, published weeks or notifications. It adds
+   401 accounts and 200,000 audit events, which S31 does not have.
+3. Dumps it and restores the dump into `iok_tf6_rst_<token>_test`.
 4. Times `prisma migrate deploy` of the 19 attendance migrations on the restore.
 5. Checks the result: row counts, context and link history backfills, empty invariant views,
-   no drift.
-6. Drops both databases.
+   no drift, every migration applied with its checksum.
+6. Drops both databases and the role, by registry and marker.
 
-This is **diagnostic** evidence for a first deployment (MVP plan §9 E8). It is not a formal
-performance acceptance. It is also not TF6 on a restored real backup, which remains required
-before every later migration on real data.
+This is **diagnostic** evidence only (MVP plan §9 E8). It is not a formal performance
+acceptance, not the full S31 workload (a separate roadmap batch), and not TF6 on a restored
+real backup, which remains required before every later migration on real data.
 
 Results: [`phase-4/PR-2-BACKUP-REHEARSAL-NOTES.md`](phase-4/PR-2-BACKUP-REHEARSAL-NOTES.md).
 
@@ -197,13 +377,6 @@ Batch 10 rehearsal result (synthetic data in the e2e database after the performa
 - **Checks:** fingerprints matched, append-only held, and drift and status were clean.
 
 Details are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#9-backup-and-restore).
-
-Phase 2, Batch 2.1 rehearsal (local test database, synthetic data; 2026-11-04): fingerprints
-matched, including the new tables and every new trigger. Append-only and identity protection
-held, and drift and status were clean.
-
-Restores work with the guard triggers, because `pg_restore` loads data before it creates
-triggers. Never disable triggers to "fix" a restore.
 
 ### Production restore [operator]
 
