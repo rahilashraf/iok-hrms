@@ -33,8 +33,8 @@
 2. **Proposed initial capacity:** 15 employees and 3 kiosks.
 3. **Initial scope:**
    - user account and employee profile lifecycle;
-   - bidirectional account–profile linking;
-   - safe deletion of mistakenly created or unused records;
+   - bidirectional account–profile linking (UI deferred until after go-live, approved 2026-12-24);
+   - safe deletion of mistakenly created or unused records (deferred until after go-live, approved 2026-12-24);
    - organization assignments and scheduling;
    - kiosk registration, configuration and PIN management;
    - employee clock-in/out, attendance administration and timesheets.
@@ -368,7 +368,7 @@ The earlier "±5 minutes on 98% of days" tolerance is withdrawn. Accuracy is acc
 | G7  | **Recovery.** Backups enabled; restore drill within the approved RPO/RTO; the restored database passes D-15/D-16.                                                                                                                  |
 | G8  | **Privacy.** P4-R1 and P4-R3 recorded; no minors' data.                                                                                                                                                                            |
 | G9  | **Setup data.** Each employee is entered once with the correct Program, assignment, published schedule, attendance number and PIN, linked where applicable. Policy and binding are saved at least one day before go-live (P4-D34). |
-| G10 | **Functional walkthrough.** All initial-scope capabilities on the release build, including linking from both screens and safe deletion of an unused record.                                                                        |
+| G10 | **Functional walkthrough.** All initial-scope capabilities on the release build, using the existing linking, deactivation and reactivation (B4 and B5 deferred, approved 2026-12-24).                                              |
 
 ### 7.2 Operational acceptance (parallel window)
 
@@ -487,7 +487,7 @@ Removed with it: its contact points, emergency contacts, protected details, work
 - **Option B** (also profiles whose engagements were cancelled as entered in error): about 30–42 h. It reaches into engagement, assignment and revision history, and it is the riskier design. It is not recommended for the initial deployment.
 - **Deactivation only (no deletion):** 0 h, but it does not meet the 2026-12-24 decision.
 
-Per R5 and the approved scope, B5 is scheduled **before go-live**.
+**B5 is deferred until after the initial operational deployment (Owner approval, 2026-12-24).** The Option A design and estimate above stand for that later batch.
 
 ## 9. Kiosk tablets: Chrome, screen pinning, and B2
 
@@ -537,6 +537,8 @@ Run on each tablet model:
 | T12 | Network flagging (deployment only) | IOK Wi-Fi not flagged; hotspot flagged                                                              |
 
 ### 9.4 B2 implementation specification (implementation authorized 2026-12-24; merge not authorized)
+
+**Reduced 2026-12-24 (§11, B2-min):** only items 2 and 3, with their unit tests and the existing kiosk e2e, before go-live. Items 1, 4, the tablet test project and 6 beyond the §9.3 protocol are deferred unless the device session shows they are needed.
 
 **Scope:** `apps/web` only. No API, contract, schema or migration change.
 
@@ -638,68 +640,77 @@ Only then is the hosting decision (D-I5, E4) requested.
 - on-site enrollment;
 - G4 and G5.
 
-## 11. Implementation batches and schedule (proposed)
+## 11. December 31 critical path (proposed; revised 2026-12-24)
 
-Each batch is its own PR with $0 verification and requires Owner merge authorization.
+**Owner direction (2026-12-24):** December 31, 2026 is the hard operational deadline: about 10–12 employees and the two existing Samsung tablets, with paper records in parallel.
 
-| Batch | Content                                                                                                                                                                                                                                       | Hours                                    | Before go-live |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------- |
-| B1    | This documentation (authorized)                                                                                                                                                                                                               | 8–12                                     | Yes            |
-| B2    | Tablet reliability (§9.4) and USB device verification                                                                                                                                                                                         | 14–20                                    | Yes            |
-| B3    | TF3 role split; D-5 BUSY-disclosure audit; P38C-L2 limiter                                                                                                                                                                                    | 17–27                                    | Yes            |
-| B4    | Bidirectional linking: user page shows the linked Person (name only to readers allowed to see it); link and unlink from the user page reusing existing endpoints, permissions, MFA and credential rules; "Invite an account" from the profile | 8–12                                     | Yes (R5)       |
-| B5    | Safe deletion, Option A (§8)                                                                                                                                                                                                                  | 20–28                                    | Yes            |
-| B6    | Initial-workforce performance workloads IP-1 to IP-4, the §6.2 golden set and oracle, machine qualification, IP-5 runs                                                                                                                        | 16–24                                    | Yes            |
-| B7    | Production deployment (after D-I5)                                                                                                                                                                                                            | 10–14                                    | Yes            |
-| B8    | Go-live setup and on-site acceptance                                                                                                                                                                                                          | 8–12, plus about 6–8 h of IOK data entry | Yes            |
-| After | Operational window; expansion performance batch (PR #50 etc.); D-7                                                                                                                                                                            | 24–48+                                   | No             |
+**Approved:** B4 (bidirectional linking UI) and B5 (safe permanent deletion) are deferred until after the initial operational deployment. The existing linking, deactivation and reactivation are used meanwhile.
 
-**Total to first operational clock-in:** about 101–149 engineering hours, plus Owner decisions, reviews, IOK data entry and on-site tablet time.
+**Proposed, not approved:** the other deferrals the Owner listed:
 
-**Schedule (assumes decisions by about Dec 27 and merges within about a day of each PR):**
+- monthly exports, as a separate batch before January month-end (§13);
+- nonessential kiosk installation and diagnostic enhancements;
+- full-scale performance and PR #50;
+- nonessential documentation and CI;
+- unrelated phases.
 
-| Dates                                                      | Work                                                           |
-| ---------------------------------------------------------- | -------------------------------------------------------------- |
-| Dec 24–26                                                  | B1                                                             |
-| Dec 26–28                                                  | B2 code; B3 starts                                             |
-| Dec 28–29                                                  | B2 USB device session (Owner)                                  |
-| Dec 29 – Jan 1                                             | B3; B4                                                         |
-| Dec 31 – Jan 4                                             | B5 (after design checkpoint approval)                          |
-| Jan 2–6                                                    | B6 on the release candidate                                    |
-| Jan 6–8                                                    | Hosting approval; B7                                           |
-| Jan 8–10                                                   | B8; policy and binding saved the day before                    |
-| **Earliest first clock-in: about Monday January 11, 2027** | With the paper record in parallel. Likely range January 11–18. |
+| Batch   | Content (minimum)                                                                                                                                                                                                      | Engineering hours                | Status                      |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------- |
+| B2-min  | `storage.persist()` and Screen Wake Lock with re-acquire, plus unit tests and the existing kiosk e2e. Anything else only if the device session shows it is needed. Manifest, status panel and tablet project deferred. | 4–6, plus a 3–4 h device session | Authorized (B2), reduced    |
+| B3      | TF3/B13-5 runtime-role separation (grants, integration suite run as the runtime role, apply procedure); D-5 BUSY-disclosure audit; P38C-L2 preview limiter. Three parallel PRs.                                        | 14–22                            | Needs authorization         |
+| B6-min  | Initial-workforce performance specs IP-1 to IP-4, the §6.2 golden set, PC qualification and IP-5 runs                                                                                                                  | 11–16                            | Needs authorization         |
+| Release | Full local regression twice, plus CI, on the release commit                                                                                                                                                            | 3–4                              | —                           |
+| B7      | Railway deployment (§10)                                                                                                                                                                                               | 6–8                              | Needs hosting authorization |
+| B8      | Go-live setup support, on-site checks, day-one support                                                                                                                                                                 | 6–8                              | —                           |
+|         | **Total before go-live**                                                                                                                                                                                               | **about 48–69**                  |                             |
 
-**By December 31 (target):**
+| Date       | Work                                                                                                                                                                                                                                   | Owner involvement               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| Dec 24–25  | B3 (three parallel worktrees), B2-min and B6-min built and verified locally; Draft PRs                                                                                                                                                 | Immediate decisions (§12)       |
+| Dec 26     | Device session on both tablets: the current kiosk, then B2-min, T1–T11 over USB                                                                                                                                                        | Tablets, laptop, about 4 h      |
+| Dec 27     | Fixes from the device session (only failures). Qualify the PC; IP-1 to IP-4 runs.                                                                                                                                                      | PC available about 6 h          |
+| Dec 28     | Merge authorizations; release commit on `main`; regression twice plus CI                                                                                                                                                               | Merge and hosting authorization |
+| Dec 29     | Railway: database with backups, migration and runtime roles, private API, public web on the Railway domain, secrets and escrow, D-1 to D-16, both Owners with MFA, restore drill                                                       | About 3 h (Owners, escrow)      |
+| Dec 30     | Real data entry by IOK. Schedules published. PINs issued. Policy and binding saved, effective Dec 31 (P4-D34). Both tablets enrolled and pinned on site. T3, T9, T12, G5. Identify-only checks ("Not me", nothing recorded). Go/no-go. | About 6 h (IOK staff)           |
+| **Dec 31** | **First real clock-ins**, paper in parallel. Day-one support; end-of-day reconciliation (§6.1, §6.3).                                                                                                                                  | Supervisors                     |
 
-- B1;
-- B2, including the USB device session;
-- most of B3;
-- B4 started.
+**Deployment timing:** Dec 29 is used rather than Dec 30 so a deployment defect can be fixed before data entry. Dec 30 morning is the latest fallback.
 
-A December 31 go-live is not achievable without skipping mandatory items (§4), and is not proposed.
+**Fallbacks that keep December 31:**
 
-## 12. Outstanding Owner decisions (all PENDING)
+- **A tablet fails the device session and cannot be fixed by Dec 30:** supervisors record from paper with the existing audited manual entry, a recording method already in scope, until the tablet passes.
+- **A non-blocking defect:** fixed after go-live through the normal PR process.
+
+**No fallback without an Owner decision:**
+
+- hosting authorization by Dec 28;
+- the PC qualification and reference runs;
+- the approved "before production" controls (TF3, D-5, P38C-L2; D-7 unless deferred by D-I16).
+
+## 12. Outstanding Owner decisions (PENDING unless marked APPROVED)
 
 None of these is approved. Recommendations are proposals.
 
-| ID    | Decision                                                                                                                                                                         | Proposal                           |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| D-I1  | Initial-scope limits (§3), go-live gate (§7.1), operational acceptance (§7.2), accuracy bases (§6), window length                                                                | As written                         |
-| D-I2  | Performance: IP-1 to IP-5 and their new thresholds; the §5.3 deferrals; the §5.4 expansion conditions; the optional 15-identity warning                                          | As written; warning optional       |
-| D-I3  | Safe deletion: amend the approved no-deletion decisions; Option A eligibility; Owner-only `records.purge`; backups note                                                          | Option A, before go-live           |
-| D-I4  | Linking scope (B4)                                                                                                                                                               | As written                         |
-| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain | Requested only at deployment-ready |
-| D-I6  | The existing PC (confirmed available) as the IP-5 reference machine, after qualification under REFERENCE-MACHINE.md                                                              | Qualify it; result to the Owner    |
-| D-I7  | Tablets: two Samsung tablets (confirmed); model and Android version to record; Chrome; pinning first; paid device management only after evaluation                               | Chrome plus pinning                |
-| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                    | Owner to supply                    |
-| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                 | As proposed                        |
-| D-I10 | Privacy: P4-R1 interim retention (retain attendance; purge only §8 records; backups note); P4-R3 sign-off; no minors or volunteers                                               | As proposed                        |
-| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                         | Owner to name                      |
-| D-I12 | Organization (employer and Programs confirmed): exact Program record names; attendance number as employee number (E9)                                                            | Owner to confirm                   |
-| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                            | Session after the B2 PR is ready   |
-| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                            | As written                         |
-| D-I15 | Monthly export: the export format, the manual workflow (§13.2), and the batch for automated exports (§13.3)                                                                      | §13.2 at go-live; §13.3 later      |
+| ID    | Decision                                                                                                                                                                          | Proposal                                  |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| D-I1  | Initial-scope limits (§3), go-live gate (§7.1), operational acceptance (§7.2), accuracy bases (§6), window length                                                                 | As written                                |
+| D-I2  | Performance: IP-1 to IP-5 and their new thresholds; the §5.3 deferrals; the §5.4 expansion conditions; the optional 15-identity warning                                           | As written; warning optional              |
+| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                       | Option A, after go-live                   |
+| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                  | As written, after go-live                 |
+| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain  | Requested only at deployment-ready        |
+| D-I6  | The existing PC (confirmed available) as the IP-5 reference machine, after qualification under REFERENCE-MACHINE.md                                                               | Qualify it; result to the Owner           |
+| D-I7  | Tablets: two Samsung tablets (confirmed); model and Android version to record; Chrome; pinning first; paid device management only after evaluation                                | Chrome plus pinning                       |
+| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                     | Owner to supply                           |
+| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                  | As proposed                               |
+| D-I10 | Privacy: P4-R1 interim retention (retain attendance; purge only §8 records; backups note); P4-R3 sign-off; no minors or volunteers                                                | As proposed                               |
+| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                          | Owner to name                             |
+| D-I12 | Organization (employer and Programs confirmed): exact Program record names; attendance number as employee number (E9)                                                             | Owner to confirm                          |
+| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                             | Session after the B2 PR is ready          |
+| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                             | As written                                |
+| D-I15 | Monthly export: the export format, the manual workflow (§13.2), and the batch for automated exports (§13.3)                                                                       | §13.2 at go-live; §13.3 later             |
+| D-I16 | D-7 overlaps-query fix (approved "before production"): defer to expansion, or implement before go-live (4–8 h)                                                                    | Defer; no worst-case density at 12 people |
+| D-I17 | The Owner's other proposed deferrals (§11): exports batch before January month-end, kiosk enhancements, full-scale performance and PR #50, documentation and CI, unrelated phases | Approve as listed                         |
+| D-I18 | Pilot counts as attendance production (E1), so every production gate applies; adults only (E5); paper in parallel (E7); RPO 24 h and RTO 4 h (E10)                                | Approve                                   |
 
 The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak) also remain pending. D-I items reference them where they overlap.
 

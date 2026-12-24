@@ -989,6 +989,8 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - **B2 preparation:** a specification and the list of physical tablet tests needing the Owner.
 - **B2 implementation (later on 2026-12-24):** authorized on its own branch and PR, without merge authorization.
 
+**Approved deferral (2026-12-24):** B4 (bidirectional account-linking UI) and B5 (safe permanent deletion) are deferred until after the initial operational deployment. Existing linking, deactivation and reactivation are sufficient meanwhile. December 31, 2026 is the hard operational deadline (INITIAL-DEPLOYMENT-PLAN.md §11). The Owner's other listed deferrals remain **proposed** (D-I16, D-I17).
+
 **Confirmed requirements (2026-12-24, later message):**
 
 - IOK Foundation is the legal employer; IOK Foundation and IOK Islamic School are Programs.
@@ -1016,7 +1018,10 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - **D-I12:** organization;
 - **D-I13:** B2 device-session date and B2 merge;
 - **D-I14:** PR #50;
-- **D-I15:** monthly export format and batch.
+- **D-I15:** monthly export format and batch;
+- **D-I16:** D-7 before go-live or deferred;
+- **D-I17:** the other proposed deferrals;
+- **D-I18:** pilot as production, adults only, paper in parallel, RPO and RTO.
 
 E1–E11 (§0ak) also remain pending.
 
