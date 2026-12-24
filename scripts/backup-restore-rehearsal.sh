@@ -9,9 +9,12 @@
 # A URL may also be given as an argument if it carries NO password (process arguments are
 # visible to every user of the machine); one with a password is refused there.
 #
-# Exit status: 0 the rehearsal passed and is evidence for this data set; 1 it failed; 2 it was
-# refused before any database was changed; 3 it passed only as a diagnostic (core attendance
-# probes had no row, --allow-empty-attendance): NOT evidence. 130/143/129 on INT/TERM/HUP.
+# Exit status: 0 the rehearsal passed and is evidence for this data set (EVIDENCE: COMPLETE),
+# or, with --verify-only, the checks passed but no dump or restore took place (EVIDENCE:
+# VERIFY-ONLY: NOT backup or restore evidence); 1 it failed, or cleanup could not remove
+# something this run created; 2 it was refused before any database was changed; 3 it passed
+# only as a diagnostic (core attendance probes had no row, --allow-empty-attendance, or pins
+# overridden): NOT evidence. 130/143/129 on INT/TERM/HUP.
 #
 # 1. Refuses anything but a local *_test database, before any database is touched: one strict
 #    URL grammar (scripts/lib/rehearsal-common.sh; no query string or fragment), the project
