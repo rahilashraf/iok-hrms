@@ -28,6 +28,29 @@ import { timetableClient } from './support/timetable.js';
 import { addDays } from './support/work.js';
 
 /**
+ * A copy of a recalculation preview token (`rc1.<expiresAt>.<base64url HMAC-SHA256>`) whose MAC
+ * is certainly different: the MAC is decoded, every bit of its first byte is inverted, and it is
+ * re-encoded, so the decoded MAC bytes change and the token keeps its version, expiry, encoding
+ * and length. (A textual edit such as replacing the last two characters with `AA` leaves the
+ * token unchanged whenever the genuine MAC already ends in `AA`, about once in 1,024 previews.)
+ */
+function tamperedMac(token: string): string {
+  const parts = token.split('.');
+  expect(parts).toHaveLength(3);
+  const [version, expiresAt, mac] = parts as [string, string, string];
+  const genuine = Buffer.from(mac, 'base64url');
+  expect(genuine).toHaveLength(32);
+  expect(genuine.toString('base64url')).toBe(mac);
+  const changed = Buffer.from(genuine);
+  changed[0] = changed[0]! ^ 0xff;
+  const tampered = `${version}.${expiresAt}.${changed.toString('base64url')}`;
+  expect(tampered).not.toBe(token);
+  expect(tampered).toHaveLength(token.length);
+  expect(Buffer.from(tampered.split('.')[2]!, 'base64url').equals(genuine)).toBe(false);
+  return tampered;
+}
+
+/**
  * Batch 4.6B PR-2: policy recalculation (API-CONTRACTS §10; ATTENDANCE-POLICY-ENGINE §6;
  * OPEN-DECISIONS §0z D-1; BATCH-4.6B-PR2-NOTES.md). Real API, real Phase 3 publication, the real
  * recompute consumer, a scratch PostgreSQL database and synthetic data only.
@@ -813,13 +836,66 @@ describe('attendance recalculation (PostgreSQL)', () => {
           counts: { ...p.counts, changedPersonDays: p.counts.changedPersonDays + 1 },
         }),
       );
-      await refusedStale(
-        await commit(owner, body, p, { token: `${p.previewToken.slice(0, -2)}AA` }),
-      );
+      // A tampered MAC: refused by the MAC comparison itself (cause "changed"), with no write.
+      const tampered = tamperedMac(p.previewToken);
+      expect(tampered).not.toBe(p.previewToken);
+      const key = randomUUID();
+      const staleAudits = () =>
+        prisma.auditEvent.findMany({
+          where: { action: 'attendance.recalculation.preview_stale', subjectId: policies.stale },
+          select: { id: true, details: true },
+        });
+      const before = {
+        policy: await policyRow(policies.stale),
+        recompute: await prisma.attendanceRecomputeRequest.count(),
+        revised: await prisma.auditEvent.count({
+          where: { action: 'attendance.policy.revised', subjectId: policies.stale },
+        }),
+        stale: (await staleAudits()).map((a) => a.id),
+      };
+      await refusedStale(await commit(owner, body, p, { token: tampered, key }));
+      expect(await policyRow(policies.stale)).toEqual(before.policy);
+      expect(await prisma.attendanceRecomputeRequest.count()).toBe(before.recompute);
+      expect(
+        await prisma.auditEvent.count({
+          where: { action: 'attendance.policy.revised', subjectId: policies.stale },
+        }),
+      ).toBe(before.revised);
+      expect(
+        await prisma.idempotencyKey.count({ where: { actorUserId: owner.user.id, key } }),
+      ).toBe(0);
+      const added = (await staleAudits()).filter((a) => !before.stale.includes(a.id));
+      expect(added.map((a) => (a.details as { cause?: string } | null)?.cause)).toEqual([
+        'changed',
+      ]);
       await refusedStale(await commit(owner, body, p, { token: 'rc1.1.x' }));
       await refusedStale(await commit(manager, body, p));
       await refusedStale(await commit(owner, { ...body, reason: 'Another reason (synthetic)' }, p));
       await refusedStale(await commit(owner, { ...body, rules: timedRules(6) }, p));
+    });
+
+    it('the tampered token always differs, including for a genuine MAC that ends in AA', () => {
+      // The original defect: replacing the last two characters with "AA" left such a token
+      // unchanged, so the genuine token was committed (201) instead of being refused.
+      const endsInAa = Buffer.alloc(32, 0x5a);
+      endsInAa[30] = 0;
+      endsInAa[31] = 0;
+      const collision = `rc1.1767225600.${endsInAa.toString('base64url')}`;
+      expect(collision.endsWith('AA')).toBe(true);
+      expect(`${collision.slice(0, -2)}AA`).toBe(collision);
+      // The helper changes the decoded MAC for every first-byte value, so for any genuine MAC.
+      for (let first = 0; first < 256; first++) {
+        const mac = Buffer.from(endsInAa);
+        mac[0] = first;
+        const token = `rc1.1767225600.${mac.toString('base64url')}`;
+        const tampered = tamperedMac(token);
+        expect(tampered).not.toBe(token);
+        expect(Buffer.from(tampered.split('.')[2]!, 'base64url')[0]).toBe(first ^ 0xff);
+      }
+      for (const fill of [0x00, 0xff]) {
+        const token = `rc1.1767225600.${Buffer.alloc(32, fill).toString('base64url')}`;
+        expect(tamperedMac(token)).not.toBe(token);
+      }
     });
 
     it('an expired preview; a fresh preview then commits', async () => {
