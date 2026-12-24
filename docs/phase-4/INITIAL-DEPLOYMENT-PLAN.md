@@ -41,6 +41,17 @@
 4. **Authorized work:** B1 (this documentation) and B2 preparation (§9). Hosting authorization remains pending until the application is deployment-ready.
 5. **Target:** complete as much implementation as possible by December 31, with operational deployment in early January once the applicable requirements are satisfied.
 
+**2026-12-24, third message (confirmed requirements):**
+
+1. **Organization.** IOK Foundation is the legal employer (Institute of Knowledge Foundation; DECISIONS, Phase 2 organizational clarification). IOK Foundation and IOK Islamic School are Programs.
+2. **Initial workforce.** Approximately 10–12 employees.
+3. **Tablets.** IOK has two Samsung tablets.
+4. **Performance machine.** An existing PC is available for performance testing. It has not yet been qualified (REFERENCE-MACHINE.md).
+5. **Hosting.** Production hosting will use Railway, with minimal recurring costs. Expenditure needs separate authorization; plan, monthly cap and backups remain pending (D-I5).
+6. **Monthly exports.** Monthly exports of complete attendance and timesheet records are required for historical retention. An initial manual workflow is proposed in §13; automated exports are deferred. The export format and implementation batch remain pending (D-I15).
+7. **Retention.** Monthly exports do not permit early deletion of legally required employment records (§13.4).
+8. **B2 authorized.** Implementation of B2 (§9.4) is authorized, on its own branch and PR, without merge authorization. The physical device session requires the Owner (§9.5).
+
 ## 2. Required revisions and where each is addressed
 
 | #   | Owner revision                                                                                                                     | Section                |
@@ -58,17 +69,17 @@
 
 ## 3. Initial scope (proposed limits)
 
-| Item                                       | Proposed limit                                                                                                                               |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Active Persons with an attendance identity | ≤ 15                                                                                                                                         |
-| Kiosk tablets                              | ≤ 3, at IOK work locations, Chrome on Android                                                                                                |
-| Programs                                   | IOK Foundation and IOK Islamic School, under the single legal employer (DECISIONS P20, P36). Exact Program names are an Owner input (D-I12). |
-| Attendance mode                            | TIMED only. PRESENCE (Salah) is not in the initial scope.                                                                                    |
-| Age-protected persons (minors)             | None                                                                                                                                         |
-| Volunteers                                 | None                                                                                                                                         |
-| Program-scoped managers                    | None beyond those needed for the two Programs. Confirmation is pending (D-I11).                                                              |
-| Payroll                                    | Not produced. Timesheets remain "not payroll figures".                                                                                       |
-| Parallel record                            | IOK's current paper attendance continues until the Owner retires it (§6.3, decision E7)                                                      |
+| Item                                       | Proposed limit                                                                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Active Persons with an attendance identity | ≤ 15                                                                                                                                       |
+| Kiosk tablets                              | ≤ 3 (proposed limit). IOK has two Samsung tablets. At IOK work locations, Chrome on Android                                                |
+| Programs                                   | IOK Foundation and IOK Islamic School (confirmed), under the legal employer IOK Foundation (confirmed). Exact Program record names: D-I12. |
+| Attendance mode                            | TIMED only. PRESENCE (Salah) is not in the initial scope.                                                                                  |
+| Age-protected persons (minors)             | None                                                                                                                                       |
+| Volunteers                                 | None                                                                                                                                       |
+| Program-scoped managers                    | None beyond those needed for the two Programs. Confirmation is pending (D-I11).                                                            |
+| Payroll                                    | Not produced. Timesheets remain "not payroll figures".                                                                                     |
+| Parallel record                            | IOK's current paper attendance continues until the Owner retires it (§6.3, decision E7)                                                    |
 
 Leaving any limit triggers the matching expansion condition in §5.4.
 
@@ -525,7 +536,7 @@ Run on each tablet model:
 | T11 | PIN pad                            | Usable at the mounted angle; screen-reader basics; no PIN echoed or stored                          |
 | T12 | Network flagging (deployment only) | IOK Wi-Fi not flagged; hotspot flagged                                                              |
 
-### 9.4 B2 implementation specification (prepared; implementation needs authorization)
+### 9.4 B2 implementation specification (implementation authorized 2026-12-24; merge not authorized)
 
 **Scope:** `apps/web` only. No API, contract, schema or migration change.
 
@@ -672,21 +683,62 @@ A December 31 go-live is not achievable without skipping mandatory items (§4), 
 
 None of these is approved. Recommendations are proposals.
 
-| ID    | Decision                                                                                                                                         | Proposal                           |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| D-I1  | Initial-scope limits (§3), go-live gate (§7.1), operational acceptance (§7.2), accuracy bases (§6), window length                                | As written                         |
-| D-I2  | Performance: IP-1 to IP-5 and their new thresholds; the §5.3 deferrals; the §5.4 expansion conditions; the optional 15-identity warning          | As written; warning optional       |
-| D-I3  | Safe deletion: amend the approved no-deletion decisions; Option A eligibility; Owner-only `records.purge`; backups note                          | Option A, before go-live           |
-| D-I4  | Linking scope (B4)                                                                                                                               | As written                         |
-| D-I5  | Hosting at deployment-ready (E4): provider, plan, monthly cap, backups; RPO and RTO (E10); domain                                                | Requested only at deployment-ready |
-| D-I6  | Which existing computer is the reference machine for IP-5                                                                                        | Owner to nominate                  |
-| D-I7  | Tablets: model, Android version, number (≤ 3); Chrome; pinning first; paid device management only after evaluation                               | Chrome plus pinning                |
-| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                    | Owner to supply                    |
-| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance | As proposed                        |
-| D-I10 | Privacy: P4-R1 interim retention (retain attendance; purge only §8 records; backups note); P4-R3 sign-off; no minors or volunteers               | As proposed                        |
-| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                         | Owner to name                      |
-| D-I12 | Organization: both entities as Programs under the single employer; exact Program names; attendance number as employee number (E9)                | Owner to confirm                   |
-| D-I13 | B2 implementation authorization and the device-session date                                                                                      | Authorize after reviewing §9.4     |
-| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                            | As written                         |
+| ID    | Decision                                                                                                                                                                         | Proposal                           |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| D-I1  | Initial-scope limits (§3), go-live gate (§7.1), operational acceptance (§7.2), accuracy bases (§6), window length                                                                | As written                         |
+| D-I2  | Performance: IP-1 to IP-5 and their new thresholds; the §5.3 deferrals; the §5.4 expansion conditions; the optional 15-identity warning                                          | As written; warning optional       |
+| D-I3  | Safe deletion: amend the approved no-deletion decisions; Option A eligibility; Owner-only `records.purge`; backups note                                                          | Option A, before go-live           |
+| D-I4  | Linking scope (B4)                                                                                                                                                               | As written                         |
+| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain | Requested only at deployment-ready |
+| D-I6  | The existing PC (confirmed available) as the IP-5 reference machine, after qualification under REFERENCE-MACHINE.md                                                              | Qualify it; result to the Owner    |
+| D-I7  | Tablets: two Samsung tablets (confirmed); model and Android version to record; Chrome; pinning first; paid device management only after evaluation                               | Chrome plus pinning                |
+| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                    | Owner to supply                    |
+| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                 | As proposed                        |
+| D-I10 | Privacy: P4-R1 interim retention (retain attendance; purge only §8 records; backups note); P4-R3 sign-off; no minors or volunteers                                               | As proposed                        |
+| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                         | Owner to name                      |
+| D-I12 | Organization (employer and Programs confirmed): exact Program record names; attendance number as employee number (E9)                                                            | Owner to confirm                   |
+| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                            | Session after the B2 PR is ready   |
+| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                            | As written                         |
+| D-I15 | Monthly export: the export format, the manual workflow (§13.2), and the batch for automated exports (§13.3)                                                                      | §13.2 at go-live; §13.3 later      |
 
 The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak) also remain pending. D-I items reference them where they overlap.
+
+## 13. Monthly attendance export for historical retention (proposed; pending D-I15)
+
+The Owner requires monthly exports of complete attendance and timesheet records for historical retention (§1). The format and the implementation batch are pending.
+
+### 13.1 What exists today (facts)
+
+- No export, download or print feature exists in the web app. Timesheet export was planned for Phase 6.
+- The timesheet reads cover up to 31 days (`ATTENDANCE_TIMESHEET_DAYS_MAX`), so one calendar month fits one request. Program timesheets are paged at 10 Persons per page.
+- The complete record (raw events, corrections, voids, approvals, policy versions, audit) is only available as a whole in the database. The backup and restore rehearsal tooling (BACKUP-RECOVERY.md; PR-2) can fingerprint and verify a restored copy.
+
+### 13.2 Proposed initial manual workflow (no code)
+
+Monthly, after the month is closed:
+
+1. **Close the month.** Every person-day in the month is approved or has a recorded reason, and known corrections are made.
+2. **Complete record (machine-readable).** An authorized operator takes an on-demand logical backup of the production database (`pg_dump` custom format), encrypts it, records its SHA-256, and stores it in two IOK-controlled locations under the same access rules as backups.
+   - This is the only complete export available without new code. It holds every HRMS record, not only attendance, so it is protected like a backup.
+   - Holding it on any local machine requires explicit Owner approval.
+   - The first export is verified with a restore on a disposable database and the existing fingerprint checks.
+3. **Human-readable summary.** For each Program, the program timesheet for the month, and each Person timesheet, are saved with the browser's "Print → Save as PDF". Without a print stylesheet the page navigation is printed too. That is acceptable for a first version; a print stylesheet is a small optional item for the export batch.
+4. **Export register.** One line per month: month, date, operator, files, SHA-256 and storage locations.
+
+**Effort:** about 1–2 hours a month for IOK; about 2–3 h of engineering to write the runbook page before the first month-end after go-live. It does not block go-live.
+
+### 13.3 Deferred automated export (pending D-I15)
+
+This is a later batch, with the format to be approved. It would be:
+
+- a monthly CSV (or spreadsheet) export of person-day totals and raw events per Program;
+- permission-scoped and audited;
+- free of protected details.
+
+Its estimate is to be produced when the format is decided.
+
+### 13.4 Retention
+
+- Exports are copies. They do not allow any record in the system to be deleted early, and they do not shorten any legally required retention period for employment records.
+- This plan does not assume specific legal retention periods. IOK confirms them, for P4-R1 (D-I10).
+- Permanent deletion stays limited to never-used records (§8).

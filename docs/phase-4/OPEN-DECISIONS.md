@@ -987,7 +987,18 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 
 - **B1:** governance documentation, proposed acceptance criteria, deployment planning and outstanding-decision preparation.
 - **B2 preparation:** a specification and the list of physical tablet tests needing the Owner.
-- B2 implementation is **not** yet authorized.
+- **B2 implementation (later on 2026-12-24):** authorized on its own branch and PR, without merge authorization.
+
+**Confirmed requirements (2026-12-24, later message):**
+
+- IOK Foundation is the legal employer; IOK Foundation and IOK Islamic School are Programs.
+- The initial workforce is approximately 10–12 employees.
+- IOK has two Samsung tablets.
+- An existing PC is available for performance testing; it is not yet qualified.
+- Production hosting will use Railway, with minimal recurring costs and separate expenditure authorization.
+- Monthly exports of complete attendance and timesheet records are required for historical retention. A manual workflow is proposed and automated exports are deferred (INITIAL-DEPLOYMENT-PLAN.md §13).
+- Exports do not permit early deletion of legally required employment records.
+- The export format and implementation batch remain pending (D-I15).
 
 **Pending.** Every criterion, deferral, threshold, design and recommendation in INITIAL-DEPLOYMENT-PLAN.md is a **proposal**. None is recorded as approved. The pending register is INITIAL-DEPLOYMENT-PLAN.md §12:
 
@@ -1003,8 +1014,9 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - **D-I10:** privacy;
 - **D-I11:** people;
 - **D-I12:** organization;
-- **D-I13:** B2 authorization;
-- **D-I14:** PR #50.
+- **D-I13:** B2 device-session date and B2 merge;
+- **D-I14:** PR #50;
+- **D-I15:** monthly export format and batch.
 
 E1–E11 (§0ak) also remain pending.
 
