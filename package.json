@@ -24,6 +24,8 @@
     "test:a11y": "pnpm --filter @iok/web exec playwright test e2e/a11y.e2e.ts --project=e2e",
     "ops:perf": "pnpm --filter @iok/web exec playwright test --project=ops",
     "ops:backup-rehearsal": "bash scripts/backup-restore-rehearsal.sh",
+    "ops:backup-rehearsal-selftest": "bash scripts/backup-restore-rehearsal-selftest.sh",
+    "ops:attendance-migration-timing": "bash scripts/attendance-migration-timing-rehearsal.sh",
     "db:generate": "pnpm --filter @iok/api db:generate",
     "db:migrate": "pnpm --filter @iok/api db:migrate:dev",
     "db:deploy": "pnpm --filter @iok/api db:migrate:deploy",

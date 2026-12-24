@@ -47,6 +47,12 @@ export default tseslint.config(
     },
   },
   {
+    // Plain Node helpers of the shell rehearsal scripts: not part of a TypeScript project, so
+    // only the untyped rules apply (no-console, eqeqeq and the JavaScript recommended set stay).
+    files: ['scripts/**/*.mjs'],
+    ...tseslint.configs.disableTypeChecked,
+  },
+  {
     files: ['apps/api/src/**/*.ts'],
     rules: {
       // Decorated Nest classes legitimately have no members (modules) or only decorators.
