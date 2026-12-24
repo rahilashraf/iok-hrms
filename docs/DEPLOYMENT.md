@@ -1,6 +1,11 @@
-# IOK-HRMS — Deployment Runbook (Phase 1)
+# IOK-HRMS — Deployment Runbook
 
-Status: **prepared for approval; nothing has been deployed.** Phase 1, Batch 10.
+Status: **prepared for approval; nothing has been deployed.**
+
+- First written in Phase 1, Batch 10, and extended through Phase 4. It covers the code on `main`.
+- There is no active deployment. The earlier Railway deployment was removed by the Owner because of recurring costs.
+- Production hosting requires separate explicit Owner approval and stays pending until the application is deployment-ready (OPEN-DECISIONS phase-4 §0an; [`phase-4/INITIAL-DEPLOYMENT-PLAN.md`](phase-4/INITIAL-DEPLOYMENT-PLAN.md) §10).
+- Nothing in this runbook authorizes provisioning or spend.
 
 This runbook covers the approved topology (decision Q9). Every step marked **[operator]** is
 done by an authorized IOK operator after explicit approval. No Railway service, domain, DNS
@@ -21,9 +26,15 @@ Browser ──https──► Railway edge (TLS) ──► web: Next.js (public d
   (`HOST=::`) and is reached as `http://<api>.railway.internal:<port>`.
 - **One PostgreSQL database:** managed, private, with backups enabled
   ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md)).
-- **Single API instance** (in-memory rate limits; see
-  [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#rate-limiting)). There is no Redis, queue or
-  extra service.
+- **Single API instance.** There is no Redis, queue or extra service. Two things depend on this:
+  - rate limits are in memory (`apps/api/src/common/security/rate-limit.ts`; see
+    [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#rate-limiting)), so a second instance would split the buckets;
+  - the background attendance jobs elect one leader with a session-level PostgreSQL advisory lock
+    (`apps/api/src/attendance-jobs/job-leader.ts`).
+
+  Do not scale `api` horizontally.
+
+- **Direct, session-mode database connection.** `DATABASE_URL` must point at PostgreSQL itself, or at a session-mode pooler. A transaction-mode pooler (for example PgBouncer in transaction mode) is not supported: the job leader's session advisory lock would be lost or shared between clients.
 
 ### Client-IP trust boundary (must be configured exactly)
 
@@ -71,6 +82,17 @@ setting. The messages name the variable, never its value.
   once (for example `openssl rand -base64 32`), keep it only in Railway variables, and never
   rotate it by replacement: losing it invalidates every PIN (BATCH-4.2-NOTES R-4.2-1);
 - `KIOSK_OFFLINE_AFTER_MINUTES` (default 30) sets when a kiosk is shown as stale;
+- **attendance background jobs** run in the API process by the elected leader (§1). They are:
+  - missing clock-out detection;
+  - presence not-confirmed detection;
+  - the physical-day recompute queue;
+  - short-lived data cleanup.
+
+  Settings:
+  - `ATTENDANCE_JOBS_ENABLED` is on by default, except under `NODE_ENV=test`. Keep it on in production: with it off, missing clock-outs and unconfirmed presence are not detected, and queued physical-day recomputes do not run.
+  - `ATTENDANCE_JOBS_INTERVAL_MS` is between 60000 and 86400000, default 900000 (15 minutes).
+  - `ATTENDANCE_JOBS_BATCH_SIZE` is between 1 and 1000, default 100.
+  - The defaults suit the initial deployment. Check the job status daily in the first weeks.
 
 **Database settings (recommended, Batch 2.13).** Phase 2's scoped queries have high planner
 costs that triggered PostgreSQL JIT compilation (about 0.4 s per query) for queries that run in
@@ -249,7 +271,7 @@ Two **forward-only, additive** migrations, each in its own transaction. The firs
 4. **[operator]** Deploy `api`; confirm migrations ran and the health check passes (private).
 5. **[operator]** Create the `web` service: variables from the template, the public domain, and
    health check `/login`. Start with `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
-6. **[operator]** Run checklist §8 (D-1 to D-12). Only then set `WEB_TRUSTED_PROXY_HOPS=1`, if
+6. **[operator]** Run checklist §8 (D-1 to D-16). Only then set `WEB_TRUSTED_PROXY_HOPS=1`, if
    D-4 passes.
 7. **[operator]** First run (§7).
 

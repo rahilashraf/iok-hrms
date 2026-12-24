@@ -956,6 +956,74 @@ After PR #73 merged (main `97dc268`), the Owner authorized one narrowly scoped r
   - PR #50 unchanged; no other remediation PR started; Phase 5 not begun; personal-device clock-in/out deferred;
   - no pilot or production readiness declared; no merge without separate Owner authorization.
 
+## 0an. Initial operational deployment (up to 15 employees): B1 AUTHORIZED, proposal APPROVED IN PRINCIPLE (2026-12-24)
+
+After PR #77 merged (main `0938627`), the Owner received a read-only readiness audit and a scoped initial-deployment proposal.
+
+**Recorded Owner statements (2026-12-24):**
+
+- **Initial workforce.** About 10–12 employees across IOK Foundation and IOK Islamic School. Proposed initial capacity: 15 employees and 3 kiosks.
+- **Permanent deletion.** Required only for mistakenly created or unused user accounts and employee profiles with no historical dependencies. Records with employment, attendance, payroll or other historical dependencies are preserved and archived.
+  - This states the principle only. The amendment to the approved no-deletion decisions, and the design, remain pending (D-I3).
+- **Hosting.**
+  - The previous Railway deployment was intentionally removed because of recurring costs; none is active.
+  - Production hosting requires separate explicit approval and remains pending until the application is deployment-ready.
+  - No Railway or other paid infrastructure is provisioned; none solely for synthetic-data demonstrations.
+- **Budget.** Development, testing and verification stay at $0 (permanent).
+- **Performance.** The full-scale performance requirements are retained. They are not removed, weakened or silently waived.
+- **Approval in principle.** The proposal is approved in principle, subject to revisions R1–R10 (INITIAL-DEPLOYMENT-PLAN.md §2).
+- **Initial scope:**
+  - account and profile lifecycle;
+  - bidirectional linking, before go-live;
+  - safe deletion of mistaken or unused records;
+  - assignments and scheduling;
+  - kiosk registration, configuration and PINs;
+  - clock-in/out, attendance administration and timesheets.
+- **Device approach.** Chrome; native Android screen pinning is evaluated before any paid device management.
+- **PR #50.** Left untouched for now, subject to successful initial-workforce performance acceptance.
+- **Target.** As much implementation as possible by December 31, 2026; operational deployment in early January once the applicable requirements are satisfied.
+
+**Authorized:**
+
+- **B1:** governance documentation, proposed acceptance criteria, deployment planning and outstanding-decision preparation.
+- **B2 preparation:** a specification and the list of physical tablet tests needing the Owner.
+- B2 implementation is **not** yet authorized.
+
+**Pending.** Every criterion, deferral, threshold, design and recommendation in INITIAL-DEPLOYMENT-PLAN.md is a **proposal**. None is recorded as approved. The pending register is INITIAL-DEPLOYMENT-PLAN.md §12:
+
+- **D-I1:** acceptance criteria and accuracy;
+- **D-I2:** performance criteria, deferrals and expansion conditions;
+- **D-I3:** safe-deletion amendment and design;
+- **D-I4:** linking scope;
+- **D-I5:** hosting, RPO and RTO;
+- **D-I6:** reference machine;
+- **D-I7:** tablets;
+- **D-I8:** egress IPs;
+- **D-I9:** gate rulings;
+- **D-I10:** privacy;
+- **D-I11:** people;
+- **D-I12:** organization;
+- **D-I13:** B2 authorization;
+- **D-I14:** PR #50.
+
+E1–E11 (§0ak) also remain pending.
+
+**Unchanged:**
+
+- **Repository and data:**
+  - the repository stays public; testing stays at $0; synthetic data only;
+  - no deployment, hosting, paid infrastructure or production kiosk enrollment;
+  - no real employee data on any development machine.
+- **Process:**
+  - no shared or persistent database resets;
+  - no manual GitHub Actions runs;
+  - PR #50 unchanged;
+  - Phase 4.9 not completed; Phase 5 not begun.
+- **Gates:** TF1–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open.
+- **Readiness and merges:** no pilot or production readiness declared; no merge without separate Owner authorization.
+
+**Record:** INITIAL-DEPLOYMENT-PLAN.md.
+
 ## 1. Decisions
 
 ### P4-D1 — Is there a program level in policy precedence? (Blocks: A)

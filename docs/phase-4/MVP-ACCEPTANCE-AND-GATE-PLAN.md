@@ -327,8 +327,11 @@ For each gate:
 
 1. **Two meanings of "D-10".** The TF3 tracker cites "D-10", which is the Batch 4.6-min B **design** decision D-10. DEPLOYMENT checklist D-10 is the backup drill, and the database-roles check is **D-14**.
 2. **The checklist range in DEPLOYMENT §5 step 6.** It says "Run checklist §8 (D-1 to D-12)", but the checklist now runs to D-16.
+3. **Two meanings of "D-5" and "D-7".** In §5.4 they are DEPLOYMENT checklist items (web reachable only through the edge; CSRF and Origin). The Phase 3 production controls with the same names are different: D-5 is the audit of cross-Program BUSY disclosures and D-7 is the overlaps-page query fix, both approved "before production" (OPEN-DECISIONS §2; phase-3 BATCH-3.8D-NOTES). This plan does not list those Phase 3 controls or P38C-L2 in its gate register; INITIAL-DEPLOYMENT-PLAN.md §4 and §5.3 do.
 
-Both should be clarified in the pilot runbook PR.
+Items 1 and 2 should be clarified in the pilot runbook PR.
+
+Item 2 is corrected in DEPLOYMENT §5 (2026-12-24). The initial operational deployment is planned in INITIAL-DEPLOYMENT-PLAN.md (proposed; OPEN-DECISIONS §0an).
 
 ### 5.5 Other operational and security items
 
