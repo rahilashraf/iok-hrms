@@ -33,7 +33,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 ### 1.1 Plan and services
 
 - **Plan:** Hobby. Expected bill about $5–12/month (§1.2).
-- **Region:** US East (Virginia). There is no Canada region. Region choice on Hobby: **verify**.
+- **Region:** US East (Virginia). There is no Canada region. Region choice is available on Hobby (documented).
 
 | Service                                           | Public                                                                                            | Replicas                                  | Notes                                                                                                                                                                                                                                               |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -59,23 +59,86 @@ Record every step with its date, the operator and the result. Never paste a secr
   - The hard limit is optional; when set, its minimum is $10.
   - Railway emails at 75%, 90% and 100% of the hard limit.
 - **Reaching the hard limit.**
-  - **All workloads are taken offline, including the database. Production attendance stops:** the kiosks cannot record, and administrators cannot sign in.
+  - **All workloads are taken offline.** Inferred from that: the database stops too, and so does production attendance. The kiosks cannot record, and administrators cannot sign in.
   - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually.
   - Railway itself calls setting a hard limit "a possibly destructive action".
-- **Replica limits.** These cap the CPU and memory of each service. A service that needs more than its cap crashes and restarts. The other services keep running.
+- **Replica limits.** These cap the CPU and memory of each service. Railway documents that limits set too low "will cause your service to crash". Expected, but not documented: the service restarts and the other services keep running.
 
-**Expected bill:** about $5–12/month on Hobby. This is an estimate from unit prices and assumed usage, not a quote.
+**Owner preference (2026-12-25):** Hobby in US East, subject to final expenditure and deployment authorization. Nothing is provisioned.
 
-| Option                                                                                                                                      | Cost ceiling                                                                                                                                                                       | Effect on attendance                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **A.** $15 email alert, no hard limit, replica limits on each service (proposed: 1 vCPU and 1 GB each, adjusted from synthetic-phase usage) | Bounded by the replica limits: at most about 3 × ($20 + $10) = **$90/month** if all three services ran at their caps all month, plus a few dollars for storage, backups and egress | No spending shutdown. Only a service that exceeds its own cap restarts                                                                                   |
-| **B.** $15 email alert, replica limits as in A, and a **$100 hard limit** as a backstop                                                     | **$100/month**                                                                                                                                                                     | Shutdown only after the 75% ($75) and 90% ($90) emails, at about 8–20 times the expected bill                                                            |
-| **C.** As first proposed: $15 email alert and a $40 hard limit                                                                              | **$40/month**                                                                                                                                                                      | Shutdown at about 3–8 times the expected bill. An anomaly such as a runaway job or an egress spike can take attendance offline until the limit is raised |
+**Estimated monthly usage** (US dollars; three services, no extras). Railway bills measured usage, not the limits. These are estimates, not a quote.
 
-**Recommendation (proposal):** **B**.
+The memory figures come from local measurement: during the local browser regression, the production builds used about 0.37 GB for the API and about 0.29 GB for the web server. Production load for 15 people is lighter.
 
-- It keeps a firm ceiling.
-- A shutdown needs an anomaly of about ten times the expected usage, and comes after two warnings.
+| Item            | Assumption                                                                                                                     | Estimate              |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| Memory          | `api` 0.25–0.4 GB, `web` 0.2–0.3 GB, PostgreSQL 0.1–0.3 GB: 0.55–1.0 GB in total, at $10 per GB-month                          | $5.50–10.00           |
+| CPU             | 0.03–0.08 vCPU average in total (idle most of the time; short bursts at shift changes and nightly jobs), at $20 per vCPU-month | $0.60–1.60            |
+| Volume storage  | 0.3–0.7 GB used, including filesystem overhead, at $0.15 per GB-month                                                          | $0.05–0.11            |
+| Backups         | Daily (kept 6 days) and weekly (kept 27 days), billed on incremental size: under 1 GB                                          | $0.02–0.15            |
+| Network egress  | 1–5 GB a month of pages and API responses to browsers and kiosks; database traffic stays private and unbilled                  | $0.05–0.25            |
+| **Usage total** |                                                                                                                                | **about $6.20–12.10** |
+| **Hobby bill**  | The larger of $5 and usage                                                                                                     | **about $6–12/month** |
+
+**One-time events in the first billing cycle** (each priced at the rates above):
+
+| Event                                                                | Cost                |
+| -------------------------------------------------------------------- | ------------------- |
+| Builds and provisioning                                              | Free                |
+| Synthetic acceptance                                                 | Normal running cost |
+| Restore drill: a restored PostgreSQL copy for about 2–4 hours        | Under $0.05         |
+| Reinitialization: old and new database overlapping for about an hour | Under $0.05         |
+| **Total**                                                            | **Under $0.50**     |
+
+**Canadian customer: currency and tax** (assumptions; confirm with IOK's accountant):
+
+- **Currency.** Railway prices and charges in US dollars. A Canadian card converts at the issuer's rate, and most add a foreign-transaction fee of about 2.5%.
+  - At an assumed USD/CAD of 1.35–1.45 (check on the day), $6–12 is about **CAD 8.30–17.80** before tax.
+- **Sales tax.** Railway "may collect applicable sales tax and VAT … based on your billing location", shown on the invoice.
+  - In Ontario, HST is 13%. Whether Railway charges it, or IOK self-assesses it, depends on IOK Foundation's GST/HST registration and how the service is used.
+  - A registered charity may be able to claim public-service-body rebates.
+  - The billing address and any tax ID must be entered correctly in Railway's billing settings.
+- **Expected total.** About **CAD 9.50–20.20 per month**, including 13% HST and a 2.5% card fee if both apply.
+
+| Option                                                                                                                                                                      | Cost ceiling                                                                                                                                                                                                                         | Effect on attendance                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A.** $15 email alert, no hard limit, replica limits on each service (proposed: 1 vCPU and 1 GB each, adjusted from synthetic-phase usage)                                 | Compute bounded by the replica limits: at most about 3 × ($20 + $10) = **$90/month** if all three services ran at their caps all month. Storage and backups add a few dollars. **Egress is not capped**, so there is no hard ceiling | No spending shutdown. Only a service that exceeds its own cap restarts                                                                                                                                           |
+| **B.** $15 email alert, replica limits as in A, and a **$100 hard limit** as a backstop (compute is already capped near $90, so the limit mainly catches an egress anomaly) | **$100/month**                                                                                                                                                                                                                       | Shutdown only after the 75% ($75) and 90% ($90) emails, at about 8–20 times the expected bill                                                                                                                    |
+| **D.** Hobby, US East; $15 email alert; **$25 hard limit**; replica limits as in A; daily and weekly backups; one deployment; three services only                           | **$25/month** in usage. With the 13% HST and a 2.5% card fee, about **CAD 39–42** at USD/CAD 1.35–1.45                                                                                                                               | Warning emails at $15 (alert), $18.75 (75%) and $22.50 (90%). Shutdown at about 2–4 times the expected usage: an anomaly of about $13–19 a month above normal takes attendance offline until the limit is raised |
+| **C.** As first proposed: $15 email alert and a $40 hard limit                                                                                                              | **$40/month**                                                                                                                                                                                                                        | Shutdown at about 3–8 times the expected bill. An anomaly such as a runaway job or an egress spike can take attendance offline until the limit is raised                                                         |
+
+**Option D: headroom assessment.**
+
+- **Sufficient for normal use, with headroom of about 2–4 times:**
+  - initial provisioning (builds are free);
+  - synthetic acceptance;
+  - the restore drill;
+  - reinitialization (together under $0.50);
+  - production at the expected $6–12.
+- **Not sufficient for anomalies.** Each of these would reach $25 within the month:
+  - a stuck process holding one vCPU, about $20/month ($0.67 a day);
+  - memory growing to the replica caps, up to $10/month per service;
+  - an egress flood of about 300 GB, $15.
+
+  The three warning emails come first; a runaway vCPU from the start of the cycle reaches $25 in about 2–3 weeks.
+
+- **Replica limits do not reduce the normal bill.** They only cap anomalies.
+  - Proposed caps: `api` 1 vCPU and 1 GB, `web` 1 vCPU and 1 GB, PostgreSQL 1 vCPU and 1 GB.
+  - That is about 2.5–4 times the measured memory. Node runs one main thread, so 1 vCPU matches how the API uses CPU.
+  - **Before go-live:** record the peak memory during the local IP-2 recalculation runs, and the Railway metrics during synthetic acceptance. Raise any cap that is under 2 times the observed peak.
+  - The performance gates themselves run on the reference machine and are not changed.
+- **Billing timing.**
+  - The limit applies per billing cycle, which starts when the plan is subscribed. Railway restarts workloads at the next cycle.
+  - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated**; it is checked on the usage page at provisioning.
+
+**Recommendation (proposal):** Option **D** is acceptable for the initial pilot on these conditions:
+
+1. the alerts go to an inbox an Owner reads daily;
+2. an Owner can raise the limit the same day; services then redeploy automatically;
+3. usage is reviewed on Railway's usage page daily in the first week. Then the limit is set to at least 2.5 times the observed monthly run-rate if that exceeds $25;
+4. the paper procedure, in parallel for at least the first two weeks, covers any outage.
+
+**Option B** ($100 limit) remains the lower-outage-risk choice if any condition cannot be met.
 
 **Under every option:**
 
@@ -155,6 +218,11 @@ Use synthetic names and test email addresses only (for example `owner1@example.t
 
 **Goal:** no synthetic row, account, device key, credential, backup, restored copy or archive remains, and production starts from an empty, freshly migrated database.
 
+**Accepted residue**, synthetic only:
+
+- Railway service logs, kept up to 7 days on Hobby;
+- the deleted volume, restorable for 48 hours. Its expiry time is recorded in R14.
+
 **Method: complete replacement of the synthetic PostgreSQL service and its volume.** This is preferred over dropping and recreating the database inside the same service, because that would leave behind:
 
 - the old volume's backups;
@@ -165,17 +233,18 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 
 **Railway behaviour this relies on** (Railway documentation, retrieved 2026-12-25):
 
-| Behaviour                                                                                                                                                         | Status                                                                                                                                                                                              |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A deleted volume is queued and permanently deleted within 48 hours. Until then it can be restored from a link Railway sends by email                              | Documented                                                                                                                                                                                          |
-| Wiping a volume deletes all its backups                                                                                                                           | Documented                                                                                                                                                                                          |
-| Deleting a standalone database service also deletes its volume and that volume's backups                                                                          | **Not documented.** Railway documents that deleting high-availability cluster services keeps their volumes. Handled by deleting the backups (R4) and the volume (R5) explicitly, then checking (R6) |
-| **Restore into new service** creates a separate service and volume, with the original's variables and credentials. Deleting the copy does not affect the original | Documented                                                                                                                                                                                          |
-| An in-place restore keeps the previous volume, unmounted, together with backups newer than the restore point                                                      | Documented. In-place restore is therefore not used in the synthetic phase                                                                                                                           |
-| Point-in-time recovery archives to a separate bucket that remains until it is deleted. Its window starts only when it is enabled                                  | Documented. Point-in-time recovery is therefore not enabled in the synthetic phase                                                                                                                  |
-| `railway connect` opens `psql` through an SSH tunnel when the database has no public TCP proxy                                                                    | Documented                                                                                                                                                                                          |
-| Sealed variables are write-only: not shown in the dashboard, API or CLI                                                                                           | Documented                                                                                                                                                                                          |
-| Exact PostgreSQL 17 image tag; region choice on Hobby                                                                                                             | Verify at provisioning                                                                                                                                                                              |
+| Behaviour                                                                                                                                                                                                   | Status                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A deleted volume is queued and permanently deleted within 48 hours. Until then it can be restored from a link Railway sends by email                                                                        | Documented                                                                                                                                                                                                          |
+| Wiping a volume deletes all its backups                                                                                                                                                                     | Documented                                                                                                                                                                                                          |
+| Deleting a standalone database service also deletes its volume and that volume's backups                                                                                                                    | **Not documented.** Railway documents only that reverting a high-availability cluster to standalone keeps the node volumes. Handled by deleting the backups (R4) and the volume (R5) explicitly, then checking (R6) |
+| **Restore into new service** creates a separate service and volume, with the original's variables and credentials. Deleting the copy does not affect the original                                           | Documented                                                                                                                                                                                                          |
+| An in-place restore keeps the previous volume, unmounted, together with backups newer than the restore point                                                                                                | Documented. In-place restore is therefore not used in the synthetic phase                                                                                                                                           |
+| Point-in-time recovery archives to a separate bucket. Turning it off on a standalone database stages the bucket's deletion; a high-availability cluster keeps it. The window starts only when it is enabled | Documented. Point-in-time recovery is therefore not enabled in the synthetic phase                                                                                                                                  |
+| `railway connect` opens `psql` through an SSH tunnel when the database has no public TCP proxy                                                                                                              | Documented                                                                                                                                                                                                          |
+| Sealed variables are write-only: not shown in the dashboard, API or CLI                                                                                                                                     | Documented                                                                                                                                                                                                          |
+| Exact PostgreSQL 17 image tag                                                                                                                                                                               | Verify at provisioning                                                                                                                                                                                              |
+| Region choice is available on Hobby                                                                                                                                                                         | Documented                                                                                                                                                                                                          |
 
 **Synthetic-phase conditions that keep the replacement clean** (set at provisioning):
 
@@ -194,16 +263,17 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
    - No real data exists yet, so nothing needs a backup.
 2. **R2 Inventory.**
    - Record every service, volume, bucket and backup, both manual and scheduled.
-   - Record the **names** of the `api` and `web` variables, and mark each one that references `pg-acceptance`.
+   - Record the **names** of the `api` and `web` variables and of the environment's shared variables, and mark each one that references `pg-acceptance`.
 3. **R3 Restored copies and archives.**
    - Delete every `pg-acceptance-restored-*` service together with its volume.
    - Delete any point-in-time-recovery bucket.
+   - Confirm that `DOCUMENT_STORAGE` was unset or `none` during the synthetic phase, so no document files exist outside the database.
    - Expected: none, under the conditions above.
 4. **R4 Synthetic backups.**
-   - In `pg-acceptance` → **Backups**, turn off every schedule, then delete every listed backup, manual and scheduled.
+   - In `pg-acceptance` → **Backups**, turn off every schedule. Unlock any locked backup, then delete every listed backup, manual and scheduled.
    - The list must end empty.
 5. **R5 Service and volume.**
-   - Delete `pg-acceptance` and confirm that the staged deletion lists both the service and its volume.
+   - Delete `pg-acceptance`. Before deploying the staged change, confirm that it lists **only** `pg-acceptance` and its volume: no `api`, no `web`, no other volume.
    - If the volume remains in the project unattached, delete it too.
    - Never use the 48-hour restoration link from Railway's email.
 6. **R6 Check.**
@@ -215,7 +285,7 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
      - daily and weekly backup schedules on;
      - monthly backups and point-in-time recovery only as the Owner approves.
    - Set `jit = off` (DEPLOYMENT.md §2).
-   - The new service has its own administrator credentials.
+   - The new service has its own administrator credentials (**verify**: not stated in the documentation).
 8. **R8 Roles and migration credentials.**
    - Through `railway connect pg-production`, as the administrator, apply `apps/api/prisma/roles/database-roles.sql`.
    - Set **new** passwords for `iok_owner` (migrations) and `iok_app` (runtime), entered interactively.
@@ -226,9 +296,10 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
    - `MFA_ENCRYPTION_PREVIOUS_KEYS` and `KIOSK_PIN_PREVIOUS_PEPPERS` stay **empty**, so no synthetic key survives as a "previous" key;
    - every secret variable is sealed.
 
-   Then check again every variable name recorded in R2: none references `pg-acceptance`.
+   Then check again every variable name recorded in R2, shared variables included: none references `pg-acceptance`.
 
 10. **R10 Escrow.** Destroy the SYNTHETIC escrow copies, and escrow the new keys.
+    - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
     - Redeploy `api`: its pre-deploy command migrates the empty database as `iok_owner`. Then redeploy `web`.
     - Re-run D-9, D-14, D-15 and D-16. All must pass.
@@ -237,7 +308,7 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
     - Delete the synthetic Owners' authenticator entries, and destroy the synthetic recovery codes and test-PIN notes.
     - On each tablet, choose "Set up with a new code", then "Remove and set up again". This removes the synthetic device key; the tablets are enrolled again during the bootstrap.
     - Synthetic-phase browser sessions cannot be used: their database is gone.
-14. **R14 Record.** Record R1–R13 with the time and the operator for each step.
+14. **R14 Record.** Record R1–R13 with the time and the operator for each step, and the deleted volume's 48-hour expiry time.
 
 **Recovery implications:**
 
