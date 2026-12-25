@@ -274,6 +274,11 @@ describe('employee ID (PostgreSQL)', () => {
       VALUES (${eventId}::uuid, ${person}::uuid, 'CLOCK_IN', 'MANUAL', now() - interval '2 hours',
         now(), attendance_local_date(now() - interval '2 hours'), ${owner.user.id}::uuid,
         'Synthetic history')`;
+    // With its recompute request, as the capture path writes it (keeps invariant T1 clean).
+    await prisma.$executeRaw`
+      INSERT INTO attendance_recompute_requests (id, person_id, local_date, reason, source_ref)
+      VALUES (gen_random_uuid(), ${person}::uuid, attendance_local_date(now() - interval '2 hours'),
+        'EVENT', ${eventId}::uuid)`;
     let v = (await detail(owner, person)).version;
     const next = `0${nextShort()}`;
     // Not an Owner (workforce.manage only): refused and audited.
