@@ -275,6 +275,9 @@ test('25: a concurrent edit is refused with a clear conflict and never retried',
   });
   await edit.getByRole('button', { name: 'Save pending change' }).click();
   await expect(edit.getByText('This change was not saved')).toBeVisible();
+  // The warning Alert with its footer (support reference) meets WCAG AA contrast.
+  await expect(edit.getByText(/^Reference: /)).toBeVisible();
+  await axe(page);
   await edit.getByRole('button', { name: 'Load the latest record' }).click();
   await expect(edit).toHaveCount(0);
   await expect(drawer.getByText('09:00–10:30').first()).toBeVisible();
