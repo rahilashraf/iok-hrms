@@ -27,6 +27,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 | 0.4 | Two Owners available with authenticator phones; offline escrow ready for two secrets (sealed envelope or safe), separate from backups                                                                                                                                                                                                                   |      |
 | 0.5 | IOK's public egress IP address(es) known (P4-R2), or accepted as pending until the on-site check                                                                                                                                                                                                                                                        |      |
 | 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                                                                                                                                                                                                                            |      |
+| 0.7 | Employee ID PR (`feat/employee-id`) merged by Owner authorization, so the release commit requires the manually entered employee ID at profile creation (§6). **Not merged yet**: until it is, the employee ID steps in §3 and §6 cannot be run                                                                                                          |      |
 
 ## 1. Proposed configuration (pending approval)
 
@@ -190,8 +191,10 @@ Use synthetic names and test email addresses only (for example `owner1@example.t
    - linking, using the existing functionality;
    - assignments and schedules (publish);
    - kiosk registration and configuration;
-   - PIN issue and reset;
-   - clock in and out on a tablet;
+   - profile creation with a manually entered synthetic employee ID (5–10 digits, for example `0004217`); a duplicate ID and an ID differing only in leading zeros (`4217` against `04217`) are refused; directory search by the ID;
+   - Owner-only employee ID correction with a reason; the old ID is refused for any other profile afterwards;
+   - PIN issue and reset; the employee ID is unchanged afterwards;
+   - clock in and out on a tablet with the synthetic employee ID and PIN;
    - view and correct attendance;
    - timesheets.
 3. **Tablets.** T1–T11 on both tablets (phase-4/KIOSK-TABLET-VERIFICATION.md). Start T4 (overnight sleep).
@@ -330,10 +333,12 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 ## 6. Production bootstrap and onboarding (Dec 30)
 
 1. Bootstrap the first real Owner (DEPLOYMENT.md §7) with `railway ssh` on `api`, enroll MFA, and store the recovery codes offline. Invite the second Owner.
-2. IOK staff enter employees, accounts and assignments, using the existing linking.
-3. Publish schedules. Issue PINs privately.
-4. Save the organization policy and binding today, effective Dec 31 (P4-D34).
-5. Register both kiosks; enroll and pin the tablets. Repeat T1, T6 and T12. Configure the IOK networks (P4-R2).
+2. **Employees and employee IDs.** IOK staff authorized to create workforce profiles create each employee with the **employee ID entered manually** (5–10 digits, kept exactly as entered, leading zeros included). The same ID is the kiosk ID: there is no separate attendance number to issue. Then enter accounts and assignments, using the existing linking.
+   - Check each ID against IOK's own record before saving. A wrong ID can be corrected **only by an Owner, with a recorded reason**; the old ID is retired permanently and never reused.
+   - **Remediation check:** after data entry, confirm that no workforce profile is left without an employee ID (the remediation query and procedure are in the employee ID PR's documentation). Any profile found is fixed by an authorized administrator entering the correct ID; nothing is generated automatically.
+3. Publish schedules. **Issue PINs privately**, separately from the employee ID. Issuing, resetting or revoking a PIN never changes the employee ID.
+4. **Attendance policy deadline: save the organization policy and binding by Dec 30**, effective Dec 31. A new policy or binding takes effect the next day at the earliest in the organization time zone (P4-D34); one saved on Dec 31 applies from Jan 1 only, so Dec 31 would not be covered by it. Confirm the saved effective date reads Dec 31 before the end of Dec 30.
+5. Register both kiosks; enroll and pin the tablets. Repeat T1, T6 and T12. Configure the IOK networks (P4-R2). On **each** tablet, one employee signs in with their **employee ID and private PIN** and the record appears on that person's attendance; the PIN is never shown or written down.
 6. Take the first manual backup of `pg-production` and confirm it is listed.
 7. **Go/no-go for Dec 31:** the go-live gate items (INITIAL-DEPLOYMENT-PLAN.md §7.1) are recorded as passed or decided by the Owner.
 
