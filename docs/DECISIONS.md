@@ -11,9 +11,77 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - **Clarifications (Owner, 2026-12-22):**
   - The R2 paid reference-host plan and every other paid testing service are not authorized.
   - P4-R4 is verified on an existing, temporarily dedicated computer, qualified as in `docs/perf/REFERENCE-MACHINE.md`. Until then it is an outstanding verification requirement; thresholds are unchanged.
+    - **Amended 2026-12-25** (next section): this applies to the **full-scale** part of P4-R4, which no longer blocks the initial release. The initial release uses the proportionate method below.
   - Railway-specific checks run on the existing or eventually authorized deployment, with synthetic data. This is not authorization to deploy or modify production.
   - No real employee data on a local machine without explicit approval.
   - CI coverage, post-merge verification, repository visibility, billing, runner types and spending limits are unchanged.
+
+## Project-wide: proportionate, risk-based acceptance (Owner, 2026-12-25)
+
+**Context.** IOK-HRMS is an internal application for a small organization, not enterprise software. The immediate need is about 10–12 employees and two Samsung tablets, with a firm operational deadline of December 31, 2026.
+
+**Two levels of acceptance, kept separate:**
+
+- **Initial-release acceptance** blocks the initial operational release.
+- **Full-scale benchmark qualification** is deferred, non-blocking future scalability work. It is reconsidered on the organization's actual growth. It is not waived or passed: its gates stay **Open**, with their thresholds unchanged.
+
+**Initial-release acceptance:**
+
+1. **Retained in full:** security, authorization, privacy, attendance accuracy, data integrity, regression, and backup and recovery testing.
+2. **Performance workloads:** realistic, at 15 employees and 3 kiosks. This is headroom beyond the actual need.
+3. **Thresholds:** the existing thresholds apply to these workloads. None is relaxed. Functional assertions are not weakened, and failures are never concealed.
+4. **Repetitions:** three consecutive passing runs per performance spec, in enforce mode, on the release candidate commit, instead of ten. Every run is recorded, failed runs included.
+5. **Sustained load:** one realistic 30-minute session. It replaces the two 120-minute sessions proposed for the initial workforce.
+6. **Machine conditions:** recorded with the results:
+   - hardware, OS, Docker allocation, power state and other load;
+   - the CPU benchmark values and the `pg_test_fsync` disk measurement.
+
+   Meaningful anomalies are investigated and reported. CPU calibration (the ±5% rule) is **not** a pass/fail gate for initial-release acceptance.
+
+7. **The Owner's MacBook session of 2026-12-25.** Detailed record: the MacBook runbook (PR #80).
+   - **Session:** 10 runs of the CI scheduling smoke, made with an earlier script version whose `pg_test_fsync` capture was defective.
+   - **Result:** 10 of 10 runs passed; no nonzero exit status; all 10 logs passing.
+   - **CPU calibration:** 33 of 33 samples; median 766 ms, minimum 742 ms, maximum 954 ms; 5 of 33 samples outside ±5%. `cpuOutsideFivePercent` was the only failed check in `verdict.json`.
+   - **Disk values:** `/tmp` 65 and 61 µs; PGDATA 88 and 84 µs. They came from the defective capture, so they are recorded only and not relied on.
+   - **Under the original policy:** formal reference-machine qualification **FAILED** (`cpuOutsideFivePercent`). P4-R4 and the full-scale qualification are **not passed**. They stay outstanding as deferred, non-blocking work.
+   - **Under this decision:** the session is kept as preliminary performance evidence and is not repeated, by Owner direction. The corrected disk latency is measured at the start and end of every IP-1 to IP-4 session, so no separate disk session is required.
+
+**Deferred, non-blocking (full-scale benchmark qualification):**
+
+- the four P4-R4 gates at their existing workloads (TEST-AND-ACCEPTANCE-PLAN §3);
+- 10-of-10 runs on a reference machine qualified as in `docs/perf/REFERENCE-MACHINE.md`;
+- the S31-scale attendance run;
+- the 120-minute sustained sessions.
+
+**Remaining roadmap.** Every remaining phase uses the same proportionate, risk-based approach. The depth of testing follows the risk. No new tooling, qualification infrastructure, review cycle or documentation requirement is added unless it addresses a material operational, security or data-integrity risk.
+
+**Unchanged:**
+
+- the permanent $0 testing policy;
+- no merge, deployment, provisioning or spending without explicit Owner authorization;
+- no gate is marked passed without recorded evidence.
+
+**Where it applies:** TESTING-COST-POLICY §5 L1 and §5a; `docs/perf/REFERENCE-MACHINE.md`; PERF-TIMING-POLICY §4; phase-4 ROADMAP §3 (P4-R4), TEST-AND-ACCEPTANCE-PLAN §3, MVP-ACCEPTANCE-AND-GATE-PLAN §5.6 (gate classification), OPEN-DECISIONS §0n; IMPLEMENTATION-PLAN.
+
+## December 31 operational launch decisions (Owner, 2026-12-25)
+
+These apply the proportionate acceptance above to the December 31, 2026 launch. Nothing here authorizes a merge, deployment, provisioning or spending.
+
+1. **Migration credential (R-TF3-3, PR #83 review; `docs/SECURITY-OPERATIONS.md` on that branch).** Migrations run in a separate run-to-completion migration service or an equivalent isolated release job. The migration (owner) credential is absent from the running API. There is no permanently running fourth service. The exact Railway build and runtime exposure, the credential lifecycle and the cost must be verified. Outside release windows the owner login is disabled where that is operationally safe; it must be proved that the next migration can reactivate it through an independently authorized administrator. Nothing is provisioned and nothing is spent until separately authorized. Supersedes PR #83's earlier conditional option A (owner credential held by the `api` service).
+2. **S4 (PR #83 review finding: the runtime login's own persistent settings).** The transaction isolation level is fixed in the connection configuration. The residual ability of the runtime login to change its own password is **accepted**, provided the existing detection and recovery procedures are verified.
+3. **N8 (PR #83 review finding).** The default `PUBLIC` `CONNECT` privilege on the application database is revoked. Explicit grants for the roles that need it are kept, and application operations and migrations are verified afterwards.
+4. **IP-4 lock waits (option C).** The 15 ms limit stays for lock waits caused by kiosk capture. Scheduler and recalculation waits are reported separately and bounded below the transaction timeout. The 400 ms kiosk operation limit and every correctness assertion are unchanged.
+5. **IP-4 comparison.** The first 7.5 minutes are compared with the final 7.5 minutes of the 30-minute session. The existing drift and memory limits are unchanged.
+6. **Settlement.** A reported settlement period of 30–60 minutes is accepted for initial operations, provided attendance records remain correct, the pending status is visible and stale results cannot be approved. Settlement is never reported as completed before the work has actually finished.
+7. **Release checks.** The scheduling smoke runs three consecutive times, in enforce mode, on the release commit. The original ≥ 50 person-days/second full-scale target is preserved and reported as **deferred, not passed**.
+8. **Salah / PRESENCE.** PRESENCE attendance is excluded from the December 31 launch. The launch covers regular employee TIMED attendance only. PRESENCE remains built and tested, but is not part of the launch.
+9. **Minor items.**
+   - The warning-banner contrast issue is fixed before launch.
+   - D-5 (PR #86, cross-program BUSY disclosure audit): the coverage audit treats coverage held by the changed assignment as that assignment's own commitment (confirmed).
+   - The attendance-days-affected enhancement is deferred until after launch.
+10. **IP-1 to IP-4 thresholds.** The thresholds and interpretations proposed in PR #85 (`docs/perf/INITIAL-WORKFORCE-ACCEPTANCE.md`) are approved, as amended by items 4 to 6 above.
+
+**Gates.** TF1–TF6, P4-R1 to P4-R5, B13-5 and the performance gates stay **Open** until verified with recorded evidence.
 
 ## Product and implementation
 

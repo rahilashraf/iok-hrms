@@ -76,6 +76,10 @@ Rule for misses: a miss is reported, never discarded. Rerunning until the run pa
 - No such environment is provisioned yet. The candidate plan is the R2 reference-environment plan in Draft PR #50 (`docs/phase-4/KIOSK-PERF-R2-PLAN.md`), not provisioned and not on `main`.
 - **Update, 2026-12-22:** the R2 paid plan is not authorized ($0 testing policy). The route is an existing computer, temporarily dedicated and qualified as in `docs/perf/REFERENCE-MACHINE.md`. The rules in this section are unchanged.
 - Until it exists, timing acceptance for any change listed in §4.1 stays **open**. A green CI run, which is diagnostic, does not close it.
+- **Update, 2026-12-25** (DECISIONS.md, "Proportionate, risk-based acceptance"): two levels.
+  - **Initial-release acceptance:** enforce mode on the Owner's MacBook, with machine conditions recorded as in `docs/perf/REFERENCE-MACHINE.md` §0, and **three consecutive passing runs**. The rules in this section on recording every miss, and on rerunning, apply unchanged.
+  - **Full-scale benchmark qualification:** the qualified reference environment and 10 of 10 runs, as before. Deferred and non-blocking for the initial release.
+  - The MacBook did not qualify as a reference environment on 2026-12-25 (REFERENCE-MACHINE §0). Its 10 passing smoke runs are kept as preliminary evidence.
 
 ### 4.1 When reference-environment acceptance is mandatory
 
@@ -94,6 +98,8 @@ A reference run in enforce mode must pass before Owner acceptance of:
    - This policy waives none of them. In particular, **Phase 4.5 acceptance is not waived**.
 4. **A pull request that touches any path in item 1, when its CI run reports a diagnostic timing miss.** It is not accepted until a reference run passes for that commit.
 5. **Production release.** A reference run of the commit being released.
+
+**Initial release (2026-12-25).** For the initial operational release (up to 15 employees and 3 kiosks), a "reference run" in items 1, 4 and 5 means the initial-release method above: enforce mode, conditions recorded, three consecutive passing runs. Item 3's full-scale gates (the Phase 3 S31 run, P4-R4's full-scale part, AT68's S31-scale run) are deferred and non-blocking for that release. They stay required before the full-scale acceptance they belong to.
 
 ### 4.2 When it is not mandatory
 

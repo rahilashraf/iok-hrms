@@ -1,13 +1,31 @@
 # Performance reference machine at $0: requirements and procedure
 
-**Status:** documentation only, 2026-12-22. Written under the permanent $0 testing policy (`docs/TESTING-COST-POLICY.md`).
+**Status:** documentation only, 2026-12-22. Written under the permanent $0 testing policy (`docs/TESTING-COST-POLICY.md`). Since 2026-12-25, §1–§3 are the deferred full-scale procedure; initial-release acceptance follows §0.
 
 - **What this document does:** it explains how the existing reference-environment rule (PERF-TIMING-POLICY §4) can be met with a computer the Owner or IOK already has.
 - **What it does not do:**
-  - change any threshold, workload, measurement method or the 10-of-10 rule;
+  - change any threshold, workload, measurement method or the 10-of-10 rule (the Owner's decision of 2026-12-25 limits that rule to full-scale qualification, §0);
   - pass or close any gate;
-  - describe a machine that has been checked. No candidate machine has been assessed yet. §2 lists what must be recorded.
+  - certify any machine. §2 lists what must be recorded. The one candidate assessed so far, the Owner's MacBook, did not qualify (§0).
 - **Paid hosts:** the R2 paid-host plan is **not authorized** (Owner, 2026-12-22).
+
+## 0. Scope after the Owner decision of 2026-12-25
+
+DECISIONS.md, "Proportionate, risk-based acceptance":
+
+- **§1–§3 are now the full-scale benchmark qualification procedure.** It is deferred and non-blocking for the initial release. It is not waived: P4-R4's full-scale part stays **Open**, and its rules below are unchanged.
+- **Initial-release acceptance** (realistic workloads, 15 employees and 3 kiosks) does not require a qualified machine. Instead:
+  - **machine conditions are recorded** with the results: the §2 table, the power state and any other load;
+  - **three consecutive passing runs** per spec, in enforce mode, on the release candidate commit; one 30-minute sustained run. Every run is recorded, failed runs included;
+  - **disk:** `pg_test_fsync` fdatasync latency is measured at the start and end of every session and recorded. A value above 1 ms is a meaningful anomaly: it is investigated and reported with the results;
+  - **CPU:** the §3 step 4 benchmark values are recorded. A spread beyond ±5% is investigated and reported if it may explain a result, but it is **not** a pass/fail gate;
+  - thresholds and functional assertions are unchanged, and no failure is hidden.
+- **The Owner's MacBook, 2026-12-25** (detailed record: the MacBook runbook, PR #80). A 10-run CI scheduling smoke session, made with an earlier script whose `pg_test_fsync` capture was defective:
+  - 10 of 10 runs passed, with no nonzero exit status and all 10 logs passing;
+  - CPU: 33 of 33 samples, median 766 ms, minimum 742 ms, maximum 954 ms; 5 of 33 outside ±5%;
+  - disk values (`/tmp` 65 and 61 µs, PGDATA 88 and 84 µs) came from the defective capture: recorded only, not relied on;
+  - **formal qualification under §2 failed** (`cpuOutsideFivePercent`, the only failed check). The machine is not qualified for full-scale benchmark qualification;
+  - by Owner direction, the session is kept as preliminary performance evidence and is not repeated. Corrected disk latency comes from the start and end of every IP-1 to IP-4 session.
 
 ## 1. What is necessary, and what is not
 
@@ -220,9 +238,9 @@ All commands run from the repository root, at the commit under assessment.
 
 **What a result means:**
 
-- **Pass.** A complete, all-pass record supports a proposal to accept P4-R4. Acceptance is the Owner's decision.
+- **Pass.** A complete, all-pass record supports a proposal to accept P4-R4's full-scale part. Acceptance is the Owner's decision.
 - **Fail.** The failing runs are evidence, and the gate stays open. Last measured in the development container, all four gates failed (MVP plan §5.3), so code remediation (PR-6, then PR-7 if needed) is expected before a pass is likely.
 
 ## 4. Not yet available
 
-The **S31-scale attendance run** is not implemented yet. TEST-AND-ACCEPTANCE-PLAN §3 describes it as 26 weeks for 400 Persons, about 50k sessions and 30k confirmations. It belongs to Phase 4.9 and needs its own authorized task. Until it exists, P4-R4 cannot close even if the four gates pass.
+The **S31-scale attendance run** is not implemented yet. TEST-AND-ACCEPTANCE-PLAN §3 describes it as 26 weeks for 400 Persons, about 50k sessions and 30k confirmations. It belongs to Phase 4.9 and needs its own authorized task. Until it exists, P4-R4's full-scale part cannot close even if the four gates pass. It does not block the initial release (§0).
