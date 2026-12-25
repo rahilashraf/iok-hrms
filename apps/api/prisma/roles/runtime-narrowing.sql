@@ -1,15 +1,15 @@
 -- B13-5 runtime narrowing, run by the MIGRATION OWNER right after `prisma migrate deploy` in the
--- Railway pre-deploy command (DEPLOYMENT.md §4; SECURITY-OPERATIONS.md "Database roles"):
+-- run-to-completion `migrate` job (DEPLOYMENT.md §4; SECURITY-OPERATIONS.md "Database roles"):
 --
 --   pnpm --filter @iok/api db:runtime-narrowing      (prisma db execute --file prisma/roles/runtime-narrowing.sql)
 --
 -- Why: the owner role's default privileges give every table a migration creates SELECT, INSERT,
--- UPDATE, DELETE for the runtime role. For the narrowed tables below that is too much, and Railway
--- starts the API right after the pre-deploy command, before an administrator can re-run
+-- UPDATE, DELETE for the runtime role. For the narrowed tables below that is too much, and the API
+-- is deployed right after the job, before an administrator can re-run
 -- prisma/roles/database-roles.sql. This step closes that window without a superuser and without
 -- psql: it revokes, from EVERY grantee other than the table's owner (PUBLIC included), every
--- table or column privilege outside the allowed set, then checks the result and fails (stopping
--- the deployment) if anything is left. No role name appears here.
+-- table or column privilege outside the allowed set, then checks the result and fails (the job
+-- ends Crashed and the API is not deployed) if anything is left. No role name appears here.
 --
 -- The narrowed list must match the exceptions in prisma/roles/database-roles.sql, which refuses to
 -- widen a table it does not know as narrowed:

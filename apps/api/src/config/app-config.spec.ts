@@ -188,6 +188,27 @@ describe('loadConfig', () => {
     expect(error.problems).toEqual(['DATABASE_URL must be a postgresql:// connection URL']);
   });
 
+  it('refuses an options parameter in DATABASE_URL (it would replace the pinned isolation, review S4)', () => {
+    for (const query of [
+      '?options=-c%20default_transaction_isolation%3Dserializable',
+      '?sslmode=require&OPTIONS=-c%20statement_timeout%3D1',
+    ]) {
+      const error = captureError({
+        DATABASE_URL: `postgresql://iok:${SECRET_PASSWORD}@db.internal:5432/iok_hrms${query}`,
+        MFA_ENCRYPTION_KEY: MFA_KEY,
+      });
+      expect(error.problems).toEqual([
+        'DATABASE_URL must not carry an options parameter (the API sets its session options itself)',
+      ]);
+      expect(error.message).not.toContain(SECRET_PASSWORD);
+    }
+    const config = loadConfig({
+      DATABASE_URL: `postgresql://iok:${SECRET_PASSWORD}@db.internal:5432/iok_hrms?sslmode=require`,
+      MFA_ENCRYPTION_KEY: MFA_KEY,
+    });
+    expect(config.database.url).toContain('sslmode=require');
+  });
+
   it('reports every invalid variable at once', () => {
     const error = captureError({
       ...validEnv,

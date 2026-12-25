@@ -4,6 +4,9 @@ import { promisify } from 'node:util';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertSafeTestDatabase } from '../scripts/test-database-guard.js';
+import type { AppConfig } from '../src/config/app-config.js';
+import { PrismaDatabaseProbe } from '../src/health/database-probe.js';
+import { PrismaService } from '../src/prisma/prisma.service.js';
 import { TEST_ENV } from './helpers.js';
 import {
   createTestRole,
@@ -22,7 +25,8 @@ const OWNER_ONLY = /honoured only for the migration owner/;
  * TF3 / B13-5 Owner decisions of 2026-12-25 (SECURITY-OPERATIONS.md "Database roles"):
  * R-TF3-1 option B (migration 20261225120000_guard_flag_hardening): the migration-only guard
  * flags count only for the migration owner; R-TF3-2: no temporary tables; and the owner-run
- * runtime narrowing of the pre-deploy command. One disposable `…_test` database, first in the
+ * runtime narrowing of the release's migration job; N8 (no CONNECT for PUBLIC), the S4 isolation pin
+ * with the detection and recovery of its residuals, and the owner login window check. One disposable `…_test` database, first in the
  * default single-role layout (one role migrates and owns everything, as in development, tests and
  * CI), then in the production layout: prisma/roles/database-roles.sql applied by a superuser with
  * two disposable login roles standing in for `iok_owner` and `iok_app`. Synthetic data only.
@@ -503,7 +507,7 @@ describe('migration-only guard flags and database roles (PostgreSQL)', () => {
       await admin.query(await roleScript(owner.name, app.name));
     });
 
-    it('creates missing roles as LOGIN without a password, and converges on a re-run', async () => {
+    it('creates missing roles without a password (owner NOLOGIN, runtime LOGIN), and converges on a re-run', async () => {
       const scratch = `iok_mfo_${token}_new_test`;
       const created = [`iok_mfo_${token}_cown`, `iok_mfo_${token}_capp`] as const;
       const url = new URL(adminBase);
@@ -512,8 +516,9 @@ describe('migration-only guard flags and database roles (PostgreSQL)', () => {
       await maintenance.query(`CREATE DATABASE ${pg.escapeIdentifier(scratch)}`);
       try {
         const empty = await open(url);
-        await empty.query(await roleScript(...created));
-        await empty.query(await roleScript(...created));
+        // As in production: outside a release window (R-TF3-3).
+        await empty.query(await roleScript(...created, 'closed'));
+        await empty.query(await roleScript(...created, 'closed'));
         const { rows } = await empty.query(
           `SELECT rolname, rolcanlogin, rolpassword IS NULL AS no_password, rolinherit, rolsuper
              FROM pg_authid WHERE rolname = ANY ($1) ORDER BY rolname`,
@@ -529,7 +534,7 @@ describe('migration-only guard flags and database roles (PostgreSQL)', () => {
           },
           {
             rolname: created[0],
-            rolcanlogin: true,
+            rolcanlogin: false,
             no_password: true,
             rolinherit: true,
             rolsuper: false,
@@ -560,6 +565,114 @@ describe('migration-only guard flags and database roles (PostgreSQL)', () => {
       } finally {
         await maintenance.query(`DROP ROLE ${pg.escapeIdentifier(member)}`);
       }
+    });
+
+    describe('Owner decisions of 2026-12-25: N8, S4 and the owner login window (R-TF3-3)', () => {
+      const apiConfig = (url: string) =>
+        ({ database: { url, healthTimeoutMs: 5000 } }) as unknown as AppConfig;
+
+      it('revokes CONNECT from PUBLIC (N8) and keeps the explicit grants of both roles', async () => {
+        const { rows } = await admin.query<{
+          public_connect: boolean;
+          owner: boolean;
+          app: boolean;
+        }>(
+          `SELECT EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) a
+                           WHERE d.datname = current_database() AND a.grantee = 0 AND a.privilege_type = 'CONNECT') AS public_connect,
+                  has_database_privilege($1, current_database(), 'CONNECT') AS owner,
+                  has_database_privilege($2, current_database(), 'CONNECT') AS app`,
+          [owner.name, app.name],
+        );
+        expect(rows).toEqual([{ public_connect: false, owner: true, app: true }]);
+        const other = await createTestRole(maintenance, `iok_mfo_${token}_other`, adminBase);
+        try {
+          const refused = await other.connect(name).then(
+            () => undefined,
+            (error: unknown) => error as pg.DatabaseError,
+          );
+          expect(refused?.code).toBe('42501');
+          expect(refused?.message).toMatch(/permission denied for database/);
+          // Both roles still open new connections; the API's own client works.
+          for (const role of [owner, app]) {
+            const client = await role.connect(name);
+            await client.end();
+          }
+          const prisma = new PrismaService(apiConfig(app.url(name)));
+          try {
+            expect(await new PrismaDatabaseProbe(prisma, apiConfig('')).isReachable()).toBe(true);
+          } finally {
+            await prisma.$disconnect();
+          }
+        } finally {
+          await maintenance.query(`DROP ROLE ${pg.escapeIdentifier(other.name)}`);
+        }
+      });
+
+      it('refuses an owner role that can sign in when run outside a release window', async () => {
+        await expect(admin.query(await roleScript(owner.name, app.name, 'closed'))).rejects.toThrow(
+          new RegExp(`${owner.name} can log in or has a password outside a release window`),
+        );
+        await admin.query('ROLLBACK');
+      });
+
+      it('pins READ COMMITTED for the API against a preset made with the runtime credential (S4)', async () => {
+        const appRole = pg.escapeIdentifier(app.name);
+        // Any PostgreSQL role can preset its own ordinary settings.
+        await asApp.query(
+          `ALTER ROLE ${appRole} SET default_transaction_isolation = 'serializable'`,
+        );
+        try {
+          const plain = await app.connect(name); // control: a client without the API's pin
+          expect((await plain.query('SHOW default_transaction_isolation')).rows).toEqual([
+            { default_transaction_isolation: 'serializable' },
+          ]);
+          await plain.end();
+          const prisma = new PrismaService(apiConfig(app.url(name)));
+          try {
+            const inside = await prisma.$transaction(
+              (tx) => tx.$queryRaw<{ transaction_isolation: string }[]>`SHOW transaction_isolation`,
+            );
+            expect(inside).toEqual([{ transaction_isolation: 'read committed' }]);
+          } finally {
+            await prisma.$disconnect();
+          }
+          // Detection: the role script (D-14) refuses the preset.
+          await expect(admin.query(await roleScript(owner.name, app.name))).rejects.toThrow(
+            new RegExp(
+              `a preset setting \\(default_transaction_isolation\\) applies to ${app.name}`,
+            ),
+          );
+          await admin.query('ROLLBACK');
+        } finally {
+          // Recovery: the administrator removes the preset.
+          await maintenance.query(`ALTER ROLE ${appRole} RESET ALL`);
+        }
+        await admin.query(await roleScript(owner.name, app.name));
+      });
+
+      it('detects a password changed with the runtime credential (readiness fails) and recovers by an administrator reset (S4 residual)', async () => {
+        const appRole = pg.escapeIdentifier(app.name);
+        const before = new PrismaService(apiConfig(app.url(name)));
+        const probe = new PrismaDatabaseProbe(before, apiConfig(''));
+        try {
+          expect(await probe.isReachable()).toBe(true);
+          await asApp.query(
+            `ALTER ROLE ${appRole} PASSWORD ${pg.escapeLiteral(randomBytes(24).toString('hex'))}`,
+          );
+          // Open connections survive a password change; new ones (pool turnover, restart) fail.
+          await before.$disconnect();
+          expect(await probe.isReachable()).toBe(false);
+        } finally {
+          await before.$disconnect();
+        }
+        await app.resetPassword(maintenance);
+        const after = new PrismaService(apiConfig(app.url(name)));
+        try {
+          expect(await new PrismaDatabaseProbe(after, apiConfig('')).isReachable()).toBe(true);
+        } finally {
+          await after.$disconnect();
+        }
+      });
     });
   });
 });

@@ -17,7 +17,7 @@
 #    default `roles`) owned by the administrator, as on Railway.
 # 3. Fresh-database path: applies apps/api/prisma/roles/database-roles.sql, runs
 #    `prisma migrate deploy` and then the runtime narrowing (prisma/roles/runtime-narrowing.sql,
-#    `prisma db execute`) as the owner role, exactly as the pre-deploy command does, checks that
+#    `prisma db execute`) as the owner role, exactly as the `migrate` job does, checks that
 #    `_prisma_migrations` and `audit_events` are already narrowed before any administrator step,
 #    then applies the role script twice more and checks that the second and third runs leave the
 #    same privileges (idempotent).
@@ -28,15 +28,27 @@
 #    the migration-only guard flags (R-TF3-1 option B), temporary tables (R-TF3-2) and `iok.*`
 #    role presets are refused; the application's own statement kinds and runtime flags succeed
 #    (rolled back); the attendance job leader's session advisory lock is acquired and released.
-#    As the owner role, the migration-only flags still work (rolled back). Open items
-#    (role presets of ordinary settings, own password change: open Owner decisions) are reported, never hidden.
+#    As the owner role, the migration-only flags still work (rolled back). N8: CONNECT is revoked
+#    from PUBLIC (a third, ungranted role cannot connect; both roles can). S4 (committed, then
+#    recovered): the runtime role presets its own isolation level and changes its own password;
+#    the role script and the D-14 queries detect the preset, the API's pinned startup option
+#    (apps/api/src/prisma/session-options.ts) keeps READ COMMITTED, the old password stops working
+#    for new connections, and the administrator's reset and new password restore service.
 # 5. Backup path: pg_dump as the runtime role is refused (no access to _prisma_migrations), so
 #    the manual backup uses the owner role; the owner's dump is restored by the administrator into
 #    a second new database (objects then owned by the administrator, the runtime role has no
 #    access), the role script is re-applied (ownership transfer path), and the restored copy must
 #    match the original's ownership and privileges, be up to date for Prisma, pass D-15/D-16 and
 #    refuse DISABLE TRIGGER and TRUNCATE as the runtime role.
-# 6. Drops only the databases and roles this run created (registry, OID and marker), and its
+# 6. Owner login window (R-TF3-3, apps/api/prisma/roles/owner-login.sql) on the first database:
+#    the owner role is NOLOGIN without a password; the runtime role cannot open it and the owner
+#    cannot extend it; the administrator sets a fresh password and opens it; the pre-release
+#    backup, `prisma migrate deploy`, a synthetic next migration (a new table) and the runtime
+#    narrowing run as the owner; the administrator closes it (NOLOGIN, no password, sessions
+#    ended) and the window's password no longer works; the role script then converges, and
+#    refuses (D-14) an owner left able to sign in or a window that only expired. The runtime role
+#    is checked at every step.
+# 7. Drops only the databases and roles this run created (registry, OID and marker), and its
 #    private directory.
 #
 # Passwords: the operator's is offered (PGPASSFILE) for the maintenance database and the two new
@@ -49,6 +61,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib/rehearsal-common.sh
 . "$ROOT/scripts/lib/rehearsal-common.sh"
 ROLES_SQL="$ROOT/apps/api/prisma/roles/database-roles.sql"
+WINDOW_SQL="$ROOT/apps/api/prisma/roles/owner-login.sql"
+# The startup options the API sends (one source: the API's own constant; `\\` is one backslash).
+API_PGOPTIONS="$(sed -n "s/^export const DATABASE_SESSION_OPTIONS = '\(.*\)';\$/\1/p" "$ROOT/apps/api/src/prisma/session-options.ts")"
+API_PGOPTIONS="${API_PGOPTIONS//\\\\/\\}"
 CHECKS="$ROOT/apps/api/prisma/checks"
 fail() { rs_fail "$@"; }
 
@@ -68,7 +84,9 @@ rs_check_dotenv "$ROOT/apps/api/.env"
 rs_require_tools node psql pg_dump pg_restore pnpm
 rs_parse_url BASE "target" "$BASE_INPUT"
 unset BASE_INPUT
-[[ -f "$ROLES_SQL" ]] || rs_refuse "$ROLES_SQL is missing."
+[[ -f "$ROLES_SQL" && -f "$WINDOW_SQL" ]] || rs_refuse "$ROLES_SQL or $WINDOW_SQL is missing."
+[[ "$API_PGOPTIONS" == "-c default_transaction_isolation=read\\ committed" ]] \
+  || rs_refuse "could not read the API's session options from apps/api/src/prisma/session-options.ts."
 
 WORK=""
 cleanup() {
@@ -94,9 +112,13 @@ rs_require_dump_version "$ADMIN_URL"
 
 OWNER_ROLE="iok_dr_${RS_TOKEN}_owner"
 APP_ROLE="iok_dr_${RS_TOKEN}_app"
+OTHER_ROLE="iok_dr_${RS_TOKEN}_other" # a role with no grant (N8)
 rs_create_role "$OWNER_ROLE"
 rs_create_role "$APP_ROLE"
-for db in "$DB1" "$DB2"; do rs_role_uses_db "$OWNER_ROLE" "$db"; rs_role_uses_db "$APP_ROLE" "$db"; done
+rs_create_role "$OTHER_ROLE"
+for db in "$DB1" "$DB2"; do
+  rs_role_uses_db "$OWNER_ROLE" "$db"; rs_role_uses_db "$APP_ROLE" "$db"; rs_role_uses_db "$OTHER_ROLE" "$db"
+done
 
 admin_url() { rs_url BASE "$1"; }
 role_url() { echo "postgresql://$1@${BASE_URLHOST}${BASE_PORT:+:$BASE_PORT}/$2"; } # no password: pgpass
@@ -104,9 +126,29 @@ role_url() { echo "postgresql://$1@${BASE_URLHOST}${BASE_PORT:+:$BASE_PORT}/$2";
 # in the catalogue only.
 CATALOGUE_ONLY="SET search_path = pg_catalog, pg_temp;"
 aq() { psql "$(admin_url "$1")" -qAtX -v ON_ERROR_STOP=1 <<<"$CATALOGUE_ONLY $2"; } # <db> <sql>
-apply_roles() { # <db>
+apply_roles() { # <db>: outside a release window (owner_window=closed, the default)
   psql "$(admin_url "$1")" -qAtX -v ON_ERROR_STOP=1 -v owner_role="$OWNER_ROLE" -v app_role="$APP_ROLE" \
     -f "$ROLES_SQL" >"$WORK/roles.out" 2>&1 || { cat "$WORK/roles.out" >&2; fail "the role script failed on $1"; }
+}
+apply_roles_refused() { # <db> <label> <regex>: the role script must stop (detection) and change nothing
+  if psql "$(admin_url "$1")" -qAtX -v ON_ERROR_STOP=1 -v owner_role="$OWNER_ROLE" -v app_role="$APP_ROLE" \
+       -f "$ROLES_SQL" >"$WORK/roles.out" 2>&1; then
+    fail "the role script accepted: $2"
+  fi
+  grep -Eq "$3" "$WORK/roles.out" || { cat "$WORK/roles.out" >&2; fail "the role script stopped for another reason: $2"; }
+  printf '   detected %-61s %s\n' "$2" "$(grep -m1 -Eo "$3" "$WORK/roles.out")"
+}
+# D-14 state queries (as the administrator, no secrets): presets for either role or the
+# database, the owner's login state, and whether PUBLIC can connect.
+d14_state() { # <db>
+  aq "$1" "SELECT 'presets=' || coalesce((SELECT string_agg(coalesce(r.rolname, '(all)') || ':' || array_to_string(s.setconfig, ','), ' ')
+       FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole
+      WHERE s.setrole IN (0, '$OWNER_ROLE'::regrole, '$APP_ROLE'::regrole)
+        AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))), '-')
+   || ' owner_login=' || (SELECT rolcanlogin FROM pg_authid WHERE rolname = '$OWNER_ROLE')
+   || ' owner_password=' || (SELECT rolpassword IS NOT NULL FROM pg_authid WHERE rolname = '$OWNER_ROLE')
+   || ' public_connect=' || EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) a
+                                     WHERE d.datname = current_database() AND a.grantee = 0 AND a.privilege_type = 'CONNECT');"
 }
 as_role() { # <role> <db> <command...>: one command while the role is open for that database
   local role="$1" db="$2" code=0
@@ -132,6 +174,8 @@ SELECT 'schema public owner=' || (n.nspowner = (SELECT oid FROM o)) || ' app=' |
   FROM pg_namespace n WHERE n.nspname = 'public'
 UNION ALL
 SELECT 'database app connect=' || has_database_privilege((SELECT oid FROM a), current_database(), 'CONNECT') || ' create=' || has_database_privilege((SELECT oid FROM a), current_database(), 'CREATE')
+       || ' owner connect=' || has_database_privilege((SELECT oid FROM o), current_database(), 'CONNECT')
+       || ' public connect=' || EXISTS (SELECT 1 FROM pg_database d, aclexplode(d.datacl) x WHERE d.datname = current_database() AND x.grantee = 0 AND x.privilege_type = 'CONNECT')
 UNION ALL
 SELECT e FROM (SELECT 'relation ' || c.relname || ' ' || c.relkind::text || ' owner=' || (c.relowner = (SELECT oid FROM o)) || ' app='
        || coalesce((SELECT string_agg(x.privilege_type, ',' ORDER BY x.privilege_type) FROM aclexplode(c.relacl) x WHERE x.grantee = (SELECT oid FROM a)), '-') AS e, c.relname
@@ -274,19 +318,51 @@ ROLLBACK;")" && fail "the owner role can create temporary tables (R-TF3-2)"
   printf '   refused %-62s %s\n' "CREATE TEMP TABLE as the owner role (R-TF3-2)" "permission denied"
 }
 
-residual_probes() { # <db>: open items for the Owner (availability, not guard bypass); reported, never hidden
+s4_residuals() { # <db>: review S4, Owner decision of 2026-12-25: committed, detected, recovered
+  local db="$1" out state
+  # (a) The runtime role presets its own isolation level (PostgreSQL allows it for every role).
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 \
+           <<<"ALTER ROLE $APP_ROLE SET default_transaction_isolation = 'serializable';")" \
+    || fail "the runtime role could not preset its isolation (the S4 residual changed): $out"
+  echo "   residual: the runtime role preset its own default_transaction_isolation = serializable (committed)"
+  state="$(d14_state "$db")"
+  [[ "$state" == *"presets=$APP_ROLE:default_transaction_isolation=serializable "* ]] || fail "D-14 does not show the preset: $state"
+  echo "   detected D-14 pg_db_role_setting: ${state%% owner_login=*}"
+  apply_roles_refused "$db" "the runtime role's isolation preset (role script)" "a preset setting \\(default_transaction_isolation\\) applies to $APP_ROLE"
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 <<<"SHOW default_transaction_isolation;")" || fail "runtime connection failed"
+  [[ "$out" == serializable ]] || fail "control connection without the pin: $out"
+  out="$(PGOPTIONS="$API_PGOPTIONS" psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 \
+           <<<"SHOW default_transaction_isolation; BEGIN; SHOW transaction_isolation; ROLLBACK;")" || fail "pinned connection failed"
+  [[ "$(tr '\n' ' ' <<<"$out")" == "read committed read committed " ]] || fail "the API's pinned option did not override the preset: $out"
+  echo "   ok      with the API's startup option ($API_PGOPTIONS): READ COMMITTED despite the preset (without it: serializable)"
+  aq "$db" "ALTER ROLE \"$APP_ROLE\" RESET ALL;" >/dev/null || fail "the administrator could not reset the preset"
+  apply_roles "$db"
+  state="$(d14_state "$db")"
+  [[ "$state" == "presets=- "* ]] || fail "preset still present after the reset: $state"
+  echo "   recovered: administrator ALTER ROLE … RESET ALL; the role script passes; D-14 presets=-"
+  # (b) The runtime role changes its own password: new connections with the configured one fail.
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 \
+           <<<"ALTER ROLE $APP_ROLE PASSWORD '$(RS_PW="$(rs_token)" rs_scram_verifier)';")" \
+    || fail "the runtime role could not change its own password (the S4 residual changed): $out"
+  echo "   residual: the runtime role changed its own password (committed)"
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 <<<"SELECT 1;" 2>&1)" \
+    && fail "the configured runtime password still works after the change"
+  [[ "$out" == *"password authentication failed"* ]] || fail "unexpected failure after the password change: $out"
+  echo "   detected new connections with the configured password fail (password authentication failed): the API's readiness check fails (guard-flag-hardening.int-spec.ts)"
+  rs_role_open BASE "$APP_ROLE" "$db" # the administrator sets a new password; the operator updates DATABASE_URL
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 <<<"SELECT 1;")" || fail "the runtime role does not connect after the reset"
+  echo "   recovered: administrator sets a new password (\\password), DATABASE_URL updated: connections work again"
+}
+
+n8_probes() { # <db>: PUBLIC cannot connect; the two roles can
   local db="$1" out
-  # PostgreSQL lets a role set its own session defaults for ordinary (USERSET) parameters and change
-  # its own password. The role script refuses a non-READ COMMITTED isolation preset; D-14 lists
-  # pg_db_role_setting for the runtime role. Rolled back here.
-  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
-ALTER ROLE $APP_ROLE SET default_transaction_isolation = 'serializable';
-ROLLBACK;")" && echo "   OPEN (Owner decision, not accepted): the runtime role can preset its own default_transaction_isolation (rolled back; the role script refuses it, D-14 checks pg_db_role_setting)" \
-           || echo "   note: ALTER ROLE itself SET default_transaction_isolation was refused: $(grep -m1 '^ERROR:' <<<"$out")"
-  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
-ALTER ROLE $APP_ROLE PASSWORD NULL;
-ROLLBACK;")" && echo "   OPEN (Owner decision, not accepted): the runtime role can change its own password (rolled back; PostgreSQL allows it for every role)" \
-           || echo "   note: own password change refused: $(grep -m1 '^ERROR:' <<<"$out")"
+  rs_role_open BASE "$OTHER_ROLE" "$db"
+  out="$(psql "postgresql://$OTHER_ROLE@${BASE_URLHOST}${BASE_PORT:+:$BASE_PORT}/$db" -qAtX -v ON_ERROR_STOP=1 <<<"SELECT 1;" 2>&1)" \
+    && fail "a role without a CONNECT grant connected to $db (N8)"
+  [[ "$out" == *"permission denied for database"* ]] || fail "N8 probe: unexpected failure: $out"
+  rs_role_close "$OTHER_ROLE"
+  printf '   refused %-62s %s\n' "CONNECT by a role without a grant (N8)" "permission denied for database $db"
+  [[ "$(d14_state "$db")" == *" public_connect=false" ]] || fail "PUBLIC can still connect to $db"
 }
 
 echo "1. Roles $OWNER_ROLE (owner) and $APP_ROLE (runtime); database $DB1 owned by the administrator"
@@ -299,9 +375,9 @@ echo "   PASS: prisma migrate deploy as the owner role"
 role_prisma "$OWNER_ROLE" "$DB1" db execute --file prisma/roles/runtime-narrowing.sql >"$WORK/narrow.log" 2>&1 \
   || { tail -20 "$WORK/narrow.log" >&2; fail "the runtime narrowing as the owner role failed"; }
 { aq "$DB1" "$SNAPSHOT_SQL" | LC_ALL=C sort >"$WORK/snap0"; } || fail "snapshot failed"
-grep -q "^relation audit_events r owner=true app=INSERT,SELECT$" "$WORK/snap0" || fail "audit_events not narrowed by the pre-deploy step: $(grep ' audit_events ' "$WORK/snap0")"
-grep -q "^relation _prisma_migrations r owner=true app=-$" "$WORK/snap0" || fail "_prisma_migrations not narrowed by the pre-deploy step: $(grep _prisma_migrations "$WORK/snap0")"
-echo "   PASS: runtime narrowing as the owner role (pre-deploy step): audit_events SELECT, INSERT and _prisma_migrations nothing before any administrator step"
+grep -q "^relation audit_events r owner=true app=INSERT,SELECT$" "$WORK/snap0" || fail "audit_events not narrowed by the migration job: $(grep ' audit_events ' "$WORK/snap0")"
+grep -q "^relation _prisma_migrations r owner=true app=-$" "$WORK/snap0" || fail "_prisma_migrations not narrowed by the migration job: $(grep _prisma_migrations "$WORK/snap0")"
+echo "   PASS: runtime narrowing as the owner role (migration job step): audit_events SELECT, INSERT and _prisma_migrations nothing before any administrator step"
 apply_roles "$DB1"
 { aq "$DB1" "$SNAPSHOT_SQL" | LC_ALL=C sort >"$WORK/snap1"; } || fail "snapshot failed"
 apply_roles "$DB1"
@@ -327,7 +403,8 @@ positive_probes "$DB1"
 rs_role_open BASE "$OWNER_ROLE" "$DB1"
 owner_probes "$DB1"
 rs_role_close "$OWNER_ROLE"
-residual_probes "$DB1"
+n8_probes "$DB1"
+s4_residuals "$DB1"
 DUMP_OUT="$(pg_dump --format=custom --no-owner --no-privileges --file="$WORK/app.dump" "$(role_url "$APP_ROLE" "$DB1")" 2>&1)" \
   && fail "pg_dump as the runtime role succeeded; the manual backup procedure assumes it cannot read _prisma_migrations"
 [[ "$DUMP_OUT" == *"permission denied for table _prisma_migrations"* ]] || fail "pg_dump as the runtime role failed unexpectedly: $DUMP_OUT"
@@ -364,4 +441,96 @@ expect_refused "$DB2" "built-in role change with the migration flag (restored, R
   "SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE public.roles SET key = key WHERE kind = 'SYSTEM'"
 rs_role_close "$APP_ROLE"
 echo "   PASS: D-15 and D-16 on the restored copy as the runtime role; protections hold"
-echo "Database role rehearsal complete (local, synthetic, empty schema); both databases and both roles are being removed."
+
+echo "4. Owner login window (R-TF3-3) on $DB1; the runtime role is checked at every step"
+window() { # <open|close> [valid minutes]: the administrator runs prisma/roles/owner-login.sql
+  psql "$(admin_url "$DB1")" -qAtX -v ON_ERROR_STOP=1 -v owner_role="$OWNER_ROLE" -v window="$1" \
+    ${2:+-v valid_minutes="$2"} -f "$WINDOW_SQL" >"$WORK/window.out" 2>&1 \
+    || { cat "$WORK/window.out" >&2; fail "owner-login.sql window=$1 failed"; }
+  echo "   owner after window=$1: $(tail -1 "$WORK/window.out")"
+}
+owner_state() { aq "$DB1" "SELECT rolcanlogin || '/' || (rolpassword IS NOT NULL) FROM pg_authid WHERE rolname = '$OWNER_ROLE';"; }
+# What `\password` does: the administrator sends a fresh SCRAM verifier (never the password); the
+# password itself goes only to the owner's password-file line (on Railway: the migrate service's
+# sealed MIGRATION_DATABASE_URL). LOGIN is not changed.
+owner_new_password() {
+  local verifier
+  RS_ROLE_PASS="$(rs_token)"
+  verifier="$(RS_PW="$RS_ROLE_PASS" rs_scram_verifier)" || fail "could not compute a password verifier"
+  psql "$RS_ADMIN_URL" -qX -v ON_ERROR_STOP=1 >/dev/null <<<"ALTER ROLE \"$OWNER_ROLE\" PASSWORD '$verifier';" \
+    || fail "could not set the owner's password"
+  rs_passfile_without "$OWNER_ROLE"
+  printf '%s:*:%s:%s:%s\n' "$(rs_pgpass_escape "$BASE_HOST")" "$(rs_pgpass_escape "$DB1")" "$OWNER_ROLE" "$RS_ROLE_PASS" >>"$RS_PASSFILE"
+  export PGPASSFILE="$RS_PASSFILE"
+  RS_ROLE_OPEN_DBS="$DB1"
+}
+owner_refused() { # <label> <regex>: a new owner connection with the password it was given fails
+  local out
+  out="$(psql "$(role_url "$OWNER_ROLE" "$DB1")" -qAtX -v ON_ERROR_STOP=1 <<<"SELECT 1;" 2>&1)" \
+    && fail "the owner role connected: $1"
+  [[ "$out" =~ $2 ]] || fail "$1: unexpected failure: $out"
+  printf '   refused %-62s %s\n' "$1" "${BASH_REMATCH[0]}"
+}
+owner_prisma() { # <prisma arguments>: as the owner with the window's password, LOGIN untouched
+  (cd "$ROOT/apps/api" && DATABASE_URL="$(rs_role_url BASE "$OWNER_ROLE" "$DB1")" pnpm exec prisma "$@")
+}
+runtime_ok() { # <step>: a new runtime connection reads and writes (rolled back)
+  expect_ok "$DB1" "runtime role, $1: new connection, SELECT and UPDATE" "SELECT count(*) FROM public.persons; UPDATE public.organizations SET display_name = display_name"
+}
+rs_role_open BASE "$APP_ROLE" "$DB1"
+[[ "$(owner_state)" == "false/false" ]] || fail "the owner role is not closed between releases: $(owner_state)"
+echo "   closed between releases: owner NOLOGIN, no password ($(d14_state "$DB1"))"
+runtime_ok "window closed"
+expect_refused "$DB1" "runtime role opens the owner window (ALTER ROLE owner LOGIN)" 42501 "permission denied to alter role" "ALTER ROLE $OWNER_ROLE LOGIN"
+expect_refused "$DB1" "runtime role sets the owner's password" 42501 "permission denied to alter role" "ALTER ROLE $OWNER_ROLE PASSWORD NULL"
+out="$(psql "$(admin_url "$DB1")" -qAtX -v ON_ERROR_STOP=1 -v owner_role="$OWNER_ROLE" -v window=open -f "$WINDOW_SQL" 2>&1)" \
+  && fail "the window opened without a fresh password"
+[[ "$out" == *"has no password: set a new one first"* ]] || fail "window open without a password: $out"
+printf '   refused %-62s %s\n' "opening the window without a fresh password" "has no password: set a new one first"
+owner_new_password
+[[ "$(owner_state)" == "false/true" ]] || fail "unexpected owner state before opening: $(owner_state)"
+owner_refused "owner with a password but NOLOGIN (window not yet open)" "is not permitted to log in"
+window open 15
+[[ "$(owner_state)" == "true/true" ]] || fail "the window did not open: $(owner_state)"
+runtime_ok "window open"
+out="$(psql "$(role_url "$OWNER_ROLE" "$DB1")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"ALTER ROLE $OWNER_ROLE VALID UNTIL 'infinity';")" \
+  && fail "the owner role extended its own window"
+[[ "$out" == *"permission denied to alter role"* ]] || fail "owner self-extension: $out"
+printf '   refused %-62s %s\n' "owner role extends its own window (VALID UNTIL)" "permission denied to alter role"
+pg_dump --format=custom --no-owner --no-privileges --file="$WORK/window.dump" "$(role_url "$OWNER_ROLE" "$DB1")" \
+  || fail "the pre-release backup as the owner failed"
+rm -f -- "$WORK/window.dump"
+echo "   PASS: pre-release backup (pg_dump) as the owner inside the window"
+owner_prisma migrate deploy >"$WORK/window-deploy.log" 2>&1 || { tail -20 "$WORK/window-deploy.log" >&2; fail "migrate deploy in the window"; }
+printf 'CREATE TABLE public.iok_window_probe (id integer PRIMARY KEY, note text NOT NULL);\n' >"$WORK/next-migration.sql"
+owner_prisma db execute --file "$WORK/next-migration.sql" >"$WORK/window-next.log" 2>&1 || { cat "$WORK/window-next.log" >&2; fail "the synthetic next migration failed"; }
+owner_prisma db execute --file prisma/roles/runtime-narrowing.sql >"$WORK/window-narrow.log" 2>&1 \
+  || { cat "$WORK/window-narrow.log" >&2; fail "the runtime narrowing in the window failed"; }
+owner_prisma migrate status >"$WORK/window-status.log" 2>&1 || { tail -5 "$WORK/window-status.log" >&2; fail "migrate status in the window"; }
+grep -q "Database schema is up to date" "$WORK/window-status.log" || fail "migrate status in the window did not report up to date"
+echo "   PASS: as the owner in the window: migrate deploy, a synthetic next migration (new table), runtime narrowing, migrate status up to date"
+expect_ok "$DB1" "runtime role uses the new table (owner's default privileges)" "INSERT INTO public.iok_window_probe VALUES (1, 'probe'); SELECT count(*) FROM public.iok_window_probe"
+window close
+[[ "$(owner_state)" == "false/false" ]] || fail "the window did not close: $(owner_state)"
+[[ "$(aq "$DB1" "SELECT count(*) FROM pg_stat_activity WHERE usename = '$OWNER_ROLE';")" == 0 ]] || fail "owner sessions survived the close"
+owner_refused "owner with the window's password after the close" "password authentication failed|is not permitted to log in"
+runtime_ok "window closed again"
+apply_roles "$DB1"
+echo "   PASS: role script after the release (window closed): converges ($(d14_state "$DB1"))"
+# D-14 detection of an owner that can still sign in.
+aq "$DB1" "ALTER ROLE \"$OWNER_ROLE\" LOGIN;" >/dev/null
+apply_roles_refused "$DB1" "owner left LOGIN after a release (D-14)" "$OWNER_ROLE can log in or has a password outside a release window"
+[[ "$(d14_state "$DB1")" == *" owner_login=true "* ]] || fail "D-14 state does not show the owner's LOGIN"
+window close
+owner_new_password
+window open 5
+aq "$DB1" "ALTER ROLE \"$OWNER_ROLE\" VALID UNTIL '2000-01-01 00:00:00+00';" >/dev/null # the window's time ran out
+owner_refused "owner after the window expired (VALID UNTIL)" "password authentication failed"
+apply_roles_refused "$DB1" "an expired but unclosed window (D-14)" "$OWNER_ROLE can log in or has a password outside a release window"
+window close
+rs_role_close "$OWNER_ROLE"
+runtime_ok "after the last close"
+apply_roles "$DB1"
+rs_role_close "$APP_ROLE"
+echo "   PASS: owner window opened only by the administrator, used for the release, closed; runtime role unaffected throughout"
+echo "Database role rehearsal complete (local, synthetic, empty schema); both databases and the three roles are being removed."

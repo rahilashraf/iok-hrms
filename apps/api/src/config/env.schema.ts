@@ -21,6 +21,18 @@ function isPostgresUrl(value: string): boolean {
   }
 }
 
+/**
+ * A `options` query parameter would replace the startup options the API pins on every connection
+ * (src/prisma/session-options.ts; review S4), so it is refused, in any letter case.
+ */
+function hasOptionsParameter(value: string): boolean {
+  try {
+    return [...new URL(value).searchParams.keys()].some((key) => key.toLowerCase() === 'options');
+  } catch {
+    return false;
+  }
+}
+
 function boundedInt(min: number, max: number, fallback: number) {
   const message = `must be an integer between ${min} and ${max}`;
   return z.coerce
@@ -111,7 +123,11 @@ export const envSchema = z
       .string({ error: 'is required' })
       .trim()
       .min(1, 'is required')
-      .refine(isPostgresUrl, 'must be a postgresql:// connection URL'),
+      .refine(isPostgresUrl, 'must be a postgresql:// connection URL')
+      .refine(
+        (value) => !hasOptionsParameter(value),
+        'must not carry an options parameter (the API sets its session options itself)',
+      ),
     DATABASE_HEALTH_TIMEOUT_MS: z.coerce
       .number({ error: 'must be an integer between 100 and 30000' })
       .int('must be an integer between 100 and 30000')

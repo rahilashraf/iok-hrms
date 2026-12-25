@@ -3,7 +3,8 @@
 -- with psql, connected to the application database:
 --
 --   psql "<admin url of the application database>" -X -v ON_ERROR_STOP=1 \
---     [-v owner_role=iok_owner] [-v app_role=iok_app] -f apps/api/prisma/roles/database-roles.sql
+--     [-v owner_role=iok_owner] [-v app_role=iok_app] [-v owner_window=closed|open] \
+--     -f apps/api/prisma/roles/database-roles.sql
 --
 -- Idempotent: run it before the first migration (it creates the roles and the default
 -- privileges), again right after the first `prisma migrate deploy` (it then sees
@@ -13,9 +14,11 @@
 --
 -- What it does:
 -- 1. Creates `owner_role` (migrations only) and `app_role` (the API's DATABASE_URL) if they are
---    missing, as LOGIN roles WITHOUT a password: nobody can sign in as them until the operator
---    sets one interactively (`\password iok_owner`, `\password iok_app` in psql). For existing
---    roles it never touches LOGIN or the password; it only removes dangerous attributes.
+--    missing, both WITHOUT a password: the runtime role as LOGIN (the operator sets its password
+--    interactively, `\password iok_app`), the owner role as NOLOGIN (Owner decision R-TF3-3,
+--    2026-12-25: it can sign in only during a release window that an administrator opens with
+--    prisma/roles/owner-login.sql). For existing roles it never touches LOGIN or the password; it
+--    only removes dangerous attributes.
 -- 2. Makes `owner_role` the owner of the `public` schema and of every application object in it
 --    (tables, views, sequences, types, functions, `_prisma_migrations` included). Extension
 --    members are left with their extension.
@@ -34,6 +37,14 @@
 --    2026-12-25): neither the API, `prisma migrate deploy`, `prisma migrate status`, the D-15/D-16
 --    checks, `pg_dump` nor `pg_restore` creates temporary tables, so no role is granted TEMP. The
 --    administrator (a superuser) is not affected.
+-- 7. Revokes CONNECT on the database from PUBLIC (Owner decision N8, 2026-12-25). Only the two
+--    roles (explicit grants above) and superusers can connect; an explicit grant to any other
+--    role (for example a provider's read-only user) is left as it is.
+-- 8. Owner login window (Owner decision R-TF3-3, 2026-12-25). With `owner_window=closed` (the
+--    default; every run outside a release window) the closing checks also require the owner role
+--    to be NOLOGIN with no password, so an owner left able to sign in after a release fails this
+--    script (and D-14). `owner_window=open` skips only that check, for a run during an open
+--    window (a restore, a disposable test database).
 --
 -- It never prints, sets or reads a password and never changes data. Nothing here is specific to
 -- Railway. It refuses (and changes nothing) when run by a non-superuser, when a role name is
@@ -45,7 +56,7 @@
 -- of letting a re-run widen it again).
 --
 -- The narrowed tables (`_prisma_migrations`, `audit_events`) are ALSO narrowed by the owner-run
--- prisma/roles/runtime-narrowing.sql in the pre-deploy command, so that a migration's default
+-- prisma/roles/runtime-narrowing.sql in the release's migration job, so that a migration's default
 -- privileges never reach the running API before this script is re-run (DEPLOYMENT.md §4).
 --
 -- From migration 20261225120000_guard_flag_hardening on, the migration-only guard flags
@@ -64,6 +75,10 @@
 \else
   \set app_role iok_app
 \endif
+\if :{?owner_window}
+\else
+  \set owner_window closed
+\endif
 
 BEGIN;
 -- Catalogue-only resolution for this administrator session: no object in `public` (owned by a
@@ -71,7 +86,8 @@ BEGIN;
 SET LOCAL search_path = pg_catalog, pg_temp;
 SET LOCAL lock_timeout = '5s';
 SELECT pg_catalog.set_config('iok_roles.owner_role', :'owner_role', true),
-       pg_catalog.set_config('iok_roles.app_role', :'app_role', true) \g /dev/null
+       pg_catalog.set_config('iok_roles.app_role', :'app_role', true),
+       pg_catalog.set_config('iok_roles.owner_window', :'owner_window', true) \g /dev/null
 
 -- 1. Preconditions and roles -------------------------------------------------------------------
 DO $roles$
@@ -92,10 +108,13 @@ BEGIN
   IF owner_name = app_name THEN
     RAISE EXCEPTION 'the owner and runtime roles must differ';
   END IF;
+  IF pg_catalog.current_setting('iok_roles.owner_window') NOT IN ('closed', 'open') THEN
+    RAISE EXCEPTION 'owner_window must be closed or open, not %', pg_catalog.current_setting('iok_roles.owner_window');
+  END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = owner_name) THEN
-    EXECUTE pg_catalog.format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL', owner_name);
-    RAISE NOTICE 'created role % (no password: set one with \password %)', owner_name, owner_name;
+    EXECUTE pg_catalog.format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE INHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL', owner_name);
+    RAISE NOTICE 'created role % (NOLOGIN, no password: it signs in only during a release window, prisma/roles/owner-login.sql)', owner_name;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = app_name) THEN
     EXECUTE pg_catalog.format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD NULL', app_name);
@@ -232,6 +251,8 @@ BEGIN
   -- R-TF3-2: no temporary tables for anyone but the administrator.
   EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', db);
   EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM %I', db, owner_name);
+  -- N8: only roles with an explicit grant (and superusers) connect to the application database.
+  EXECUTE pg_catalog.format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', db);
   -- Schema: usage only; nobody but the owner creates objects in it.
   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', app_name);
@@ -372,6 +393,19 @@ BEGIN
   IF NOT pg_catalog.has_database_privilege(app_oid, db, 'CONNECT') THEN
     problems := pg_catalog.array_append(problems, pg_catalog.format('%s cannot CONNECT', app_name));
   END IF;
+  IF NOT pg_catalog.has_database_privilege(owner_oid, db, 'CONNECT') THEN
+    problems := pg_catalog.array_append(problems, pg_catalog.format('%s cannot CONNECT', owner_name));
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
+              WHERE d.datname = db AND a.grantee = 0 AND a.privilege_type = 'CONNECT') THEN
+    problems := pg_catalog.array_append(problems, 'PUBLIC can CONNECT to the database (N8)');
+  END IF;
+  -- R-TF3-3: outside a release window the owner role cannot sign in and has no password.
+  IF pg_catalog.current_setting('iok_roles.owner_window') = 'closed'
+     AND EXISTS (SELECT 1 FROM pg_catalog.pg_authid WHERE oid = owner_oid AND (rolcanlogin OR rolpassword IS NOT NULL)) THEN
+    problems := pg_catalog.array_append(problems, pg_catalog.format(
+      '%s can log in or has a password outside a release window (close the window: prisma/roles/owner-login.sql -v window=close)', owner_name));
+  END IF;
   IF pg_catalog.has_schema_privilege(app_oid, 'public', 'CREATE')
      OR EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n, pg_catalog.aclexplode(n.nspacl) a
                  WHERE n.nspname = 'public' AND a.grantee = 0 AND a.privilege_type = 'CREATE') THEN
@@ -449,7 +483,7 @@ COMMIT;
 
 -- Summary (no secrets): what the runtime role can do, per privilege, and the role attributes.
 SELECT r.rolname AS role, r.rolcanlogin AS can_login, r.rolpassword IS NOT NULL AS has_password,
-       r.rolsuper AS superuser, r.rolinherit AS inherit,
+       r.rolvaliduntil AS valid_until, r.rolsuper AS superuser, r.rolinherit AS inherit,
        (SELECT pg_catalog.count(*) FROM pg_catalog.pg_shdepend s
          WHERE s.refclassid = 'pg_catalog.pg_authid'::pg_catalog.regclass AND s.refobjid = r.oid AND s.deptype = 'o') AS owned_objects
   FROM pg_catalog.pg_authid r
