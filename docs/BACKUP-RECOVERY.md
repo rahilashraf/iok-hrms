@@ -426,7 +426,8 @@ These are proposals, to be approved by IOK. They are not commitments.
 
 - **Create** with `openssl rand -base64 32`. Production refuses the published test keys.
 - **Escrow [operator].** Keep two offline copies (for example sealed paper in two separate
-  locked locations, or a hardware-backed password vault with two administrators). Keep them
+  locked locations, or a hardware-backed password vault; with the single-administrator
+  model (2026-12-25), one copy can be sealed with an IOK officer, see §6a). Keep them
   **separate from database backups**: someone holding both a dump and the key could decrypt
   every TOTP secret.
 - **Rotation.** Set the new key as `MFA_ENCRYPTION_KEY` and move the old one to
@@ -449,8 +450,8 @@ These are proposals, to be approved by IOK. They are not commitments.
 | **Leaked database credentials**                           | As above, immediately. Revoke all sessions (`UPDATE sessions SET revoked_at = now(), revoked_reason = 'ADMIN_REVOKED' WHERE revoked_at IS NULL`, by an operator, then audit-noted). Consider rotating the MFA key if a dump may have leaked.                           | Needs approval [operator]           |
 | **Database corruption**                                   | Stop `api`. Restore the newest good backup into a new database (§3), verify, switch over. Do not attempt in-place repair of audit rows; they are append-only by design.                                                                                                | Implemented (restore) + [operator]  |
 | **A person loses Google Authenticator**                   | Sign in with a recovery code, then re-enroll. If they have no codes left, a **second administrator** with control of the account resets their MFA (`POST /users/:id/mfa/reset`, reason required). The same administrator cannot also reset their password within 24 h. | Implemented                         |
-| **An Owner loses Google Authenticator**                   | As above. Another Owner performs the reset; only an Owner controls an Owner.                                                                                                                                                                                           | Implemented (needs ≥ 2 Owners)      |
-| **The sole Owner loses authenticator and recovery codes** | No in-app recovery. **Emergency Owner recovery is deferred** (decision Q4, [`MFA.md`](MFA.md)); there is deliberately no bypass. Prevention: keep at least two Owners, and keep each Owner's recovery codes in a safe.                                                 | Deferred; prevention is required    |
+| **An Owner loses Google Authenticator**                   | With two or more Owners: as above; another Owner performs the reset (only an Owner controls an Owner). With a sole Owner (the approved model, 2026-12-25): see §6a (b).                                                                                                | Implemented (needs ≥ 2 Owners); §6a |
+| **The sole Owner loses authenticator and recovery codes** | No in-app recovery; deliberately no bypass. Prevention is mandatory before go-live (§6a (a)); the database break-glass procedure is §6a (d) (PROPOSED, not implemented).                                                                                               | Proposed; prevention is required    |
 | **A deployment applied a bad migration**                  | Roll back code (§9 of [`DEPLOYMENT.md`](DEPLOYMENT.md)). Migrations are forward-only: fix forward with a reviewed migration, or restore the pre-release backup and accept losing changes made since.                                                                   | Implemented (backup before release) |
 
 ## 6. Owner account recovery: limitations
@@ -459,10 +460,50 @@ These are proposals, to be approved by IOK. They are not commitments.
   someone without an authenticated, authorized Owner. The bootstrap command works **only
   while no active Owner exists**. It cannot be used to take over a running installation.
 - **If every Owner is unusable**, recovery requires a deliberate, audited, operator-run database
-  procedure with two people present. IOK must design and approve it before go-live, and it
-  must record an audit event. It is not implemented, by decision.
+  procedure. The earlier wording required two people present; the Owner's single-administrator
+  decision (2026-12-25, `docs/DECISIONS.md`) replaces it with §6a.
 - **Prevention is the control.**
   - Keep two or more Owners, each with Google Authenticator and printed recovery codes in a
     safe.
   - Escrow the MFA key (§4).
   - Rehearse §3 quarterly.
+
+## 6a. Single-Owner recovery (Owner decision 2026-12-25)
+
+IOK has one Owner and administrator (Rahil Ashraf). Facts this procedure rests on (code on `main`):
+
+- Only an Owner controls an Owner, and never their own account: nobody can reset the sole Owner's password or MFA in the application (`identity/account-control.ts`, `own_account`). There is no self-service "forgot password".
+- An Owner cannot turn MFA off (`mfa-policy.ts`; `POST /auth/mfa/disable` answers `409`).
+- One active authenticator per account (`totp_credentials_one_active_idx`). **Replacing the authenticator and regenerating recovery codes both require a current code from the existing authenticator** (`mfa.service.ts` `startSessionEnrollment`, `regenerateRecoveryCodes`). A recovery code signs you in but cannot by itself re-establish MFA.
+- Sign-in failures lock progressively and the lock always expires: 5 failures, then 60 s doubling to at most 1,800 s (`LOGIN_LOCKOUT_THRESHOLD`, `LOGIN_LOCKOUT_BASE_SECONDS`, `LOGIN_LOCKOUT_MAX_SECONDS`). MFA failures share this budget. There is no unlock command.
+- The CLI has no break-glass, unlock, password-reset or MFA-reset command (`apps/api/src/cli/iok-cli.ts`); `bootstrap-owner` works only while no active Owner exists.
+- Kiosk attendance does not depend on the Owner account: employees keep clocking in while the Owner is locked out.
+
+### (a) Prevention: mandatory before go-live
+
+1. The Owner password is unique and stored in a password manager.
+2. MFA is enrolled. **At enrollment, the same authenticator secret is also added to a second device** (a second phone or a password manager with TOTP support), kept separately and secured. One credential, two copies: losing one phone then loses nothing. This is the control that matters most, because a recovery code cannot re-enroll MFA.
+3. The 10 recovery codes are printed and stored in two separate secure physical places. One copy is in a sealed envelope held by an IOK officer (for example the board chair or treasurer), who gets no system access; the envelope is checked unopened at the quarterly sign-off.
+4. The MFA encryption key is escrowed (§4), separately from database backups.
+5. After any use of a recovery code, the Owner regenerates the codes (`POST /auth/mfa/recovery-codes`, needs a current authenticator code) and replaces both stored copies.
+
+### (b) Lost phone, backup device or recovery codes available
+
+- **Backup device available:** sign in with it. Then replace the authenticator (`POST /auth/mfa/enrollment` with the current password and a code from the backup device, then `POST /auth/mfa/enrollment/confirm`), adding the new secret to a new backup device again, and store the new recovery codes in both places.
+- **Only recovery codes available:** sign in with a code (`POST /auth/mfa/challenge/recover`). Each code works once, so this gives at most 10 sign-ins; it **cannot** re-enroll MFA. Use (d) before the codes run out, or invite a second Owner who then resets the MFA (`POST /users/:id/mfa/reset`).
+
+### (c) Locked out by failed sign-ins
+
+Wait: the lock expires (at most 30 minutes). Do not retry rapidly; each further failure doubles the wait up to the maximum. Nobody can unlock it earlier, by design.
+
+### (d) Forgotten password, or authenticator and backup and codes all lost: database break-glass
+
+**PROPOSED — not implemented. The exact SQL is to be written and rehearsed on a synthetic local database before it is ever used.** Outline:
+
+1. Performed by the administrator as the Railway `postgres` superuser (`railway connect`), during a declared break-glass window. No owner-login window is needed; the superuser acts directly.
+2. It acts only on the existing Owner account: it revokes that account's MFA factors, recovery codes, challenges and sessions, or issues a one-time password-reset/invitation for that account through the application's own mechanism. **It never creates a new Owner and never grants a role.**
+3. In the same transaction it writes an audit row identifying the break-glass action, its reason, the time and the operator.
+4. The Owner then signs in, enrolls MFA (with a backup device, (a) 2) and regenerates and stores new recovery codes.
+5. A written break-glass record (date, reason, steps, audit row id, outcome) is kept with the release records and shown to the IOK officer at the next quarterly sign-off.
+
+**Open decision for the Owner (O-SA1):** script and rehearse (d) before go-live (about half a day plus a review), or by a set date after go-live with the prevention controls (a) mandatory at launch. **Recommended: after go-live, by January 15, 2027.** The Railway superuser remains the ultimate recovery root throughout, kiosk attendance does not depend on the Owner account, and (a) 2 removes the most likely failure (a lost phone).

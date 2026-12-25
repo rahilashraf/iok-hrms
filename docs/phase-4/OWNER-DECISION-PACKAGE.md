@@ -2,7 +2,7 @@
 
 **Status: FOR OWNER DECISION. Nothing in this document is decided, closed or passed by being written here.** Prepared 2026-12-25 against `main` `862d443` (PR #81 merged). Every gate named here (TF1–TF6, P4-R1–P4-R5, B13-5, the IP gates) **stays Open** until the Owner decides or the evidence exists.
 
-**Update 2026-12-25 (Owner's consolidated approval):** items **1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 are APPROVED as recommended**, with the Owner's qualifications (DECISIONS.md, "Owner decision package approvals"; OPEN-DECISIONS §0ao). Items **8, 10, 12, 13, 16, 17, 18, 19 and 22 remain OPEN**. Three things are kept distinct throughout:
+**Update 2026-12-25 (Owner's consolidated approval):** items **1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 are APPROVED as recommended**, with the Owner's qualifications (DECISIONS.md, "Owner decision package approvals"; OPEN-DECISIONS §0ao). Items **8, 10, 12, 13, 16, 17, 18, 19 and 22 remain OPEN**. **Later the same day, items 17, 18 and 19 were DECIDED** (single-administrator operating model; DECISIONS.md and OPEN-DECISIONS §0ap). **New open items:** O-SA1 timing of the database break-glass procedure (BACKUP-RECOVERY §6a (d); recommended by January 15, 2027, with prevention mandatory at launch) and O-SA2 whether the Owner participates in attendance and, if so, which supervisor account approves his time. Three things are kept distinct throughout:
 
 - **Approved decision:** the Owner's ruling is recorded.
 - **Technical verification:** the evidence (tests, rehearsals, drills, tablet checks, release runs) exists and is recorded. No approval above supplies it.
@@ -25,9 +25,9 @@
 | 14 Option D                     | APPROVED: US$15 alert, US$25 hard limit, no upgrade | Owner configures; no provisioning authorized; semantics in RAILWAY-DEPLOYMENT-CHECKLIST §1.2                         |
 | 15 RPO/RTO                      | APPROVED: 24 h / 4 h                                | Verified by the recovery drill; reassessed before paper stops                                                        |
 | 16 Provisioning and deployment  | OPEN                                                | After items 10 and 14                                                                                                |
-| 17 Release-window administrator | OPEN                                                | A name, needed Dec 29                                                                                                |
-| 18 People                       | OPEN                                                | Names                                                                                                                |
-| 19 Program record names         | OPEN                                                | Names                                                                                                                |
+| 17 Release-window administrator | DECIDED: Rahil Ashraf (single administrator)        | R-TF3-3 independence amended; all technical controls retained; PR #83 unchanged; D-14 mandatory                      |
+| 18 People                       | DECIDED: Rahil Ashraf sole Owner                    | Second Owner and second publisher optional, deferred; single-Owner recovery BACKUP-RECOVERY §6a                      |
+| 19 Program record names         | DECIDED: IOK Foundation; IOK Islamic School         | Exact record names                                                                                                   |
 | 20 Phases 1 and 2               | APPROVED: accepted                                  | Employee ID still mandatory before deployment; untested functionality not passed                                     |
 | 21 G1–G10, O1–O7, accuracy      | APPROVED as criteria                                | No gate passed                                                                                                       |
 | 22 Tablet verification          | OPEN                                                | Dec 29 and Dec 30                                                                                                    |
@@ -159,21 +159,20 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 - Railway services as in checklist §1–§2, deployment on Dec 29, reinitialization and production bootstrap on Dec 30.
 - Blocks: everything from Dec 29.
 
-**17. Release-window administrator (R-TF3-3)** — **OPEN**
+**17. Release-window administrator (R-TF3-3)** — **DECIDED 2026-12-25 (single-administrator operating model)**
 
-- Who acts as the independent administrator (the Railway Postgres superuser via `railway connect`) who opens and closes the owner-login window for migrations?
-- Needs: a name. Needed on Dec 29.
+- Rahil Ashraf is the release administrator and the migration-window administrator (the Railway Postgres superuser via `railway connect`). R-TF3-3's "independently authorized administrator" is amended to the designated administrator. All technical controls are retained; PR #83 is unchanged; D-14 remains mandatory. Residual risks and compensating controls: DECISIONS.md "Single-administrator operating model"; INITIAL-DEPLOYMENT-PLAN §12a.
 
 ## Part F. Organization, people and acceptance
 
-**18. People (D-I11, E6)** — **OPEN**
+**18. People (D-I11, E6)** — **DECIDED 2026-12-25**
 
-- The two Owners; who links accounts and edits protected details (recommendation E6: Owners only for the initial release); a second schedule publisher.
+- Rahil Ashraf is the sole HRMS Owner; a second Owner and a second schedule publisher are optional and deferred; the system keeps supporting more administrators. Owners only link accounts and edit protected details (E6). Single-Owner recovery: BACKUP-RECOVERY §6a.
 - Employee IDs: assigned by anyone authorized to create workforce profiles; corrected by an Owner only (ID-2, ID-3, approved).
 
-**19. Program record names (D-I12)** — **OPEN**
+**19. Program record names (D-I12)** — **DECIDED 2026-12-25**
 
-- The exact names for the IOK Foundation and IOK Islamic School Program records.
+- Exactly "IOK Foundation" and "IOK Islamic School".
 
 **20. Formal acceptance of Phases 1 and 2 (D-I9)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
 

@@ -1095,8 +1095,19 @@ The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of OWNER-
 - **Item 15, RPO/RTO (E10):** RPO 24 h, RTO 4 h, paper attendance in parallel; verified by the recovery drill; reassessed before paper stops.
 - **Item 20:** Phases 1 and 2 formally accepted; the employee ID requirement stays mandatory before the initial production deployment; untested functionality is not classified as passed.
 - **Item 21:** G1–G10, O1–O7 and the accuracy requirements approved as criteria; no gate is passed by this.
-- **Still open:** items 8 (egress IPs), 10 (MacBook release runs), 12–13 (remaining PR merges), 16 (provisioning and deployment), 17 (release-window administrator), 18 (Owners, authorized personnel, second schedule publisher; E6), 19 (Program record names), 22 (physical tablet verification).
+- **Still open:** items 8 (egress IPs), 10 (MacBook release runs), 12–13 (remaining PR merges), 16 (provisioning and deployment), 17 (release-window administrator), 18 (Owners, authorized personnel, second schedule publisher; E6), 19 (Program record names), 22 (physical tablet verification). Items 17–19 decided later the same day (§0ap).
 - **Gates:** TF3, P4-R1–P4-R5, B13-5, G1–G10 and the initial-release performance runs stay Open until their evidence exists.
+
+## 0ap. Single-administrator operating model; items 17, 18, 19 (2026-12-25)
+
+DECIDED by the Owner (recorded in DECISIONS.md, "Single-administrator operating model"; INITIAL-DEPLOYMENT-PLAN §12a):
+
+- **Item 17:** Rahil Ashraf is release administrator and migration-window administrator. R-TF3-3's "independently authorized administrator" is amended to the designated administrator. All technical controls are retained; PR #83 unchanged; D-14 mandatory.
+- **Item 18 (E6):** Rahil Ashraf is the sole HRMS Owner; a second Owner and a second schedule publisher are optional and deferred; Owners only for account linking and protected details.
+- **Item 19:** Program record names "IOK Foundation" and "IOK Islamic School".
+- **Owner recovery:** the two-person procedure is replaced by the single-Owner procedure in BACKUP-RECOVERY §6a. Prevention mandatory before go-live; database break-glass PROPOSED, not implemented.
+- **Employee ID self-correction:** in-code prohibition retained; procedural rule for the sole Owner's own Person; no implementation needed before launch.
+- **New open items:** O-SA1 (break-glass timing), O-SA2 (does the Owner participate in attendance; who approves his time).
 
 ## 1. Decisions
 

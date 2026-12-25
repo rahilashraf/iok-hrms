@@ -92,17 +92,17 @@ One workflow can carry several classifications. GATE applies to **every** row fo
 
 ### B. Employee onboarding (synthetic identities)
 
-| Step                                    | Who                                                             | Owner or database intervention?                                                                                                                                |
-| --------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| First Owner                             | Operator                                                        | **Yes, once.** CLI `bootstrap-owner` in a Railway shell (by design; no HTTP endpoint). This is not SQL. A second Owner is invited through the UI (decision Q4) |
-| Create the Person                       | Admin or Owner                                                  | No                                                                                                                                                             |
-| Invite, activate, enrol MFA             | Admin or Owner issues the invitation; the employee activates it | No. The link is handed over manually (no email delivery). Privileged accounts must enrol TOTP                                                                  |
-| Link the account to the Person          | **Owner** or a custom role with `workforce.read_protected`      | Owner intervention unless a custom HR role is created (§9 E6)                                                                                                  |
-| Engagement, program, position, location | Admin or Owner                                                  | No                                                                                                                                                             |
-| Permissions                             | Admin or Owner                                                  | No. Invitations grant only ORGANIZATION or SELF roles; PROGRAM and supervisor grants are added after activation                                                |
-| Attendance number and PIN               | Admin or Owner (`attendance.manage_pins`)                       | No. The PIN is shown once. The employee can also set their own PIN with password and TOTP. There is no separate HR employee number (§9 E9)                     |
-| Ordinary profile edits                  | Admin or Owner                                                  | No                                                                                                                                                             |
-| Protected details, minors' records      | **Owner** or a custom role                                      | Owner intervention. The built-in Admin lacks `read_protected` and `read_minors`                                                                                |
+| Step                                    | Who                                                             | Owner or database intervention?                                                                                                                                                                                                             |
+| --------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First Owner                             | Operator                                                        | **Yes, once.** CLI `bootstrap-owner` in a Railway shell (by design; no HTTP endpoint). This is not SQL. A second Owner can be invited through the UI (decision Q4); optional and deferred under the single-administrator model (2026-12-25) |
+| Create the Person                       | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Invite, activate, enrol MFA             | Admin or Owner issues the invitation; the employee activates it | No. The link is handed over manually (no email delivery). Privileged accounts must enrol TOTP                                                                                                                                               |
+| Link the account to the Person          | **Owner** or a custom role with `workforce.read_protected`      | Owner intervention unless a custom HR role is created (§9 E6)                                                                                                                                                                               |
+| Engagement, program, position, location | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Permissions                             | Admin or Owner                                                  | No. Invitations grant only ORGANIZATION or SELF roles; PROGRAM and supervisor grants are added after activation                                                                                                                             |
+| Attendance number and PIN               | Admin or Owner (`attendance.manage_pins`)                       | No. The PIN is shown once. The employee can also set their own PIN with password and TOTP. There is no separate HR employee number (§9 E9)                                                                                                  |
+| Ordinary profile edits                  | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Protected details, minors' records      | **Owner** or a custom role                                      | Owner intervention. The built-in Admin lacks `read_protected` and `read_minors`                                                                                                                                                             |
 
 **No step after the first Owner bootstrap needs database access.**
 
@@ -160,7 +160,7 @@ Operational notes:
 | Tablet offline, or the kiosk says "Not recorded" | Paper sign-in sheet at the location. Manual entries from the sheet the same or next day (no offline submission, P4-D8)                                        |
 | Tablet lost or stolen                            | Revoke at once. Register and enrol a replacement. Rotation is not supported                                                                                   |
 | Every capture flagged `NETWORK_UNEXPECTED`       | Suspected D-4 or egress-IP misconfiguration. Captures are still recorded. Escalate to the operator; do not change networks ad hoc                             |
-| An administrator's own time                      | Recorded by a second administrator (self-entry refused)                                                                                                       |
+| An administrator's own time                      | Recorded by a second administrator (self-entry refused). Sole Owner (2026-12-25): a supervisor approves his time; procedural rule C-SA5                       |
 | Derivation pending for hours                     | Check the job status; escalate to the operator (§7 worker monitoring)                                                                                         |
 
 ## 4. Evidence matrix and the proposed acceptance test
@@ -463,7 +463,7 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
 
 - [ ] Deployment authorization and budget (E4).
 - [ ] Two roles from the first migration (TF3 b, D-14). Provider backups or PITR on. MFA key and `KIOSK_PIN_PEPPER` escrowed separately from dumps.
-- [ ] First Owner by CLI bootstrap; second Owner invited (D-11).
+- [ ] First Owner by CLI bootstrap (D-11). A second Owner is optional and deferred (single-administrator model, 2026-12-25); recovery prevention per BACKUP-RECOVERY §6a (a) done instead.
 - [ ] D-1 to D-16 recorded with date and operator. `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
 - [ ] One restore drill of the deployed database with attendance tables (D-10), timed against the RPO and RTO (E10).
 - [ ] Optional diagnostic: the presence and derivation specs against the deployment's database latency. This is not acceptance.
