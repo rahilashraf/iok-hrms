@@ -131,7 +131,7 @@ Node.js 24 LTS (`.nvmrc`), pnpm 10.
 
   It exits 0 (deployment **Completed**) when every migration and the runtime narrowing succeeded,
   non-zero (**Crashed**, not restarted) otherwise. A missing or empty `MIGRATION_DATABASE_URL`
-  stops it before Prisma runs (exit 2, the message names the variable, never a value); a
+  stops it before Prisma runs (a nonzero exit: 2 under `sh`/dash, 1 under bash; the message names the variable, never a value); a
   `DATABASE_URL` on `migrate` (for example a reference to the PostgreSQL superuser) stops it too
   (exit 78). Never point `MIGRATION_DATABASE_URL` at the runtime role (the migration fails:
   `permission denied for table _prisma_migrations`) or at `postgres`. The second step

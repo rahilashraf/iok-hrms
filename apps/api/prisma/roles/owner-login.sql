@@ -18,8 +18,9 @@
 --   psql "<admin url>" -X -v ON_ERROR_STOP=1 -v window=close [-v owner_role=iok_owner] \
 --     -f apps/api/prisma/roles/owner-login.sql
 --
--- open:  refuses unless the owner role has a password (close removes it, so a password present
---        was set after the last close: every window has a fresh password), then sets LOGIN and
+-- open:  refuses while the owner role can log in (an open, or expired but unclosed, window must be
+--        closed first) and unless it has a password (close removes it, so a password present was
+--        set after the last close: every window has a fresh password), then sets LOGIN and
 --        VALID UNTIL now + valid_minutes (default 120, 5 to 480): a window that is never closed
 --        still stops accepting the password when it expires.
 -- close: NOLOGIN and PASSWORD NULL in one transaction, then ends every session of the owner role
@@ -63,7 +64,7 @@ BEGIN
   IF owner_name !~ '^[a-z][a-z0-9_]{2,62}$' OR owner_name ~ '^pg_' OR owner_name IN ('postgres', 'public', current_user) THEN
     RAISE EXCEPTION 'unsafe role name %', owner_name;
   END IF;
-  SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolpassword
+  SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls, rolcanlogin, rolpassword
     INTO r FROM pg_catalog.pg_authid WHERE rolname = owner_name;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'role % does not exist (create it with prisma/roles/database-roles.sql)', owner_name;
@@ -79,6 +80,9 @@ BEGIN
 
   IF minutes_text !~ '^[0-9]{1,3}$' OR minutes_text::int NOT BETWEEN 5 AND 480 THEN
     RAISE EXCEPTION 'valid_minutes must be a whole number from 5 to 480 (got "%")', minutes_text;
+  END IF;
+  IF r.rolcanlogin THEN
+    RAISE EXCEPTION 'role % can already log in (a window is open or was never closed): close it first (-v window=close), set a new password, then open', owner_name;
   END IF;
   IF r.rolpassword IS NULL THEN
     RAISE EXCEPTION 'role % has no password: set a new one first (\password %), then open the window', owner_name, owner_name;

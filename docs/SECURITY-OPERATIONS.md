@@ -357,8 +357,9 @@ default_transaction_isolation = serializable` no longer changes the API's transa
 4. **Every release with a migration (including the first deployment): the owner window.**
    1. _Administrator_ opens the window: in `psql`, `\password iok_owner` (a **new** random
       password), then `\set window open` and `\i apps/api/prisma/roles/owner-login.sql` (default
-      120 minutes; `\set valid_minutes 60` before it for less). It refuses without a fresh
-      password (the previous close removed it) and sets `LOGIN VALID UNTIL now() + window`.
+      120 minutes; `\set valid_minutes 60` before it for less). It refuses while the owner
+      role can still log in (close an open or expired window first) and without a fresh
+      password (the previous close removed it), and sets `LOGIN VALID UNTIL now() + window`.
    2. _Release operator_ sets `migrate`'s `MIGRATION_DATABASE_URL` =
       `postgresql://iok_owner:<new password>@<private host>:5432/railway`, **sealed**, and commits
       the staged change without redeploying (hold Alt while clicking Deploy; Railway docs, "Staged

@@ -497,6 +497,10 @@ out="$(psql "$(role_url "$OWNER_ROLE" "$DB1")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<
   && fail "the owner role extended its own window"
 [[ "$out" == *"permission denied to alter role"* ]] || fail "owner self-extension: $out"
 printf '   refused %-62s %s\n' "owner role extends its own window (VALID UNTIL)" "permission denied to alter role"
+out="$(psql "$(admin_url "$DB1")" -qAtX -v ON_ERROR_STOP=1 -v owner_role="$OWNER_ROLE" -v window=open -f "$WINDOW_SQL" 2>&1)" \
+  && fail "the window reopened while open (no fresh password)"
+[[ "$out" == *"can already log in"* ]] || fail "reopening an open window: $out"
+printf '   refused %-62s %s\n' "opening the window again while it is open (reused password)" "can already log in"
 pg_dump --format=custom --no-owner --no-privileges --file="$WORK/window.dump" "$(role_url "$OWNER_ROLE" "$DB1")" \
   || fail "the pre-release backup as the owner failed"
 rm -f -- "$WORK/window.dump"
