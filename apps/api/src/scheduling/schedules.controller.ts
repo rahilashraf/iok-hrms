@@ -73,6 +73,7 @@ import {
   IdempotencyKeyHeader,
 } from '../common/idempotency/idempotency.js';
 import type { IdempotentResult } from '../common/idempotency/idempotency.service.js';
+import { PreviewRateLimit } from '../common/security/preview-rate-limit.js';
 import {
   ValidatedBody,
   ValidatedParams,
@@ -96,6 +97,9 @@ type Id = { id: string };
  *   (R6, S39); publishing them is Batch 3.2 and needs a different person.
  * - Batch 3.2: publication (`schedules.publish`), its history and the awaiting-other-publisher
  *   queue, and discarding a pending change (`PublicationService`).
+ * - P38C-L2 (Owner decision 2026-12-25): the publication preview is limited per user and per
+ *   route ({@link PreviewRateLimit}: `429 RATE_LIMITED` with `Retry-After`); the publication
+ *   itself is not.
  */
 @Controller('schedules')
 export class SchedulesController {
@@ -104,6 +108,7 @@ export class SchedulesController {
     private readonly timetable: TimetableService,
     private readonly publications: PublicationService,
     private readonly overlapService: OverlapService,
+    private readonly previewLimit: PreviewRateLimit,
   ) {}
 
   // Salah timetable over responsibility slots (Batch 3.1B; R13, S40) ----------
@@ -344,7 +349,9 @@ export class SchedulesController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedQuery(publicationPreviewQuerySchema) q: PublicationPreviewQuery,
   ): Promise<PublicationPreview> {
-    return this.publications.preview(auth, q);
+    return this.previewLimit.run(auth, 'publicationPreview', () =>
+      this.publications.preview(auth, q),
+    );
   }
 
   @Get('publications/awaiting-other-publisher')

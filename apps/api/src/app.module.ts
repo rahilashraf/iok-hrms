@@ -4,6 +4,7 @@ import { AuditLogModule } from './audit-log/audit-log.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { Clock } from './common/clock.js';
+import { PreviewRateLimit } from './common/security/preview-rate-limit.js';
 import { ProblemDetailsFilter } from './common/errors/problem-details.filter.js';
 import { APP_LOGGER, type AppLogger } from './common/logging/logger.js';
 import type { AppConfig } from './config/app-config.js';
@@ -36,7 +37,7 @@ export interface AppModuleOptions {
   readonly documentStore?: DocumentStore | null;
 }
 
-/** Process-wide infrastructure providers (logger, clock) available to every module. */
+/** Process-wide infrastructure providers (logger, clock, preview limit) available to every module. */
 @Module({})
 class InfrastructureModule {
   static forRoot(options: AppModuleOptions): DynamicModule {
@@ -46,8 +47,9 @@ class InfrastructureModule {
       providers: [
         { provide: APP_LOGGER, useValue: options.logger },
         { provide: Clock, useValue: options.clock },
+        PreviewRateLimit,
       ],
-      exports: [APP_LOGGER, Clock],
+      exports: [APP_LOGGER, Clock, PreviewRateLimit],
     };
   }
 }

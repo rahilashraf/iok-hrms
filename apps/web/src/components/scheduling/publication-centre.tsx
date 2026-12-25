@@ -25,6 +25,7 @@ import { TextArea } from '@/components/ui/textarea';
 import { ErrorWithReload, useAction } from '@/components/workforce/ui';
 import { ApiError, apiRequest } from '@/lib/api-client';
 import { formatDateTime, todayInToronto } from '@/lib/format';
+import { isRateLimited } from '@/lib/rate-limit';
 import { useIdempotentOperation } from '@/lib/idempotency';
 import {
   addDays,
@@ -40,6 +41,7 @@ import {
 import { useSession } from '@/lib/session-context';
 import { useApiQuery } from '@/lib/use-api';
 import { queryString } from '@/lib/workforce';
+import { PreviewRateLimitNotice } from './preview-rate-limit-notice';
 import { ScheduleError, useProgramOptions } from './schedule-ui';
 import { type NameLookup, useAssignmentNames } from './use-assignment-names';
 
@@ -195,7 +197,13 @@ export function PublicationCentre() {
         </div>
       ) : null}
 
-      {preview.error ? (
+      {isRateLimited(preview.error) ? (
+        <PreviewRateLimitNotice
+          error={preview.error}
+          onRetry={preview.reload}
+          retrying={preview.loading}
+        />
+      ) : preview.error ? (
         <ErrorWithReload error={preview.error} onReload={preview.reload} />
       ) : query &&
         (!p ||
