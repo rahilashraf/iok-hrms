@@ -496,14 +496,107 @@ IOK has one Owner and administrator (Rahil Ashraf). Facts this procedure rests o
 
 Wait: the lock expires (at most 30 minutes). Do not retry rapidly; each further failure doubles the wait up to the maximum. Nobody can unlock it earlier, by design.
 
-### (d) Forgotten password, or authenticator and backup and codes all lost: database break-glass
+### (d) Forgotten password, or authenticator, backup device and codes all lost: database break-glass
 
-**REQUIRED BEFORE GO-LIVE (O-SA1, decided 2026-12-25): the exact SQL is written as a documented manual procedure and rehearsed successfully on a synthetic local database, with the rehearsal recorded. Go-live is blocked until then.** Scripting and automation are deferred to January 15, 2027. Outline:
+**Status:** procedure v1, rehearsed on a synthetic local database on 2026-12-25 (O-SA1; record: `docs/phase-4/BREAK-GLASS-REHEARSAL.md`). Manual SQL only. Scripting and automation are deferred to January 15, 2027.
 
-1. Performed by the administrator as the Railway `postgres` superuser (`railway connect`), during a declared break-glass window. No owner-login window is needed; the superuser acts directly.
-2. It acts only on the existing Owner account: it revokes that account's MFA factors, recovery codes, challenges and sessions, or issues a one-time password-reset/invitation for that account through the application's own mechanism. **It never creates a new Owner and never grants a role.**
-3. In the same transaction it writes an audit row identifying the break-glass action, its reason, the time and the operator.
-4. The Owner then signs in, enrolls MFA (with a backup device, (a) 2) and regenerates and stores new recovery codes.
-5. A written break-glass record (date, reason, steps, audit row id, outcome) is kept with the release records and shown to the IOK officer at the next quarterly sign-off.
+**What it is.** One SQL file, `ops/break-glass/owner-recovery.sql`. The administrator runs it with `psql` as the PostgreSQL superuser. It runs as one transaction and acts on exactly one account, which must be an active Owner that is not linked to a Person. It uses the application's own mechanisms. It revokes MFA factors through the same columns as `POST /users/:id/mfa/reset`. In `full` mode it also issues a password-reset link through the same table and token format as `POST /password-resets`. The Owner then finishes recovery in the application.
 
-**O-SA1, DECIDED 2026-12-25:** a minimum viable manual procedure (d) is documented and rehearsed before go-live; additional scripting and automation by January 15, 2027, provided the initial procedure is sufficient and verified. Recovery capability, credential security, the prevention controls (a) and the recovery drill are not deferred. The Railway superuser remains the ultimate recovery root, and kiosk attendance does not depend on the Owner account.
+**What it never does.** It never creates an account, role, grant or invitation, and never changes one. It never writes a password or password hash, never deletes a row and never touches another account. It runs no DDL. Every guard that fails raises an error, and the whole transaction rolls back.
+
+#### Modes
+
+| Mode             | When                                                                     | Effect on the Owner account                                                                                                                                                                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full` (default) | Password forgotten, with or without lost MFA                             | Revokes all authenticators (secrets erased), unused recovery codes and open MFA challenges. Ends all sessions (`PASSWORD_RESET`). Clears the lockout and bumps `version`. Blocks the old password (`RESET_REQUIRED`). Revokes any pending reset link and issues **one** new link (10–60 min, default 30). |
+| `mfa_only`       | Password known; authenticator, backup device and all recovery codes lost | Same MFA, session and lockout changes, with sessions ended as `MFA_RESET`. The password is unchanged and no link is issued. Refused unless the password is usable (`PASSWORD_SET`).                                                                                                                       |
+
+Both modes write one audit row in the same transaction:
+
+- `audit_events.action = 'identity.break_glass.owner_recovery'`
+- `actor_type = CLI`, `source = CLI`, `actor_label = 'break-glass by <operator>'`
+- `subject = user/<id>`, `reason = <reason>`
+- `details`: mode, database user, the counts of revoked authenticators, recovery codes, challenges, sessions and superseded reset links, the reset id and expiry, and the number of active Owners.
+
+`audit_events` is append-only, and a trigger sets `created_xid`. The Owner sees the row in the audit viewer (`GET /audit/events?action=identity.break_glass.owner_recovery`).
+
+#### Guards (all inside the transaction; any failure raises the error and rolls back)
+
+- The current user is a superuser.
+- `target_email`, `target_user_id`, `reason` (20–1000 characters) and `operator` (2–100 characters) are present, `mode` is `full` or `mfa_only`, and `link_minutes` is 10–60.
+- The email matches **exactly one** account, and that account has the given id.
+- The account is `ACTIVE` and holds an unrevoked, currently valid, organization-wide `OWNER` grant on an active role.
+- The account is not linked to a Person, the same rule as `bootstrap-owner`.
+- Its credential state suits the mode.
+- It takes the application's access-control advisory lock (exclusive) and then locks the account row (`FOR UPDATE`), the same order as the API uses. `lock_timeout` is 10 s and `statement_timeout` is 60 s.
+
+#### Preconditions
+
+1. In-app recovery is impossible: §6a (b) and (c) do not apply, or the recovery codes are almost used up. If a second Owner exists, that Owner uses `POST /users/:id/mfa/reset` or `POST /password-resets` instead.
+2. A break-glass window is declared and written down: date, time, reason, operator.
+3. The administrator has Railway access to the project and a local `psql` (client 10 or later). The administrator has `ops/break-glass/owner-recovery.sql` and `ops/break-glass/lookup.sql` from the reviewed repository revision, not a copy from chat or email.
+4. Take a fresh backup first (§3). This is optional for the MFA-only case but recommended.
+5. The API can keep running. Kiosk attendance does not depend on the Owner account.
+
+#### Connecting as the superuser
+
+`railway connect <postgres service>` opens the local `psql` against the Railway database. The deployment plan records this as documented: it goes over an SSH tunnel when the database has no public TCP proxy. **Assumptions to confirm at the first production drill:**
+
+- The CLI connects as the database's default `postgres` user, and that user is a superuser. The script refuses otherwise.
+- The session lands in the application database.
+
+Check both with `SELECT current_user, current_database();` before running anything. No owner-login window (PR #83 `owner-login.sql`) is needed: the superuser bypasses the table privileges of the role separation, and the procedure changes no role.
+
+#### Steps
+
+```text
+-- 1. Read-only: identify the Owner account (id, state, factors, sessions).
+\i ops/break-glass/lookup.sql
+-- 2. Set the variables (single-quote values with spaces).
+\set target_email owner@<domain>
+\set target_user_id <id from step 1>
+\set reason 'Owner forgot password and lost authenticator, backup device and codes; ticket <ref>'
+\set operator '<administrator name>'
+\set mode full                       -- or mfa_only
+\set link_minutes 30                 -- optional, 10-60
+\set app_url https://<web app host>  -- optional, to print a complete link
+-- 3. Run.
+\i ops/break-glass/owner-recovery.sql
+```
+
+On success, the script prints `BREAK-GLASS COMMITTED`, the account id, the **audit row id**, the counts and, in `full` mode, the link `https://<web app host>/reset-password#token=…`. The link is printed **once**. It is a secret: open it at once, and do not paste it into chat, email or tickets. The script unsets its psql variable afterwards.
+
+The token appears in no SQL statement text, so it is not in server statement logs, `pg_stat_activity` or psql history. Only its SHA-256 is stored. Do not run the script with output redirected to a file or log.
+
+**If an error is printed:** nothing was changed. In an interactive session psql stays inside the failed transaction (prompt `=!#`), so type `ROLLBACK;` at once. That releases the locks the transaction holds. Fix the input and run the script again.
+
+#### Owner follow-up (in the application)
+
+1. **`full` mode:** open the link and choose a new password (`/reset-password`, which calls `POST /password-reset/verify` then `/complete`). The old password cannot be reused. The link works once and expires. If it expires, run the script again: the earlier link is revoked automatically.
+2. Sign in. MFA is mandatory for an Owner, so sign-in returns an **enrollment** challenge. Enroll a new authenticator and **add the same secret to a second device** (§6a (a) 2).
+3. Store the 10 recovery codes shown at enrollment in both safe places, or regenerate them (`POST /auth/mfa/recovery-codes`) and store those.
+4. Check the audit viewer for the break-glass row and for any unexpected activity before it.
+5. The per-account sign-in rate limit (10 attempts per 15 minutes, held in memory) is **not** reset by this procedure. If sign-in answers `429`, wait up to 15 minutes; restarting the API also clears it. The temporary lockout (`failed_login_count`, `locked_until`) is cleared.
+
+#### Written break-glass record
+
+Keep this with the release records, and show it to the IOK officer at the next quarterly sign-off:
+
+- date and window, operator, reason or ticket, mode
+- the repository revision of `ops/break-glass/owner-recovery.sql`
+- the audit row id and the printed counts
+- when the Owner completed the reset and re-enrollment
+- whether the recovery codes and backup device were replaced
+- anything unusual, and the outcome
+
+#### Limitations
+
+- **Only the unlinked sole-Owner account.** It refuses an Owner linked to a Person (decision O-SA2: the Owner has no workforce profile) and any account that is not an active Owner. A linked Owner needs a reviewed procedure change first.
+- **`password_reset_tokens.issued_by_id` names the Owner account itself.** The column is NOT NULL, has no foreign key by design, and there is no issuing user. `issuer_trusted = true`, as for the `bootstrap-owner` operator link (B13-8). In the rehearsal the password set through the link stayed `credential_trusted = true`. Anything that displays "issued by" for that reset shows the Owner, so the audit row is the authoritative record of who acted.
+- **No separation of duties.** One administrator resets both password and MFA. That is inherent in the single-administrator model (O-SA2) and is mitigated by the audit row, the written record and the quarterly review. The Railway superuser remains the ultimate recovery root.
+- **The lost MFA encryption key is a different incident** (§4). This procedure does not touch the key. After a key loss with no escrow, `mfa_only` lets the Owner re-enroll, but every other enrolled person still needs an MFA reset.
+- **The audit action is not in the contracts `AUDIT_ACTIONS` filter list.** The API accepts any well-formed action, so the viewer shows and filters the row. Adding the action to the catalogue is a small follow-up code change.
+- **Rehearsed only locally**: PostgreSQL 17 in Docker, and a single database role that migrated and ran the API (not the PR #83 production role layout). Railway connectivity, the superuser identity and the production role layout must be confirmed at the first production drill.
+- **No automation** (deferred to January 15, 2027). The input checks, the single transaction and the printed audit id are the controls.
+
+**O-SA1, DECIDED 2026-12-25:** a minimum viable manual procedure (d) is documented and rehearsed before go-live; additional scripting and automation by January 15, 2027, provided the initial procedure is sufficient and verified. Recovery capability, credential security, the prevention controls (a) and the recovery drill are not deferred. The Railway superuser remains the ultimate recovery root, and kiosk attendance does not depend on the Owner account. **Production confirmation:** the Railway connection, the superuser identity and the PR #83 role layout are confirmed at the first production recovery drill.
