@@ -261,6 +261,8 @@ The block:
 5. only if both match, saves it as `~/iok-perf/perf-session-<commit>.sh`, a new file name;
 6. runs the disk calibration. If any check fails, it prints `STOPPED` and runs nothing.
 
+The verification fetches the branch `docs/macbook-local-runbook`. It stays available after this PR is merged (branches are not deleted on merge); do not delete it until the performance work is finished.
+
 ```bash
 C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && mkdir -p ~/iok-perf && git show "$C:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; GATE=disk-calibration bash "$F"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
 ```
@@ -314,16 +316,16 @@ The following deletes the local Docker volume, which holds only synthetic test d
 docker compose down -v
 ```
 
-## 4. Initial-workforce accuracy and performance gates (when their branches are ready)
+## 4. Initial-workforce accuracy and performance gates
 
-The tests are being written now. Their Draft PRs will be reported as soon as each is ready. Until then the branch names below are the **expected** names. Use the names given in the PR report if they differ.
+Acceptance runs use the **release commit** the Owner names (the `main` commit to be deployed), shown below as `<release-commit>`.
 
 ### 4.1 Accuracy: golden attendance scenarios (about 10 minutes; any time)
 
 This uses the local test database from §3.1 (`iok_hrms_test`). The test guard refuses anything that is not a local `*_test` database.
 
 ```bash
-cd ~/iok-hrms && git fetch origin test/golden-attendance-scenarios && git checkout test/golden-attendance-scenarios && pnpm install --frozen-lockfile && pnpm prepare:codegen
+cd ~/iok-hrms && git fetch origin main && git checkout --detach <release-commit> && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
 ```
 
 ```bash
@@ -338,7 +340,7 @@ pnpm test:integration
 
 ### 4.1a Focused early diagnostic: IP-1 and IP-2 (about 45 minutes; nothing else running)
 
-An early warning before the release-commit runs, on a pinned diagnostic commit (PR #85 with PR #89 merged in). Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
+An early warning before the release-commit runs, on a pinned diagnostic commit (PR #85 with PR #89 merged in). Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction, estimated before PR #89 reduced them to 14) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
 
 The diagnostic commit `029eeb3c16e487dae26447a69fbbdbef53a509d5` (branch `diag/ip12-macbook`, no pull request, never merged) is PR #85's head `b53aa54` merged with PR #89's head `c5da558`, so it measures the code as it is intended to ship. Checked in the development environment: clean install and code generation, typecheck, and one completed IP-1 run (diagnostic; timings from a shared loaded container are not reference results).
 
@@ -404,10 +406,10 @@ grep -H -E '"passed"|"anomalies"' ~/iok-perf/results/ip[12]-*/verdict.json; cd ~
 - the script refuses local changes in `~/iok-hrms`, so `git status --short` must print nothing after `pnpm prepare:codegen`.
 
 ```bash
-cd ~/iok-hrms && git fetch origin test/initial-workforce-acceptance && git checkout test/initial-workforce-acceptance && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
+cd ~/iok-hrms && git fetch origin main && git checkout --detach <release-commit> && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
 ```
 
-The branch may add migrations, so apply them to the disposable performance database:
+The release commit may add migrations, so apply them to the disposable performance database:
 
 ```bash
 DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test && ls apps/api/test/initial-workforce/
@@ -425,15 +427,7 @@ for f in apps/api/test/initial-workforce/ip4-*.initial-perf-spec.ts; do GATE=$(b
 
 **Scheduling smoke on the release commit (required; Owner decision 2026-12-25).** 3 consecutive runs of the CI scheduling smoke on the exact release commit, about 30 minutes. This replaces neither the original ≥ 50 person-days/second full-scale target nor full-scale qualification: those are **deferred, not passed** (§2.5).
 
-Check out the release commit the Owner names (the `main` commit to be deployed), then run:
-
-```bash
-cd ~/iok-hrms && git fetch origin main && git checkout --detach <release-commit> && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
-```
-
-```bash
-DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test
-```
+In the same checkout of the release commit as above, run:
 
 ```bash
 GATE=scheduling-smoke bash "$F"
@@ -457,10 +451,10 @@ Keep `~/iok-perf/results/`. It holds synthetic results only and is the evidence 
 
 ## 5. Suggested order
 
-| When                                     | What                                                                                                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Done**                                 | §2.3 10-run scheduling session: preliminary evidence; formal qualification failed on CPU variation                                               |
-| **Now (early warning)**                  | §4.1a focused IP-1 and IP-2 diagnostic on PR #85's pinned head (diagnostic only)                                                                 |
-| **As soon as the test PRs are reported** | §2.4 install the verified script; §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-3 (3 runs each) and one 30-minute IP-4, nothing else running |
+| When                                 | What                                                                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Done**                             | §2.3 10-run scheduling session: preliminary evidence; formal qualification failed on CPU variation                                               |
+| **Now (early warning)**              | §4.1a focused IP-1 and IP-2 diagnostic on the pinned diagnostic commit 029eeb3 (PR #85 + PR #89; diagnostic only)                                |
+| **Once the release commit is named** | §2.4 install the verified script; §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-3 (3 runs each) and one 30-minute IP-4, nothing else running |
 
 Tablets: Railway HTTPS acceptance only, after the Owner's separate expenditure and deployment authorization (see "Out of scope: tablets" above).
