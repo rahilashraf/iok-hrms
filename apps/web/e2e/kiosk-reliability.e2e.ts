@@ -149,7 +149,7 @@ async function enrolledKiosk(browser: Browser, mode: Mode): Promise<Page> {
   expect(await b2(page)).toEqual({ persistCalls: 0, wakeRequests: 0, held: 0 });
   await page.getByLabel('Enrollment code').fill(device.code);
   await page.getByRole('button', { name: 'Set up', exact: true }).click();
-  await expect(page.getByText('Enter your attendance number')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Enter your employee ID')).toBeVisible({ timeout: 10_000 });
   return page;
 }
 
@@ -169,7 +169,7 @@ test('granted: storage is made persistent and the screen is kept on after enroll
 
   // A reload (tablet restart of the page) keeps the enrollment and asks again.
   await page.reload();
-  await expect(page.getByText('Enter your attendance number')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Enter your employee ID')).toBeVisible({ timeout: 10_000 });
   await expect(root).toHaveAttribute('data-wake-lock', 'active');
   await expect(root).toHaveAttribute('data-storage-persistence', 'persisted');
 });

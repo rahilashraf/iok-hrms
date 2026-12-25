@@ -133,23 +133,15 @@ A PIN must not repeat the employee ID: `trivialPinReason` refuses a PIN that con
 
 ## 9. Owner decisions on the open questions (2026-12-25) and the remaining operator step
 
-Items 1 to 4 were decided by the Owner on PR #90 (DECISIONS.md, "Employee ID decisions", follow-up decisions). Item 5 is an operator step, not a policy question.
+Items 1 to 4 were decided by the Owner on PR #90 (DECISIONS.md, "Employee ID decisions", follow-up decisions). Item 5 is an operator step already covered by the release procedure, not a policy question.
 
 1. **Mandatory for every workforce profile, including volunteers and minors.** `POST /people` requires an ID for every profile. An ID, with or without a PIN, grants no attendance or kiosk eligibility and no permission (§1; `kiosk-authentication.int-spec.ts`). This is also the approved privacy-scope wording (item 7): **IDs exist for all workforce profiles but grant no attendance eligibility.**
 2. **SIN redaction: exempt only the named, validated ID fields** (§8). General SIN detection, free-text redaction and other sensitive-data rules are unchanged.
-3. **No self-correction, also for an Owner.** Another Owner corrects an Owner's own ID. With a single Owner, a second Owner must be activated first (`employee-id.int-spec.ts`: Owner A corrects Owner B; B's own attempt is refused with `403 SELF_ENTRY` and changes nothing).
+3. **No self-correction, also for an Owner.** Another Owner corrects an Owner's own ID. Under the single-administrator operating model (DECISIONS.md, "Single-administrator operating model") the sole Owner's own ID cannot be corrected in the application until a second Owner exists; the refusal stays. Because the sole Owner's account cannot be linked to his own workforce profile, the system cannot recognise that profile as his own, so for that one record the rule is procedural: the ID is checked twice against the HR record at creation, and any later correction is an exceptional action with a written reason, recorded in the release record and checked at the next monthly audit review (`employee-id.int-spec.ts`: Owner A corrects Owner B; B's own attempt is refused with `403 SELF_ENTRY` and changes nothing).
 4. **No all-zero ID** (§1, §3, §4): refused by the database CHECK on both tables, the contracts and API (`400`), the web forms ("5 to 10 digits (0-9), not all zeros") and the kiosk (the generic "Employee ID or PIN not recognised." on **Next**, without reaching the PIN step; the API also refuses it with `400`). Leading zeros otherwise stay allowed.
-5. **Role grants on the recreated view (operator step once PR #83 is on `main`).** This was verified on a local merge of this branch with PR #83 (head `d0761fb`); that merge was not pushed.
-   - **Applies as the owner role.** PR #83's `scripts/database-roles-rehearsal.sh` passes on the merge. Applied by hand as the owner role (`SET ROLE`) after `database-roles.sql`:
-     - the earlier version of this migration, which used a temporary table, fails with `permission denied to create temporary tables`;
-     - this version applies.
-   - **Grants after the migration.** The owner role recreates the view, so PR #83's `ALTER DEFAULT PRIVILEGES` give the runtime role `SELECT, INSERT, UPDATE, DELETE` on it.
-     - This is harmless: the view is not updatable (`is_insertable_into = NO`), so the write grants cannot be used.
-     - It does differ from the roles script's intended state, which is `SELECT` only on views.
-   - **Required step.** Re-run `database-roles.sql` after this migration is deployed.
-     - The script revokes and regrants before its closing checks, so a normal re-run converges the view to `SELECT` only and succeeds.
-     - What the operator would see if the closing checks were evaluated without the re-run: `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; attendance_invariant_violations: has UPDATE; attendance_invariant_violations: has DELETE`.
-   - **Decision needed.** Whether to add this re-run to the deployment checklist, or to have PR #83 adjust its default privileges for views.
+5. **Role grants on the recreated view (operator step).** Verified on a local merge of this branch with PR #83 (head `d0761fb`; not pushed): PR #83's `scripts/database-roles-rehearsal.sh` passes, and this migration applies as the restricted owner role (the earlier version, which used a temporary table, failed with `permission denied to create temporary tables`).
+   - The owner role recreates the view, so PR #83's default privileges give the runtime role `SELECT, INSERT, UPDATE, DELETE` on it. The write grants cannot be used (the view is not updatable) and no error is shown, but the state differs from the roles script's intended `SELECT` only.
+   - **Covered by the existing procedure; no new decision.** PR #83's DEPLOYMENT.md requires re-applying `database-roles.sql` after every migration and recording D-14; the re-run converges the view to `SELECT` only. The Railway checklist (R11) states it explicitly for the first deployment. If the closing checks were evaluated without the re-run, they would report `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
 
 ## 10. Tests
 
