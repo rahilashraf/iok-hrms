@@ -15,6 +15,7 @@ export default defineConfig({
     include: ['test/initial-workforce/**/*.initial-perf-spec.ts'],
     environment: 'node',
     globalSetup: ['test/global-setup.ts'],
+    setupFiles: ['test/setup-employee-ids.ts'],
     fileParallelism: false,
     // IP-4 runs 30 minutes by default (the initial-release session); the deferred 120-minute
     // full-scale benchmark needs the long timeout.
