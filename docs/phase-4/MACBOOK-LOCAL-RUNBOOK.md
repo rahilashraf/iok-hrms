@@ -151,7 +151,7 @@ The binding procedure is [`docs/perf/REFERENCE-MACHINE.md`](../perf/REFERENCE-MA
 
 The session runs the CI scheduling smoke (`test/scheduling-performance.perf-spec.ts`) 10 times between calibration points. It never stops early: every run and every status is recorded. Acceptance sessions (§4.2) use the same script and qualify themselves the same way.
 
-**What the script does not do.** It installs nothing, creates or migrates no database and deletes nothing. It reads the existing `iok-perf-pg` container, refuses to start if the container is not running, if the repository's test-database guard fails, or if Docker has less than 4 CPUs or 6 GiB.
+**What the script does not do.** It installs nothing, creates or migrates no database and deletes nothing. It reads the existing `iok-perf-pg` container, refuses to start if the container is not running, if `PERF_TIMING_MODE` is set to anything but `enforce` (diagnostic mode is CI-only), if the repository's test-database guard fails, or if Docker has less than 4 CPUs or 6 GiB.
 
 **Where results go.** Every attempt gets its own directory, `~/iok-perf/results/qualification-smoke-<UTC time>/`, outside the repository. Nothing is overwritten. Each directory holds:
 
@@ -311,7 +311,7 @@ The branch may add migrations, so apply them to the disposable performance datab
 DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test && ls apps/api/test/initial-workforce/
 ```
 
-Each spec gets its own session, with the same checks as §2 for its run count: 3 × (runs + 1) CPU samples, 2 + 2 fdatasync samples, every run recorded, exit 0 and a passing log. A failing session does not stop the next one. The file names start with `ip1`, `ip2`, `ip3` and `ip4`.
+Each spec gets its own session, with the same checks as §2 for its run count: 3 × (runs + 1) CPU samples, 2 + 2 fdatasync samples, every run recorded, exit 0 and a passing log. A failing session does not stop the next one. The script refuses diagnostic timing mode (`PERF_TIMING_MODE` must be unset) and a shortened IP-4 (`IOK_PERF_SUSTAINED_MINUTES` must be unset or 120), so each IP-4 run lasts about 2 hours plus seeding. The file names start with `ip1`, `ip2`, `ip3` and `ip4`.
 
 ```bash
 for f in apps/api/test/initial-workforce/ip[123]-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" RUNS=10 bash ~/iok-perf/perf-session.sh; done

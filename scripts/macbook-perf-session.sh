@@ -17,6 +17,10 @@ case "$RUNS" in '' | *[!0-9]* | 0) echo "Refusing: RUNS must be a positive integ
 case "$GATE" in '' | *[!A-Za-z0-9._-]*) echo "Refusing: GATE may contain only letters, digits, '.', '_' and '-'"; exit 1 ;; esac
 [ "$GATE" = qualification-smoke ] && [ "$RUNS" != 10 ] && { echo "Refusing: the qualification session is 10 runs"; exit 1; }
 [ -f "apps/api/$SPEC" ] || { echo "Refusing: apps/api/$SPEC does not exist"; exit 1; }
+# Timing thresholds must be enforced (PERF-TIMING-POLICY.md): diagnostic mode is CI-only.
+case "${PERF_TIMING_MODE:-enforce}" in enforce) unset PERF_TIMING_MODE ;; *) echo "Refusing: PERF_TIMING_MODE must be unset or enforce"; exit 1 ;; esac
+# IP-4 acceptance runs for the full 120 minutes; a shorter run is only a smoke.
+[ -n "${IOK_PERF_SUSTAINED_MINUTES:-}" ] && [ "$IOK_PERF_SUSTAINED_MINUTES" != 120 ] && { echo "Refusing: IOK_PERF_SUSTAINED_MINUTES must be unset or 120"; exit 1; }
 CPU_EXPECTED=$((3 * (RUNS + 1)))   # 3 samples before each run and after the last: 33 for 10 runs
 FSYNC_EXPECTED=2                   # start and end, per filesystem
 
@@ -42,6 +46,7 @@ DOCKER_MEM=$(docker info --format '{{.MemTotal}}')
 {
   echo "utc_start: $(date -u +%FT%TZ)"
   echo "session: GATE=$GATE CONFIG=$CONFIG SPEC=$SPEC RUNS=$RUNS"
+  echo "perf timing mode: enforce (PERF_TIMING_MODE unset)"
   echo "commit: $(git rev-parse HEAD)"
   echo "uncommitted_changes: $(git status --porcelain | wc -l | tr -d ' ')"
   sw_vers
