@@ -95,7 +95,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 
 **Operational consequences of reaching the US$25 hard limit, and what to do:**
 
-1. The 75% ($18.75) and 90% ($22.50) emails come first: an Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
+1. The 75% ($18.75) and 90% ($22.50) emails come first: the Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
 2. If the limit is reached, production attendance is offline: kiosks and the web app stop. Staff use the **paper attendance procedure**; records are entered later through audited manual entry.
 3. The limit is raised (or the anomaly removed and the limit kept) **only with the Owner's explicit approval**, and the Owner changes it personally. Services then redeploy automatically; verify that the API, web and database are up and that the latest attendance record is present, then resume kiosk use.
 4. The event, its cause and the new limit are recorded in the operations log.
@@ -208,7 +208,7 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
    - `TRUST_PROXY_HOPS=1`.
    - Job settings at their defaults.
    - No public domain. Health check `/api/v1/health/ready`.
-     5a. **`migrate` service** as in DEPLOYMENT.md §4: start command from there, restart policy Never, automatic deploys disabled, no `DATABASE_URL`, and no `MIGRATION_DATABASE_URL` outside a release window.
+   - **`migrate` service (5a)** as in DEPLOYMENT.md §4: start command from there, restart policy Never, automatic deploys disabled, no `DATABASE_URL`, and no `MIGRATION_DATABASE_URL` outside a release window.
 6. **First release (empty database).** The release steps of DEPLOYMENT.md §4, with the role script and D-14 **before** the new `api` is deployed (rule below):
    1. administrator: `\password iok_owner`, then `owner-login.sql` with `window=open`;
    2. set `migrate`'s sealed `MIGRATION_DATABASE_URL` to the owner URL;
@@ -233,7 +233,7 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
 
 Use synthetic names and test email addresses only (for example `owner1@example.test`).
 
-1. **First run** (DEPLOYMENT.md §7) with two **synthetic** Owner accounts and MFA.
+1. **First run** (DEPLOYMENT.md §7) with two **synthetic** Owner accounts and MFA (exercises the Owner-controls-Owner path; production has one Owner).
 2. **Functional walkthrough (G10)** of every initial-scope capability:
    - accounts and profiles: create, view, edit, archive and reactivate;
    - linking, using the existing functionality;
@@ -353,7 +353,7 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
     - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
     - Run the release as in §2 step 6, against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**; close the window and remove `migrate`'s variable; re-apply the role script and pass D-14; only then deploy `api`, then `web`.
-    - After the migration and the window close, and before `api` is deployed, re-apply `apps/api/prisma/roles/database-roles.sql` as the administrator (DEPLOYMENT.md, "After every migration"). This is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). Without the re-run, the closing check reports `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
+    - The role-script re-run (DEPLOYMENT.md, "After every migration") is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). If the role script's closing checks ran without its convergence step, they would report `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
     - Run D-9 and D-14 before deploying `api`; after it is live, run D-15 and D-16. All must pass.
     - Complete the release record (§6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
@@ -407,6 +407,7 @@ The administrator and the release operator are the same person (item 17), so eve
 | New window password set (yes; never reused)                                                    |       |
 | D-14 result (role check)                                                                       |       |
 | Owner login closed: `SELECT rolcanlogin FROM pg_roles WHERE rolname = 'iok_owner'` returns `f` |       |
+| Role script re-applied and D-14 passed before the `api` deploy (time)                          |       |
 | Anything unusual (break-glass, exceptional employee-ID correction, failed step)                |       |
 
 - The closure query is run **after** the window is closed, as the administrator, and its output is copied into the record. A release is not finished until it shows `f`.
@@ -415,5 +416,5 @@ The administrator and the release operator are the same person (item 17), so eve
 ## 7. Rollback
 
 - **Code:** redeploy the previous Railway deployment. Migrations are forward-only (DEPLOYMENT.md §9).
-- **Data:** restore from a backup into a new service, then point `api` at it after the D-15/D-16 checks. Re-apply the role script to the restored copy and check D-14. Delete the old service only after the Owner accepts the restored copy.
+- **Data:** restore from a backup into a new service; re-apply the role script to the restored copy and pass D-14, D-15 and D-16; only then point `api` at it. Delete the old service only after the Owner accepts the restored copy.
 - **Attendance continuity:** if the deployment is unavailable, record on paper (the parallel record continues anyway) and enter the records later with audited manual entry.
