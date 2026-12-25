@@ -54,7 +54,7 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 | One-time-link endpoints      | 30 per IP per sign-in window                                                                   | client IP                                             |
 | Expensive previews (P38C-L2) | 10 per user per route per minute, 1 in progress per user per route (Owner-approved 2026-12-25) | authenticated user id and route                       |
 
-**Expensive previews (P38C-L2).** Three previews are limited per authenticated user and per
+**Expensive previews (P38C-L2).** Four previews are limited per authenticated user and per
 route: `PREVIEW_RATE_LIMIT_MAX` requests per `PREVIEW_RATE_LIMIT_WINDOW_MS`, and at most
 `PREVIEW_CONCURRENCY_MAX` in progress.
 
@@ -63,7 +63,11 @@ route: `PREVIEW_RATE_LIMIT_MAX` requests per `PREVIEW_RATE_LIMIT_WINDOW_MS`, and
 - `POST /attendance/recalculations/preview`: a dry-run derivation under the recalculation lock;
 - `GET /assignments/:id/schedule-impact`: plain reads with **no** lock. It is limited because the
   P38C-L2 register names it and because it is requested once per assignment, and again on every
-  409, while an engagement or assignment ends.
+  409, while an engagement or assignment ends;
+- `GET /schedules/publications/preview`: plain reads with **no** lock. It is limited by Owner
+  decision of 2026-12-25 because of its cost: one request assesses every pending change of a
+  Program over up to 93 days, with its blocking problems, warnings, eligibility findings and
+  undeliverable recipients.
 
 The check runs after authentication, the route's permission guard and request validation, and
 before the service. The service then performs the resource-scope and MFA checks, so an
@@ -74,14 +78,19 @@ is the usual `429 RATE_LIMITED` problem with `Retry-After`: the window's remaini
 when a preview of the same user and route is still running. The running preview holds its slot
 until its work settles, even after the client disconnects, so `Retry-After: 1` can repeat for up
 to the preview's transaction timeout (about 60 s for the move preview). The corresponding commits
-(`POST …/move-future-duties`, `POST /attendance/recalculations`) and every other route keep only
-the global limit.
+(`POST …/move-future-duties`, `POST /attendance/recalculations`, `POST /schedules/publications`)
+and every other route keep only the global limit.
 
 **Values: Owner-approved on 2026-12-25:** 10 requests per 60 seconds and 1 in progress, per user
-and per route (the defaults). **Not limited, pending an Owner decision:** the publication preview
-(`GET /schedules/publications/preview`) is also a plain read with no lock, but can cover up to 93
-days of a Program with eligibility findings. It stays under the global limit only, unless the
-Owner decides to add it (a one-line change).
+and per route (the defaults). The same values apply to the publication preview (Owner decision
+2026-12-25).
+
+In the Publication Centre a publisher's preview is requested when they choose "Preview
+changes", choose "Review and publish" in the awaiting queue, after each publication, and when
+they review a stale preview again. Working through more than about five awaiting items a minute
+(a review and the reload after publishing each) reaches the window, and the page then shows the
+refusal with its retry action. Changing the program or dates while a preview is still loading
+can answer `Retry-After: 1` once, because the abandoned request still runs on the server.
 
 - **In memory, per instance.** These counters live in the memory of each API process. **With
   more than one API instance, each has its own counters.** The effective limits then multiply

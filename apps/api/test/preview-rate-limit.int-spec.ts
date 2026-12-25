@@ -4,6 +4,8 @@ import {
   attendanceRecalculationPreviewSchema,
   moveFutureDutiesPreviewSchema,
   problemDetailsSchema,
+  publicationPreviewSchema,
+  publicationSchema,
 } from '@iok/contracts';
 import type pg from 'pg';
 import type request from 'supertest';
@@ -15,7 +17,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
 import { signIn } from './support/identity.js';
-import { UNDELIVERABLE } from './support/notifications.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 import { connect } from './support/schedule-sql.js';
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -24,8 +26,9 @@ import { addDays, torontoToday } from './support/work.js';
 /**
  * Phase 3 production control P38C-L2: the expensive previews are limited per authenticated user
  * and per route (`PREVIEW_RATE_LIMIT_MAX` per `PREVIEW_RATE_LIMIT_WINDOW_MS`, and
- * `PREVIEW_CONCURRENCY_MAX` in progress). This suite runs with the proposed defaults (10 per
- * minute, one at a time; values pending the Owner). A refusal is the existing `429 RATE_LIMITED`
+ * `PREVIEW_CONCURRENCY_MAX` in progress). This suite runs with the defaults approved by the Owner
+ * on 2026-12-25 (10 per minute, one at a time), which also apply to the publication preview
+ * (Owner decision 2026-12-25). A refusal is the existing `429 RATE_LIMITED`
  * problem with `Retry-After`; it takes no lock and writes nothing. Synthetic data only.
  */
 describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
@@ -82,7 +85,7 @@ describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
       localStartTime: '09:00',
       localEndTime: '10:00',
     });
-    return { source, dest };
+    return { program, source, dest };
   }
 
   const movePreview = (actor: Actor, w: { source: string; dest: string }) =>
@@ -93,6 +96,13 @@ describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
     );
   const impactPreview = (actor: Actor, assignmentId: string) =>
     s.call(actor, 'get', `/assignments/${assignmentId}/schedule-impact?change=CANCEL`);
+  /** The publication preview of the world's pending duty (its program, on its date). */
+  const publicationPreview = (actor: Actor, w: { program: string }) =>
+    s.call(
+      actor,
+      'get',
+      `/schedules/publications/preview?programId=${w.program}&from=${d(12)}&to=${d(12)}`,
+    );
 
   /** The existing 429 shape: problem+json, code RATE_LIMITED, and a Retry-After in seconds. */
   function limited(res: request.Response, detail: RegExp): number {
@@ -140,7 +150,7 @@ describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
     app = await startApp(
       testConfig({
         DATABASE_URL: scratch.url,
-        // The proposed defaults, not the raised test value (helpers.ts).
+        // The approved defaults, not the raised test value (helpers.ts).
         PREVIEW_RATE_LIMIT_MAX: undefined,
         PREVIEW_RATE_LIMIT_WINDOW_MS: undefined,
         PREVIEW_CONCURRENCY_MAX: undefined,
@@ -178,7 +188,7 @@ describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
     await scratch?.drop();
   });
 
-  it('runs with the proposed defaults: 10 per user per route per minute, one at a time', () => {
+  it('runs with the approved defaults: 10 per user per route per minute, one at a time', () => {
     expect(app.get<AppConfig>(APP_CONFIG).previewRateLimit).toEqual({
       max: LIMIT,
       windowMs: 60_000,
@@ -314,16 +324,90 @@ describe('preview rate limit (P38C-L2; PostgreSQL)', () => {
     s.ok(await movePreview(a, w), 200);
   });
 
-  /** Waits until a backend is waiting for an advisory lock (the first preview). */
-  async function waitForLockWaiter(): Promise<void> {
+  it('publication preview (Owner decision 2026-12-25): the 11th in the window is 429 and writes nothing; other users, other routes and the publication are unaffected; the window resets', async () => {
+    const a = await owner();
+    const b = await owner();
+    const w = await world();
+    let token: string | null = null;
+    for (let i = 0; i < LIMIT; i += 1) {
+      const res = s.ok(await publicationPreview(a, w), 200);
+      const preview = publicationPreviewSchema.parse(res.body);
+      expect(preview.added).toHaveLength(1);
+      token = preview.previewToken;
+    }
+    expect(token).not.toBeNull();
+
+    const before = await fingerprint();
+    const auditBefore = await prisma.auditEvent.count({ where: { actorUserId: a.user.id } });
+    limited(await publicationPreview(a, w), /Too many previews/);
+    expect(await fingerprint()).toBe(before);
+    expect(await prisma.auditEvent.count({ where: { actorUserId: a.user.id } })).toBe(auditBefore);
+
+    // Another user, and another preview route of the same user, are not limited by it.
+    s.ok(await publicationPreview(b, w), 200);
+    s.ok(await impactPreview(a, w.source), 200);
+    s.ok(await movePreview(a, w), 200);
+
+    // The publication itself keeps only the global limit: the over-limit publisher publishes the
+    // changes reviewed in the last admitted preview.
+    const published = await s.call(
+      a,
+      'post',
+      '/schedules/publications',
+      ackUndeliverable({ programId: w.program, from: d(12), to: d(12), previewToken: token }),
+      randomUUID(),
+    );
+    expect(publicationSchema.parse(s.ok(published, 201).body).itemCount).toBe(1);
+
+    // Still limited within the window; allowed again once it has elapsed.
+    clock.advance(30_000);
+    expect(limited(await publicationPreview(a, w), /Too many previews/)).toBeLessThanOrEqual(30);
+    clock.advance(30_000);
+    const after = publicationPreviewSchema.parse(s.ok(await publicationPreview(a, w), 200).body);
+    expect(after.added).toHaveLength(0);
+  });
+
+  it('publication preview: one in progress per user; a second one is 429 at once with Retry-After 1 and does not use the window', async () => {
+    const a = await owner();
+    const b = await owner();
+    const w = await world();
+    // The preview takes no lock, so the first one is held by a table lock on the first table it
+    // reads (the pending timetable slots); nothing before the limiter reads that table.
+    const hold = await connect(scratch.url);
+    await hold.query('BEGIN');
+    await hold.query('LOCK TABLE responsibility_slots IN ACCESS EXCLUSIVE MODE');
+    const first = publicationPreview(a, w).then((res) => res);
+    try {
+      await waitForLockWaiter('relation');
+      // Three refusals while the first is running: each at once, with Retry-After 1.
+      for (let i = 0; i < 3; i += 1) {
+        const started = Date.now();
+        const second = await publicationPreview(a, w);
+        expect(Date.now() - started).toBeLessThan(5_000);
+        expect(limited(second, /already running/)).toBe(1);
+      }
+    } finally {
+      await hold.query('ROLLBACK');
+      await hold.end();
+    }
+    s.ok(await first, 200);
+    // The refusals did not use the window: nine more are admitted (ten in all), then the window
+    // is full. Another user is unaffected throughout.
+    for (let i = 1; i < LIMIT; i += 1) s.ok(await publicationPreview(a, w), 200);
+    limited(await publicationPreview(a, w), /Too many previews/);
+    s.ok(await publicationPreview(b, w), 200);
+  });
+
+  /** Waits until a backend is waiting for a lock of the given type (the first preview). */
+  async function waitForLockWaiter(locktype: 'advisory' | 'relation' = 'advisory'): Promise<void> {
     for (let i = 0; i < 100; i += 1) {
       const rows = await prisma.$queryRaw<{ n: number }[]>`
         SELECT count(*)::int AS n FROM pg_locks
-        WHERE locktype = 'advisory' AND NOT granted AND database = (
+        WHERE locktype = ${locktype} AND NOT granted AND database = (
           SELECT oid FROM pg_database WHERE datname = current_database())`;
       if ((rows[0]?.n ?? 0) > 0) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    throw new Error('the first preview never waited for the access lock');
+    throw new Error(`the first preview never waited for the ${locktype} lock`);
   }
 });

@@ -10,22 +10,28 @@ import { FixedWindowRateLimiter } from './rate-limit.js';
  * one request: the move and recalculation previews take an organization-wide lock and dry-run
  * the write they preview; the workforce impact preview takes no lock (plain reads) but is limited
  * as the P38C-L2 register names it, because it is called once per assignment and reloaded on
- * every 409 while an engagement or assignment ends:
+ * every 409 while an engagement or assignment ends; the publication preview takes no lock
+ * (plain reads) but assesses a whole program range (up to the maximum schedule range) and is
+ * limited by Owner decision of 2026-12-25 because of that cost:
  *
  * - `scheduleImpact`: `GET /assignments/:id/schedule-impact` (the workforce impact preview; reads,
  *   no lock);
  * - `moveFutureDutiesPreview`: `GET /schedules/assignments/:id/move-future-duties/preview`
  *   (the move itself under the exclusive access lock, always rolled back);
  * - `attendanceRecalculationPreview`: `POST /attendance/recalculations/preview` (a dry-run
- *   derivation of up to 500 Person-days under the recalculation lock).
+ *   derivation of up to 500 Person-days under the recalculation lock);
+ * - `publicationPreview`: `GET /schedules/publications/preview` (the pending changes of a
+ *   program range with their problems, warnings, eligibility findings and recipients; reads, no
+ *   lock).
  *
- * The commits (`POST …/move-future-duties`, `POST /attendance/recalculations`) and every other
- * route keep only the global per-IP limit.
+ * The commits (`POST …/move-future-duties`, `POST /attendance/recalculations`,
+ * `POST /schedules/publications`) and every other route keep only the global per-IP limit.
  */
 export const PREVIEW_ROUTES = [
   'scheduleImpact',
   'moveFutureDutiesPreview',
   'attendanceRecalculationPreview',
+  'publicationPreview',
 ] as const;
 export type PreviewRoute = (typeof PREVIEW_ROUTES)[number];
 

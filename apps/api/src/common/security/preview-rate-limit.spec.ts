@@ -3,7 +3,7 @@ import type { AuthContext } from '../../auth/auth-context.js';
 import type { AppConfig } from '../../config/app-config.js';
 import { ManualClock } from '../clock.js';
 import { AppException } from '../errors/app-exception.js';
-import { PreviewRateLimit } from './preview-rate-limit.js';
+import { PREVIEW_ROUTES, PreviewRateLimit } from './preview-rate-limit.js';
 
 function limiter(clock: ManualClock, max = 2, windowMs = 60_000, concurrency = 1) {
   const config = { previewRateLimit: { max, windowMs, concurrency } } as unknown as AppConfig;
@@ -49,6 +49,25 @@ describe('PreviewRateLimit (P38C-L2)', () => {
     await expect(limit.run(auth('b'), 'scheduleImpact', ok)).resolves.toBe('done');
     await expect(limit.run(auth('a'), 'attendanceRecalculationPreview', ok)).resolves.toBe('done');
     expect((await refusal(limit.run(auth('a'), 'scheduleImpact', ok))).code).toBe('RATE_LIMITED');
+  });
+
+  it('limits the publication preview (Owner decision 2026-12-25) on its own window', async () => {
+    expect(PREVIEW_ROUTES).toEqual([
+      'scheduleImpact',
+      'moveFutureDutiesPreview',
+      'attendanceRecalculationPreview',
+      'publicationPreview',
+    ]);
+    const limit = limiter(new ManualClock(), 1);
+    await limit.run(auth('a'), 'publicationPreview', ok);
+    expect((await refusal(limit.run(auth('a'), 'publicationPreview', ok))).code).toBe(
+      'RATE_LIMITED',
+    );
+    // Every other preview route of the same user, and the same route of another user, are free.
+    for (const route of PREVIEW_ROUTES.filter((r) => r !== 'publicationPreview')) {
+      await expect(limit.run(auth('a'), route, ok)).resolves.toBe('done');
+    }
+    await expect(limit.run(auth('b'), 'publicationPreview', ok)).resolves.toBe('done');
   });
 
   it('resets when the window elapses', async () => {

@@ -74,8 +74,8 @@ setting. The messages name the variable, never its value.
 - `PREVIEW_RATE_LIMIT_MAX` (1–1000, default 10), `PREVIEW_RATE_LIMIT_WINDOW_MS` (1000–3600000,
   default 60000) and `PREVIEW_CONCURRENCY_MAX` (1–10, default 1): the per-user, per-route limit of
   the expensive previews (P38C-L2; [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#rate-limiting)).
-  The defaults are proposals **pending the Owner's decision**; leave them unset unless that
-  decision sets other values;
+  The defaults were approved by the Owner on 2026-12-25 (they also apply to the schedule
+  publication preview); leave them unset unless the Owner sets other values;
 
 **Database settings (recommended, Batch 2.13).** Phase 2's scoped queries have high planner
 costs that triggered PostgreSQL JIT compilation (about 0.4 s per query) for queries that run in
