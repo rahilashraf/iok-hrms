@@ -477,6 +477,13 @@ There are no code, threshold, workload, fixture or measurement changes.
 
 **Extended (2026-12-10):** the Owner applied this deferral, with the same conditions, to PR #58 (Batch 4.6-min B); see §0y.
 
+**Amended (Owner, 2026-12-25; DECISIONS.md, "Proportionate, risk-based acceptance").** Items 4 and 6 are amended for the initial operational release only (up to 15 employees and 3 kiosks):
+
+- That release needs P4-R4's **initial-release part**: realistic workloads at the existing thresholds, enforce mode, three consecutive passing runs, one 30-minute sustained run, machine conditions recorded (ROADMAP §3).
+- The four gates at their existing workloads, 10 of 10 on a qualified reference environment, and the S31-scale run are P4-R4's **full-scale part**. It is deferred and non-blocking for that release, and is reconsidered on actual growth.
+- Neither part is passed. The thresholds and conditions (a)–(e) are unchanged.
+- The Owner's MacBook did not qualify as a reference environment on 2026-12-25 (`cpuOutsideFivePercent`; REFERENCE-MACHINE.md §0).
+
 ## 0o. Batch 4.6-min design checkpoint decisions (2026-12-06)
 
 The Owner reviewed BATCH-4.6MIN-DESIGN-CHECKPOINT.md and authorized a **staged** implementation. **Batch 4.6-min A only** is authorized now, from `main` `8b9c4a5`, on `feature/phase-4-batch-4.6min-a-exceptions`. Implementation notes: BATCH-4.6MIN-A-NOTES.md.
@@ -742,6 +749,7 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
 - **Performance:** the §0n development-only deferral is **applied to PR #58** under the same conditions.
   - The observed write-path overhead is recorded in BATCH-4.6MIN-B-NOTES §5: kiosk capture actions about 1–3 ms slower at p50, about 4–8%.
   - The four mandatory performance gates and P4-R4 remain open. They are required before any real-data pilot or production use.
+    - _Amended 2026-12-25 (DECISIONS.md, "Proportionate, risk-based acceptance"): the initial operational release needs only the initial-release part of P4-R4; the four gates at their existing workloads are deferred, non-blocking full-scale work, still Open (MVP-ACCEPTANCE-AND-GATE-PLAN §5.6)._
   - No threshold is waived or changed.
 - **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
 
