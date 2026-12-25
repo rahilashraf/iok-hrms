@@ -16,14 +16,20 @@
 #    iok_owner and iok_app), and a database iok_<tag>_<token>_test (tag: REHEARSAL_NAME_TAG,
 #    default `roles`) owned by the administrator, as on Railway.
 # 3. Fresh-database path: applies apps/api/prisma/roles/database-roles.sql, runs
-#    `prisma migrate deploy` as the owner role, then applies the role script twice more and
-#    checks that the second and third runs leave the same privileges (idempotent).
+#    `prisma migrate deploy` and then the runtime narrowing (prisma/roles/runtime-narrowing.sql,
+#    `prisma db execute`) as the owner role, exactly as the pre-deploy command does, checks that
+#    `_prisma_migrations` and `audit_events` are already narrowed before any administrator step,
+#    then applies the role script twice more and checks that the second and third runs leave the
+#    same privileges (idempotent).
 # 4. As the runtime role: D-15 and D-16 (apps/api/prisma/checks, unchanged) give the expected
 #    values; DDL, TRUNCATE, DISABLE TRIGGER, DROP, ownership and privilege changes, guard-bypass
 #    settings and the migration history are refused with SQLSTATE 42501 (insufficient
 #    privilege); deletes that the runtime role may issue are refused by the tables' own guards;
-#    the application's own statement kinds succeed (rolled back); the attendance job leader's
-#    session advisory lock is acquired and released.
+#    the migration-only guard flags (R-TF3-1 option B), temporary tables (R-TF3-2) and `iok.*`
+#    role presets are refused; the application's own statement kinds and runtime flags succeed
+#    (rolled back); the attendance job leader's session advisory lock is acquired and released.
+#    As the owner role, the migration-only flags still work (rolled back). Open items
+#    (role presets of ordinary settings, own password change: open Owner decisions) are reported, never hidden.
 # 5. Backup path: pg_dump as the runtime role is refused (no access to _prisma_migrations), so
 #    the manual backup uses the owner role; the owner's dump is restored by the administrator into
 #    a second new database (objects then owned by the administrator, the runtime role has no
@@ -210,6 +216,24 @@ negative_probes() { # <db>
   expect_refused "$db" "DELETE FROM roles (guard)" 42501 "roles are never deleted" "DELETE FROM public.roles"
   expect_refused "$db" "DELETE FROM organizations (guard)" 42501 "rows are created and removed only by a reviewed migration" "DELETE FROM public.organizations"
   expect_refused "$db" "UPDATE built-in role (guard)" 42501 "can only be changed by a migration" "UPDATE public.roles SET key = key WHERE kind = 'SYSTEM'"
+  # R-TF3-1 option B: the migration-only flags count only for the migration owner.
+  expect_refused "$db" "UPDATE built-in role with iok.allow_system_role_change (R-TF3-1)" 42501 "can only be changed by a migration" \
+    "SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE public.roles SET key = key WHERE kind = 'SYSTEM'"
+  expect_refused "$db" "built-in role permission with the flag (R-TF3-1)" 42501 "permissions of built-in roles can only be changed by a migration" \
+    "SELECT set_config('iok.allow_system_role_change', 'on', true); DELETE FROM public.role_permissions WHERE role_id IN (SELECT id FROM public.roles WHERE kind = 'SYSTEM')"
+  expect_refused "$db" "organization time zone with iok.allow_organization_settings_change" 42501 "change only by a reviewed migration" \
+    "SELECT set_config('iok.allow_organization_settings_change', 'on', true); UPDATE public.organizations SET timezone = 'Europe/London'"
+  expect_refused "$db" "DELETE legal employers with iok.allow_organization_settings_change" 42501 "created and removed only by a reviewed migration" \
+    "SELECT set_config('iok.allow_organization_settings_change', 'on', true); DELETE FROM public.legal_employers"
+  # Trigger-set flags: honoured only inside their trigger chain (the approval invalidation needs an
+  # approval row; apps/api/test/guard-flag-hardening.int-spec.ts covers it).
+  expect_refused "$db" "INSERT assignment_context_history with iok.assignment_context_writer" 42501 "written only by assignment changes" \
+    "SET LOCAL iok.assignment_context_writer = 'on'; INSERT INTO public.assignment_context_history (assignment_id, person_id, reliable, provenance) VALUES (gen_random_uuid(), gen_random_uuid(), true, 'RECONSTRUCTED')"
+  # R-TF3-2: no temporary tables.
+  expect_refused "$db" "CREATE TEMP TABLE (R-TF3-2)" 42501 "permission denied to create temporary tables" "CREATE TEMP TABLE iok_role_probe (x int)"
+  # Review S4: persistent presets of the guard flags on the runtime role itself.
+  expect_refused "$db" "ALTER ROLE itself SET iok.allow_system_role_change" 42501 "permission denied to set parameter" "ALTER ROLE $APP_ROLE SET iok.allow_system_role_change = 'on'"
+  expect_refused "$db" "ALTER ROLE itself SET iok.attendance_derivation" 42501 "permission denied to set parameter" "ALTER ROLE $APP_ROLE SET iok.attendance_derivation = 'on'"
 }
 
 positive_probes() { # <db>
@@ -222,7 +246,8 @@ positive_probes() { # <db>
   expect_ok "$db" "UPDATE an application table" "UPDATE public.organizations SET display_name = display_name"
   expect_ok "$db" "SET LOCAL jit, lock_timeout; transaction advisory locks; iok flags the API sets" "SET LOCAL jit = off; SET LOCAL lock_timeout = '5s';
     SELECT pg_advisory_xact_lock(1, 2), pg_advisory_xact_lock_shared(1, 3), pg_try_advisory_xact_lock(1, 4);
-    SELECT set_config('iok.allow_legal_identity_change', 'on', true), set_config('iok.attendance_derivation', 'on', true)"
+    SELECT set_config('iok.allow_legal_identity_change', 'on', true), set_config('iok.attendance_derivation', 'on', true);
+    SELECT set_config('iok.allow_legal_identity_change', 'on', true); UPDATE public.organizations SET legal_name = legal_name || ' (probe)'"
   local leader
   leader="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 <<<"SET tcp_keepalives_idle = 30; SET tcp_keepalives_interval = 10; SET tcp_keepalives_count = 3;
 SELECT pg_try_advisory_lock(7420, 1);
@@ -232,17 +257,36 @@ SELECT pg_advisory_unlock(7420, 1);")" || fail "the job leader lock could not be
   printf '   ok      %s\n' "attendance job leader: session advisory lock (7420, 1) acquired, held, released"
 }
 
-residual_probes() { # <db>: known residuals of B13-5 as approved; reported, never hidden
-  local db="$1" out
-  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
+owner_probes() { # <db>: the migration owner keeps the migration-only flags (rolled back)
+  local out
+  out="$(psql "$(role_url "$OWNER_ROLE" "$1")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
 SELECT set_config('iok.allow_system_role_change', 'on', true);
 UPDATE public.roles SET key = key WHERE kind = 'SYSTEM';
-ROLLBACK;")" && echo "   RESIDUAL accepted: a runtime session that sets iok.allow_system_role_change can change built-in roles (rolled back)" \
-           || echo "   note: built-in role change with the migration flag was refused: $(grep -m1 '^ERROR:' <<<"$out")"
-  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
+SELECT set_config('iok.allow_organization_settings_change', 'on', true);
+UPDATE public.organizations SET timezone = 'Europe/London';
+UPDATE public.legal_employers SET status = 'INACTIVE';
+ROLLBACK;")" || fail "the migration owner could not use the migration-only flags: $(grep -m1 '^ERROR:' <<<"$out")"
+  printf '   ok      %s\n' "owner role: built-in role and organization settings changes with the migration flags (rolled back)"
+  out="$(psql "$(role_url "$OWNER_ROLE" "$1")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
 CREATE TEMP TABLE iok_role_probe (x int);
-ROLLBACK;")" && echo "   RESIDUAL accepted: TEMPORARY tables (CREATE TEMP granted to PUBLIC by default; not revoked)" \
-           || echo "   note: TEMP refused"
+ROLLBACK;")" && fail "the owner role can create temporary tables (R-TF3-2)"
+  [[ "$out" == *"permission denied to create temporary tables"* ]] || fail "owner TEMP probe: $out"
+  printf '   refused %-62s %s\n' "CREATE TEMP TABLE as the owner role (R-TF3-2)" "permission denied"
+}
+
+residual_probes() { # <db>: open items for the Owner (availability, not guard bypass); reported, never hidden
+  local db="$1" out
+  # PostgreSQL lets a role set its own session defaults for ordinary (USERSET) parameters and change
+  # its own password. The role script refuses a non-READ COMMITTED isolation preset; D-14 lists
+  # pg_db_role_setting for the runtime role. Rolled back here.
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
+ALTER ROLE $APP_ROLE SET default_transaction_isolation = 'serializable';
+ROLLBACK;")" && echo "   OPEN (Owner decision, not accepted): the runtime role can preset its own default_transaction_isolation (rolled back; the role script refuses it, D-14 checks pg_db_role_setting)" \
+           || echo "   note: ALTER ROLE itself SET default_transaction_isolation was refused: $(grep -m1 '^ERROR:' <<<"$out")"
+  out="$(psql "$(role_url "$APP_ROLE" "$db")" -qAtX -v ON_ERROR_STOP=1 2>&1 <<<"BEGIN;
+ALTER ROLE $APP_ROLE PASSWORD NULL;
+ROLLBACK;")" && echo "   OPEN (Owner decision, not accepted): the runtime role can change its own password (rolled back; PostgreSQL allows it for every role)" \
+           || echo "   note: own password change refused: $(grep -m1 '^ERROR:' <<<"$out")"
 }
 
 echo "1. Roles $OWNER_ROLE (owner) and $APP_ROLE (runtime); database $DB1 owned by the administrator"
@@ -252,6 +296,12 @@ echo "   PASS: role script applied before the first migration"
 role_prisma "$OWNER_ROLE" "$DB1" migrate deploy >"$WORK/deploy.log" 2>&1 \
   || { tail -20 "$WORK/deploy.log" >&2; fail "migrate deploy as the owner role failed"; }
 echo "   PASS: prisma migrate deploy as the owner role"
+role_prisma "$OWNER_ROLE" "$DB1" db execute --file prisma/roles/runtime-narrowing.sql >"$WORK/narrow.log" 2>&1 \
+  || { tail -20 "$WORK/narrow.log" >&2; fail "the runtime narrowing as the owner role failed"; }
+{ aq "$DB1" "$SNAPSHOT_SQL" | LC_ALL=C sort >"$WORK/snap0"; } || fail "snapshot failed"
+grep -q "^relation audit_events r owner=true app=INSERT,SELECT$" "$WORK/snap0" || fail "audit_events not narrowed by the pre-deploy step: $(grep ' audit_events ' "$WORK/snap0")"
+grep -q "^relation _prisma_migrations r owner=true app=-$" "$WORK/snap0" || fail "_prisma_migrations not narrowed by the pre-deploy step: $(grep _prisma_migrations "$WORK/snap0")"
+echo "   PASS: runtime narrowing as the owner role (pre-deploy step): audit_events SELECT, INSERT and _prisma_migrations nothing before any administrator step"
 apply_roles "$DB1"
 { aq "$DB1" "$SNAPSHOT_SQL" | LC_ALL=C sort >"$WORK/snap1"; } || fail "snapshot failed"
 apply_roles "$DB1"
@@ -274,6 +324,9 @@ echo "   PASS: D-15 (constraint_ok = t, non_v4_rows = 0) and D-16 (148 pinned fu
 negative_probes "$DB1"
 echo "   PASS: $PROBES statements refused"
 positive_probes "$DB1"
+rs_role_open BASE "$OWNER_ROLE" "$DB1"
+owner_probes "$DB1"
+rs_role_close "$OWNER_ROLE"
 residual_probes "$DB1"
 DUMP_OUT="$(pg_dump --format=custom --no-owner --no-privileges --file="$WORK/app.dump" "$(role_url "$APP_ROLE" "$DB1")" 2>&1)" \
   && fail "pg_dump as the runtime role succeeded; the manual backup procedure assumes it cannot read _prisma_migrations"
@@ -306,6 +359,9 @@ PROBES=0
 expect_refused "$DB2" "ALTER TABLE audit_events DISABLE TRIGGER ALL (restored)" 42501 "must be owner of table audit_events" "ALTER TABLE public.audit_events DISABLE TRIGGER ALL"
 expect_refused "$DB2" "TRUNCATE audit_events (restored)" 42501 "permission denied for table audit_events" "TRUNCATE public.audit_events"
 expect_refused "$DB2" "CREATE TABLE in public (restored)" 42501 "permission denied" "CREATE TABLE public.iok_role_probe (x int)"
+expect_refused "$DB2" "CREATE TEMP TABLE (restored, R-TF3-2)" 42501 "permission denied to create temporary tables" "CREATE TEMP TABLE iok_role_probe (x int)"
+expect_refused "$DB2" "built-in role change with the migration flag (restored, R-TF3-1)" 42501 "can only be changed by a migration" \
+  "SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE public.roles SET key = key WHERE kind = 'SYSTEM'"
 rs_role_close "$APP_ROLE"
 echo "   PASS: D-15 and D-16 on the restored copy as the runtime role; protections hold"
 echo "Database role rehearsal complete (local, synthetic, empty schema); both databases and both roles are being removed."

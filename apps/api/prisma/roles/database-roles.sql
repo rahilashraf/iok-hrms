@@ -30,15 +30,30 @@
 --    sequences: USAGE, SELECT; functions: EXECUTE). A later append-only table therefore relies on
 --    its triggers until this script is re-run and the exceptions above are extended.
 -- 5. Revokes CREATE on `public` from PUBLIC (PostgreSQL 15+ already does; older servers do not).
+-- 6. Revokes TEMPORARY on the database from PUBLIC and from both roles (Owner decision R-TF3-2,
+--    2026-12-25): neither the API, `prisma migrate deploy`, `prisma migrate status`, the D-15/D-16
+--    checks, `pg_dump` nor `pg_restore` creates temporary tables, so no role is granted TEMP. The
+--    administrator (a superuser) is not affected.
 --
 -- It never prints, sets or reads a password and never changes data. Nothing here is specific to
 -- Railway. It refuses (and changes nothing) when run by a non-superuser, when a role name is
--- unsafe, when either role is a superuser-like or member of another role, or when a role or the
--- database presets a guard-bypass setting (`session_replication_role`, `iok.*`).
+-- unsafe, when either role is a superuser-like, a member of another role or has members, when a
+-- role or the database presets a guard-bypass setting (`session_replication_role`, `iok.*`,
+-- `default_transaction_isolation` above READ COMMITTED), or when the runtime role holds a partial
+-- set of privileges on a table this script does not know as narrowed (a later migration narrowed
+-- it: add the table to the narrowed list here AND in prisma/roles/runtime-narrowing.sql instead
+-- of letting a re-run widen it again).
 --
--- Not done here (recorded as open decisions in the runbooks): revoking TEMP from PUBLIC; the
--- `iok.allow_*` session flags read by the guards remain settable by any session, so role
--- separation does not make the migration-only flags unreachable (see SECURITY-OPERATIONS.md).
+-- The narrowed tables (`_prisma_migrations`, `audit_events`) are ALSO narrowed by the owner-run
+-- prisma/roles/runtime-narrowing.sql in the pre-deploy command, so that a migration's default
+-- privileges never reach the running API before this script is re-run (DEPLOYMENT.md §4).
+--
+-- From migration 20261225120000_guard_flag_hardening on, the migration-only guard flags
+-- (`iok.allow_system_role_change`, `iok.allow_organization_settings_change`) are honoured only for
+-- the owner of the guarded table (R-TF3-1 option B), and the trigger-set flags
+-- (`iok.assignment_context_writer`, `iok.attendance_approval_invalidation`) only inside their
+-- trigger chain or for that owner. Both rely on the runtime role owning nothing, being a member of
+-- no role and the owner role having no members, as checked here.
 
 \set ON_ERROR_STOP on
 \if :{?owner_role}
@@ -90,14 +105,15 @@ BEGIN
   EXECUTE pg_catalog.format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', owner_name);
   EXECUTE pg_catalog.format('ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS', app_name);
 
-  -- No role membership in either direction or towards any other role (pg_* roles included):
-  -- membership would carry ownership or privileges the runtime role must not have.
+  -- No role membership in either direction, towards any other role (pg_* roles included) or from
+  -- any other role: membership would carry ownership or privileges the runtime role must not have,
+  -- and a member of the owner role passes the migration-only guard flags (R-TF3-1).
   FOR r IN
     SELECT g.rolname AS grp, m.rolname AS mem
       FROM pg_catalog.pg_auth_members a
       JOIN pg_catalog.pg_roles g ON g.oid = a.roleid
       JOIN pg_catalog.pg_roles m ON m.oid = a.member
-     WHERE m.rolname IN (owner_name, app_name) OR (g.rolname IN (owner_name, app_name) AND m.rolname = app_name)
+     WHERE m.rolname IN (owner_name, app_name) OR g.rolname IN (owner_name, app_name)
      ORDER BY 1, 2
   LOOP
     RAISE EXCEPTION 'role % is a member of role %; remove the membership first (REVOKE % FROM %)', r.mem, r.grp, r.grp, r.mem;
@@ -188,11 +204,34 @@ DECLARE
   db text := pg_catalog.current_database();
   r record;
 BEGIN
+  -- Never widen a table that a later migration narrowed (review S2): the runtime role holding some
+  -- but not all of its usual privileges on a table not in the narrowed list stops the run. No
+  -- privileges at all (a new restore) and more than the usual set are both normal and converge.
+  FOR r IN
+    SELECT c.oid::pg_catalog.regclass AS obj, c.relkind,
+           pg_catalog.array_agg(a.privilege_type::text ORDER BY a.privilege_type) AS held
+      FROM pg_catalog.pg_class c
+      CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+     WHERE c.relnamespace = 'public'::pg_catalog.regnamespace AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
+       AND c.relname NOT IN ('_prisma_migrations', 'audit_events')
+       AND a.grantee = app_oid
+     GROUP BY c.oid, c.relkind
+  LOOP
+    IF NOT (r.held @> CASE WHEN r.relkind IN ('v', 'm') THEN ARRAY['SELECT']
+                           ELSE ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE'] END) THEN
+      RAISE EXCEPTION '% holds only % on %, which this script does not list as narrowed; add the table to the narrowed lists (here and prisma/roles/runtime-narrowing.sql) instead of widening it',
+        app_name, r.held, r.obj;
+    END IF;
+  END LOOP;
+
   -- Database: the runtime role may only connect. The owner role may also create (trusted
   -- extensions in migrations, e.g. citext and btree_gist on a fresh database, need it).
   EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %I', db, app_name);
   EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', db, app_name);
   EXECUTE pg_catalog.format('GRANT CONNECT, CREATE ON DATABASE %I TO %I', db, owner_name);
+  -- R-TF3-2: no temporary tables for anyone but the administrator.
+  EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', db);
+  EXECUTE pg_catalog.format('REVOKE TEMPORARY ON DATABASE %I FROM %I', db, owner_name);
   -- Schema: usage only; nobody but the owner creates objects in it.
   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
   EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', app_name);
@@ -213,10 +252,13 @@ BEGIN
       EXECUTE pg_catalog.format('REVOKE ALL ON SEQUENCE %s FROM %I', r.obj, app_name);
     ELSE
       EXECUTE pg_catalog.format('REVOKE ALL ON TABLE %s FROM %I', r.obj, app_name);
-      -- Column-level grants survive a table-level REVOKE ALL only for named columns.
-      EXECUTE (SELECT pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM %I',
-                        pg_catalog.string_agg(pg_catalog.quote_ident(at.attname), ', '), r.obj, app_name)
-                 FROM pg_catalog.pg_attribute at WHERE at.attrelid = r.obj AND at.attnum > 0 AND NOT at.attisdropped);
+      -- Column-level grants survive a table-level REVOKE ALL only for named columns (a table
+      -- without columns has none).
+      IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute at WHERE at.attrelid = r.obj AND at.attnum > 0 AND NOT at.attisdropped) THEN
+        EXECUTE (SELECT pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM %I',
+                          pg_catalog.string_agg(pg_catalog.quote_ident(at.attname), ', '), r.obj, app_name)
+                   FROM pg_catalog.pg_attribute at WHERE at.attrelid = r.obj AND at.attnum > 0 AND NOT at.attisdropped);
+      END IF;
     END IF;
   END LOOP;
   FOR r IN
@@ -290,8 +332,8 @@ BEGIN
               AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)) THEN
     problems := pg_catalog.array_append(problems, 'a role has SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS');
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member IN (owner_oid, app_oid)) THEN
-    problems := pg_catalog.array_append(problems, 'a role is a member of another role');
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member IN (owner_oid, app_oid) OR roleid IN (owner_oid, app_oid)) THEN
+    problems := pg_catalog.array_append(problems, 'a role is a member of another role or has members');
   END IF;
   -- The runtime role owns nothing, in any database (shared dependency records).
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_shdepend
@@ -320,6 +362,12 @@ BEGIN
   -- Database and schema.
   IF pg_catalog.has_database_privilege(app_oid, db, 'CREATE') THEN
     problems := pg_catalog.array_append(problems, pg_catalog.format('%s can CREATE in the database', app_name));
+  END IF;
+  IF pg_catalog.has_database_privilege(app_oid, db, 'TEMPORARY') OR pg_catalog.has_database_privilege(owner_oid, db, 'TEMPORARY')
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_database d, pg_catalog.aclexplode(d.datacl) a
+                 WHERE d.datname = db AND a.grantee = 0 AND a.privilege_type = 'TEMPORARY')
+     OR (SELECT d.datacl IS NULL FROM pg_catalog.pg_database d WHERE d.datname = db) THEN
+    problems := pg_catalog.array_append(problems, 'PUBLIC, the owner role or the runtime role can create TEMPORARY tables (R-TF3-2)');
   END IF;
   IF NOT pg_catalog.has_database_privilege(app_oid, db, 'CONNECT') THEN
     problems := pg_catalog.array_append(problems, pg_catalog.format('%s cannot CONNECT', app_name));
