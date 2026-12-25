@@ -28,18 +28,17 @@ const full = (personId: string) =>
     workLocationId: null,
   }) as const;
 
-const overlap = (personId: string, a: 'FULL' | 'BUSY', b: 'FULL' | 'BUSY'): Overlap =>
-  ({
-    personId,
-    view: 'WORKING',
-    status: 'UNAUTHORIZED',
-    overlapStartAt: '2026-12-01T16:00:00.000Z',
-    overlapEndAt: '2026-12-01T17:00:00.000Z',
-    a: a === 'FULL' ? full(personId) : { visibility: 'BUSY' },
-    b: b === 'FULL' ? full(personId) : { visibility: 'BUSY' },
-    differentLocations: null,
-    authorizationId: null,
-  });
+const overlap = (personId: string, a: 'FULL' | 'BUSY', b: 'FULL' | 'BUSY'): Overlap => ({
+  personId,
+  view: 'WORKING',
+  status: 'UNAUTHORIZED',
+  overlapStartAt: '2026-12-01T16:00:00.000Z',
+  overlapEndAt: '2026-12-01T17:00:00.000Z',
+  a: a === 'FULL' ? full(personId) : { visibility: 'BUSY' },
+  b: b === 'FULL' ? full(personId) : { visibility: 'BUSY' },
+  differentLocations: null,
+  authorizationId: null,
+});
 
 describe('BUSY disclosure audit (D-5)', () => {
   it('tallies BUSY sides per Person; FULL-only overlaps tally nothing', () => {
