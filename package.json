@@ -35,6 +35,8 @@
     "dev:api": "pnpm prepare:codegen && pnpm --filter @iok/api dev",
     "dev:web": "pnpm --filter @iok/contracts build && pnpm --filter @iok/web dev",
     "dev": "pnpm prepare:codegen && pnpm --parallel --filter @iok/api --filter @iok/web dev",
+    "uat": "bash scripts/uat/uat.sh",
+    "uat:selftest": "node --test apps/web/e2e/uat/safety.test.ts",
     "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
