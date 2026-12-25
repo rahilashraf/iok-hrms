@@ -982,6 +982,7 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - **Device approach.** Chrome; native Android screen pinning is evaluated before any paid device management.
 - **PR #50.** Left untouched for now, subject to successful initial-workforce performance acceptance.
 - **Target.** As much implementation as possible by December 31, 2026; operational deployment in early January once the applicable requirements are satisfied.
+  - **Superseded (later on 2026-12-24):** December 31, 2026 is the hard operational target, subject to the mandatory security and recovery gates. A later date needs a specific, named blocker and an explicit Owner decision (INITIAL-DEPLOYMENT-PLAN.md §11).
 
 **Authorized:**
 
@@ -1009,7 +1010,8 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - B3, the reduced B2, the performance and accuracy tests, and Railway preparation without provisioning are authorized.
 - Both tablets are verified against the Railway HTTPS deployment, with no USB, ADB or local HTTPS.
 - The reference machine is the Owner's M3 MacBook.
-- One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding.
+- One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
+- Spending controls are not approved. The options are in INITIAL-DEPLOYMENT-PLAN.md §10.3.
 - No real data until all applicable production acceptance passes.
 - Railway expenditure needs explicit approval before provisioning.
 - D-I9 evidence is to be provided before its approval.

@@ -40,6 +40,7 @@
    - employee clock-in/out, attendance administration and timesheets.
 4. **Authorized work:** B1 (this documentation) and B2 preparation (§9). Hosting authorization remains pending until the application is deployment-ready.
 5. **Target:** complete as much implementation as possible by December 31, with operational deployment in early January once the applicable requirements are satisfied.
+   - **Superseded (Owner, later on 2026-12-24):** December 31, 2026 is the hard operational target, subject to the mandatory security and recovery gates. See §11 for the schedule rule.
 
 **2026-12-24, third message (confirmed requirements):**
 
@@ -616,14 +617,15 @@ Only then is the hosting decision (D-I5, E4) requested.
 
 **Spending controls (all plans):**
 
-- an email alert, plus a hard limit with a $10 minimum;
-- **reaching the hard limit takes every service offline**, so set it well above the expected bill.
+- an email alert, plus an optional hard limit with a $10 minimum;
+- **reaching the hard limit takes every service offline, including the database**: production attendance stops until the limit is raised. Options are in §10.3.
 
 **Backups:**
 
 - Volume backups are available beyond Pro. On Pro, database templates start with daily, weekly and monthly schedules. **On Hobby they must be turned on manually.**
 - Daily backups are kept 6 days, weekly 27 days, monthly 89 days.
 - Restore is in place or into a new service. Backups are priced like volumes.
+- Wiping a volume deletes its backups. A deleted volume is permanently deleted within 48 hours, and can be restored from an emailed link until then. Whether deleting a standalone database service also deletes its volume is not documented (§11.1).
 - Point-in-time recovery for PostgreSQL is documented with about a 4-week window; no plan restriction is stated.
 
 **PostgreSQL:**
@@ -635,6 +637,8 @@ Only then is the hosting decision (D-I5, E4) requested.
 **Networking and deployment:**
 
 - Private networking at `<service>.railway.internal`; a public domain is opt-in.
+- `railway connect` opens `psql` over an SSH tunnel when the database has no public TCP proxy.
+- Sealed variables are write-only.
 - Pre-deploy commands run migrations before a deployment, and a failure stops it.
 - HTTP health checks.
 
@@ -642,7 +646,7 @@ Only then is the hosting decision (D-I5, E4) requested.
 
 **Not verified in the docs:**
 
-- the default PostgreSQL version;
+- the default PostgreSQL version and the exact 17 image tag;
 - the default replica count (assumed 1);
 - region choice on Hobby;
 - the exact railway.app domain format.
@@ -656,9 +660,8 @@ Only then is the hosting decision (D-I5, E4) requested.
 - **Services:**
   - `web`: public, Railway domain, 1 replica;
   - `api`: no public domain, 1 replica, pre-deploy migration as the owner role, runtime role in `DATABASE_URL`;
-  - PostgreSQL 17: private, no TCP proxy, daily and weekly backup schedules turned on, point-in-time recovery evaluated at provisioning.
-- **Spending alert:** $15.
-- **Hard limit:** proposed $40, to avoid an outage from a low cap (Owner decision).
+  - PostgreSQL 17: `pg-acceptance` for the synthetic phase, replaced by `pg-production` (§11.1). Private, no TCP proxy, daily and weekly backup schedules turned on. Point-in-time recovery only on `pg-production`, if the Owner approves it.
+- **Spending controls:** NOT APPROVED. The $15 alert and $40 hard limit were the first proposal. The options and the recommendation are in §10.3.
 
 **Estimate:**
 
@@ -692,9 +695,58 @@ These are estimates from documented unit prices and assumed average usage, not a
 - on-site enrollment;
 - G4 and G5.
 
+### 10.3 Spending controls (NOT APPROVED)
+
+<!-- spending-controls: begin (kept word-for-word identical in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2 and INITIAL-DEPLOYMENT-PLAN.md §10.3) -->
+
+**NOT APPROVED.** The proposed $15 email alert and $40 hard limit, and every option below, need the Owner's explicit expenditure authorization before anything is provisioned.
+
+**Verified facts** (Railway pricing and cost-control documentation, retrieved 2026-12-25):
+
+- **Plans:**
+  - Hobby: $5/month, including $5 of usage. The bill is the larger of $5 and usage.
+  - Pro: $20/month, including $20 of usage.
+  - Free: apps sleep when idle. That is unsuitable for kiosks and the attendance jobs.
+- **Resource prices:** RAM $10 per GB-month; CPU $20 per vCPU-month; volume storage $0.15 per GB-month; egress $0.05 per GB.
+- **What is not charged, or charged incrementally:** builds are free. Backups are billed like volumes, on their incremental size only.
+- **Usage limits.** An email alert and a hard limit are set separately.
+  - The hard limit is optional; when set, its minimum is $10.
+  - Railway emails at 75%, 90% and 100% of the hard limit.
+- **Reaching the hard limit.**
+  - **All workloads are taken offline, including the database. Production attendance stops:** the kiosks cannot record, and administrators cannot sign in.
+  - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually.
+  - Railway itself calls setting a hard limit "a possibly destructive action".
+- **Replica limits.** These cap the CPU and memory of each service. A service that needs more than its cap crashes and restarts. The other services keep running.
+
+**Expected bill:** about $5–12/month on Hobby. This is an estimate from unit prices and assumed usage, not a quote.
+
+| Option                                                                                                                                      | Cost ceiling                                                                                                                                                                       | Effect on attendance                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A.** $15 email alert, no hard limit, replica limits on each service (proposed: 1 vCPU and 1 GB each, adjusted from synthetic-phase usage) | Bounded by the replica limits: at most about 3 × ($20 + $10) = **$90/month** if all three services ran at their caps all month, plus a few dollars for storage, backups and egress | No spending shutdown. Only a service that exceeds its own cap restarts                                                                                   |
+| **B.** $15 email alert, replica limits as in A, and a **$100 hard limit** as a backstop                                                     | **$100/month**                                                                                                                                                                     | Shutdown only after the 75% ($75) and 90% ($90) emails, at about 8–20 times the expected bill                                                            |
+| **C.** As first proposed: $15 email alert and a $40 hard limit                                                                              | **$40/month**                                                                                                                                                                      | Shutdown at about 3–8 times the expected bill. An anomaly such as a runaway job or an egress spike can take attendance offline until the limit is raised |
+
+**Recommendation (proposal):** **B**.
+
+- It keeps a firm ceiling.
+- A shutdown needs an anomaly of about ten times the expected usage, and comes after two warnings.
+
+**Under every option:**
+
+- The alerts go to an email address an Owner reads daily.
+- The paper attendance procedure covers any outage. Records are entered later through audited manual entry.
+
+<!-- spending-controls: end -->
+
 ## 11. December 31 critical path (proposed; revised 2026-12-25)
 
 **Owner direction (2026-12-24):** December 31, 2026 is the hard operational deadline: about 10–12 employees and the two existing Samsung tablets, with paper records in parallel.
+
+**Schedule rule.** December 31, 2026 remains the operational target, subject to the mandatory security, privacy, attendance-integrity and recovery gates (§4, §7.1).
+
+- Initial operational deployment is not moved to January or any other date by default.
+- A move needs **a specific, named blocker** that no December 31 option resolves, **and an explicit Owner decision**, both recorded in OPEN-DECISIONS.
+- Without both, the plan stays December 31.
 
 **Approved:** B4 (bidirectional linking UI) and B5 (safe permanent deletion) are deferred until after the initial operational deployment. The existing linking, deactivation and reactivation are used meanwhile.
 
@@ -737,15 +789,15 @@ These are estimates from documented unit prices and assumed average usage, not a
 - **Real data.** No real employee data until every applicable production acceptance requirement passes.
 - **Spending.** Railway expenditure needs the Owner's explicit approval before provisioning.
 
-| Date             | Work                                                                                                                                                                                                                                                                                                                                                | Owner involvement                                         |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                 | Review                                                    |
-| Dec 27           | Qualify the M3 MacBook (REFERENCE-MACHINE.md); fixes from review                                                                                                                                                                                                                                                                                    | MacBook about 2 h                                         |
-| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 reference runs on the release commit (into the night)                                                                                                                                                                                             | Merge and Railway expenditure approval; MacBook about 6 h |
-| Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                 | About 4 h with both tablets on site                       |
-| Dec 30 (morning) | T4 result. **Reinitialization:** drop the synthetic database and create a fresh one in the same PostgreSQL service; migrate as the owner role; re-apply the roles; generate new `MFA_ENCRYPTION_KEY` and `KIOSK_PIN_PEPPER` and escrow them; delete the synthetic manual backups; re-run D-9, D-14, D-15, D-16. Bootstrap the real Owners with MFA. | Owners about 1 h                                          |
-| Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                        | About 6 h of IOK staff time                               |
-| **Dec 31**       | **First real clock-ins**, paper in parallel; day-one support; end-of-day reconciliation (§6.1, §6.3)                                                                                                                                                                                                                                                | Supervisors                                               |
+| Date             | Work                                                                                                                                                                                                                                                                                                                                                                                                   | Owner involvement                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                                                                    | Review                                                    |
+| Dec 27           | Qualify the M3 MacBook (REFERENCE-MACHINE.md); fixes from review                                                                                                                                                                                                                                                                                                                                       | MacBook about 2 h                                         |
+| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 reference runs on the release commit (into the night)                                                                                                                                                                                                                                                | Merge and Railway expenditure approval; MacBook about 6 h |
+| Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                                                                    | About 4 h with both tablets on site                       |
+| Dec 30 (morning) | T4 result. **Reinitialization (§11.1, R1–R14):** replace the synthetic PostgreSQL service and its volume, after deleting its backups and any restored copies; new role passwords and application secrets; migrate the empty database as `iok_owner`; re-run D-9, D-14, D-15 and D-16; confirm it is empty; remove the synthetic device keys from the tablets. Then bootstrap the real Owners with MFA. | Owners about 1 h                                          |
+| Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                                                                           | About 6 h of IOK staff time                               |
+| **Dec 31**       | **First real clock-ins**, paper in parallel; day-one support; end-of-day reconciliation (§6.1, §6.3)                                                                                                                                                                                                                                                                                                   | Supervisors                                               |
 
 **Restore drill.** The Dec 29 drill restores a backup of the synthetic database into a new service and runs the fingerprint checks; that proves the mechanism on the production deployment. Proposed (pending): after go-live, repeat it once on a real-data backup within the first week, then delete the restored copy.
 
@@ -754,36 +806,148 @@ These are estimates from documented unit prices and assumed average usage, not a
 - **A tablet fails and cannot be fixed by Dec 30:** supervisors record from paper with the existing audited manual entry until it passes.
 - **A non-blocking defect:** fixed after go-live through the normal PR process.
 
-**No fallback without an Owner decision:**
+**Mandatory; no workaround without an Owner decision:**
 
 - Railway expenditure approval by Dec 28;
 - the MacBook qualification and reference runs;
-- the approved "before production" controls (TF3, D-5, P38C-L2).
+- the approved "before production" controls (TF3, D-5, P38C-L2);
+- the restore drill and the reinitialization (§11.1).
+
+If one of these cannot be met, it is reported at once as a named blocker, with the options that still keep December 31. The date changes only by an explicit Owner decision under the schedule rule above.
+
+### 11.1 Reinitialization before real onboarding
+
+<!-- reinit-procedure: begin (kept word-for-word identical in RAILWAY-DEPLOYMENT-CHECKLIST.md §5 and INITIAL-DEPLOYMENT-PLAN.md §11.1) -->
+
+**Status:** documentation only. Nothing here has been carried out. Every deletion below is performed only on the day, with the Owner's explicit go at that moment.
+
+**Goal:** no synthetic row, account, device key, credential, backup, restored copy or archive remains, and production starts from an empty, freshly migrated database.
+
+**Method: complete replacement of the synthetic PostgreSQL service and its volume.** This is preferred over dropping and recreating the database inside the same service, because that would leave behind:
+
+- the old volume's backups;
+- the cluster-wide roles;
+- any restored copies.
+
+Clearing tables is not possible either: the audit and append-only tables refuse deletion by design.
+
+**Railway behaviour this relies on** (Railway documentation, retrieved 2026-12-25):
+
+| Behaviour                                                                                                                                                         | Status                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A deleted volume is queued and permanently deleted within 48 hours. Until then it can be restored from a link Railway sends by email                              | Documented                                                                                                                                                                                          |
+| Wiping a volume deletes all its backups                                                                                                                           | Documented                                                                                                                                                                                          |
+| Deleting a standalone database service also deletes its volume and that volume's backups                                                                          | **Not documented.** Railway documents that deleting high-availability cluster services keeps their volumes. Handled by deleting the backups (R4) and the volume (R5) explicitly, then checking (R6) |
+| **Restore into new service** creates a separate service and volume, with the original's variables and credentials. Deleting the copy does not affect the original | Documented                                                                                                                                                                                          |
+| An in-place restore keeps the previous volume, unmounted, together with backups newer than the restore point                                                      | Documented. In-place restore is therefore not used in the synthetic phase                                                                                                                           |
+| Point-in-time recovery archives to a separate bucket that remains until it is deleted. Its window starts only when it is enabled                                  | Documented. Point-in-time recovery is therefore not enabled in the synthetic phase                                                                                                                  |
+| `railway connect` opens `psql` through an SSH tunnel when the database has no public TCP proxy                                                                    | Documented                                                                                                                                                                                          |
+| Sealed variables are write-only: not shown in the dashboard, API or CLI                                                                                           | Documented                                                                                                                                                                                          |
+| Exact PostgreSQL 17 image tag; region choice on Hobby                                                                                                             | Verify at provisioning                                                                                                                                                                              |
+
+**Synthetic-phase conditions that keep the replacement clean** (set at provisioning):
+
+- **Service names.** The synthetic database service is named `pg-acceptance` and the production one `pg-production`.
+  - The `api` variables reference the database **by service name**.
+  - After the replacement, any reference left to `pg-acceptance` therefore fails visibly instead of reaching synthetic data.
+- **No PITR, TCP proxy or in-place restore** in the synthetic phase.
+- **The restore drill** uses **Restore into new service** only. The restored copy and its volume are deleted the same day.
+- **Escrow.** Synthetic-phase secrets are labelled "SYNTHETIC" in the escrow.
+
+**Steps** (Dec 30 morning, with an Owner present):
+
+1. **R1 Evidence first.**
+   - Record the synthetic acceptance results outside Railway: check outputs, screenshots, T1–T11 and T4, and the restore-drill timings.
+   - After R5 they cannot be regenerated.
+   - No real data exists yet, so nothing needs a backup.
+2. **R2 Inventory.**
+   - Record every service, volume, bucket and backup, both manual and scheduled.
+   - Record the **names** of the `api` and `web` variables, and mark each one that references `pg-acceptance`.
+3. **R3 Restored copies and archives.**
+   - Delete every `pg-acceptance-restored-*` service together with its volume.
+   - Delete any point-in-time-recovery bucket.
+   - Expected: none, under the conditions above.
+4. **R4 Synthetic backups.**
+   - In `pg-acceptance` → **Backups**, turn off every schedule, then delete every listed backup, manual and scheduled.
+   - The list must end empty.
+5. **R5 Service and volume.**
+   - Delete `pg-acceptance` and confirm that the staged deletion lists both the service and its volume.
+   - If the volume remains in the project unattached, delete it too.
+   - Never use the 48-hour restoration link from Railway's email.
+6. **R6 Check.**
+   - The project shows no `pg-acceptance` service, no unattached volume, no bucket and no restored copy.
+   - Record this.
+7. **R7 New database.**
+   - Create `pg-production` on PostgreSQL 17:
+     - private, with no public access;
+     - daily and weekly backup schedules on;
+     - monthly backups and point-in-time recovery only as the Owner approves.
+   - Set `jit = off` (DEPLOYMENT.md §2).
+   - The new service has its own administrator credentials.
+8. **R8 Roles and migration credentials.**
+   - Through `railway connect pg-production`, as the administrator, apply `apps/api/prisma/roles/database-roles.sql`.
+   - Set **new** passwords for `iok_owner` (migrations) and `iok_app` (runtime), entered interactively.
+   - Never reuse a synthetic-phase password.
+9. **R9 Application secrets and environment references.** On `api`:
+   - `DATABASE_URL` (`iok_app`) and `MIGRATION_DATABASE_URL` (`iok_owner`) point at `pg-production` with the new passwords;
+   - new `MFA_ENCRYPTION_KEY` and `KIOSK_PIN_PEPPER`;
+   - `MFA_ENCRYPTION_PREVIOUS_KEYS` and `KIOSK_PIN_PREVIOUS_PEPPERS` stay **empty**, so no synthetic key survives as a "previous" key;
+   - every secret variable is sealed.
+
+   Then check again every variable name recorded in R2: none references `pg-acceptance`.
+
+10. **R10 Escrow.** Destroy the SYNTHETIC escrow copies, and escrow the new keys.
+11. **R11 Redeploy.**
+    - Redeploy `api`: its pre-deploy command migrates the empty database as `iok_owner`. Then redeploy `web`.
+    - Re-run D-9, D-14, D-15 and D-16. All must pass.
+12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
+13. **R13 People and devices.**
+    - Delete the synthetic Owners' authenticator entries, and destroy the synthetic recovery codes and test-PIN notes.
+    - On each tablet, choose "Set up with a new code", then "Remove and set up again". This removes the synthetic device key; the tablets are enrolled again during the bootstrap.
+    - Synthetic-phase browser sessions cannot be used: their database is gone.
+14. **R14 Record.** Record R1–R13 with the time and the operator for each step.
+
+**Recovery implications:**
+
+- **Synthetic data.** After R5 it is unrecoverable by design, apart from Railway's 48-hour volume restoration, which is not used. What remains is the R1 evidence.
+- **Production recovery** starts with `pg-production`.
+  - Its first manual backup is taken after the Dec 30 data entry, and the daily schedule follows.
+  - Until then, the paper records and the data-entry sources are the recovery path.
+  - Point-in-time recovery, if approved, covers only the time after it is enabled.
+- **Restore mechanism.** The Dec 29 drill proves it in the same project. A drill on real data in the first week remains proposed.
+- **If R7–R12 fail,** nothing real is lost: repeat them on a fresh `pg-production`. If they cannot pass by Dec 30 midday, the go/no-go is the Owner's decision.
+
+**Fallback** (only if the replacement cannot be done as documented, and only by the Owner's decision):
+
+- Drop and recreate the application database and the `iok_owner` and `iok_app` roles inside the same service, then delete every backup of that volume.
+- The volume's history remains, so this is recorded as an exception.
+
+<!-- reinit-procedure: end -->
 
 ## 12. Outstanding Owner decisions (PENDING unless marked APPROVED)
 
 Items are pending except where a row says APPROVED. Recommendations are proposals.
 
-| ID    | Decision                                                                                                                                                                                              | Proposal                           |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only. Pending: the go-live gate (§7.1), operational criteria (§7.2), accuracy bases (§6) | As written                         |
-| D-I2  | Performance: IP-1 to IP-5 and their new (proposed) thresholds; the §5.3 deferrals other than D-7; expansion conditions; optional 15-identity warning                                                  | As written                         |
-| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                           | Option A, after go-live            |
-| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                      | As written, after go-live          |
-| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain                      | Requested only at deployment-ready |
-| D-I6  | Reference machine: the Owner's M3 MacBook (confirmed 2026-12-25), after qualification under REFERENCE-MACHINE.md                                                                                      | Qualify Dec 27                     |
-| D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                       | Chrome plus pinning                |
-| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                         | Owner to supply                    |
-| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                                      | As proposed                        |
-| D-I10 | Privacy. APPROVED 2026-12-25: preserve all attendance records, no automatic deletion; adults only, no volunteers. Pending: P4-R1 statement text, P4-R3 sign-off                                       | As proposed                        |
-| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                                              | Owner to name                      |
-| D-I12 | Organization. APPROVED 2026-12-25: two Programs under IOK Foundation as legal employer; attendance number as employee number (E9). Pending: exact Program record names                                | Owner to confirm                   |
-| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                                                 | Session after the B2 PR is ready   |
-| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                                                 | As written                         |
-| D-I15 | Monthly export. APPROVED 2026-12-25: a separate batch, completed before January 31, 2027. Pending: format and batch scope                                                                             | §13.2 workflow as interim          |
-| D-I16 | D-7. APPROVED 2026-12-25: deferred, provided initial-scale performance is verified; requirement stays recorded for expansion                                                                          | —                                  |
-| D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                            | Approve                            |
-| D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel. Pending: RPO 24 h and RTO 4 h (E10)                                                | Approve                            |
+| ID    | Decision                                                                                                                                                                                                                   | Proposal                           |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only. Pending: the go-live gate (§7.1), operational criteria (§7.2), accuracy bases (§6)                      | As written                         |
+| D-I2  | Performance: IP-1 to IP-5 and their new (proposed) thresholds; the §5.3 deferrals other than D-7; expansion conditions; optional 15-identity warning                                                                       | As written                         |
+| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                                                | Option A, after go-live            |
+| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                                           | As written, after go-live          |
+| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, spending controls (§10.3, options A–C; none approved), backups, expenditure authorization; RPO and RTO (E10); domain | Requested only at deployment-ready |
+| D-I6  | Reference machine: the Owner's M3 MacBook (confirmed 2026-12-25), after qualification under REFERENCE-MACHINE.md                                                                                                           | Qualify Dec 27                     |
+| D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                                            | Chrome plus pinning                |
+| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                                              | Owner to supply                    |
+| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                                                           | As proposed                        |
+| D-I10 | Privacy. APPROVED 2026-12-25: preserve all attendance records, no automatic deletion; adults only, no volunteers. Pending: P4-R1 statement text, P4-R3 sign-off                                                            | As proposed                        |
+| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                                                                   | Owner to name                      |
+| D-I12 | Organization. APPROVED 2026-12-25: two Programs under IOK Foundation as legal employer; attendance number as employee number (E9). Pending: exact Program record names                                                     | Owner to confirm                   |
+| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                                                                      | Session after the B2 PR is ready   |
+| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                                                                      | As written                         |
+| D-I15 | Monthly export. APPROVED 2026-12-25: a separate batch, completed before January 31, 2027. Pending: format and batch scope                                                                                                  | §13.2 workflow as interim          |
+| D-I16 | D-7. APPROVED 2026-12-25: deferred, provided initial-scale performance is verified; requirement stays recorded for expansion                                                                                               | —                                  |
+| D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                                                 | Approve                            |
+| D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel. Pending: RPO 24 h and RTO 4 h (E10)                                                                     | Approve                            |
 
 The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak) also remain pending. D-I items reference them where they overlap.
 
