@@ -266,6 +266,21 @@ export interface PublicationOverlapCheck {
    * named (it is not part of the publication); the slot is.
    */
   readonly unauthorizedSlots: string[];
+  /**
+   * Phase 3 D-5: for each reported subject, the other side of each overlap that made it
+   * reported (`unauthorized`: an unauthorized overlap; otherwise an authorized one at different
+   * locations). Only with the `counterparts` option. Internal only (the read audit of BUSY
+   * disclosures); never returned to a client.
+   */
+  readonly counterparts?: readonly OverlapCounterpart[];
+}
+
+/** Phase 3 D-5: the other side of a reported subject's overlap (internal ids). */
+export interface OverlapCounterpart {
+  readonly subject: string;
+  readonly kind: 'OCCURRENCE' | 'COVERAGE';
+  readonly id: string;
+  readonly unauthorized: boolean;
 }
 
 /**
@@ -285,7 +300,12 @@ export async function publicationOverlapCheck(
   reader: Reader,
   publishing: readonly string[],
   subjects: readonly string[],
-  options: { readonly includeCoverage?: boolean; readonly slots?: readonly string[] } = {},
+  options: {
+    readonly includeCoverage?: boolean;
+    readonly slots?: readonly string[];
+    /** D-5: also return the other side of each reported overlap (internal ids). */
+    readonly counterparts?: boolean;
+  } = {},
 ): Promise<PublicationOverlapCheck> {
   const slots = [...new Set(options.slots ?? [])].sort();
   // PB8: the published duties (and published coverage, when compared) of the published slots
@@ -366,6 +386,7 @@ export async function publicationOverlapCheck(
   const unauthorized = new Set<string>();
   const remote = new Set<string>();
   const slotProblems = new Set<string>();
+  const counterparts: OverlapCounterpart[] = [];
   for (const r of rows) {
     if (r.authorization_id === null && authorizedWithout.has(`${r.x_id}|${r.y_id}`)) {
       for (const id of [r.x_id, r.y_id]) {
@@ -376,12 +397,25 @@ export async function publicationOverlapCheck(
     const target =
       r.authorization_id === null ? unauthorized : differentLocations(r) ? remote : null;
     if (target === null) continue;
-    if (wanted.has(r.x_id)) target.add(r.x_id);
-    if (wanted.has(r.y_id)) target.add(r.y_id);
+    const flagged = r.authorization_id === null;
+    if (wanted.has(r.x_id)) {
+      target.add(r.x_id);
+      counterparts.push({ subject: r.x_id, kind: r.y_kind, id: r.y_id, unauthorized: flagged });
+    }
+    if (wanted.has(r.y_id)) {
+      target.add(r.y_id);
+      counterparts.push({ subject: r.y_id, kind: r.x_kind, id: r.x_id, unauthorized: flagged });
+    }
   }
   return {
     unauthorized: [...unauthorized].sort(),
     differentLocations: [...remote].filter((id) => !unauthorized.has(id)).sort(),
     unauthorizedSlots: [...slotProblems].sort(),
+    // D-5: a subject reported as unauthorized is reported for its unauthorized overlaps only.
+    ...(options.counterparts
+      ? {
+          counterparts: counterparts.filter((c) => c.unauthorized || !unauthorized.has(c.subject)),
+        }
+      : {}),
   };
 }

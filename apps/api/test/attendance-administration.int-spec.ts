@@ -1886,7 +1886,8 @@ describe('attendance administration and jobs (PostgreSQL)', () => {
         expect(await b.acquire()).toBe(true);
         // The leader's connection dies (crash): PostgreSQL releases the lock.
         const pids = await prisma.$queryRaw<{ pid: number }[]>`
-          SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = 7420 AND objid = 1 AND granted`;
+          SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = 7420 AND objid = 1 AND granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`;
         expect(pids).toHaveLength(1);
         await prisma.$queryRaw`SELECT pg_terminate_backend(${pids[0]!.pid}::int)`;
         await new Promise((r) => setTimeout(r, 200));

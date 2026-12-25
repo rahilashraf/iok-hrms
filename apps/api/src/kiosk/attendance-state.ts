@@ -49,22 +49,37 @@ export async function loadAttendanceState(
   today: string,
   options: { readonly lock: boolean },
 ): Promise<AttendanceSnapshot> {
-  const sessions = options.lock
-    ? await tx.$queryRaw<OpenSessionRow[]>`
-        SELECT id, local_date, start_at, horizon_at, max_session_minutes, long_session_minutes, version
-        FROM timed_sessions WHERE person_id = ${personId}::uuid AND status = 'OPEN' FOR UPDATE`
-    : await tx.$queryRaw<OpenSessionRow[]>`
-        SELECT id, local_date, start_at, horizon_at, max_session_minutes, long_session_minutes, version
-        FROM timed_sessions WHERE person_id = ${personId}::uuid AND status = 'OPEN'`;
+  if (!options.lock) {
+    // Without locks, the session and its open break in one statement (one snapshot, one round
+    // trip). At most one row: one OPEN session per Person and one open break per session (the
+    // `timed_sessions_one_open_key` and `session_breaks_one_open_key` unique indexes).
+    const rows = await tx.$queryRaw<
+      (OpenSessionRow & { break_id: string | null; break_start_at: Date | null })[]
+    >`
+      SELECT s.id, s.local_date, s.start_at, s.horizon_at, s.max_session_minutes,
+             s.long_session_minutes, s.version, b.id AS break_id, b.start_at AS break_start_at
+      FROM timed_sessions s
+      LEFT JOIN session_breaks b ON b.session_id = s.id AND b.end_at IS NULL
+      WHERE s.person_id = ${personId}::uuid AND s.status = 'OPEN'`;
+    const row = rows[0];
+    if (!row) return { session: null, openBreak: null, state: NO_ATTENDANCE_STATE };
+    const { break_id, break_start_at, ...session } = row;
+    const openBreak =
+      break_id !== null && break_start_at !== null
+        ? { id: break_id, start_at: break_start_at }
+        : null;
+    return { session, openBreak, state: stateOf(session, openBreak, now, today) };
+  }
+  // With `lock`, the session row first, then its open break (FOR UPDATE cannot lock the
+  // nullable side of an outer join).
+  const sessions = await tx.$queryRaw<OpenSessionRow[]>`
+    SELECT id, local_date, start_at, horizon_at, max_session_minutes, long_session_minutes, version
+    FROM timed_sessions WHERE person_id = ${personId}::uuid AND status = 'OPEN' FOR UPDATE`;
   const session = sessions[0] ?? null;
   if (!session) return { session: null, openBreak: null, state: NO_ATTENDANCE_STATE };
-  const breaks = options.lock
-    ? await tx.$queryRaw<OpenBreakRow[]>`
-        SELECT id, start_at FROM session_breaks
-        WHERE session_id = ${session.id}::uuid AND end_at IS NULL FOR UPDATE`
-    : await tx.$queryRaw<OpenBreakRow[]>`
-        SELECT id, start_at FROM session_breaks
-        WHERE session_id = ${session.id}::uuid AND end_at IS NULL`;
+  const breaks = await tx.$queryRaw<OpenBreakRow[]>`
+    SELECT id, start_at FROM session_breaks
+    WHERE session_id = ${session.id}::uuid AND end_at IS NULL FOR UPDATE`;
   const openBreak = breaks[0] ?? null;
   return { session, openBreak, state: stateOf(session, openBreak, now, today) };
 }

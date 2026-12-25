@@ -19,7 +19,7 @@ import { AuthorizationService } from '../access/authorization.service.js';
 import { ORGANIZATION_TARGET } from '../access/authorization.types.js';
 import { idempotencyKeyRequired } from '../attendance-correction/attendance-correction.service.js';
 import { deriveWindow } from '../attendance-derivation/derive.js';
-import { loadWindow } from '../attendance-derivation/derivation-inputs.js';
+import { loadWindow, windowReadCache } from '../attendance-derivation/derivation-inputs.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -673,9 +673,13 @@ export class AttendanceRecalculationService {
     await tx.$executeRawUnsafe('SAVEPOINT attendance_recalculation_preview');
     try {
       await this.insertRevision(tx, auth, input, eligible.latestRevision, this.clock.now());
+      // One snapshot and no write between the windows: their date-independent reads are shared.
+      // While `cache` is live, NOTHING may be written in this transaction (a write would not be
+      // seen by later windows that reuse a cached read). Write only before creating it.
+      const cache = await windowReadCache(tx);
       for (const c of candidates) {
         const k = key(c);
-        const loaded = await loadWindow(tx, c.personId, c.date);
+        const loaded = await loadWindow(tx, c.personId, c.date, cache);
         const materialized = loaded.owners.filter(
           (d) =>
             d === c.date ||
