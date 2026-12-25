@@ -43,8 +43,12 @@ Before each release with a migration, and on a schedule IOK approves, run from a
 workstation or a Railway shell:
 
 ```bash
-pg_dump --format=custom --no-owner --no-privileges --file="iok-hrms-$(date +%Y%m%d-%H%M).dump" "$DATABASE_URL"
+pg_dump --format=custom --no-owner --no-privileges --file="iok-hrms-$(date +%Y%m%d-%H%M).dump" "$MIGRATION_DATABASE_URL"
 ```
+
+Use the **owner** role's URL (`iok_owner`, B13-5): the API's runtime role cannot read
+`_prisma_migrations`, so `pg_dump` with the API's `DATABASE_URL` is refused (rehearsed by
+`scripts/database-roles-rehearsal.sh`).
 
 Encrypt it immediately. The dump contains personal data and hashes:
 
@@ -402,13 +406,19 @@ Details are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#9-backup-and-rest
 2. **Restore into a _new_ database.** Use the platform restore, or decrypt the dump and run
    `pg_restore --no-owner --no-privileges --exit-on-error --dbname=<new database url> <dump>`.
    Never restore over the only copy.
-3. **Verify the restore.** Point a one-off shell at the new database and run the fingerprint
-   queries from the rehearsal script. Then run `pnpm --filter @iok/api exec prisma migrate status`.
-4. **Check the MFA key.** Confirm the key in Railway is the one that was in use when the backup
+3. **Re-apply the database roles.** A restore with `--no-owner --no-privileges` leaves every
+   object owned by the restoring user and grants the runtime role nothing. As the administrator,
+   run `apps/api/prisma/roles/database-roles.sql` on the new database (SECURITY-OPERATIONS
+   "Database roles"; it transfers ownership to `iok_owner` and grants `iok_app`), then record D-14.
+   A platform (volume) restore keeps the roles and grants; run the script anyway, it is idempotent.
+4. **Verify the restore.** Point a one-off shell at the new database and run the fingerprint
+   queries from the rehearsal script. Then run `pnpm --filter @iok/api exec prisma migrate status`
+   with the owner URL as `DATABASE_URL`.
+5. **Check the MFA key.** Confirm the key in Railway is the one that was in use when the backup
    was taken (§4).
-5. **Switch over.** Point `api`'s `DATABASE_URL` at the restored database, start `api`, check
+6. **Switch over.** Point `api`'s `DATABASE_URL` (as `iok_app`) and `MIGRATION_DATABASE_URL` (as `iok_owner`) at the restored database, start `api`, check
    `/api/v1/health/ready`, sign in as an Owner, and open the audit log.
-6. **Record the restore.** Note in IOK's incident log the backup timestamp, the data-loss window
+7. **Record the restore.** Note in IOK's incident log the backup timestamp, the data-loss window
    and who performed the restore. Changes after the backup point, including audit events, are
    gone. Say so to the affected people.
 

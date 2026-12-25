@@ -128,42 +128,109 @@ deploys nothing:
 | `iok_owner` (migration)             | Railway pre-deploy `prisma migrate deploy` only | Owns the schema and every table, sequence, function and trigger. Never used by the running service                                                                                                                                                                |
 | `iok_app` (runtime, `DATABASE_URL`) | The API service                                 | `CONNECT`; `USAGE` on the schema; `SELECT, INSERT, UPDATE, DELETE` on tables and `USAGE, SELECT` on sequences (the triggers still refuse protected changes); `EXECUTE` on functions. **No** ownership, `TRUNCATE`, `REFERENCES`, `TRIGGER`, `CREATE` or superuser |
 
+Two narrower grants than the table above, applied by the role script: `audit_events` gets
+`SELECT, INSERT` only (its `UPDATE, DELETE, TRUNCATE` were revoked by its migration and are
+never granted back), and `_prisma_migrations` gets nothing. The runtime role is `NOINHERIT` and a
+member of no role; neither role is superuser or has `CREATEDB`, `CREATEROLE`, `REPLICATION` or
+`BYPASSRLS`. The owner role also gets `CREATE` on the database (trusted extensions such as
+`citext` and `btree_gist` are created by the first migrations).
+
+**Implementation (TF3):** the idempotent script
+[`apps/api/prisma/roles/database-roles.sql`](../apps/api/prisma/roles/database-roles.sql) does all
+of the grants, the ownership transfer and the default privileges in one transaction, and rolls
+everything back if its closing checks find any deviation (an object not owned by `iok_owner`, a
+runtime privilege other than the intended set, a grant option, a membership, or a preset
+`session_replication_role` or `iok.*` setting). It never sets or prints a password: roles it
+creates have none until the operator sets one with `\password`. The local rehearsal
+[`scripts/database-roles-rehearsal.sh`](../scripts/database-roles-rehearsal.sh) applies it to a
+disposable database before and after `prisma migrate deploy` (run as the owner role), checks
+idempotence, runs D-15 and D-16 as the runtime role, and proves that 29 kinds of statement are
+refused for it (DDL in `public`, `CREATE OPERATOR` (residual M-1), `CREATE TRIGGER`,
+`TRUNCATE`, `DISABLE TRIGGER`, `DROP TABLE/TRIGGER/FUNCTION`, replacing or re-configuring a guard
+function, `UPDATE`/`DELETE` on `audit_events`, self-`GRANT`, `_prisma_migrations`,
+`session_replication_role`, `ALTER DATABASE`, and guard-refused deletes), while the application's
+statement kinds and the attendance job leader's session advisory lock work. It then backs up as
+the owner, restores as the administrator and re-applies the script (ownership transfer path).
+
 Notes:
 
-- Grant the runtime privileges with `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …`, so tables
-  created by later migrations inherit them. Re-check after every migration (`\dp` in `psql`).
+- Default privileges (`ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner IN SCHEMA public …`) give
+  tables, sequences and functions created by later migrations the runtime privileges. **Re-run
+  the role script after every migration** (it is idempotent) and record D-14: a new append-only
+  table otherwise relies on its triggers alone, and the narrower grants above are re-applied.
 - A non-owner cannot disable or drop the triggers. The append-only, undeletable,
   protected-identity and link guards then also hold against a compromised runtime credential.
-- The `iok.allow_*` flags must stay reachable only through the reviewed migration paths. Verify
-  this with the rehearsal probes on the restore database.
-- **Before adopting this, test it on a staging restore:** the API's own transactions (for example
-  `SET LOCAL jit`) must not need ownership.
+- **Residual R-TF3-1 (not closed by role separation; decision needed).** The guards read
+  `iok.*` session flags that any session can set, so the runtime role can still set the
+  migration-only flags `iok.allow_system_role_change` and `iok.allow_organization_settings_change`
+  (the rehearsal shows a built-in role change accepted, rolled back). Closing it needs a reviewed
+  migration (for example, the guards honour those two flags only for `iok_owner`). Until then the
+  API remains the boundary for them, as for the flags the API itself sets.
+- **Residual R-TF3-2 (decision needed).** `TEMPORARY` stays granted to `PUBLIC` (PostgreSQL's
+  default). The application does not use temporary tables; revoking it from `PUBLIC` on the
+  production database is possible but was not part of the approved procedure.
+- The API's own transactions need no ownership: the API integration suite was run with the
+  runtime role as `DATABASE_URL` (scratch databases created by an administrator and migrated by
+  the owner role: `TEST_DB_ADMIN_URL` and `TEST_DB_OWNER_URL` in
+  `apps/api/test/support/scratch-database.ts`). The only failures were tests that need the owner
+  by design: migration tests, direct-SQL probes that expect a guard's message where the runtime
+  role is now refused earlier by privilege, fault-injection functions and trigger switches in
+  fixtures, and reads of `_prisma_migrations` (details in the TF3 pull request).
+- The runtime role cannot `ANALYZE` tables it does not own (PostgreSQL skips them with a
+  warning). Production statistics come from autovacuum; a performance test or an operator that
+  wants fresh statistics runs `ANALYZE` as the owner role.
+- **Backups:** `pg_dump` as `iok_app` is refused (it cannot read `_prisma_migrations`). Run the
+  manual backup with the owner URL, and re-apply the role script after any restore
+  ([`BACKUP-RECOVERY.md`](BACKUP-RECOVERY.md)).
 
-**Rollout procedure (for an authorized deployment; not performed in Batch 2.13):**
+**Rollout procedure (Railway; an authorized deployment only).** The production database is new
+(MVP plan E1), so the roles exist before the first migration. Railway's PostgreSQL service
+provides an administrator URL (user `postgres`, database `railway`): keep it in the PostgreSQL
+service only, never in the `api` service.
 
-1. **Restore.** On a staging copy restored from a production backup, as a superuser: create
-   `iok_owner` (NOLOGIN or a separate password) and `iok_app` (LOGIN).
-2. **Transfer ownership.** `ALTER SCHEMA public OWNER TO iok_owner`. Then reassign every table,
-   sequence and function to it, including `_prisma_migrations`
-   (`REASSIGN OWNED BY <current owner> TO iok_owner` when the current owner is dedicated).
-3. **Grant the runtime privileges.**
-   - `GRANT CONNECT ON DATABASE … TO iok_app`;
-   - `GRANT USAGE ON SCHEMA public TO iok_app`;
-   - `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO iok_app`;
-   - `GRANT USAGE, SELECT ON ALL SEQUENCES …`;
-   - `GRANT EXECUTE ON ALL FUNCTIONS …`;
-   - and the same through `ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner …` for future objects.
-4. **Point each service at its role.** The API's `DATABASE_URL` uses `iok_app`. The pre-deploy
-   migration command alone uses `iok_owner` (its own variable, kept out of the API service).
-5. **Verify on staging.**
-   - Run the full API integration suite against it.
-   - Run the backup rehearsal: its guard probes must be refused for `iok_app`.
-   - `ALTER TABLE audit_events DISABLE TRIGGER ALL` must fail as `iok_app`.
-   - `prisma migrate status` as `iok_owner` reports up to date.
-6. **Production.** Repeat during a maintenance window, after a fresh backup; record it in the
-   deployment checklist (`DEPLOYMENT.md` D-14).
-7. **Rollback.** Point `DATABASE_URL` back at the previous owner role; the grants are additive and
-   can stay.
+1. **Administrator session.** From a trusted workstation or a Railway shell, connect with the
+   administrator URL and confirm `SELECT rolsuper FROM pg_roles WHERE rolname = current_user;`
+   returns `t` (the script refuses otherwise).
+2. **Create the roles.** `psql "<admin url>" -X -v ON_ERROR_STOP=1 -f apps/api/prisma/roles/database-roles.sql`.
+   Then set the two passwords interactively, in the same `psql` session or a new one:
+   `\password iok_owner` and `\password iok_app` (random, at least 32 characters, generated by a
+   password manager; never in a command line, a file in Git or a chat). Store them only in the
+   Railway variables below and IOK's password manager.
+3. **Variables of the `api` service.**
+   - `DATABASE_URL` = `postgresql://iok_app:<password>@<private host>:5432/railway` (the runtime
+     role; never `postgres`, never `iok_owner`).
+   - `MIGRATION_DATABASE_URL` = `postgresql://iok_owner:<password>@<private host>:5432/railway`.
+   - Pre-deploy command: `sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" exec pnpm --filter @iok/api db:migrate:deploy'`
+     (DEPLOYMENT §4). If the variable is missing or not expanded, Prisma gets no valid URL and the
+     deployment stops (fail closed); a migration run as `iok_app` also fails (no `CREATE`).
+   - Start command: `env -u MIGRATION_DATABASE_URL pnpm --filter @iok/api start`, so the API
+     process does not carry the owner credential.
+   - Railway runs the pre-deploy command in a separate container with the service's variables,
+     so the owner URL is a variable of the `api` service (residual R-TF3-3: it is visible to
+     anyone who can read the service's variables, and to code running in the container before
+     the start command removes it). A stricter option is to keep `iok_owner` `NOLOGIN` between
+     releases (`ALTER ROLE iok_owner LOGIN` before a release, `NOLOGIN` after, as the
+     administrator); every deploy then fails at pre-deploy unless the window is open.
+4. **First deploy.** The pre-deploy command applies every migration as `iok_owner`.
+5. **Re-apply the role script** (step 2's command, as the administrator). This narrows
+   `audit_events` and `_prisma_migrations`, which only exist now. Its summary must show
+   `owned_objects = 0` for `iok_app`.
+6. **Verify (record in D-14, D-9, D-15, D-16).**
+   - `prisma migrate status` with the owner URL reports up to date;
+   - D-15 and D-16 give the expected values (they can be run as `iok_app`);
+   - as `iok_app`: `ALTER TABLE audit_events DISABLE TRIGGER ALL` and `TRUNCATE audit_events`
+     fail with `must be owner` / `permission denied`;
+   - `\dp audit_events` shows `iok_app=ar/iok_owner`; `\dp _prisma_migrations` shows no
+     `iok_app` entry; `\du iok_app` shows no attributes other than `No inheritance`.
+7. **After every later migration:** step 5 and step 6 again.
+8. **Rollback.** Re-pointing the API at `postgres` is **not** allowed. If the runtime role
+   misbehaves, keep the previous release running (the grants are additive), and fix the grants by
+   re-running the script. The roles can be dropped only after `REASSIGN OWNED` by an
+   administrator.
+
+The rehearsal stands in for the staging test of the original procedure (a restore of a production
+backup cannot exist before the first deployment); a staging restore remains recommended before
+role changes on a database with retained data.
 
 ## Documents storage and Google Drive (Phase 2) [operator]
 
