@@ -340,7 +340,15 @@ pnpm test:integration
 
 An early warning before the release-commit runs, on PR #85's head. Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
 
-Prerequisites: §2.1 (prepared Mac), §2.2 (`iok-perf-pg` on 127.0.0.1:5439), and the verified script from §2.4. In a new Terminal window, set `F` and check its SHA-256 equals `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`:
+PR #85's head does not contain PR #89's performance fixes, so this measures the code before those fixes.
+
+Prerequisites: §2.1 (prepared Mac), §2.2 (`iok-perf-pg` on 127.0.0.1:5439), nothing else running (stop the manual UAT stack if it was used), and the verified script from §2.4. If the script is not installed yet, this installs it without running the disk calibration (prints `VERIFIED` or `STOPPED`):
+
+```bash
+C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && mkdir -p ~/iok-perf && git show "$C:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
+```
+
+In a new Terminal window, set `F` and check its SHA-256 equals `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`:
 
 ```bash
 F="$HOME/iok-perf/perf-session-3bed6ceda50f7252864d87951df29634677cc45e.sh"; shasum -a 256 "$F"
