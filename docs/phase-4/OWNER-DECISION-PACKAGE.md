@@ -4,6 +4,8 @@
 
 **Update 2026-12-25 (Owner's consolidated approval):** items **1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 are APPROVED as recommended**, with the Owner's qualifications (DECISIONS.md, "Owner decision package approvals"; OPEN-DECISIONS §0ao). Items **8, 10, 12, 13, 16, 17, 18, 19 and 22 remain OPEN**. **Later the same day, items 17, 18 and 19 were DECIDED** (single-administrator operating model; DECISIONS.md and OPEN-DECISIONS §0ap). **New open items:** O-SA1 timing of the database break-glass procedure (BACKUP-RECOVERY §6a (d); recommended by January 15, 2027, with prevention mandatory at launch) and O-SA2 whether the Owner participates in attendance and, if so, which supervisor account approves his time. Three things are kept distinct throughout:
 
+**Update 2026-12-25 (O-SA1, O-SA2):** O-SA1 decided: a documented and rehearsed minimum viable break-glass database recovery procedure is required before go-live; scripting and automation deferred to January 15, 2027. O-SA2 resolved: the Owner does not take part in attendance; no workforce profile, enrollment, PIN, schedule or timesheet-approval arrangement for the administrative account (DECISIONS.md, "O-SA1 and O-SA2"; OPEN-DECISIONS §0aq).
+
 - **Approved decision:** the Owner's ruling is recorded.
 - **Technical verification:** the evidence (tests, rehearsals, drills, tablet checks, release runs) exists and is recorded. No approval above supplies it.
 - **Gate closed:** the gate's documented evidence, or an explicitly authorized disposition, is recorded. **No gate is closed by these approvals**; TF3, P4-R1–P4-R5, B13-5, G1–G10 and the initial-release performance runs stay Open until their evidence exists.

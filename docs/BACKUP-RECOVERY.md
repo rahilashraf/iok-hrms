@@ -498,7 +498,7 @@ Wait: the lock expires (at most 30 minutes). Do not retry rapidly; each further 
 
 ### (d) Forgotten password, or authenticator and backup and codes all lost: database break-glass
 
-**PROPOSED — not implemented. The exact SQL is to be written and rehearsed on a synthetic local database before it is ever used.** Outline:
+**REQUIRED BEFORE GO-LIVE (O-SA1, decided 2026-12-25): the exact SQL is written as a documented manual procedure and rehearsed successfully on a synthetic local database, with the rehearsal recorded. Go-live is blocked until then.** Scripting and automation are deferred to January 15, 2027. Outline:
 
 1. Performed by the administrator as the Railway `postgres` superuser (`railway connect`), during a declared break-glass window. No owner-login window is needed; the superuser acts directly.
 2. It acts only on the existing Owner account: it revokes that account's MFA factors, recovery codes, challenges and sessions, or issues a one-time password-reset/invitation for that account through the application's own mechanism. **It never creates a new Owner and never grants a role.**
@@ -506,4 +506,4 @@ Wait: the lock expires (at most 30 minutes). Do not retry rapidly; each further 
 4. The Owner then signs in, enrolls MFA (with a backup device, (a) 2) and regenerates and stores new recovery codes.
 5. A written break-glass record (date, reason, steps, audit row id, outcome) is kept with the release records and shown to the IOK officer at the next quarterly sign-off.
 
-**Open decision for the Owner (O-SA1):** script and rehearse (d) before go-live (about half a day plus a review), or by a set date after go-live with the prevention controls (a) mandatory at launch. **Recommended: after go-live, by January 15, 2027.** The Railway superuser remains the ultimate recovery root throughout, kiosk attendance does not depend on the Owner account, and (a) 2 removes the most likely failure (a lost phone).
+**O-SA1, DECIDED 2026-12-25:** a minimum viable manual procedure (d) is documented and rehearsed before go-live; additional scripting and automation by January 15, 2027, provided the initial procedure is sufficient and verified. Recovery capability, credential security, the prevention controls (a) and the recovery drill are not deferred. The Railway superuser remains the ultimate recovery root, and kiosk attendance does not depend on the Owner account.

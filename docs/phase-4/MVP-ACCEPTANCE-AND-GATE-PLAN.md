@@ -160,7 +160,7 @@ Operational notes:
 | Tablet offline, or the kiosk says "Not recorded" | Paper sign-in sheet at the location. Manual entries from the sheet the same or next day (no offline submission, P4-D8)                                        |
 | Tablet lost or stolen                            | Revoke at once. Register and enrol a replacement. Rotation is not supported                                                                                   |
 | Every capture flagged `NETWORK_UNEXPECTED`       | Suspected D-4 or egress-IP misconfiguration. Captures are still recorded. Escalate to the operator; do not change networks ad hoc                             |
-| An administrator's own time                      | Recorded by a second administrator (self-entry refused). Sole Owner (2026-12-25): a supervisor approves his time; procedural rule C-SA5                       |
+| An administrator's own time                      | Recorded by a second administrator (self-entry refused). Sole Owner (2026-12-25): does not take part in attendance (O-SA2); procedural rule C-SA5             |
 | Derivation pending for hours                     | Check the job status; escalate to the operator (§7 worker monitoring)                                                                                         |
 
 ## 4. Evidence matrix and the proposed acceptance test

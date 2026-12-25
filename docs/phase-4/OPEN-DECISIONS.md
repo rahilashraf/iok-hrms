@@ -1107,7 +1107,14 @@ DECIDED by the Owner (recorded in DECISIONS.md, "Single-administrator operating 
 - **Item 19:** Program record names "IOK Foundation" and "IOK Islamic School".
 - **Owner recovery:** the two-person procedure is replaced by the single-Owner procedure in BACKUP-RECOVERY §6a. Prevention mandatory before go-live; database break-glass PROPOSED, not implemented.
 - **Employee ID self-correction:** in-code prohibition retained; procedural rule for the sole Owner's own Person; no implementation needed before launch.
-- **New open items:** O-SA1 (break-glass timing), O-SA2 (does the Owner participate in attendance; who approves his time).
+- **New open items:** O-SA1 (break-glass timing), O-SA2 (Owner attendance). Both decided the same day (§0aq).
+
+## 0aq. O-SA1 and O-SA2 (2026-12-25)
+
+DECIDED by the Owner (DECISIONS.md, "O-SA1 and O-SA2"):
+
+- **O-SA1:** minimum viable break-glass database recovery procedure documented and rehearsed before go-live (BACKUP-RECOVERY §6a (d)); scripting and automation deferred to January 15, 2027. Recovery capability, credential security and the recovery drill are not deferred. **Gate: open until the rehearsal is recorded.**
+- **O-SA2: RESOLVED.** The Owner does not clock in or out; HRMS administration only. No attendance enrollment, kiosk PIN, schedule, timesheet approval arrangement or workforce profile for the administrative account. Second Owner and second schedule publisher optional and deferred. Prohibitions retained; no new approval workflow. Not to be asked again unless the operational scope changes.
 
 ## 1. Decisions
 
