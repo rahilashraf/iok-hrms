@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Reference-machine performance session: REFERENCE-MACHINE.md §1–§3, for macOS on Apple Silicon.
-# Default: the qualification session (CI scheduling smoke, 10 runs). §4.2 of the MacBook runbook
-# (docs/phase-4/MACBOOK-LOCAL-RUNBOOK.md) sets GATE, CONFIG, SPEC and RUNS for the initial-workforce
-# gates; nothing else may be changed. Results: ~/iok-perf/results/<gate>-<UTC time>/, never in the
+# Local performance session for macOS on Apple Silicon (docs/phase-4/MACBOOK-LOCAL-RUNBOOK.md).
+# Initial-release acceptance (Owner decision 2026-12-25): GATE=ip1-/ip2-/ip3-<name> with RUNS=3 and
+# GATE=ip4-<name> with RUNS=1 (one 30-minute sustained session). GATE=disk-calibration measures
+# pg_test_fsync only. GATE=scheduling-smoke runs the CI scheduling smoke 3 times on the release
+# commit. GATE=qualification-smoke (10 runs) is the deferred full-scale benchmark.
+# Machine conditions (CPU and disk calibration, sleep, power) are recorded and reported as anomalies
+# to investigate; they do not decide the result. The result is decided by the test runs only. Results: ~/iok-perf/results/<gate>-<UTC time>/, never in the
 # repository. Synthetic data only. Uses the existing iok-perf-pg container; creates, migrates and
 # deletes nothing. Every attempt keeps its own results directory.
 #
@@ -25,37 +28,48 @@ main() {
   # ---------------------------------------------------------------- arguments and environment
   [ "$(uname -s)" = Darwin ] || refuse "this script is for macOS"
 
-  local GATE=${GATE:-qualification-smoke}
+  local GATE=${GATE:-}
   local SPEC=${SPEC:-test/scheduling-performance.perf-spec.ts}
   local CONFIG=${CONFIG:-vitest.perf.config.ts}
-  local RUNS=${RUNS:-10}
-  case "$RUNS" in '' | *[!0-9]* | 0*) refuse "RUNS must be a positive integer without leading zeros" ;; esac
-  case "$GATE" in '' | *[!A-Za-z0-9._-]*) refuse "GATE may contain only letters, digits, '.', '_' and '-'" ;; esac
+  local RUNS=${RUNS-}
+  case "$RUNS" in 0* | *[!0-9]*) refuse "RUNS must be a positive integer without leading zeros" ;; esac
+  case "$GATE" in *[!A-Za-z0-9._-]*) refuse "GATE may contain only letters, digits, '.', '_' and '-'" ;; esac
 
-  # Each gate has exactly one spec, configuration and run count (REFERENCE-MACHINE §1; plan §5.1).
+  # Each gate has exactly one spec, configuration and run count.
   case "$GATE" in
+    disk-calibration)
+      [ -z "$RUNS" ] || refuse "disk-calibration takes no RUNS"
+      RUNS=0 ;;
+    scheduling-smoke)
+      [ "$SPEC" = test/scheduling-performance.perf-spec.ts ] && [ "$CONFIG" = vitest.perf.config.ts ] \
+        || refuse "scheduling-smoke uses its default SPEC and CONFIG"
+      RUNS=${RUNS:-3}
+      [ "$RUNS" = 3 ] || refuse "scheduling-smoke is 3 consecutive runs (initial-release acceptance)" ;;
     qualification-smoke)
       [ "$SPEC" = test/scheduling-performance.perf-spec.ts ] && [ "$CONFIG" = vitest.perf.config.ts ] \
         || refuse "the qualification session uses its default SPEC and CONFIG"
+      RUNS=${RUNS:-10}
       [ "$RUNS" = 10 ] || refuse "the qualification session is 10 runs" ;;
     ip[123]-*)
       [ "$CONFIG" = vitest.perf-initial.config.ts ] && [ "$SPEC" = "test/initial-workforce/$GATE.initial-perf-spec.ts" ] \
         || refuse "$GATE must run test/initial-workforce/$GATE.initial-perf-spec.ts with vitest.perf-initial.config.ts"
-      [ "$RUNS" = 10 ] || refuse "IP-1 to IP-3 are 10 runs each" ;;
+      RUNS=${RUNS:-3}
+      [ "$RUNS" = 3 ] || refuse "IP-1 to IP-3 are 3 consecutive runs each (initial-release acceptance)" ;;
     ip4-*)
       [ "$CONFIG" = vitest.perf-initial.config.ts ] && [ "$SPEC" = "test/initial-workforce/$GATE.initial-perf-spec.ts" ] \
         || refuse "$GATE must run test/initial-workforce/$GATE.initial-perf-spec.ts with vitest.perf-initial.config.ts"
-      [ "$RUNS" = 2 ] || refuse "IP-4 is 2 runs" ;;
-    *) refuse "unknown GATE (qualification-smoke, or an ip1- to ip4- spec name)" ;;
+      RUNS=${RUNS:-1}
+      [ "$RUNS" = 1 ] || refuse "IP-4 is one 30-minute session (RUNS=1)" ;;
+    *) refuse "set GATE: disk-calibration, scheduling-smoke, an ip1- to ip4- spec name, or qualification-smoke" ;;
   esac
 
   # Timing thresholds must be enforced (PERF-TIMING-POLICY.md): diagnostic mode is CI-only.
   case "${PERF_TIMING_MODE-}" in '' | enforce) unset PERF_TIMING_MODE ;; *) refuse "PERF_TIMING_MODE must be unset or enforce" ;; esac
-  # IP-4 acceptance runs for the full 120 minutes; a shorter run is only a smoke.
+  # IP-4 initial-release acceptance is one 30-minute session (the spec's default).
   case "${IOK_PERF_SUSTAINED_MINUTES-}" in
     '') unset IOK_PERF_SUSTAINED_MINUTES ;;
-    120) ;;
-    *) refuse "IOK_PERF_SUSTAINED_MINUTES must be unset or 120" ;;
+    30) ;;
+    *) refuse "IOK_PERF_SUSTAINED_MINUTES must be unset or 30" ;;
   esac
   # Nothing else may change the workload, the test runner or Node.
   local name
@@ -78,7 +92,9 @@ main() {
   local batt
   batt=$(pmset -g batt) || refuse "cannot read the power source"
   case "$batt" in "Now drawing from 'AC Power'"*) ;; *) refuse "connect the charger (AC Power)" ;; esac
-  [ "$(pmset -g | awk '$1 == "lowpowermode" {print $2}')" = 0 ] || refuse "Low Power Mode must be off"
+  # Some Macs show only "powermode" (1 = Low Power); others "lowpowermode". Either set means refuse.
+  pmset -g | awk '($1 == "lowpowermode" || $1 == "powermode") && $2 == 1 {found = 1} END {exit !found}' \
+    && refuse "Low Power Mode must be off"
 
   local DOCKER_CPUS DOCKER_MEM
   DOCKER_CPUS=$(docker info --format '{{.NCPU}}' 2>/dev/null)
@@ -147,7 +163,7 @@ main() {
   # Keep the Mac awake for as long as this script runs (a sleep is also detected, below).
   caffeinate -dimsu -w $$ &
 
-  local CPU_EXPECTED=$((3 * (RUNS + 1)))   # 3 samples before each run and after the last
+  local CPU_EXPECTED=$((RUNS > 0 ? 3 * (RUNS + 1) : 0))   # 3 before each run and after the last
   local FSYNC_EXPECTED=2                   # start and end, per filesystem
 
   # ---------------------------------------------------------------- environment record
@@ -233,13 +249,13 @@ main() {
   # ---------------------------------------------------------------- session: no early stop
   local i status
   calibrate_fsync start
-  for i in $(seq 1 "$RUNS"); do
+  [ "$RUNS" -gt 0 ] && for i in $(seq 1 "$RUNS"); do
     calibrate_cpu "before-run-$i"
     (cd apps/api && pnpm exec vitest run --config "$CONFIG" "$SPEC") 2>&1 | tee "$OUT/$GATE-$i.log"
     status=("${PIPESTATUS[@]}")   # [0] the test run, [1] tee writing its log
     echo "$(date -u +%FT%TZ),$GATE,$i,${status[0]},${status[1]}" >> "$OUT/exit-status.csv"
   done
-  calibrate_cpu "after-run-$RUNS"
+  [ "$RUNS" -gt 0 ] && calibrate_cpu "after-run-$RUNS"
   calibrate_fsync end
   {
     echo "end_waketime=$(sysctl -n kern.waketime 2>/dev/null)"
@@ -292,27 +308,41 @@ const power = {};
 for (const l of read('power.txt').split('\n')) { const k = l.indexOf('='); if (k > 0) power[l.slice(0, k)] = l.slice(k + 1); }
 const awake = Boolean(power.start_waketime) && power.start_waketime === power.end_waketime &&
   Boolean(power.start_sleeptime) && power.start_sleeptime === power.end_sleeptime;
-const checks = {
-  runCountValid: { value: runs, required: '>= 1', ok: Number.isInteger(runs) && runs >= 1 && cpuExp === 3 * (runs + 1) && fsExp === 2 },
-  invalidCalibrationValues: { value: invalid, required: 0, ok: invalid === 0 },
-  cpuSamples: { value: n, required: cpuExp, ok: n === cpuExp },
-  cpuOutsideFivePercent: { value: cpuOutside, required: 0, ok: n > 0 && cpuOutside === 0 },
-  fsyncTmpSamples: { value: fsTmp.length, required: fsExp, ok: fsTmp.length === fsExp },
-  fsyncTmpOver1ms: { value: over1ms(fsTmp), required: 0, ok: fsTmp.length > 0 && over1ms(fsTmp) === 0 },
-  fsyncPgdataSamples: { value: fsPg.length, required: fsExp, ok: fsPg.length === fsExp },
-  fsyncPgdataOver1ms: { value: over1ms(fsPg), required: 0, ok: fsPg.length > 0 && over1ms(fsPg) === 0 },
-  runsRecordedInOrder: { value: status.length, required: runs, ok: runs >= 1 && status.length === runs && order },
-  runsWithNonZeroExitOrLogWrite: { value: nonZero, required: 0, ok: nonZero === 0 },
-  logsAllTestsPassed: { value: logsPassed, required: runs, ok: runs >= 1 && logsPassed === runs },
-  noSleepDuringSession: { value: awake, required: true, ok: awake },
-  onAcPowerAtEnd: { value: power.end_ac === '1', required: true, ok: power.end_ac === '1' },
+const calibrationOnly = runs === 0;
+// Required: decides the result. Test runs for a gate; valid disk values for disk-calibration.
+const required = calibrationOnly
+  ? {
+      fsyncValuesValid: { value: invalid, required: 0, ok: invalid === 0 && fsTmp.length === fsExp && fsPg.length === fsExp },
+    }
+  : {
+      runCountValid: { value: runs, required: '>= 1', ok: Number.isInteger(runs) && runs >= 1 && cpuExp === 3 * (runs + 1) && fsExp === 2 },
+      runsRecordedInOrder: { value: status.length, required: runs, ok: status.length === runs && order },
+      runsWithNonZeroExitOrLogWrite: { value: nonZero, required: 0, ok: nonZero === 0 },
+      logsAllTestsPassed: { value: logsPassed, required: runs, ok: logsPassed === runs },
+    };
+// Machine conditions: recorded and reported for investigation; they do not decide the result.
+const conditions = {
+  invalidCalibrationValues: { value: invalid, expected: 0, ok: invalid === 0 },
+  cpuSamples: { value: n, expected: cpuExp, ok: n === cpuExp },
+  cpuOutsideFivePercent: { value: cpuOutside, expected: 0, ok: cpuOutside === 0 },
+  fsyncTmpOver1ms: { value: over1ms(fsTmp), expected: 0, ok: fsTmp.length === fsExp && over1ms(fsTmp) === 0 },
+  fsyncPgdataOver1ms: { value: over1ms(fsPg), expected: 0, ok: fsPg.length === fsExp && over1ms(fsPg) === 0 },
+  noSleepDuringSession: { value: awake, expected: true, ok: awake },
+  onAcPowerAtEnd: { value: power.end_ac === '1', expected: true, ok: power.end_ac === '1' },
 };
-const qualifies = Object.values(checks).every((c) => c.ok);
-const verdict = { gate, qualifies, cpu: { median, min: sorted[0], max: sorted[n - 1] }, fsyncUs: { tmp: fsTmp, pgdata: fsPg }, checks };
+const passed = Object.values(required).every((c) => c.ok);
+const anomalies = Object.keys(conditions).filter((k) => !conditions[k].ok);
+const verdict = {
+  gate, passed, anomalies,
+  cpu: { median, min: sorted[0], max: sorted[n - 1] },
+  fsyncUs: { tmp: fsTmp, pgdata: fsPg },
+  required, conditions,
+};
 fs.writeFileSync(path.join(out, 'verdict.json'), JSON.stringify(verdict, null, 2) + '\n');
 console.log(JSON.stringify(verdict, null, 2));
-console.log(qualifies ? 'SESSION QUALIFIES' : 'SESSION DOES NOT QUALIFY');
-process.exit(qualifies ? 0 : 1);
+const what = calibrationOnly ? 'DISK CALIBRATION' : 'RUNS';
+console.log(`${what} ${passed ? 'PASSED' : 'DID NOT PASS'}; anomalies to review: ${anomalies.length ? anomalies.join(', ') : 'none'}`);
+process.exit(passed ? 0 : 1);
 JS
 }
 
