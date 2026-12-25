@@ -88,8 +88,9 @@ and per route (the defaults). The same values apply to the publication preview (
 In the Publication Centre a publisher's preview is requested when they choose "Preview
 changes", choose "Review and publish" in the awaiting queue, after each publication, and when
 they review a stale preview again. Working through more than about five awaiting items a minute
-(a review and the reload after publishing each) reaches the window, and the page then shows the
-refusal with its retry action. Changing the program or dates while a preview is still loading
+(a review and the reload after publishing each) reaches the window. The page then says "Too many previews in a short time. Try again in N
+seconds." (N from `Retry-After`, left out when it is missing), announced politely; its "Try again"
+button turns on when the wait is over and nothing is retried automatically. Changing the program or dates while a preview is still loading
 can answer `Retry-After: 1` once, because the abandoned request still runs on the server.
 
 - **In memory, per instance.** These counters live in the memory of each API process. **With

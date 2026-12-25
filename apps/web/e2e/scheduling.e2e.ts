@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { closeDb, tag } from './support/fixtures';
+import { closeDb, db, tag } from './support/fixtures';
 import { addDays, call, type Signed, today } from './support/scoped-world';
 import {
   asg,
@@ -660,6 +660,78 @@ test('22–23: self-prepared changes need a different publisher; self-publicatio
   ).toBeVisible();
   await open(page, w.schoolReader, `/scheduling/calendar?date=${date}`);
   await expect(card(page, new RegExp(label))).toBeVisible();
+});
+
+// ---------------------------------------------------------------------------------------
+test('P38C-L2: a rate-limited publication preview says how long to wait and offers Try again once the wait is over', async ({
+  page,
+}) => {
+  const date = nextDate();
+  await duty(w.admin, asg(w.people.H, 'school'), date, '09:00', '10:00', `Limit ${tag()}`);
+  await open(page, w.admin, '/scheduling/publication');
+  await page.getByLabel('Program').selectOption(w.programs.school.id);
+  await page.getByLabel('From', { exact: true }).fill(date);
+  await page.getByLabel('To', { exact: true }).fill(date);
+  await settled(page);
+  // A real 429 from the API: another preview of the same user is still in progress there. It is
+  // held by a table lock on the first table the preview reads (nothing before the limiter reads
+  // it), so the browser's preview is refused by the one-in-progress cap (Retry-After: 1). The
+  // e2e environment's limits are not changed.
+  const hold = await db().connect();
+  let held: Promise<unknown> | undefined;
+  let previewsAfterRefusal = 0;
+  try {
+    await hold.query('BEGIN');
+    await hold.query('LOCK TABLE responsibility_slots IN ACCESS EXCLUSIVE MODE');
+    held = call(
+      w.admin,
+      'GET',
+      `/schedules/publications/preview?programId=${w.programs.school.id}&from=${date}&to=${date}`,
+    );
+    await expect
+      .poll(
+        async () =>
+          (
+            await db().query<{ n: number }>(
+              `SELECT count(*)::int AS n FROM pg_locks
+               WHERE locktype = 'relation' AND NOT granted AND database = (
+                 SELECT oid FROM pg_database WHERE datname = current_database())`,
+            )
+          ).rows[0]?.n ?? 0,
+      )
+      .toBeGreaterThan(0);
+    const refused = page.waitForResponse((r) =>
+      r.url().includes('/schedules/publications/preview'),
+    );
+    await page.getByRole('button', { name: 'Preview changes' }).click();
+    const response = await refused;
+    expect(response.status()).toBe(429);
+    expect(response.headers()['retry-after']).toBe('1');
+    page.on('request', (r) => {
+      if (r.url().includes('/schedules/publications/preview')) previewsAfterRefusal += 1;
+    });
+    const notice = page.getByRole('status').filter({ hasText: 'Too many previews' });
+    await expect(notice).toContainText('Too many previews in a short time. Try again in 1 second.');
+    // Not the generic error (which showed the API's detail), and "Try again" is off while the
+    // wait lasts.
+    await expect(page.getByText('A preview is already running')).toHaveCount(0);
+    await expect(notice.getByRole('button', { name: 'Try again' })).toBeDisabled();
+  } finally {
+    await hold.query('ROLLBACK');
+    hold.release();
+  }
+  await held;
+  const notice = page.getByRole('status').filter({ hasText: 'Too many previews' });
+  const retry = notice.getByRole('button', { name: 'Try again' });
+  // Once the wait is over the button is on again; nothing was retried automatically.
+  await expect(notice).toContainText('You can try again now.');
+  await expect(retry).toBeEnabled();
+  expect(previewsAfterRefusal).toBe(0);
+  await axe(page);
+  await retry.click();
+  await expect(page.getByRole('heading', { name: 'Added (1)' })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  expect(previewsAfterRefusal).toBe(1);
 });
 
 // ---------------------------------------------------------------------------------------
