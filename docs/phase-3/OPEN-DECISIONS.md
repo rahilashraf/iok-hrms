@@ -887,4 +887,9 @@ is treated as its own commitment, like its own duties, also when its frozen prog
 caller cannot read; (2) `attendanceDaysAffected` (§0j Q9) counts attendance Person-days, which can
 include other assignments' and other Persons' evidence; it is attendance, not busy time, and is
 not audited by D-5; (3) publication problems (`OVERLAP_UNAUTHORIZED` on the caller's own duty) are
-outside this decision's scope and unchanged. **D-5 stays open until the Owner accepts it.**
+outside this decision's scope and unchanged.
+
+**Owner decisions (2026-12-25):** (1) confirmed: coverage held by the changed assignment is that
+assignment's own commitment and needs no D-5 event; (2) any `attendanceDaysAffected` enhancement
+is deferred until after the December 31 launch; the field stays as it is. D-5 stays open until this
+PR is reviewed and its merge is separately authorized.
