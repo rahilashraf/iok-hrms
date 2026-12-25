@@ -209,14 +209,17 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
    - Job settings at their defaults.
    - No public domain. Health check `/api/v1/health/ready`.
      5a. **`migrate` service** as in DEPLOYMENT.md §4: start command from there, restart policy Never, automatic deploys disabled, no `DATABASE_URL`, and no `MIGRATION_DATABASE_URL` outside a release window.
-6. **First release (empty database)** in the order of DEPLOYMENT.md §4, steps 1–7:
+6. **First release (empty database).** The release steps of DEPLOYMENT.md §4, with the role script and D-14 **before** the new `api` is deployed (rule below):
    1. administrator: `\password iok_owner`, then `owner-login.sql` with `window=open`;
    2. set `migrate`'s sealed `MIGRATION_DATABASE_URL` to the owner URL;
    3. pre-release backup (on an empty database this records the starting point);
    4. deploy `migrate`; wait for **Completed**. Any other end: stop, close the window, investigate;
-   5. deploy `api` (same commit), wait for its health check;
-   6. administrator: `owner-login.sql` with `window=close`; remove the `migrate` deployment and delete its `MIGRATION_DATABASE_URL`;
-   7. administrator: re-apply `database-roles.sql` and record D-14. Fill in the release record (§6a).
+   5. administrator: `owner-login.sql` with `window=close`; remove the `migrate` deployment and delete its `MIGRATION_DATABASE_URL`;
+   6. administrator: re-apply `database-roles.sql` and run **D-14**, which must pass. If either fails, do not deploy `api`: investigate (the previous `api`, if any, keeps running on the old grants);
+   7. deploy `api` (same commit), wait for its health check, then `web`. Fill in the release record (§6a).
+
+   **Rule for every release (part of D-14):** after any migration, the role script is re-applied and D-14 passes, verifying the restricted runtime permissions, **before** the new `api` deployment is started. During steps 4–6 of a later release the previous `api` deployment keeps serving; the only grants a migration can widen meanwhile are the runtime role's default privileges on objects that migration created (`_prisma_migrations` and `audit_events` are narrowed by the job itself), and the previous build does not use new objects.
+
 7. **`web` service.**
    - Variables from `deploy/web.production.env.example`.
    - `API_INTERNAL_URL=http://<api>.railway.internal:<port>`.
@@ -349,9 +352,9 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 10. **R10 Escrow.** Destroy the SYNTHETIC escrow copies, and escrow the new keys.
     - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
-    - Run the release in the order of DEPLOYMENT.md §4, steps 1–7 (as in §2 step 6), against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**, deploy `api`, then `web`; close the window and remove `migrate`'s variable.
-    - After the migration and the window close, re-apply `apps/api/prisma/roles/database-roles.sql` as the administrator (DEPLOYMENT.md, "After every migration"). This is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). Without the re-run, the closing check reports `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
-    - Re-run D-9, D-14, D-15 and D-16. All must pass.
+    - Run the release as in §2 step 6, against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**; close the window and remove `migrate`'s variable; re-apply the role script and pass D-14; only then deploy `api`, then `web`.
+    - After the migration and the window close, and before `api` is deployed, re-apply `apps/api/prisma/roles/database-roles.sql` as the administrator (DEPLOYMENT.md, "After every migration"). This is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). Without the re-run, the closing check reports `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
+    - Run D-9 and D-14 before deploying `api`; after it is live, run D-15 and D-16. All must pass.
     - Complete the release record (§6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
 13. **R13 People and devices.**
