@@ -244,3 +244,5 @@ Any correction of a hand calculation is recorded here with the reason; an expect
 ## 5. Not covered here
 
 Required-break rules, the long-session threshold, presence (PRESENCE mode), volunteers, minors, allocation decisions for unscheduled time and IOK's real policy values are outside this set (adults only, TIMED only). IOK's grace, break and session values remain an Owner decision (PENDING); the values above are synthetic and only make the rules visible.
+
+Two attendance risks are also not covered by this golden set, and are tested by other suites: an ambiguous or unauthorized overlap between assignments (`attendance-derivation` and `schedules-overlaps` integration specs) and a replayed kiosk capture (idempotency, `kiosk-authentication` integration spec).
