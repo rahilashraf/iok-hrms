@@ -15,7 +15,7 @@ Three things are kept distinct throughout:
 | Item                            | Status                                              | Qualification or what remains                                                                                        |
 | ------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | 1 TF1/TF2                       | APPROVED: closed                                    | On PR #74                                                                                                            |
-| 2 TF3/B13-5 residuals           | APPROVED: three residuals accepted                  | Not a PR #83 merge authorization; D-14 not complete; TF3 Open                                                        |
+| 2 TF3/B13-5 residuals           | APPROVED: three residuals accepted                  | PR #83 merged (`f1b3754`); D-14 on the deployment outstanding; TF3 Open                                              |
 | 3 TF4                           | APPROVED: option A, deferred                        | API enforcement retained; residual risk recorded                                                                     |
 | 4 TF5 (E11)                     | APPROVED: procedure                                 | Not applicable to the fresh production database                                                                      |
 | 5 TF6 (E8)                      | APPROVED: option A for the initial deployment       | Restored-backup rehearsal for every later migration; production migration verification and recovery drill not waived |
@@ -25,7 +25,7 @@ Three things are kept distinct throughout:
 | 9 Kiosk runbook                 | APPROVED                                            | Align with PR #90; physical T1–T12 mandatory                                                                         |
 | 10 MacBook release runs         | OPEN                                                | IP-1/IP-2 diagnostic first; then the release-commit runs                                                             |
 | 11 IP-4 drift rule              | APPROVED: option A                                  | 7.5-minute windows; not changed after results                                                                        |
-| 12–13 Merges                    | OPEN                                                | One authorization per PR                                                                                             |
+| 12–13 Merges                    | 12 MERGED; 13 OPEN                                  | One authorization per PR                                                                                             |
 | 14 Option D                     | APPROVED: US$15 alert, US$25 hard limit, no upgrade | Owner configures; no provisioning authorized; semantics in RAILWAY-DEPLOYMENT-CHECKLIST §1.2                         |
 | 15 RPO/RTO                      | APPROVED: 24 h / 4 h                                | Verified by the recovery drill; reassessed before paper stops                                                        |
 | 16 Provisioning and deployment  | OPEN                                                | After items 10 and 14                                                                                                |
@@ -63,9 +63,9 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 
 **2. TF3 / B13-5: database role separation** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
 
-- Not a ruling: it is completed by merging PR #83 and verifying D-14 on the deployment. The Owner decisions R-TF3-3, S4 and N8 (2026-12-25) are applied in PR #83.
-- Needs: (a) merge authorization for PR #83; (b) acceptance of its three open review nits as residuals: the runtime role can set harmless session presets on itself; a connection pooler such as PgBouncer would need to accept the `options` parameter (none is used); `owner-login.sql` is exercised by the rehearsal, not by CI.
-- **Recommendation: authorize the merge and accept the three nits as recorded residuals.**
+- Not a ruling: it is completed by verifying D-14 on the deployment (PR #83 merged, `f1b3754`). The Owner decisions R-TF3-3, S4 and N8 (2026-12-25) are applied in PR #83.
+- Needs: (a) merge authorization for PR #83 (**done: merged `f1b3754`**); (b) acceptance of its three open review nits as residuals: the runtime role can set harmless session presets on itself; a connection pooler such as PgBouncer would need to accept the `options` parameter (none is used); `owner-login.sql` is exercised by the rehearsal, not by CI.
+- **Recommendation: authorize the merge and accept the three nits as recorded residuals.** Done: merged `f1b3754`; the residuals are accepted.
 - Evidence: PR #83 (independent security review; blocker B1 fixed in `7430979` and rehearsed with exit 0).
 - Blocks: P4-R5, G6, D-14.
 

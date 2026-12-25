@@ -26,6 +26,7 @@
 --   mode            full (default): MFA reset + password-reset link;  mfa_only: MFA reset only
 --   link_minutes    validity of the reset link, 10-60 (default 30)
 --   app_url         the web app origin, e.g. https://hrms.example.org, to print a complete link
+--                   (a trailing slash is stripped)
 --
 -- Output: on success, the audit row id, and (full mode) the one-time reset link. The link is a
 -- secret: it is printed once to this terminal and stored nowhere else. Never redirect this
@@ -166,7 +167,7 @@ BEGIN
   SELECT count(DISTINCT g.user_id) INTO v_owners
     FROM public.user_role_grants g JOIN public.roles r ON r.id = g.role_id
     JOIN public.users o ON o.id = g.user_id
-   WHERE r.key = 'OWNER' AND g.scope_type = 'ORGANIZATION' AND g.revoked_at IS NULL
+   WHERE r.key = 'OWNER' AND r.is_active AND g.scope_type = 'ORGANIZATION' AND g.revoked_at IS NULL
      AND o.status = 'ACTIVE' AND g.valid_from <= v_now AND (g.valid_until IS NULL OR g.valid_until > v_now);
 
   -- 3. Second factor: authenticators (secrets erased), unused recovery codes, open challenges.
@@ -261,6 +262,9 @@ SELECT current_setting('breakglass.out_audit_id') AS audit_id,
 
 COMMIT;
 
+-- A trailing slash in app_url would give '//reset-password'; strip it.
+SELECT rtrim(:'app_url', '/') AS app_origin \gset bg_
+
 \unset QUIET
 \echo 'BREAK-GLASS COMMITTED.'
 \echo '  account   :' :bg_user_id
@@ -268,11 +272,12 @@ COMMIT;
 \echo '  changes   :' :bg_summary
 \if :bg_has_token
   \echo '  ONE-TIME PASSWORD-RESET LINK (secret, single use, expires at' :bg_expires'):'
-  \echo '   ' :app_url'/reset-password#token=':bg_token
+  \echo '   ' :bg_app_origin'/reset-password#token=':bg_token
   \echo '  (If app_url was not set, put the web app origin, https://<app host>, in front of it.)'
 \else
   \echo '  mode mfa_only: password unchanged. Sign in with it, then enrol a new authenticator.'
 \endif
 \unset bg_token
+\unset bg_app_origin
 \unset bg_has_token
 \unset bg_unused_ok

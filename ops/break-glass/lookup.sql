@@ -7,7 +7,8 @@ SELECT u.id, u.email, u.status, u.credential_state, u.person_id IS NOT NULL AS l
        (SELECT count(*) FROM password_reset_tokens r WHERE r.user_id = u.id AND r.status = 'PENDING') AS pending_resets
   FROM users u
  WHERE EXISTS (SELECT 1 FROM user_role_grants g JOIN roles r ON r.id = g.role_id
-                WHERE g.user_id = u.id AND r.key = 'OWNER' AND g.scope_type = 'ORGANIZATION'
+                WHERE g.user_id = u.id AND r.key = 'OWNER' AND r.is_active
+                  AND g.scope_type = 'ORGANIZATION'
                   AND g.revoked_at IS NULL AND g.valid_from <= now()
                   AND (g.valid_until IS NULL OR g.valid_until > now()))
  ORDER BY u.email;

@@ -408,9 +408,9 @@ default_transaction_isolation = serializable` no longer changes the API's transa
       logical backup"). Not needed for the first deployment.
    4. _Release operator_ deploys `migrate` (Command Palette, "Deploy Latest Commit") and waits for
       the deployment to end as **Completed** (exit 0). `Crashed`/`Failed`: stop; do not deploy
-      `api`; go to step 6 and investigate (the job prints no secret).
+      `api`; go to step 4.6 and investigate (the job prints no secret).
    5. _Release operator_ does **not** deploy `api` yet: it is deployed in step 6a, after the role
-      script (step 5) and D-14 (step 6) have passed (Owner decision 2026-12-25).
+      script (step 5) and D-14 (step 6, Verify) have passed (Owner decision 2026-12-25).
    6. _Administrator_ closes the window:
       `psql "<admin url>" -X -v ON_ERROR_STOP=1 -v window=close -f apps/api/prisma/roles/owner-login.sql`
       (or `\set window close` and `\i …`): `NOLOGIN`, `PASSWORD NULL`, every owner session
@@ -440,8 +440,10 @@ default_transaction_isolation = serializable` no longer changes the API's transa
    - as `iok_app`: `BEGIN; SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE roles SET key = key WHERE kind = 'SYSTEM'; ROLLBACK;`
      fails with `can only be changed by a migration` and the DETAIL "… honoured only for the
      migration owner".
-     6a. **Deploy `api`** (same commit), wait for its health check, then `web`, only after steps 5 and
-     6 passed.
+
+**6a. Deploy `api`** (same commit), wait for its health check, then `web`, only after steps 5 and 6
+passed.
+
 7. **After every later migration:** step 4 (window, `migrate`, close), steps 5 and 6, then 6a.
    If step 5 or 6 fails, do not deploy the new `api` (the previous deployment keeps serving) and
    investigate; roll back (step 8) only if needed.

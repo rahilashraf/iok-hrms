@@ -354,7 +354,7 @@ One **forward-only** migration in one transaction. It replaces five guard functi
 
 **Locks and expected duration.** `CREATE OR REPLACE FUNCTION` only: no table lock beyond the catalogue; instant. On `55P03` nothing is applied: `prisma migrate resolve --rolled-back 20261225120000_guard_flag_hardening` and deploy again.
 
-**Before and after deploying:** the function check gives `application_functions = 148` both times (the migration replaces five functions), `unpinned_count = 0`, `security_definer_count = 0` (checklist D-16). After deploying, D-14 includes the owner-only flag probe. A later migration that needs one of the two flags must run as the migration owner (the `migrate` job does).
+**Before and after deploying:** the function check gives `application_functions = 148` both times (the migration replaces five functions), `unpinned_count = 0`, `security_definer_count = 0` (checklist D-16). After the migration (before `api` is deployed), D-14 includes the owner-only flag probe. A later migration that needs one of the two flags must run as the migration owner (the `migrate` job does).
 
 **Rollback.** No down migration; a defect is fixed by a new forward migration, or by a restore from the pre-migration backup (§9). An older build is unaffected: the API never sets these four flags.
 
@@ -371,8 +371,8 @@ One **forward-only** migration in one transaction. It replaces five guard functi
    automatic deploys disabled, private networking, **no public domain**, health check
    `/api/v1/health/ready`. Create the `migrate` service as in §4 (no variables yet).
 4. **[operator]** Open the owner window, deploy `migrate` and wait for **Completed**, close the
-   window (§4, release order), re-apply the role script and run D-14 (must pass); only then deploy
-   `api` and confirm the health check passes (private). Then run D-15 and D-16.
+   window (§4, release order), re-apply the role script and run D-14, D-15 and D-16 (must pass);
+   only then deploy `api` and confirm the health check passes (private).
 5. **[operator]** Create the `web` service: variables from the template, the public domain, and
    health check `/login`. Start with `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
 6. **[operator]** Run checklist §8 (D-1 to D-16). Only then set `WEB_TRUSTED_PROXY_HOPS=1`, if

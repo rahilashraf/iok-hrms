@@ -98,7 +98,7 @@ API verification (driver `afterFull` 21/22 + `finalLogin` 1/1):
 | Other account: pre-existing session still valid; password + its TOTP still sign in              | PASS                                  |
 | Owner normal sign-in with new password + new TOTP                                               | **first FAIL, then PASS** (see below) |
 
-**The one failure was a rehearsal artifact, not the procedure.** The final Owner sign-in got `429 RATE_LIMITED`: the rehearsal had used up the per-account sign-in rate limit of 10 per 15 minutes, which is held in memory. The API was restarted, which clears it, and the same check passed (`finalLogin`, 202 then 200). This is now a follow-up note in PROCEDURE.md: break-glass does not reset that limit.
+**The one failure was a rehearsal artifact, not the procedure.** The final Owner sign-in got `429 RATE_LIMITED`: the rehearsal had used up the per-account sign-in rate limit of 10 per 15 minutes, which is held in memory. The API was restarted, which clears it, and the same check passed (`finalLogin`, 202 then 200). This is now a follow-up note in BACKUP-RECOVERY.md §6a (d): break-glass does not reset that limit.
 
 After recovery: credential_state PASSWORD_SET and `credential_trusted = true`, kept through the reset link because the Owner holds organization-wide `workforce.read_protected`. One active TOTP. Access fingerprint unchanged.
 
@@ -149,7 +149,7 @@ After the last wording edit, the script was run once more in full mode (`run5.ou
 ## 8. Not done / limitations (honest)
 
 - **Not rehearsed on Railway.** `railway connect`, the `postgres` superuser identity and the production network path are assumptions until the first production drill (docs/BACKUP-RECOVERY.md §6a (d)).
-- **The PR #83 role layout was not applied.** The procedure runs as a superuser, which bypasses table privileges, and changes no role. No `owner-login.sql` window is needed. The API's own reads and writes of these tables are unaffected by who ran the break-glass. Applying `database-roles.sql` to a rehearsal DB and repeating section 3 is a cheap follow-up once PR #83 merges.
+- (First rehearsal only; done in the second rehearsal below.) **The PR #83 role layout was not applied.** The procedure runs as a superuser, which bypasses table privileges, and changes no role. No `owner-login.sql` window is needed. The API's own reads and writes of these tables are unaffected by who ran the break-glass. Applying `database-roles.sql` to a rehearsal DB and repeating section 3 is a cheap follow-up once PR #83 merges.
 - **The web pages (`/activate`, `/reset-password`, the MFA screens) were not driven.** Their API endpoints were.
 - **Link expiry was not waited out.** Expiry is checked by the application's existing reset code (`findUsable`); `link_minutes` bounds were tested.
 - **The Person-linked Owner case is refused, not supported** (a design choice; see docs/BACKUP-RECOVERY.md §6a (d)).
@@ -217,3 +217,21 @@ After the last wording edit, the script was run once more in full mode (`run5.ou
 ### Clean-up
 
 - DB `iok_bg2_test` and roles `bg2_owner`, `bg2_app` dropped (none left). API stopped. Secret files (pgpass, passwords, MFA key, driver state, raw run output) deleted. Worktree removed.
+
+## Script versions
+
+Both rehearsals ran the scripts as committed in `77c43ed` (unchanged through `f63061c`):
+
+| Script                               | SHA-256 (rehearsed)                                                |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| `ops/break-glass/owner-recovery.sql` | `2f0b923919efa8fb643eaf6aba8b8381ce2e666aee8e56d0bac665f3c0ead1ca` |
+| `ops/break-glass/lookup.sql`         | `10f13cde74524dcfb25310a2d4daaaea4a4fa45dedfb52bcebe158cfe355eaf1` |
+
+**Review fixes after the rehearsals (2026-12-25).** Two small changes from the final review: the active-Owner count in `owner-recovery.sql` and the Owner filter in `lookup.sql` also require the Owner role to be active (`r.is_active`, matching the existing grant guard; a CHECK constraint already keeps the SYSTEM Owner role active, so this is defence in depth), and a trailing `/` in `app_url` is stripped. Local check only (throwaway `_test` database on main's schema, synthetic Owner, local Docker; not CI, not Railway): `lookup.sql` lists the Owner; a negative case (mismatched id) exits 3 with no change; a `full` run with `app_url` ending in `/` exits 0, prints the link with a single `/reset-password`, writes the `identity.break_glass.owner_recovery` audit row (actor `CLI`) and a PENDING reset, and leaves the account `RESET_REQUIRED`. The database was dropped afterwards. The production drill uses these versions:
+
+| Script                               | SHA-256 (current)                                                  |
+| ------------------------------------ | ------------------------------------------------------------------ |
+| `ops/break-glass/owner-recovery.sql` | `5f66ebd0a579923d1c339b614d0d1c880a49b7394acc5d436919cbd8ec847af7` |
+| `ops/break-glass/lookup.sql`         | `9541a6bd0989fbd092d4db3be7af9a6c1b63110161a50b28d0505024b90c3177` |
+
+Before the drill, compare `sha256sum ops/break-glass/*.sql` on the release commit with this table.
