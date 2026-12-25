@@ -134,16 +134,16 @@ The 400 ms kiosk operation limit and every correctness assertion are unchanged.
 
 **The 5 000 ms bound and where it comes from.** It is the shortest timeout configured in code for the scheduler, recalculation and approval paths that IP-4 exercises; a series-(b) wait must stay **strictly** below it, and so below every one of them. The unit spec reads each source file and fails if a value changes:
 
-| Path                                                     | Timeout                  | Source (`apps/api/`)                                                                                                           |
-| -------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| Recalculation preview                                    | `lock_timeout` **5 s**   | `src/attendance/attendance-recalculation.service.ts`, `SET LOCAL lock_timeout = '5s'` (a longer wait fails the preview, 55P03) |
-| Recalculation eligibility check                          | transaction 10 s         | same file, `CHECK_TX`                                                                                                          |
-| Job leader connection                                    | `statement_timeout` 10 s | `src/attendance-jobs/job-leader.ts`, `LEADER_IO_TIMEOUT_MS` (try-locks only)                                                   |
-| Physical recompute consumer; missing clock-out detection | transaction 30 s         | `src/attendance-jobs/physical-recompute.job.ts`, `missing-clock-out.job.ts`                                                    |
-| Approvals                                                | transaction 30 s         | `src/attendance-review/attendance-approvals.service.ts`                                                                        |
-| Period reads (day list, timesheets)                      | transaction 30 s         | `src/attendance-read/attendance-period.service.ts`                                                                             |
-| Recalculation commit                                     | transaction 60 s         | `src/attendance/attendance-recalculation.service.ts`, `COMMIT_TX`                                                              |
-| Recalculation preview                                    | transaction 120 s        | same file, `PREVIEW_TX`                                                                                                        |
+| Path                                                                                       | Timeout                  | Source (`apps/api/`)                                                                                                           |
+| ------------------------------------------------------------------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Recalculation preview                                                                      | `lock_timeout` **5 s**   | `src/attendance/attendance-recalculation.service.ts`, `SET LOCAL lock_timeout = '5s'` (a longer wait fails the preview, 55P03) |
+| Recalculation eligibility check                                                            | transaction 10 s         | same file, `CHECK_TX`                                                                                                          |
+| Job leader connection                                                                      | `statement_timeout` 10 s | `src/attendance-jobs/job-leader.ts`, `LEADER_IO_TIMEOUT_MS` (try-locks only)                                                   |
+| Physical recompute consumer; missing clock-out detection; presence not-confirmed detection | transaction 30 s         | `src/attendance-jobs/physical-recompute.job.ts`, `missing-clock-out.job.ts`, `presence-not-confirmed.job.ts`                   |
+| Approvals                                                                                  | transaction 30 s         | `src/attendance-review/attendance-approvals.service.ts`                                                                        |
+| Period reads (day list, timesheets)                                                        | transaction 30 s         | `src/attendance-read/attendance-period.service.ts`                                                                             |
+| Recalculation commit                                                                       | transaction 60 s         | `src/attendance/attendance-recalculation.service.ts`, `COMMIT_TX`                                                              |
+| Recalculation preview                                                                      | transaction 120 s        | same file, `PREVIEW_TX`                                                                                                        |
 
 No pool-level `statement_timeout` or `lock_timeout` is set for the API's Prisma connections (`src/prisma/prisma.service.ts`; the unit spec checks this too). If one is added later, the bound must be reviewed.
 

@@ -135,7 +135,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 - **Recommendation: (a) keep the rule, and decide now, before the release run.** Changing it after seeing a result would weaken the gate.
 - Blocks: G2.
 
-**12. PR #89 (capture and preview performance)** — **AUTHORIZED 2026-12-25 (merge sequence #83 → #85 → #89)**
+**12. PR #89 (capture and preview performance)** — **MERGED 2026-12-25** (`fd2af17`; sequence #83 `f1b3754` → #85 `83275c7` → #89 `fd2af17`)
 
 - Reduces the capture lock statements from 17 to 14 and preview statements by 27%. Independent review (2026-12-25): no blockers; its one test gap (per-Person overlap authorizations in the shared preview cache) was closed with a test that fails under the mutation (head `c5da558`).
 - **Recommendation: merge before the release commit if the review finds no blockers**, because IP-1 is marginal.
@@ -145,7 +145,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 **13. Merge authorizations (each separately, with head, review and CI presented)** — **OPEN**
 
 - Merged: #82 (kiosk tablet reliability), #84 (preview rate limit), #86 (D-5 audit).
-- Merged: #83 (TF3, `f1b3754`). Authorized, in order: #85 (IP specs), #89 (performance).
+- Merged: #83 (TF3, `f1b3754`), #85 (IP specs, `83275c7`), #89 (performance, `fd2af17`), each after the previous merge's post-merge CI passed.
 - Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), #90 (`feat/employee-id`; ID-1 to ID-5 approved 2026-12-25).
 
 **14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
