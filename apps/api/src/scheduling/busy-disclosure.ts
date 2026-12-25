@@ -10,12 +10,16 @@ type Reader = Prisma.TransactionClient | PrismaService;
  * Read audit of cross-program BUSY disclosures (Phase 3 D-5; P33-14 pre-production item 2).
  *
  * A scheduling response can tell its caller that a Person is busy at a time without saying
- * where: a `BUSY` overlap side (S29, O3) or a coverage conflict interval (I7, "busy times
- * only"). When such a response carries at least one busy interval taken from a duty or
+ * where: a `BUSY` overlap side (S29, O3), a coverage conflict interval (I7, "busy times
+ * only"), or a move preview's `OVERLAP_*` held reason on a moved duty (D-2). When such a response carries at least one busy interval taken from a duty or
  * coverage the caller cannot read (`schedules.read` over its assignment with its frozen
  * program, and age protection), ONE audit event is written for the request:
  * `schedule.busy.disclosed`, with identifiers and counts only — never times, names, labels,
  * locations or the hidden records' ids or programs.
+ *
+ * Not a disclosure (no event): counts and dates of the changed assignment's OWN duties, and of
+ * the coverage it provides, in assignment-change responses (BATCH-3.8D-REVIEWS F9; the Owner's
+ * D-5 scope decision of 2026-12-25).
  *
  * **Fail closed** (the precedent of `workforce.person.protected_viewed`): the event is written
  * before the response is released, in the request's transaction where there is one; if it
@@ -29,7 +33,9 @@ export type BusyDisclosureView =
   | 'overlap_revoke'
   | 'coverage_candidates'
   | 'coverage_request'
-  | 'coverage_assignment';
+  | 'coverage_assignment'
+  /** `GET /schedules/assignments/:id/move-future-duties/preview`: OVERLAP_* held reasons. */
+  | 'move_preview';
 
 /** Person ids listed in one event; more are counted in `personIdsOmitted` (bounded details). */
 export const BUSY_DISCLOSURE_MAX_PERSON_IDS = 25;

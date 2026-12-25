@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
+  assignmentEndResponseSchema,
   coverageAssignmentSchema,
   coverageCandidatesResponseSchema,
   coverageRequirementSchema,
+  type MoveFutureDutiesPreview,
+  moveFutureDutiesPreviewSchema,
+  moveFutureDutiesResponseSchema,
   overlapListResponseSchema,
+  scheduleImpactPreviewSchema,
 } from '@iok/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
-import { ackUndeliverable } from './support/notifications.js';
+import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
 import { withPreviewToken } from './support/publication.js';
-import { scheduleClient } from './support/schedules.js';
+import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
 
@@ -25,6 +30,11 @@ import { addDays, torontoToday } from './support/work.js';
  * carries busy time taken from a duty or coverage the caller cannot read: `BUSY` sides of
  * `GET /schedules/overlaps`, and the conflict intervals of coverage candidates and coverage
  * mutation responses. Identifiers and counts only. Fail closed: no event, no response.
+ *
+ * Assignment-change responses (Owner D-5 scope decision, 2026-12-25): a move preview's
+ * `OVERLAP_*` held reason caused by a duty of another assignment the caller cannot read is a
+ * disclosure; counts limited to the changed assignment's own duties (the schedule-impact
+ * preview, `409 SCHEDULE_IMPACT`, the resolved change, the move itself) are not.
  */
 describe('BUSY disclosure read audit (D-5, PostgreSQL)', () => {
   let app: INestApplication;
@@ -474,6 +484,244 @@ describe('BUSY disclosure read audit (D-5, PostgreSQL)', () => {
       // Without the failure, the same request succeeds and is audited.
       s.ok(await coverRes(schoolScheduler, q.id, sub.subAssignment), 201);
       expect(await events(schoolScheduler)).toHaveLength(before + 1);
+    });
+  });
+
+  describe('assignment-change responses (Owner D-5 scope decision)', () => {
+    /** schedules.* + workforce.read + assignments.manage for School only (partial scope). */
+    let schoolManager: Actor;
+    let senior: string;
+    let aide: string;
+
+    beforeAll(async () => {
+      senior = await s.position(owner, `Senior ${s.letters()}`);
+      aide = await s.position(owner, `Aide ${s.letters()}`);
+      const role = await customRole(
+        app,
+        'Program schedule and assignment manager',
+        [
+          'schedules.read',
+          'schedules.manage',
+          'schedules.publish',
+          'workforce.read',
+          'assignments.manage',
+        ],
+        ['PROGRAM'],
+      );
+      schoolManager = await scopedActor(app, 'Synthetic School Manager', role, 'PROGRAM', school);
+    }, 60_000);
+
+    /** One Person: a School source, a School destination, and a third assignment. */
+    async function mover(thirdProgram: string) {
+      const p = await s.person(owner);
+      const e = await s.engagement(owner, p, { kind: 'EMPLOYMENT', startDate: d(-30) });
+      const mk = async (positionId: string, programId: string) =>
+        (await s.assignment(owner, e.id, { positionId, programId, startDate: d(-30) })).id;
+      return {
+        person: p,
+        source: await mk(teacher, school),
+        dest: await mk(senior, school),
+        third: await mk(aide, thirdProgram),
+      };
+    }
+
+    const publishRange = async (programId: string, date: string) => {
+      const body = await withPreviewToken(
+        s,
+        owner,
+        ackUndeliverable({ programId, from: date, to: date }),
+      );
+      s.ok(await s.call(owner, 'post', '/schedules/publications', body, randomUUID()), 201);
+    };
+
+    /**
+     * A published source duty that overlaps a published duty of the third assignment, the
+     * source pair authorized (so both publish) and the destination pair not: the moved duty's
+     * successor would be in an unauthorized overlap (as in move-future-duties test 14).
+     */
+    async function overlappingMove(thirdProgram: string) {
+      const m = await mover(thirdProgram);
+      const date = nextDay();
+      const x = await duty(m.source, date, '09:00', '10:00');
+      const y = await duty(m.third, date, '09:30', '10:30', 'Synthetic hidden circle');
+      s.ok(
+        await s.call(owner, 'post', '/schedules/overlap-authorizations', {
+          personId: m.person,
+          assignmentAId: m.source,
+          assignmentBId: m.third,
+          kind: 'TEMPORARY',
+          validFrom: date,
+          validTo: date,
+          compatibilityStatement: 'Synthetic: the two duties share one room.',
+          reason: 'Synthetic overlap approval',
+        }),
+        201,
+      );
+      await publishRange(school, date);
+      if (thirdProgram !== school) await publishRange(thirdProgram, date);
+      return { ...m, date, x, y };
+    }
+
+    const movePreviewRes = (actor: Actor, from: string, to: string) =>
+      s.call(
+        actor,
+        'get',
+        `/schedules/assignments/${from}/move-future-duties/preview?toAssignmentId=${to}&fromDate=${d(10)}`,
+      );
+
+    const movePreview = async (actor: Actor, from: string, to: string) =>
+      moveFutureDutiesPreviewSchema.parse(s.ok(await movePreviewRes(actor, from, to), 200).body);
+
+    const moveBody = (p: MoveFutureDutiesPreview) => ({
+      version: p.version,
+      toAssignmentId: p.toAssignmentId,
+      fromDate: p.fromDate,
+      previewToken: p.previewToken,
+      reason: 'Synthetic position change',
+      acknowledgeWarnings: [UNDELIVERABLE],
+    });
+
+    it('move preview: a held reason caused by a duty in a program the caller cannot read writes one IDs-only event; the move writes none', async () => {
+      const m = await overlappingMove(hifdh);
+      const before = (await events(schoolManager)).length;
+      const p = await movePreview(schoolManager, m.source, m.dest);
+      expect(p.duties).toEqual([
+        expect.objectContaining({
+          occurrenceId: m.x.id,
+          outcome: 'DRAFT',
+          heldReasons: ['OVERLAP_UNAUTHORIZED'],
+        }),
+      ]);
+      const after = await events(schoolManager);
+      expect(after).toHaveLength(before + 1);
+      const e = after.at(-1);
+      expect(e).toMatchObject({
+        actorType: 'USER',
+        outcome: 'SUCCESS',
+        subjectType: 'person',
+        subjectId: m.person,
+      });
+      expect(e?.details).toEqual({
+        view: 'move_preview',
+        assignmentId: m.source,
+        toAssignmentId: m.dest,
+        persons: 1,
+        busyIntervals: 1,
+        personIds: [m.person],
+        personIdsOmitted: 0,
+      });
+      expectNoTimesOrNames(e, [m.y.id, m.third, hifdh, 'hidden circle', 'Synthetic']);
+      // The organization-wide admin reads Hifdh: the same held reason is in scope, no event.
+      const adminBefore = (await events(admin)).length;
+      const seen = await movePreview(admin, m.source, m.dest);
+      expect(seen.duties.map((x) => x.heldReasons)).toEqual([['OVERLAP_UNAUTHORIZED']]);
+      expect(await events(admin)).toHaveLength(adminBefore);
+      // The move's own response (moved ids, templates, publication) carries no busy time: no
+      // event, though its successor stays a draft for the same reason.
+      const res = moveFutureDutiesResponseSchema.parse(
+        s.ok(
+          await s.call(
+            schoolManager,
+            'post',
+            `/schedules/assignments/${m.source}/move-future-duties`,
+            moveBody(p),
+            randomUUID(),
+          ),
+          200,
+        ).body,
+      );
+      expect(res.moved).toHaveLength(1);
+      expect(
+        await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: res.moved[0]?.to } }),
+      ).toMatchObject({ status: 'DRAFT', publishedRevision: null });
+      expect(await events(schoolManager)).toHaveLength(before + 1);
+    });
+
+    it('move preview: the same held reason caused by an in-scope duty writes nothing', async () => {
+      const m = await overlappingMove(school);
+      const before = (await events(schoolManager)).length;
+      const p = await movePreview(schoolManager, m.source, m.dest);
+      expect(p.duties.map((x) => x.heldReasons)).toEqual([['OVERLAP_UNAUTHORIZED']]);
+      expect(await events(schoolManager)).toHaveLength(before);
+    });
+
+    it('move preview: fails closed (no event, no preview released)', async () => {
+      const m = await overlappingMove(hifdh);
+      const before = (await events(schoolManager)).length;
+      failBusyAudit();
+      const res = await movePreviewRes(schoolManager, m.source, m.dest);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('OVERLAP_UNAUTHORIZED');
+      expect(res.text).not.toContain(m.x.id);
+      vi.restoreAllMocks();
+      expect(await events(schoolManager)).toHaveLength(before);
+      // Without the failure the same preview is released and audited once.
+      await movePreview(schoolManager, m.source, m.dest);
+      expect(await events(schoolManager)).toHaveLength(before + 1);
+    });
+
+    it('own-duty counts only: the impact preview, 409 SCHEDULE_IMPACT and the resolved end write nothing for a partial-scope caller', async () => {
+      // The Person is busy in Hifdh at the same time as the School duty: real out-of-scope
+      // busy time exists (the overlap list discloses it), but no assignment-change response
+      // below carries it.
+      const p = await person();
+      const date = nextDay();
+      const own = await duty(p.school, date, '09:00', '12:00');
+      await duty(p.hifdh, date, '11:00', '13:00', 'Synthetic hidden circle');
+      const control = (await events(schoolManager)).length;
+      const listed = await overlaps(schoolManager, `from=${date}&to=${date}&personId=${p.person}`);
+      expect(listed).toHaveLength(1);
+      expect(await events(schoolManager)).toHaveLength(control + 1);
+      const before = control + 1;
+      const endDate = d(day - 1);
+      // GET /assignments/:id/schedule-impact: counts of the School assignment's own duty.
+      const preview = scheduleImpactPreviewSchema.parse(
+        s.ok(
+          await s.call(
+            schoolManager,
+            'get',
+            `/assignments/${p.school}/schedule-impact?change=END&date=${endDate}`,
+          ),
+          200,
+        ).body,
+      );
+      expect(preview).toMatchObject({ detailed: true, counts: { uncovered: 1 } });
+      expect(preview.categories.H1.map((x) => x.occurrenceId)).toEqual([own.id]);
+      expect(await events(schoolManager)).toHaveLength(before);
+      // 409 SCHEDULE_IMPACT: the same own-duty counts and the token.
+      const end = (body: Record<string, unknown>, key?: string) =>
+        s.call(
+          schoolManager,
+          'post',
+          `/assignments/${p.school}/end`,
+          { endReasonCategory: 'COMPLETED', reason: 'Synthetic end', ...body },
+          key,
+        );
+      const problem = s.problem(
+        await end({ version: await assignmentVersion(app, p.school), endDate }),
+        409,
+        'SCHEDULE_IMPACT',
+      );
+      expect(problem.scheduleImpact).toMatchObject({ occurrences: 1, earliestDate: date });
+      expect(await events(schoolManager)).toHaveLength(before);
+      // The resolved end (and its idempotent replay).
+      const key = randomUUID();
+      const body = {
+        version: await assignmentVersion(app, p.school),
+        endDate,
+        scheduleResolution: {
+          acknowledgeWarnings: [UNDELIVERABLE],
+          impactToken: problem.scheduleImpact?.impactToken,
+          uncovered: { action: 'CANCEL' },
+        },
+      };
+      const ok = assignmentEndResponseSchema.parse(s.ok(await end(body, key), 200).body);
+      expect(ok.assignment.endDate).toBe(endDate);
+      expect(s.ok(await end(body, key), 200).headers['idempotency-replayed']).toBe('true');
+      expect(
+        await prisma.shiftOccurrence.findUniqueOrThrow({ where: { id: own.id } }),
+      ).toMatchObject({ status: 'CANCELLED' });
+      expect(await events(schoolManager)).toHaveLength(before);
     });
   });
 });
