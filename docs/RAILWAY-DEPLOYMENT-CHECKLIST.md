@@ -37,17 +37,19 @@ Record every step with its date, the operator and the result. Never paste a secr
 | 20. Phases 1 and 2 formally accepted                                                                                     | Employee ID still mandatory before deployment (0.7); untested functionality is not classified as passed |
 | 21. Go-live gates G1–G10, criteria O1–O7 and accuracy requirements approved as criteria                                  | Each gate still needs its evidence or an authorized disposition                                         |
 
-**Still open (not decided):** item 8 (IOK egress IPs, 0.5), item 10 (MacBook release runs, 0.3), items 12–13 (remaining PR merges, 0.2 and 0.7), item 16 (provisioning and deployment authorization), item 17 (release-window administrator), item 18 (Owners, authorized personnel, second schedule publisher, 0.4), item 19 (Program record names, §6), item 22 (physical tablet verification, §3 and §6).
+**Still open (not decided):** item 8 (IOK egress IPs, 0.5), item 10 (MacBook release runs, 0.3), items 12–13 (remaining PR merges, 0.2 and 0.7), item 16 (provisioning and deployment authorization), item 22 (physical tablet verification, §3 and §6), O-SA1 (timing of the database break-glass procedure, BACKUP-RECOVERY §6a (d)) and O-SA2 (whether the Owner participates in attendance and, if so, which supervisor approves his time).
 
-| #   | Item                                                                                                                                                                                                                                                                                                                                                    | Done |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2). **Decided 2026-12-25 (item 14): Option D approved as targets.** Still to do: the Owner sets the US$15 alert and US$25 hard limit on the usage page and confirms whether the limit counts gross usage                                                                  |      |
-| 0.2 | Release commit on `main` with all four CI checks green; local regression passed twice; Draft PRs for B2, B3 and the B6 tests merged by Owner authorization                                                                                                                                                                                              |      |
-| 0.3 | Initial-release performance runs passed on the Owner's MacBook against the release commit, with machine conditions recorded: three consecutive passing runs per IP-1 to IP-3 spec and one 30-minute IP-4 run (Owner decision 2026-12-25), or the Owner has decided how to proceed. Full-scale benchmark qualification is deferred and not required here |      |
-| 0.4 | Two Owners available with authenticator phones; offline escrow ready for two secrets (sealed envelope or safe), separate from backups                                                                                                                                                                                                                   |      |
-| 0.5 | IOK's public egress IP address(es) known (P4-R2), or accepted as pending until the on-site check                                                                                                                                                                                                                                                        |      |
-| 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                                                                                                                                                                                                                            |      |
-| 0.7 | Employee ID PR (`feat/employee-id`) merged by Owner authorization, so the release commit requires the manually entered employee ID at profile creation (§6). **Not merged yet**: until it is, the employee ID steps in §3 and §6 cannot be run                                                                                                          |      |
+**Decided later on 2026-12-25 (single-administrator operating model; DECISIONS.md):** item 17, Rahil Ashraf is the release administrator and the migration-window administrator (the Railway `postgres` superuser); item 18, Rahil Ashraf is the sole HRMS Owner, a second Owner and a second schedule publisher are optional and deferred; item 19, Program record names "IOK Foundation" and "IOK Islamic School". Every technical control is retained: role separation, restricted runtime permissions, temporary owner-login windows with a new password each time, migration credential isolation and rotation, the post-release check that migration access is disabled (§6a and D-14).
+
+| #   | Item                                                                                                                                                                                                                                                                                                                                                                                                                             | Done |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2). **Decided 2026-12-25 (item 14): Option D approved as targets.** Still to do: the Owner sets the US$15 alert and US$25 hard limit on the usage page and confirms whether the limit counts gross usage                                                                                                                                           |      |
+| 0.2 | Release commit on `main` with all four CI checks green; local regression passed twice; Draft PRs for B2, B3 and the B6 tests merged by Owner authorization                                                                                                                                                                                                                                                                       |      |
+| 0.3 | Initial-release performance runs passed on the Owner's MacBook against the release commit, with machine conditions recorded: three consecutive passing runs per IP-1 to IP-3 spec and one 30-minute IP-4 run (Owner decision 2026-12-25), or the Owner has decided how to proceed. Full-scale benchmark qualification is deferred and not required here                                                                          |      |
+| 0.4 | **Single-Owner recovery prevention done (BACKUP-RECOVERY §6a (a)):** Owner password in a password manager; MFA enrolled with the same authenticator secret also on a secured backup device; the 10 recovery codes printed and stored in two separate secure places, one sealed with an IOK officer (no system access); MFA key and kiosk pepper escrowed offline, separate from backups. A second Owner is optional and deferred |      |
+| 0.5 | IOK's public egress IP address(es) known (P4-R2), or accepted as pending until the on-site check                                                                                                                                                                                                                                                                                                                                 |      |
+| 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                                                                                                                                                                                                                                                                                                     |      |
+| 0.7 | Employee ID PR (`feat/employee-id`) merged by Owner authorization, so the release commit requires the manually entered employee ID at profile creation (§6). **Not merged yet**: until it is, the employee ID steps in §3 and §6 cannot be run                                                                                                                                                                                   |      |
 
 ## 1. Configuration (spending controls approved 2026-12-25; provisioning not authorized)
 
@@ -338,6 +340,7 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 11. **R11 Redeploy.**
     - Redeploy `api`: its pre-deploy command migrates the empty database as `iok_owner`. Then redeploy `web`.
     - Re-run D-9, D-14, D-15 and D-16. All must pass.
+    - Complete the release record (§6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
 13. **R13 People and devices.**
     - Delete the synthetic Owners' authenticator entries, and destroy the synthetic recovery codes and test-PIN notes.
@@ -364,7 +367,9 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 
 ## 6. Production bootstrap and onboarding (Dec 30)
 
-1. Bootstrap the first real Owner (DEPLOYMENT.md §7) with `railway ssh` on `api`, enroll MFA, and store the recovery codes offline. Invite the second Owner.
+1. Bootstrap the first real Owner, Rahil Ashraf (DEPLOYMENT.md §7), with `railway ssh` on `api`. Enroll MFA **with the same secret on the backup device**, and store the recovery codes as in 0.4. A second Owner is optional and deferred (item 18).
+   - Create the two Program records with exactly these names: **"IOK Foundation"** and **"IOK Islamic School"** (item 19).
+   - If the Owner has his own workforce profile, enter his employee ID with particular care (checked twice against the HR record): with no second Owner, any later correction is an exceptional, recorded action (DECISIONS.md, single-administrator model). If he participates in attendance (O-SA2), assign a supervisor who approves his time; the Owner never approves, enters or corrects his own attendance.
 2. **Employees and employee IDs.** IOK staff authorized to create workforce profiles create each employee with the **employee ID entered manually** (5–10 digits, kept exactly as entered, leading zeros included). The same ID is the kiosk ID: there is no separate attendance number to issue. Then enter accounts and assignments, using the existing linking.
    - Check each ID against IOK's own record before saving. A wrong ID can be corrected **only by an Owner, with a recorded reason**; the old ID is retired permanently and never reused.
    - **Remediation check:** after data entry, confirm that no workforce profile is left without an employee ID (the remediation query and procedure are in the employee ID PR's documentation). Any profile found is fixed by an authorized administrator entering the correct ID; nothing is generated automatically.
@@ -373,6 +378,24 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 5. Register both kiosks; enroll and pin the tablets. Repeat T1, T6 and T12. Configure the IOK networks (P4-R2). On **each** tablet, one employee signs in with their **employee ID and private PIN** and the record appears on that person's attendance; the PIN is never shown or written down.
 6. Take the first manual backup of `pg-production` and confirm it is listed.
 7. **Go/no-go for Dec 31:** the go-live gate items (INITIAL-DEPLOYMENT-PLAN.md §7.1) are recorded as passed or decided by the Owner.
+
+## 6a. Release record and owner-login closure (every release; single administrator)
+
+The administrator and the release operator are the same person (item 17), so every release leaves a written record that the monthly audit review and the IOK officer's quarterly attestation can check (DECISIONS.md, controls C-SA1 to C-SA4).
+
+| Field                                                                                          | Value |
+| ---------------------------------------------------------------------------------------------- | ----- |
+| Date and time (organization time zone)                                                         |       |
+| Release commit (full SHA) and its CI result                                                    |       |
+| Migrations applied (names)                                                                     |       |
+| Owner-login window opened at / closed at                                                       |       |
+| New window password set (yes; never reused)                                                    |       |
+| D-14 result (role check)                                                                       |       |
+| Owner login closed: `SELECT rolcanlogin FROM pg_roles WHERE rolname = 'iok_owner'` returns `f` |       |
+| Anything unusual (break-glass, exceptional employee-ID correction, failed step)                |       |
+
+- The closure query is run **after** the window is closed, as the administrator, and its output is copied into the record. A release is not finished until it shows `f`.
+- The record is kept with the deployment documents. It contains no passwords or secrets.
 
 ## 7. Rollback
 
