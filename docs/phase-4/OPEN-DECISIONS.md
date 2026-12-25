@@ -756,6 +756,8 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
 
   Closing or waiving any of them needs an explicit Owner decision. TF3 and TF6 are prerequisites for attendance production (ROADMAP §3, P4-R5).
 
+  **TF3 residual decisions (Owner, 2026-12-25; implemented on PR #83, not merged; TF3 and B13-5 remain Open until Owner acceptance):** R-TF3-1 option B and the Owner's instruction that no guard bypass be accepted: migration `20261225120000_guard_flag_hardening` closes all four `iok.*` guard bypasses (the migration-only `iok.allow_system_role_change` and `iok.allow_organization_settings_change` count only for the owner of the guarded table; the trigger-set `iok.assignment_context_writer` and `iok.attendance_approval_invalidation` count only inside their trigger chain or for the owner). R-TF3-2: TEMPORARY revoked from `PUBLIC`, `iok_app` and `iok_owner`. R-TF3-3 option A: the runtime isolation proof is recorded, but the remaining migration-credential exposures are **not accepted** and stay an open blocker with options M1–M4 (SECURITY-OPERATIONS "Migration credential isolation"). Role presets of ordinary settings and a self password change by `iok_app` (availability, not guard bypass) are open for decision (SECURITY-OPERATIONS "Database roles").
+
 - **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
 - **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
 

@@ -139,43 +139,135 @@ member of no role; neither role is superuser or has `CREATEDB`, `CREATEROLE`, `R
 [`apps/api/prisma/roles/database-roles.sql`](../apps/api/prisma/roles/database-roles.sql) does all
 of the grants, the ownership transfer and the default privileges in one transaction, and rolls
 everything back if its closing checks find any deviation (an object not owned by `iok_owner`, a
-runtime privilege other than the intended set, a grant option, a membership, or a preset
-`session_replication_role` or `iok.*` setting). It never sets or prints a password: roles it
-creates have none until the operator sets one with `\password`. The local rehearsal
-[`scripts/database-roles-rehearsal.sh`](../scripts/database-roles-rehearsal.sh) applies it to a
-disposable database before and after `prisma migrate deploy` (run as the owner role), checks
-idempotence, runs D-15 and D-16 as the runtime role, and proves that 29 kinds of statement are
-refused for it (DDL in `public`, `CREATE OPERATOR` (residual M-1), `CREATE TRIGGER`,
-`TRUNCATE`, `DISABLE TRIGGER`, `DROP TABLE/TRIGGER/FUNCTION`, replacing or re-configuring a guard
-function, `UPDATE`/`DELETE` on `audit_events`, self-`GRANT`, `_prisma_migrations`,
-`session_replication_role`, `ALTER DATABASE`, and guard-refused deletes), while the application's
-statement kinds and the attendance job leader's session advisory lock work. It then backs up as
-the owner, restores as the administrator and re-applies the script (ownership transfer path).
+runtime privilege other than the intended set, a grant option, a membership in either direction,
+`TEMPORARY` for anyone but the administrator, or a preset `session_replication_role`, `iok.*` or
+non-READ COMMITTED isolation setting). It also refuses to **widen** a table that a later
+migration narrowed (the runtime role holding only part of its usual privileges on a table the
+script does not list as narrowed). It never sets or prints a password: roles it creates have none
+until the operator sets one with `\password`. The owner-run
+[`apps/api/prisma/roles/runtime-narrowing.sql`](../apps/api/prisma/roles/runtime-narrowing.sql)
+(`pnpm --filter @iok/api db:runtime-narrowing`, part of the pre-deploy command) narrows
+`_prisma_migrations` and `audit_events` right after every `prisma migrate deploy`, without a
+superuser, psql or role names, so the default privileges a migration gives these two tables
+never reach the running API (review S1). A table that a future migration creates and that needs
+narrower grants is covered only once it is added to the lists (the migration's review must do so). The two files carry the same narrowed list. The local rehearsal
+[`scripts/database-roles-rehearsal.sh`](../scripts/database-roles-rehearsal.sh) applies the role
+script to a disposable database, runs `prisma migrate deploy` and the runtime narrowing as the
+owner role (and checks the narrowing before any administrator step), re-applies the script and
+checks idempotence, runs D-15 and D-16 as the runtime role, and proves that 37 kinds of
+statement are refused for it (DDL in `public`, `CREATE OPERATOR` (residual M-1),
+`CREATE TRIGGER`, `TRUNCATE`, `DISABLE TRIGGER`, `DROP TABLE/TRIGGER/FUNCTION`, replacing or
+re-configuring a guard function, `UPDATE`/`DELETE` on `audit_events`, self-`GRANT`,
+`_prisma_migrations`, `session_replication_role`, `ALTER DATABASE`, guard-refused deletes, the
+migration-only flags (R-TF3-1), the assignment-history writer flag, `CREATE TEMP TABLE` (R-TF3-2) and `ALTER ROLE` presets of `iok.*`
+flags), while the application's statement kinds, the flags the API sets and the attendance job
+leader's session advisory lock work, and the owner role can still use the migration-only flags.
+It then backs up as the owner, restores as the administrator and re-applies the script
+(ownership transfer path).
 
 Notes:
 
 - Default privileges (`ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner IN SCHEMA public …`) give
-  tables, sequences and functions created by later migrations the runtime privileges. **Re-run
-  the role script after every migration** (it is idempotent) and record D-14: a new append-only
-  table otherwise relies on its triggers alone, and the narrower grants above are re-applied.
+  tables, sequences and functions created by later migrations the runtime privileges. The
+  pre-deploy runtime narrowing keeps `_prisma_migrations` and `audit_events` narrowed before the
+  API starts. **Re-run the role script after every migration** (it is idempotent; after go-live of
+  the release, not during a deploy) and record D-14. A later migration that creates another table
+  needing narrower grants must add it to the narrowed lists of both files; until then the role
+  script stops rather than widening it.
 - A non-owner cannot disable or drop the triggers. The append-only, undeletable,
   protected-identity and link guards then also hold against a compromised runtime credential.
-- **Residual R-TF3-1 (not closed by role separation; decision needed).** The guards read
-  `iok.*` session flags that any session can set, so the runtime role can still set the
-  migration-only flags `iok.allow_system_role_change` and `iok.allow_organization_settings_change`
-  (the rehearsal shows a built-in role change accepted, rolled back). Closing it needs a reviewed
-  migration (for example, the guards honour those two flags only for `iok_owner`). Until then the
-  API remains the boundary for them, as for the flags the API itself sets.
-- **Residual R-TF3-2 (decision needed).** `TEMPORARY` stays granted to `PUBLIC` (PostgreSQL's
-  default). The application does not use temporary tables; revoking it from `PUBLIC` on the
-  production database is possible but was not part of the approved procedure.
-- The API's own transactions need no ownership: the API integration suite was run with the
-  runtime role as `DATABASE_URL` (scratch databases created by an administrator and migrated by
-  the owner role: `TEST_DB_ADMIN_URL` and `TEST_DB_OWNER_URL` in
-  `apps/api/test/support/scratch-database.ts`). The only failures were tests that need the owner
-  by design: migration tests, direct-SQL probes that expect a guard's message where the runtime
-  role is now refused earlier by privilege, fault-injection functions and trigger switches in
-  fixtures, and reads of `_prisma_migrations` (details in the TF3 pull request).
+
+**Owner decisions of 2026-12-25 on the TF3 residuals (implemented in PR #83, not merged; TF3 and
+B13-5 stay open until the Owner accepts them):**
+
+- **R-TF3-1, option B: migration-only flags honoured only for the migration owner.** Inventory
+  of the `iok.*` settings the guards read (current function definitions, every migration):
+
+  | Setting                                  | Read by                                                                                             | Set by                                                                                                 | Status after 20261225120000                                  |
+  | ---------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+  | `iok.allow_system_role_change`           | `access_system_role_guard` (roles, role_permissions)                                                | Migrations only                                                                                        | **Closed**: only the owner of the table (and a superuser)    |
+  | `iok.allow_organization_settings_change` | `organization_identity_guard` (organizations, legal_employers)                                      | Migrations only                                                                                        | **Closed**: only the owner of the table (and a superuser)    |
+  | `iok.assignment_context_writer`          | `assignment_context_history_insert_guard`, `_update_guard`                                          | The database's own triggers (`assignment_context_created`, `assignment_context_transition`)            | **Closed**: only inside that trigger chain, or for the owner |
+  | `iok.attendance_approval_invalidation`   | `attendance_approval_guard` (value must equal `pg_current_xact_id()`)                               | The database's own triggers (`attendance_approval_derivation_invalidation`, `_exception_invalidation`) | **Closed**: only inside that trigger chain, or for the owner |
+  | `iok.allow_legal_identity_change`        | `organization_identity_guard` (legal names)                                                         | The API (Owner legal-identity workflow)                                                                | Runtime flag, unchanged: the API is the boundary             |
+  | `iok.allow_age_reclassification`         | `person_guard`                                                                                      | The API (people service)                                                                               | Runtime flag, unchanged                                      |
+  | `iok.assignment_transition_at`           | `assignment_context_transition`, `assignment_transition_cut`                                        | The API (work service)                                                                                 | Runtime value, unchanged                                     |
+  | `iok.attendance_derivation`              | `attendance_allocation_guard`, `attendance_day_assignment_guard`, `attendance_exception_guard`      | The API (derivation)                                                                                   | Runtime flag, unchanged                                      |
+  | `iok.attendance_reconstruction`          | `attendance_exception_guard`, `attendance_reconstructing` (value must equal `pg_current_xact_id()`) | The API (correction evidence)                                                                          | Runtime value, unchanged                                     |
+
+  (`iok.supervision.*` and `iok.program_oversight` are advisory-lock keys, not settings.)
+  Migration `20261225120000_guard_flag_hardening` redefines the two migration-only guards so that the flag
+  counts only when `pg_has_role(session_user, <owner of the guarded table>, 'MEMBER')` **and**
+  `pg_has_role(current_user, <same>, 'MEMBER')`. The table owner is exactly the role that can
+  already disable the trigger or replace the guard, so the check gives nobody new power; it needs
+  no role name, so the default single-role layout (development, tests, CI) behaves as before;
+  `session_user` cannot be changed without a superuser and `current_user` only by `SET ROLE`
+  (membership) or a `SECURITY DEFINER` function (none exist, D-16), and both are required, so a
+  superuser session that did `SET ROLE iok_app` is refused too. This relies on `iok_app` owning
+  nothing and being a member of no role, and on no role being a member of `iok_owner`: the role
+  script checks all three. A refused flag adds the DETAIL "… is honoured only for the migration
+  owner". Persistent presets do not help either: `ALTER ROLE iok_app SET iok.*` is refused for a
+  non-superuser on PostgreSQL 16+ (rehearsal probe), and a preset would meet the same check.
+  Tests: `apps/api/test/guard-flag-hardening.int-spec.ts` (runtime role refused with each
+  flag and nothing changes; the owner can; `SET ROLE` to the runtime role refused; API runtime
+  flags still work; the single-role layout unchanged) and the existing guard specs.
+
+- **Trigger-set flags closed (Owner: no residual guard bypass accepted).** Triggers run as the
+  invoker, so a value a trigger sets can also be set by the session: before this change the
+  runtime role could `SET iok.assignment_context_writer = on` and write or close
+  `assignment_context_history` rows directly, or set `iok.attendance_approval_invalidation` to
+  `pg_current_xact_id()` and return an approval to PENDING (both shown locally). The same
+  migration makes the three guards that read these flags (`assignment_context_history_insert_guard`,
+  `assignment_context_history_update_guard`, `attendance_approval_guard`) also require
+  `pg_trigger_depth() > 1` (the guard runs inside another trigger: a client statement runs it at
+  depth 1) **or** the migration owner (as above; migrations and test fixtures in the single-role
+  layout write history directly). No `SECURITY DEFINER` function is needed (D-16 stays at 0).
+  This is sound because only the four writer triggers write those two tables, no trigger function
+  runs dynamic SQL, no foreign key cascades into them, there are no rules, and the runtime role
+  cannot create triggers, rules or functions; the regression spec asserts that inventory, so a
+  later migration that adds a writer, a cascade or dynamic SQL fails it. Approval invalidation
+  remains reachable through its legitimate cause, a derivation change, which the runtime role
+  makes with the API's runtime flag `iok.attendance_derivation` (the API is the boundary for its
+  own runtime flags, as before).
+- **R-TF3-2: `TEMPORARY` revoked.** The role script revokes `TEMPORARY` on the database from
+  `PUBLIC` and from both roles and checks it. Neither role needs temporary tables: the API, the
+  migrations, `prisma migrate deploy`/`status`, `prisma db execute`, D-15/D-16, `pg_dump` and
+  `pg_restore` all work without (rehearsal, exit 0). The administrator (superuser) is unaffected.
+  `CONNECT` stays granted to `PUBLIC` (PostgreSQL's default; `iok_app` has its own grant); revoking
+  it, and `CONNECT` on the `postgres` maintenance database, is an open hardening option for the
+  Owner (review N8).
+- **Persistent self-settings (review S4), PostgreSQL 17, verified by the rehearsal.** The runtime
+  role cannot preset any `iok.*` flag for itself (`ALTER ROLE iok_app SET iok.… ` →
+  `permission denied to set parameter`; placeholders need superuser or `GRANT SET ON PARAMETER`),
+  cannot `ALTER DATABASE … SET` (not the owner) and cannot set `session_replication_role`
+  (superuser only). Every guard flag is in any case judged by the checks above, whatever sets it,
+  so no preset can bypass a guard: **closed for guard bypass**. Still possible, as for every
+  PostgreSQL role (open, for the Owner; not accepted): `ALTER ROLE iok_app SET` of ordinary
+  session settings (for example `default_transaction_isolation = serializable`, which makes the
+  attendance guards refuse every write, or `statement_timeout`) and changing its own password.
+  Both need the runtime credential and harm availability, not integrity. Options: (a) pin the
+  isolation in the runtime URL (`?options=-c%20default_transaction_isolation%3Dread%5C%20committed`;
+  verified locally that a client option overrides a role preset), $0, config only; (b) D-14 and
+  the role script already detect and refuse presets; (c) an API start-up check that refuses to
+  start when `pg_db_role_setting` holds any preset for its role (code change, not made); (d) a
+  password change cannot be prevented by PostgreSQL; detection needs an administrator check of
+  the role's password verifier after each release.
+- **R-TF3-3, option A conditional on proof: the owner URL as a sealed `api` variable.** The
+  runtime isolation that can be proved was proved, but exposures remain (build time, the
+  pre-deploy container, the process that launches the start command, project members) and the
+  Owner does not accept them: **open blocker**, options in "Migration credential isolation".
+- The API's own transactions need no ownership. A local run of the API integration suite with
+  the runtime role as `DATABASE_URL` was made during the TF3 work (scratch databases created by an
+  administrator and migrated by the owner role); it is not reproduced by this change and its log
+  is not committed, so treat it as indicative. To repeat it on a disposable server: apply the
+  role script to the base `*_test` database, migrate it as the owner role and re-apply the
+  script, then run
+  `DATABASE_URL=<runtime role, *_test> TEST_DB_ADMIN_URL=<superuser, *_test> TEST_DB_OWNER_URL=<owner role, *_test> pnpm --filter @iok/api exec vitest run --config vitest.integration.config.ts`
+  (passwords through the environment only; not `test:integration`, which migrates with
+  `DATABASE_URL`). Expected failures are tests that need the owner by
+  design: migration tests, direct-SQL probes that expect a guard's message where the runtime role
+  is now refused earlier by privilege, fault-injection functions and trigger switches in
+  fixtures, and reads of `_prisma_migrations`.
 - The runtime role cannot `ANALYZE` tables it does not own (PostgreSQL skips them with a
   warning). Production statistics come from autovacuum; a performance test or an operator that
   wants fresh statistics runs `ANALYZE` as the owner role.
@@ -200,33 +292,123 @@ service only, never in the `api` service.
    - `DATABASE_URL` = `postgresql://iok_app:<password>@<private host>:5432/railway` (the runtime
      role; never `postgres`, never `iok_owner`).
    - `MIGRATION_DATABASE_URL` = `postgresql://iok_owner:<password>@<private host>:5432/railway`.
-   - Pre-deploy command: `sh -c 'DATABASE_URL="$MIGRATION_DATABASE_URL" exec pnpm --filter @iok/api db:migrate:deploy'`
-     (DEPLOYMENT §4). If the variable is missing or not expanded, Prisma gets no valid URL and the
-     deployment stops (fail closed); a migration run as `iok_app` also fails (no `CREATE`).
-   - Start command: `env -u MIGRATION_DATABASE_URL pnpm --filter @iok/api start`, so the API
-     process does not carry the owner credential.
-   - Railway runs the pre-deploy command in a separate container with the service's variables,
-     so the owner URL is a variable of the `api` service (residual R-TF3-3: it is visible to
-     anyone who can read the service's variables, and to code running in the container before
-     the start command removes it). A stricter option is to keep `iok_owner` `NOLOGIN` between
-     releases (`ALTER ROLE iok_owner LOGIN` before a release, `NOLOGIN` after, as the
-     administrator); every deploy then fails at pre-deploy unless the window is open.
+   - **Seal** `MIGRATION_DATABASE_URL` (Railway "sealed variable", R-TF3-3 option A): write-only
+     in the dashboard, the API and the CLI, still provided to builds and deployments.
+   - Pre-deploy command (DEPLOYMENT §4):
+     `sh -c 'set -eu; : "${MIGRATION_DATABASE_URL:?is not set or empty}"; export DATABASE_URL="$MIGRATION_DATABASE_URL"; pnpm --filter @iok/api db:migrate:deploy; exec pnpm --filter @iok/api db:runtime-narrowing'`.
+     A missing or empty variable stops it before Prisma runs (exit 2, the message names the
+     variable, never a value); the runtime URL is never used as a fallback; a migration run as
+     `iok_app` fails (`permission denied for table _prisma_migrations`).
+   - Start command: `exec env -u MIGRATION_DATABASE_URL pnpm --filter @iok/api start`, so neither
+     the API process nor the shell Railway starts it from keeps the owner credential (`exec`
+     matters: `dash`, the usual `/bin/sh`, does not replace itself for a single command and would
+     otherwise keep the variable in its environment for the life of the API).
+   - A stricter option is to keep `iok_owner` `NOLOGIN` between releases (`ALTER ROLE iok_owner
+LOGIN` before a release, `NOLOGIN` after, as the administrator); every deploy then fails at
+     pre-deploy unless the window is open. Not adopted; it would remove most of the residual
+     exposure below.
 4. **First deploy.** The pre-deploy command applies every migration as `iok_owner`.
-5. **Re-apply the role script** (step 2's command, as the administrator). This narrows
-   `audit_events` and `_prisma_migrations`, which only exist now. Its summary must show
-   `owned_objects = 0` for `iok_app`.
+5. **Re-apply the role script** (step 2's command, as the administrator, after the release is
+   live, not during a deploy). The pre-deploy runtime narrowing has already narrowed
+   `audit_events` and `_prisma_migrations`; the script converges everything else and re-checks.
+   Its summary must show `owned_objects = 0` for `iok_app`.
 6. **Verify (record in D-14, D-9, D-15, D-16).**
    - `prisma migrate status` with the owner URL reports up to date;
    - D-15 and D-16 give the expected values (they can be run as `iok_app`);
    - as `iok_app`: `ALTER TABLE audit_events DISABLE TRIGGER ALL` and `TRUNCATE audit_events`
      fail with `must be owner` / `permission denied`;
    - `\dp audit_events` shows `iok_app=ar/iok_owner`; `\dp _prisma_migrations` shows no
-     `iok_app` entry; `\du iok_app` shows no attributes other than `No inheritance`.
-7. **After every later migration:** step 5 and step 6 again.
+     `iok_app` entry; `\du iok_app` shows no attributes other than `No inheritance`;
+   - `\l railway` shows no `T` (TEMPORARY) for `PUBLIC`, `iok_app` or `iok_owner`;
+   - `SELECT setdatabase, setconfig FROM pg_db_role_setting WHERE setrole IN ('iok_app'::regrole, 'iok_owner'::regrole, 0);`
+     returns no row (no preset of any setting for either role or the database);
+   - as `iok_app`: `BEGIN; SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE roles SET key = key WHERE kind = 'SYSTEM'; ROLLBACK;`
+     fails with `can only be changed by a migration` and the DETAIL "… honoured only for the
+     migration owner".
+7. **After every later migration:** the pre-deploy narrowing runs automatically; once the release
+   is live, step 5 and step 6 again. If they fail, roll the release back (step 8) and investigate.
 8. **Rollback.** Re-pointing the API at `postgres` is **not** allowed. If the runtime role
    misbehaves, keep the previous release running (the grants are additive), and fix the grants by
    re-running the script. The roles can be dropped only after `REASSIGN OWNED` by an
    administrator.
+
+### Migration credential isolation (R-TF3-3) [operator]
+
+Option A (the owner URL as a sealed variable of `api`) was approved on condition that the runtime
+isolation of the migration credential is proved. What was shown **locally** (2026-12-25; Node.js
+24, pnpm 10, `/bin/sh` = dash, synthetic URL value; Railway itself not exercised):
+
+1. **The API process does not receive it.** The start command was run inside `sh -c` with a
+   synthetic `MIGRATION_DATABASE_URL` and a `--require` probe in the Node process that runs
+   `dist/main.js`: `process.env` has no `MIGRATION_DATABASE_URL`, nor has `/proc/self/environ`,
+   nor the `sh -c node …` and `pnpm` processes between them. Control run without `env -u`: present
+   in all of them.
+2. **The launching shell keeps it unless it `exec`s.** Without `exec`, the `sh -c` that runs
+   `env -u …` stays alive as an ancestor of the API and its `/proc/<pid>/environ` (readable by the
+   same user) still holds the variable. With `exec env -u …` that shell is replaced and only the
+   process that started the shell remains (on Railway: unknown, see below). Hence the `exec` in
+   the start command.
+3. **The pre-deploy command fails closed.** Unset or empty: exit 2 before Prisma runs
+   (`MIGRATION_DATABASE_URL: is not set or empty`). The previous form also failed closed
+   (`Connection url is empty`). The runtime URL as the migration URL: fails
+   (`permission denied for table _prisma_migrations`). A wrong password: fails (P1000). Prisma's
+   output names the host, database, schema and user, never the password; no run printed it.
+   `prisma.config.ts` falls back to a placeholder only when `DATABASE_URL` is absent, which the
+   command never leaves it.
+4. **The API does not read it.** Nothing in `apps/` or `packages/` references
+   `MIGRATION_DATABASE_URL`; the environment schema parses a fixed set of keys (unknown keys are
+   dropped) and configuration errors list variable names only.
+
+**Remaining exposures under option A (none accepted; open blocker for the Owner):**
+
+- Anyone with access to the Railway project who can edit the `api` service: a sealed value cannot
+  be read back, but such a person can change the pre-deploy or start command, or add a variable,
+  and so obtain or use it at the next deploy. Railway's own systems decrypt it to run the service
+  (Railway docs: "Railway still decrypts it to run your service").
+- **Build time:** Railway docs say sealed values are "still provided to builds and deployments".
+  The build runs `pnpm install` (third-party lifecycle scripts), so the owner URL is in reach of
+  any dependency's install or build script. Whether Railpack passes service variables to every
+  build step as environment variables is not documented in the snapshot used (assumption: yes).
+- **Pre-deploy container:** the owner URL is in the environment of the pre-deploy command and of
+  every process it starts (`pnpm`, Prisma, the migration engine) and in their `/proc/<pid>/environ`
+  for the duration of the migration. A compromised dependency executed there gets it.
+- **Process that launches the start command:** Railway runs a Railpack start command "in a shell
+  process"; what starts that shell (the container's init) presumably holds every service variable
+  for the life of the container (assumption; not documented). Code that escapes the API process
+  as the same user could read its `/proc/<pid>/environ`.
+- **`railway ssh` / `railway shell` and the CLI (`iok-cli`)**: an interactive session in the
+  container inherits the container environment (assumption), so an operator command, or the
+  `iok-cli` started there (it passes its environment to child processes), can see the owner URL.
+  Sealed values are not given to `railway run` or `railway variables` on a workstation.
+- **Logs:** nothing in the repository prints it; a future command that echoes its environment, or
+  a shell `set -x` in a custom command, would put it in Railway's deploy logs.
+- **Network reach:** the owner URL works from wherever the database is reachable. Keep Postgres
+  on the private network only (no public TCP proxy) so a leaked URL is not usable from outside.
+- **Credential lifetime:** the owner password is long-lived; the `NOLOGIN` window above (or a
+  rotation after each release) would shorten it.
+
+**Options to keep the owner URL out of the `api` service entirely (Owner decision; nothing
+provisioned).** Verified in the Railway documentation snapshot (2026-12): variables belong to a
+service (another service sees them only through an explicit reference variable); sealed values
+are still provided to that service's builds and deployments; the pre-deploy command runs in a
+separate container with the service's variables; Hobby allows up to 50 services per project and
+bills compute per second of use ($20 per vCPU-month, $10 per GB-month of memory) with no
+per-service charge; a restart policy of `never` exists; environment RBAC and workspace guardrails
+are Enterprise / committed-spend features. Not found in the snapshot (assumptions): ordering a
+deploy of one service after another, and whether Railpack exposes service variables as
+environment variables to every build step.
+
+| Option                                 | What changes                                                                                                                                                                                                                                                                                                                                                                                         | Removes                                                                       | Leaves                                                                                                                                                                | Cost under Option D (Hobby, $25 hard limit)                                                                                                                                    |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| M1. Separate `migrate` service         | A fourth service from the same repository whose only database variable is the owner URL; start command `pnpm --filter @iok/api db:migrate:deploy && pnpm --filter @iok/api db:runtime-narrowing`, restart policy `never`, auto-deploy off; `api` loses `MIGRATION_DATABASE_URL` and its pre-deploy command; releases run `migrate` first, then `api` (manual order: no cross-service ordering found) | The owner URL from the `api` build, pre-deploy, runtime, shells and `iok-cli` | The `migrate` service's own build and container (a dependency's install script there still sees it); project members who can edit `migrate`; release ordering by hand | No plan change; a few minutes of compute per release (well under $0.10 a month by the published rates, estimate); within 50 services. Option D's "three services" becomes four |
+| M2. M1 deployed from a pre-built image | As M1, but `migrate` runs an image built in CI (GitHub Actions on the public repository, standard runner, free) and pushed to GHCR, so Railway builds nothing with the owner URL present                                                                                                                                                                                                             | Also the build-time exposure                                                  | Container runtime of `migrate`; project members; image publishing to maintain                                                                                         | As M1; GHCR for a public image is free (assumption to verify before use)                                                                                                       |
+| M3. `NOLOGIN` window                   | `iok_owner` stays `NOLOGIN`; an administrator enables `LOGIN` for a release and disables it after                                                                                                                                                                                                                                                                                                    | Usefulness of a leaked URL outside the window                                 | Exposure during the window; the administrator credential is used at every release                                                                                     | $0; operator time per release                                                                                                                                                  |
+| M4. Option A as documented             | Sealed variable on `api`, `exec env -u`, fail-closed pre-deploy                                                                                                                                                                                                                                                                                                                                      | The API process and its shell                                                 | Everything listed above                                                                                                                                               | $0                                                                                                                                                                             |
+
+Recommended: M1 now (with M3 if the Owner wants the window), M2 later if build-time exposure must
+also go. Combined with: Postgres on the private network only (no public TCP proxy), project
+membership limited to the deploying operators, sealed variables. TF3 and B13-5 stay open until
+the Owner decides.
 
 The rehearsal stands in for the staging test of the original procedure (a restore of a production
 backup cannot exist before the first deployment); a staging restore remains recommended before

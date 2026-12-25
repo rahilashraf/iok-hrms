@@ -48,7 +48,10 @@ pg_dump --format=custom --no-owner --no-privileges --file="iok-hrms-$(date +%Y%m
 
 Use the **owner** role's URL (`iok_owner`, B13-5): the API's runtime role cannot read
 `_prisma_migrations`, so `pg_dump` with the API's `DATABASE_URL` is refused (rehearsed by
-`scripts/database-roles-rehearsal.sh`).
+`scripts/database-roles-rehearsal.sh`). If `MIGRATION_DATABASE_URL` is a sealed Railway variable (or lives
+only in a separate migration service, SECURITY-OPERATIONS "Migration credential isolation"), it
+cannot be read back from Railway: take it from IOK's password manager for a workstation backup
+and never echo it into a log or a shell history.
 
 Encrypt it immediately. The dump contains personal data and hashes:
 
@@ -409,8 +412,12 @@ Details are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#9-backup-and-rest
 3. **Re-apply the database roles.** A restore with `--no-owner --no-privileges` leaves every
    object owned by the restoring user and grants the runtime role nothing. As the administrator,
    run `apps/api/prisma/roles/database-roles.sql` on the new database (SECURITY-OPERATIONS
-   "Database roles"; it transfers ownership to `iok_owner` and grants `iok_app`), then record D-14.
-   A platform (volume) restore keeps the roles and grants; run the script anyway, it is idempotent.
+   "Database roles"; it transfers ownership to `iok_owner`, grants `iok_app`, revokes `TEMPORARY`
+   on the new database from `PUBLIC` and both roles (R-TF3-2: a new database grants it to `PUBLIC`
+   by default) and re-checks), then record D-14. Until ownership is back with `iok_owner`, the
+   guard flags reserved for the migration owner are honoured for the restoring administrator only
+   (they follow the table owner). A platform (volume) restore keeps the roles and grants; run the
+   script anyway, it is idempotent. Neither `pg_dump` nor `pg_restore` needs temporary tables.
 4. **Verify the restore.** Point a one-off shell at the new database and run the fingerprint
    queries from the rehearsal script. Then run `pnpm --filter @iok/api exec prisma migrate status`
    with the owner URL as `DATABASE_URL`.
