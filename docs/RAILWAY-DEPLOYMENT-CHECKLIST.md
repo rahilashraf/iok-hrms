@@ -37,7 +37,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 | 20. Phases 1 and 2 formally accepted                                                                                     | Employee ID still mandatory before deployment (0.7); untested functionality is not classified as passed |
 | 21. Go-live gates G1–G10, criteria O1–O7 and accuracy requirements approved as criteria                                  | Each gate still needs its evidence or an authorized disposition                                         |
 
-**Still open (not decided):** item 8 (IOK egress IPs, 0.5), item 10 (MacBook release runs, 0.3), items 12–13 (remaining merges: #90 employee ID and the docs PRs, 0.2 and 0.7; #83, #85 and #89 merged), item 16 (provisioning and deployment authorization), item 22 (physical tablet verification, §3 and §6).
+**Still open (not decided):** item 8 (IOK egress IPs, 0.5), item 10 (MacBook release runs, 0.3), item 13 (remaining merges: #90 employee ID and the docs PRs, 0.2 and 0.7; item 12, PR #89, is merged, as are #83 and #85), item 16 (provisioning and deployment authorization), item 22 (physical tablet verification, §3 and §6).
 
 **O-SA1 and O-SA2 (decided 2026-12-25; DECISIONS.md):** O-SA1, a documented and **rehearsed** minimum viable break-glass database recovery procedure (BACKUP-RECOVERY §6a (d)) is required before go-live (row 0.4); scripting and automation are deferred to January 15, 2027. O-SA2, resolved: the Owner does not clock in or out, and the administrative account gets no workforce profile, attendance enrollment, kiosk PIN, schedule or timesheet-approval arrangement (§6).
 
@@ -352,10 +352,10 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 10. **R10 Escrow.** Destroy the SYNTHETIC escrow copies, and escrow the new keys.
     - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
-    - Run the release as in §2 step 6, against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**; close the window and remove `migrate`'s variable; re-apply the role script and pass D-14; only then deploy `api`, then `web`.
+    - Run the release as in RAILWAY-DEPLOYMENT-CHECKLIST.md §2 step 6, against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**; close the window and remove `migrate`'s variable; re-apply the role script and pass D-14; only then deploy `api`, then `web`.
     - The role-script re-run (DEPLOYMENT.md, "After every migration") is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). If the role script's closing checks ran without its convergence step, they would report `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
-    - Run D-9 and D-14 before deploying `api`; after it is live, run D-15 and D-16. All must pass.
-    - Complete the release record (§6a), including the owner-login closure check.
+    - Run D-9, D-14, D-15 and D-16 before deploying `api`. All must pass.
+    - Complete the release record (RAILWAY-DEPLOYMENT-CHECKLIST.md §6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
 13. **R13 People and devices.**
     - Delete the synthetic Owners' authenticator entries, and destroy the synthetic recovery codes and test-PIN notes.
