@@ -31,7 +31,7 @@ import { type Actor, actorWith, actorWithPermissions, grantRole } from './suppor
 import { createTestUser, signIn } from './support/identity.js';
 import { linkClient } from './support/link.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
-import { withPreviewToken } from './support/publication.js';
+import { reviewInSequence, withPreviewToken } from './support/publication.js';
 import { attempt, barrier, connectForRaces, jitter } from './support/schedule-sql.js';
 import { assignmentVersion, scheduleClient } from './support/schedules.js';
 import {
@@ -2063,6 +2063,7 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       await settle();
       const before = await deadlocks();
       const codes: string[] = [];
+      const previewStatuses: number[] = [];
       const codeOf = (res: request.Response) =>
         res.status >= 400
           ? `${res.status}:${(JSON.parse(res.text) as { code?: string }).code ?? ''}`
@@ -2073,6 +2074,22 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
           take: 6,
           orderBy: { localDate: 'desc' },
         });
+        // P38C-L2: every publisher reviews both ranges first, one preview after another (two
+        // previews of one user at once are refused by the per-user preview limit); then the
+        // edits and all six publications race.
+        const { reviewed, statuses } = await reviewInSequence(
+          s,
+          [
+            [d(31), d(60)],
+            [d(31), d(33)],
+          ].flatMap(([from, to]) =>
+            publishers.map((actor) => ({
+              actor,
+              body: ackUndeliverable({ programId: program, from, to }),
+            })),
+          ),
+        );
+        previewStatuses.push(...statuses);
         const calls: Promise<request.Response>[] = [
           s.call(owner, 'patch', `/schedules/templates/${tpl.template.id}`, {
             version: await s.version('template', tpl.template.id),
@@ -2109,13 +2126,16 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
               reason: 'Synthetic concurrent edit',
             }),
           ),
-          ...publishers.map((actor) => publish(actor, program, d(31), d(60))),
-          ...publishers.map((actor) => publish(actor, program, d(31), d(33))),
+          ...reviewed.map(({ actor, body }) =>
+            s.call(actor, 'post', '/schedules/publications', body, randomUUID()),
+          ),
         ];
         codes.push(...(await Promise.all(calls)).map(codeOf));
         for (const x of others) x.version = await s.version('occurrence', x.id);
       }
       expect(codes.filter((c) => c.startsWith('5'))).toEqual([]);
+      // Every review was a real preview: none refused by the preview limit.
+      expect(previewStatuses).toEqual(Array(18).fill(200));
       process.stdout.write(
         `SA83 burst outcomes: ${JSON.stringify(
           codes.reduce<Record<string, number>>((m, c) => ({ ...m, [c]: (m[c] ?? 0) + 1 }), {}),
