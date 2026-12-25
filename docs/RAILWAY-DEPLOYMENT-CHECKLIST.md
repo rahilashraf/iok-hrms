@@ -3,7 +3,7 @@
 **Status: PREPARED, NOT EXECUTED.**
 
 - Nothing has been provisioned and nothing is spent.
-- Provisioning requires the Owner's explicit Railway expenditure approval.
+- The spending-control targets are approved (Owner, 2026-12-25, item 14: US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures them). Provisioning and deployment still require the Owner's separate explicit authorization (item 16, open).
 - [`DEPLOYMENT.md`](DEPLOYMENT.md) remains the runbook (topology, configuration, checks D-1 to D-16). This checklist puts those steps in order for one Railway deployment.
 
 **The deployment is used twice:**
@@ -19,9 +19,29 @@ Record every step with its date, the operator and the result. Never paste a secr
 
 ## 0. Before provisioning (all required)
 
+**Owner decisions recorded 2026-12-25** (OWNER-DECISION-PACKAGE.md; DECISIONS.md "Owner decision package approvals"). A recorded decision is a prerequisite met; it is **not** a completed technical verification and does **not** pass any gate.
+
+| Decided prerequisite (approved 2026-12-25)                                                                               | What still has to happen                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| 1. TF1/TF2 closed by Owner decision (PR #74)                                                                             | Nothing for TF1/TF2; P4-R5 also needs TF3 complete                                                      |
+| 2. TF3/B13-5: three residuals accepted                                                                                   | PR #83 merge (separate authorization) and D-14 verified on the deployment                               |
+| 3. TF4 deferred; API enforcement retained; residual risk recorded                                                        | None before launch                                                                                      |
+| 4. TF5/E11 remediation procedure approved; not applicable to the fresh production database                               | None before launch                                                                                      |
+| 5. TF6/E8 option A for the initial deployment                                                                            | Production migration verification and the recovery drill (§2, §3) are still required                    |
+| 6. P4-R1 interim retention statement (interim, not permanent)                                                            | Formal records policy later                                                                             |
+| 7. P4-R3/F3 (4) privacy sign-off for adults, TIMED only, no minors or volunteers in attendance; IDs grant no eligibility | Re-review before any scope expansion                                                                    |
+| 9. Kiosk runbook approved (KIOSK-SECURITY, KIOSK-TABLET-VERIFICATION)                                                    | Align with PR #90; physical tablet checks T1–T12 still mandatory (§3, §6)                               |
+| 11. IP-4 drift rule option A (1.2 ×, 7.5-minute windows), fixed before the release run                                   | The release-commit runs (0.3)                                                                           |
+| 14. Option D spending-control targets                                                                                    | Owner sets them (0.1)                                                                                   |
+| 15. RPO 24 h, RTO 4 h, paper in parallel                                                                                 | Verified by the recovery drill; reassessed before paper stops                                           |
+| 20. Phases 1 and 2 formally accepted                                                                                     | Employee ID still mandatory before deployment (0.7); untested functionality is not classified as passed |
+| 21. Go-live gates G1–G10, criteria O1–O7 and accuracy requirements approved as criteria                                  | Each gate still needs its evidence or an authorized disposition                                         |
+
+**Still open (not decided):** item 8 (IOK egress IPs, 0.5), item 10 (MacBook release runs, 0.3), items 12–13 (remaining PR merges, 0.2 and 0.7), item 16 (provisioning and deployment authorization), item 17 (release-window administrator), item 18 (Owners, authorized personnel, second schedule publisher, 0.4), item 19 (Program record names, §6), item 22 (physical tablet verification, §3 and §6).
+
 | #   | Item                                                                                                                                                                                                                                                                                                                                                    | Done |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2)                                                                                                                                                                                                                                                                        |      |
+| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2). **Decided 2026-12-25 (item 14): Option D approved as targets.** Still to do: the Owner sets the US$15 alert and US$25 hard limit on the usage page and confirms whether the limit counts gross usage                                                                  |      |
 | 0.2 | Release commit on `main` with all four CI checks green; local regression passed twice; Draft PRs for B2, B3 and the B6 tests merged by Owner authorization                                                                                                                                                                                              |      |
 | 0.3 | Initial-release performance runs passed on the Owner's MacBook against the release commit, with machine conditions recorded: three consecutive passing runs per IP-1 to IP-3 spec and one 30-minute IP-4 run (Owner decision 2026-12-25), or the Owner has decided how to proceed. Full-scale benchmark qualification is deferred and not required here |      |
 | 0.4 | Two Owners available with authenticator phones; offline escrow ready for two secrets (sealed envelope or safe), separate from backups                                                                                                                                                                                                                   |      |
@@ -29,7 +49,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 | 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                                                                                                                                                                                                                            |      |
 | 0.7 | Employee ID PR (`feat/employee-id`) merged by Owner authorization, so the release commit requires the manually entered employee ID at profile creation (§6). **Not merged yet**: until it is, the employee ID steps in §3 and §6 cannot be run                                                                                                          |      |
 
-## 1. Proposed configuration (pending approval)
+## 1. Configuration (spending controls approved 2026-12-25; provisioning not authorized)
 
 ### 1.1 Plan and services
 
@@ -46,7 +66,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 
 <!-- spending-controls: begin (kept word-for-word identical in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2 and INITIAL-DEPLOYMENT-PLAN.md §10.3) -->
 
-**NOT APPROVED.** Option D below ($15 email alert, $25 hard limit) is the Owner's proposed configuration (2026-12-25). It, and every other option, still needs the Owner's explicit expenditure and deployment authorization before anything is provisioned. Any alert or hard limit above Option D needs the Owner's explicit approval. The earlier $15 alert with a $40 hard limit is not approved.
+**APPROVED as spending-control targets (Owner, 2026-12-25, decision package item 14).** Option D: on the existing Hobby plan, a **US$15 email alert** and a **US$25 hard limit** on Compute Usage; **no plan upgrade**. The Owner configures the billing controls personally. This approval is **not** an authorization to provision, deploy, run paid testing or add infrastructure: provisioning and deployment (item 16) remain open. Development and testing stay at $0. Any alert or hard limit above Option D, and any later raise of the limit, needs the Owner's explicit approval. Options A, B and C are not approved.
 
 **Verified facts** (Railway pricing and cost-control documentation, retrieved 2026-12-25):
 
@@ -56,16 +76,28 @@ Record every step with its date, the operator and the result. Never paste a secr
   - Free: apps sleep when idle. That is unsuitable for kiosks and the attendance jobs.
 - **Resource prices:** RAM $10 per GB-month; CPU $20 per vCPU-month; volume storage $0.15 per GB-month; egress $0.05 per GB.
 - **What is not charged, or charged incrementally:** builds are free. Backups are billed like volumes, on their incremental size only.
-- **Usage limits.** An email alert and a hard limit are set separately.
-  - The hard limit is optional; when set, its minimum is $10.
-  - Railway emails at 75%, 90% and 100% of the hard limit.
+- **Usage limits** (re-read 2026-12-25 for decision item 14: <https://docs.railway.com/pricing/cost-control>, <https://docs.railway.com/pricing/plans>).
+  - Set on the Workspace Usage page ("Set Usage Limits"), by a workspace admin, or with `railway usage limit set`. An email alert ("soft limit") and a hard limit are set separately.
+  - Limits apply per billing cycle and are tracked **separately for Compute Usage and Agent Usage**. Compute Usage covers CPU, memory, storage and network egress of the services: the Option D figures apply to Compute Usage. Agent Usage (Railway's built-in LLM agent) has its own hard limit, by default $5 on Hobby; reaching it disables only the agent, never the services. IOK does not use the agent.
+  - The email alert only notifies: "Your resources will remain unaffected."
+  - The hard limit is optional; when set, its minimum is $10. Railway emails at 75%, 90% and 100% of the hard limit.
+  - **Subscription versus usage.** The Hobby subscription is $5 a month and "goes towards your usage-costs": the bill is $5 when usage is $5 or less, otherwise $5 plus the usage above $5 (Railway's example: $7 of usage is a $7 bill). The documentation describes the limits as limits on resource usage, not on the invoice. **Not stated:** whether the hard limit is compared with gross usage or with usage after the $5 included amount. **Safe assumption until checked on the usage page:** the worst-case invoice is $25 if the limit counts gross usage, and at most $30 ($5 subscription plus $25) if it counts usage after the included amount; plan for $30 before tax and card fees. Taxes and card fees are not part of either.
 - **Reaching the hard limit.**
-  - **All workloads are taken offline.** Inferred from that: the database stops too, and so does production attendance. The kiosks cannot record, and administrators cannot sign in.
-  - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually.
+  - **All workloads are taken offline** ("we will shut down your workloads"). Inferred from that: the database stops too, and so does production attendance. The kiosks cannot record, and administrators cannot sign in.
+  - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually from the deployment's menu. Otherwise Railway "will try to automatically restart" them at the next billing cycle.
   - Railway itself calls setting a hard limit "a possibly destructive action".
+  - **Not stated:** whether volumes (the PostgreSQL data) and backups are kept while workloads are offline. The documentation speaks only of shutting down workloads, not of deleting data. **Safe assumption:** treat a hard-limit shutdown as an outage, not as data loss, but verify on the deployment that the database comes back with its data after any such event (row counts and the latest attendance record), and use the restore procedure if it does not.
+
+**Operational consequences of reaching the US$25 hard limit, and what to do:**
+
+1. The 75% ($18.75) and 90% ($22.50) emails come first: an Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
+2. If the limit is reached, production attendance is offline: kiosks and the web app stop. Staff use the **paper attendance procedure**; records are entered later through audited manual entry.
+3. The limit is raised (or the anomaly removed and the limit kept) **only with the Owner's explicit approval**, and the Owner changes it personally. Services then redeploy automatically; verify that the API, web and database are up and that the latest attendance record is present, then resume kiosk use.
+4. The event, its cause and the new limit are recorded in the operations log.
+
 - **Replica limits.** These cap the CPU and memory of each service. Railway documents that limits set too low "will cause your service to crash". Expected, but not documented: the service restarts and the other services keep running.
 
-**Owner preference (2026-12-25):** Hobby in US East, subject to final expenditure and deployment authorization. The Owner already has an active Hobby subscription: no plan is purchased or upgraded. Option D is retained as the proposed configuration. Nothing is provisioned.
+**Owner preference (2026-12-25):** Hobby in US East, subject to the deployment authorization (item 16, open). The Owner already has an active Hobby subscription: no plan is purchased or upgraded. Option D is approved as the spending-control target (item 14). Nothing is provisioned.
 
 **Estimated monthly usage** (US dollars; three services, no extras). Railway bills measured usage, not the limits. These are estimates, not a quote.
 
@@ -130,16 +162,16 @@ The memory figures come from local measurement: during the local browser regress
   - The performance gates themselves run on the Owner's MacBook (conditions recorded) and are not changed.
 - **Billing timing.**
   - The limit applies per billing cycle, which starts when the plan is subscribed. Railway restarts workloads at the next cycle.
-  - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated**; it is checked on the usage page at provisioning.
+  - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated** (see "Subscription versus usage" above); the Owner checks it on the usage page when setting the limits.
 
-**Recommendation (proposal):** Option **D** is acceptable for the initial pilot on these conditions:
+**Approved (Owner, 2026-12-25): Option D**, operated on these conditions:
 
 1. the alerts go to an inbox an Owner reads daily;
 2. an Owner can raise the limit the same day; services then redeploy automatically;
 3. usage is reviewed on Railway's usage page daily in the first week. Then the limit is set to at least 2.5 times the observed monthly run-rate if that exceeds $25;
 4. the paper procedure, in parallel for at least the first two weeks, covers any outage.
 
-**Option B** ($100 limit) remains the lower-outage-risk choice if any condition cannot be met.
+If any condition cannot be met, the Owner decides whether to change the limit; Option B ($100) was the lower-outage-risk alternative and is not approved.
 
 **Under every option:**
 
