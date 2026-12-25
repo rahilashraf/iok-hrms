@@ -103,7 +103,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 
 **12. PR #89 (capture and preview performance)**
 
-- Reduces the capture lock statements from 17 to 14 and preview statements by 27%. Independent review in progress.
+- Reduces the capture lock statements from 17 to 14 and preview statements by 27%. Independent review (2026-12-25): no blockers; its one test gap (per-Person overlap authorizations in the shared preview cache) was closed with a test that fails under the mutation (head `c5da558`).
 - **Recommendation: merge before the release commit if the review finds no blockers**, because IP-1 is marginal.
 
 ## Part E. Merges, spending and deployment
