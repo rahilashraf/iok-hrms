@@ -125,7 +125,8 @@ export const envSchema = z
     RATE_LIMIT_WINDOW_MS: boundedInt(1000, 3_600_000, 60_000),
     RATE_LIMIT_MAX: boundedInt(1, 100_000, 300),
     // P38C-L2: per-user, per-route limit of the expensive previews (schedule impact, move-future-
-    // duties preview, attendance recalculation preview). Values PENDING Owner decision.
+    // duties preview, attendance recalculation preview). Values approved by the Owner on
+    // 2026-12-25: 10 per 60 s and 1 in progress (the defaults).
     PREVIEW_RATE_LIMIT_MAX: boundedInt(1, 1000, 10).describe(
       'Requests per user per preview route per PREVIEW_RATE_LIMIT_WINDOW_MS (P38C-L2; proposed 10, pending the Owner).',
     ),

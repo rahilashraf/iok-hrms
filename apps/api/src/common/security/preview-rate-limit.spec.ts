@@ -87,4 +87,25 @@ describe('PreviewRateLimit (P38C-L2)', () => {
     expect(limit.running).toBe(0);
     await expect(limit.run(auth('a'), 'moveFutureDutiesPreview', ok)).resolves.toBe('done');
   });
+
+  it('does not use the window for a request refused by the concurrency cap', async () => {
+    const limit = limiter(new ManualClock(), 2);
+    let release!: () => void;
+    const held = limit.run(
+      auth('a'),
+      'moveFutureDutiesPreview',
+      () => new Promise<string>((resolve) => (release = () => resolve('held'))),
+    );
+    // Three refusals while the first is running: none of them counts against the window of 2.
+    for (let i = 0; i < 3; i += 1) {
+      const busy = await refusal(limit.run(auth('a'), 'moveFutureDutiesPreview', ok));
+      expect(busy.headers).toEqual({ 'Retry-After': '1' });
+    }
+    release();
+    await expect(held).resolves.toBe('held');
+    // The second admitted request of the window still runs; only the third is refused by the window.
+    await expect(limit.run(auth('a'), 'moveFutureDutiesPreview', ok)).resolves.toBe('done');
+    const windowFull = await refusal(limit.run(auth('a'), 'moveFutureDutiesPreview', ok));
+    expect(windowFull.headers).toEqual({ 'Retry-After': '60' });
+  });
 });

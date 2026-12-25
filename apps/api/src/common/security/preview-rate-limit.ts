@@ -6,10 +6,14 @@ import { AppException } from '../errors/app-exception.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
 
 /**
- * The expensive previews limited per user and per route (P38C-L2). Each one either takes the
- * organization-wide exclusive access lock, or runs a dry run of the write it previews:
+ * The expensive previews limited per user and per route (P38C-L2). The criterion is the cost of
+ * one request: the move and recalculation previews take an organization-wide lock and dry-run
+ * the write they preview; the workforce impact preview takes no lock (plain reads) but is limited
+ * as the P38C-L2 register names it, because it is called once per assignment and reloaded on
+ * every 409 while an engagement or assignment ends:
  *
- * - `scheduleImpact`: `GET /assignments/:id/schedule-impact` (the workforce impact preview);
+ * - `scheduleImpact`: `GET /assignments/:id/schedule-impact` (the workforce impact preview; reads,
+ *   no lock);
  * - `moveFutureDutiesPreview`: `GET /schedules/assignments/:id/move-future-duties/preview`
  *   (the move itself under the exclusive access lock, always rolled back);
  * - `attendanceRecalculationPreview`: `POST /attendance/recalculations/preview` (a dry-run
@@ -33,10 +37,15 @@ export type PreviewRoute = (typeof PREVIEW_ROUTES)[number];
  * 2. at most `concurrency` requests per user per route in progress at once.
  *
  * Keyed by the authenticated user's id, never the client IP. It runs in the route handler, after
- * authentication, authorization and request validation, and before the service is called, so a
- * refused request takes no lock and writes nothing. Counters live in process memory, like every
+ * authentication, the route's permission guard and request validation, and before the service
+ * (which performs the resource-scope and MFA checks), so a refused request takes no lock and
+ * writes nothing. An out-of-scope 404/403 therefore counts against the window, and an over-limit
+ * caller sees 429 before any scope check; the 429 never depends on the resource id. A request
+ * refused by the concurrency cap does not consume the window. The slot is held until the work
+ * settles, even after a client disconnect, so `Retry-After: 1` may repeat for as long as the
+ * running preview's transaction timeout (about 60 s for the move preview). Counters live in process memory, like every
  * other limiter (one API instance is a deployment requirement, docs/SECURITY-OPERATIONS.md).
- * The values are an Owner policy decision (PENDING); the defaults are proposals.
+ * Values approved by the Owner on 2026-12-25: 10 per user per route per 60 s, 1 in progress.
  */
 @Injectable()
 export class PreviewRateLimit {
@@ -56,18 +65,19 @@ export class PreviewRateLimit {
   /** Admits the request (or throws `429 RATE_LIMITED`), runs `work`, then releases the slot. */
   async run<T>(auth: AuthContext, route: PreviewRoute, work: () => Promise<T>): Promise<T> {
     const key = `${route}:${auth.user.id}`;
-    const decision = this.window.hit(key);
-    if (!decision.allowed) {
-      throw new AppException('RATE_LIMITED', {
-        detail: 'Too many previews. Please wait before trying again.',
-        headers: { 'Retry-After': String(decision.resetSeconds) },
-      });
-    }
+    // Concurrency first: a request refused because one is still running does not use the window.
     const running = this.inFlight.get(key) ?? 0;
     if (running >= this.concurrency) {
       throw new AppException('RATE_LIMITED', {
         detail: 'A preview is already running. Please wait for it to finish.',
         headers: { 'Retry-After': '1' },
+      });
+    }
+    const decision = this.window.hit(key);
+    if (!decision.allowed) {
+      throw new AppException('RATE_LIMITED', {
+        detail: 'Too many previews. Please wait before trying again.',
+        headers: { 'Retry-After': String(decision.resetSeconds) },
       });
     }
     this.inFlight.set(key, running + 1);

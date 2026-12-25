@@ -45,28 +45,43 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 
 ## Rate limiting
 
-| Limit                        | Default                                                                                | Key                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Global API requests          | 300 per minute                                                                         | client IP                                             |
-| Sign-in attempts             | 50 per IP and 10 per account per 15 min                                                | client IP; normalized email (also for unknown emails) |
-| Progressive lockout          | 5 failures → 60 s, doubling to 30 min max; never permanent                             | account                                               |
-| MFA codes                    | 5 attempts per challenge; failures feed the lockout                                    | challenge, account                                    |
-| One-time-link endpoints      | 30 per IP per sign-in window                                                           | client IP                                             |
-| Expensive previews (P38C-L2) | 10 per user per route per minute, 1 in progress per user per route (**PENDING Owner**) | authenticated user id and route                       |
+| Limit                        | Default                                                                                        | Key                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Global API requests          | 300 per minute                                                                                 | client IP                                             |
+| Sign-in attempts             | 50 per IP and 10 per account per 15 min                                                        | client IP; normalized email (also for unknown emails) |
+| Progressive lockout          | 5 failures → 60 s, doubling to 30 min max; never permanent                                     | account                                               |
+| MFA codes                    | 5 attempts per challenge; failures feed the lockout                                            | challenge, account                                    |
+| One-time-link endpoints      | 30 per IP per sign-in window                                                                   | client IP                                             |
+| Expensive previews (P38C-L2) | 10 per user per route per minute, 1 in progress per user per route (Owner-approved 2026-12-25) | authenticated user id and route                       |
 
-**Expensive previews (P38C-L2).** `GET /assignments/:id/schedule-impact`,
-`GET /schedules/assignments/:id/move-future-duties/preview` (the move itself under the
-organization-wide exclusive access lock, rolled back) and `POST /attendance/recalculations/preview`
-(a dry-run derivation under the recalculation lock) are limited per authenticated user and per
+**Expensive previews (P38C-L2).** Three previews are limited per authenticated user and per
 route: `PREVIEW_RATE_LIMIT_MAX` requests per `PREVIEW_RATE_LIMIT_WINDOW_MS`, and at most
-`PREVIEW_CONCURRENCY_MAX` in progress. The check runs after authentication, authorization and
-validation and before the service, so a refused request takes no lock and writes nothing. A
-refusal is the usual `429 RATE_LIMITED` problem with `Retry-After` (the window's remaining seconds,
-or 1 when a preview of the same user and route is still running). The corresponding commits
+`PREVIEW_CONCURRENCY_MAX` in progress.
+
+- `GET /schedules/assignments/:id/move-future-duties/preview`: the move itself under the
+  organization-wide exclusive access lock, rolled back;
+- `POST /attendance/recalculations/preview`: a dry-run derivation under the recalculation lock;
+- `GET /assignments/:id/schedule-impact`: plain reads with **no** lock. It is limited because the
+  P38C-L2 register names it and because it is requested once per assignment, and again on every
+  409, while an engagement or assignment ends.
+
+The check runs after authentication, the route's permission guard and request validation, and
+before the service. The service then performs the resource-scope and MFA checks, so an
+out-of-scope 404 or 403 counts against the window, and an over-limit caller receives 429 before
+any scope check (the 429 never depends on the resource id). A refused request takes no lock and
+writes nothing. A request refused by the concurrency cap does not consume the window. A refusal
+is the usual `429 RATE_LIMITED` problem with `Retry-After`: the window's remaining seconds, or 1
+when a preview of the same user and route is still running. The running preview holds its slot
+until its work settles, even after the client disconnects, so `Retry-After: 1` can repeat for up
+to the preview's transaction timeout (about 60 s for the move preview). The corresponding commits
 (`POST …/move-future-duties`, `POST /attendance/recalculations`) and every other route keep only
-the global limit. The values (10 per minute, 1 at a time) are proposals; **the Owner sets them
-(PENDING)**. The publication preview (`GET /schedules/publications/preview`) is a plain read with
-no lock and is not included.
+the global limit.
+
+**Values: Owner-approved on 2026-12-25:** 10 requests per 60 seconds and 1 in progress, per user
+and per route (the defaults). **Not limited, pending an Owner decision:** the publication preview
+(`GET /schedules/publications/preview`) is also a plain read with no lock, but can cover up to 93
+days of a Program with eligibility findings. It stays under the global limit only, unless the
+Owner decides to add it (a one-line change).
 
 - **In memory, per instance.** These counters live in the memory of each API process. **With
   more than one API instance, each has its own counters.** The effective limits then multiply
