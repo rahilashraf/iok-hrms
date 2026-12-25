@@ -154,3 +154,66 @@ After the last wording edit, the script was run once more in full mode (`run5.ou
 - **Link expiry was not waited out.** Expiry is checked by the application's existing reset code (`findUsable`); `link_minutes` bounds were tested.
 - **The Person-linked Owner case is refused, not supported** (a design choice; see docs/BACKUP-RECOVERY.md §6a (d)).
 - **Clean-up:** the API was stopped. `iok_breakglass_test` and both clone DBs were dropped (0 `iok_breakglass%` databases remain). The worktree `/home/user/wt/bg` was removed. Temporary env, state and link files were deleted. The script copy put into the container's `/tmp` for the pty test was removed.
+
+### Second rehearsal: Break-glass re-rehearsal under the PR #83 role layout (O-SA1), 2026-12-25
+
+- **Code:** main `f1b3754dd22565dd1df84742e732f11c75e57de0` (PR #83 merged), detached disposable worktree `/home/user/wt/bg2` (removed afterwards). `pnpm install --frozen-lockfile`, `pnpm prepare:codegen`, `pnpm --filter @iok/api build`.
+- **Break-glass files:** `ops/break-glass/owner-recovery.sql` and `lookup.sql` copied unchanged from branch `docs/initial-deployment-plan` (`/home/user/wt/b1`, not modified).
+- **Database:** container `iok-b3-pg` (PostgreSQL 17.12, 127.0.0.1:5440), new DB `iok_bg2_test` owned by the superuser (as on Railway). Roles `bg2_owner` (stands in for `iok_owner`) and `bg2_app` (`iok_app`), created by `database-roles.sql` itself (`-v owner_role=bg2_owner -v app_role=bg2_app`). Host psql 16.15. All dropped at the end. `iok-pg17`/5433 not touched. Synthetic data only; $0; local only (not CI, not production).
+- **Secrets:** passwords set as SCRAM verifiers only (as `\password` does), held in a 0600 PGPASSFILE / env vars, never on a command line or printed; deleted at the end. Reset token redacted from all saved evidence (`evidence-roles/`).
+
+### 1. Production layout set-up (DEPLOYMENT.md §4 order) — PASS
+
+1. superuser: `psql -v owner_role=bg2_owner -v app_role=bg2_app -f apps/api/prisma/roles/database-roles.sql` → exit 0, created `bg2_owner` NOLOGIN/no password, `bg2_app` LOGIN/no password.
+2. superuser: runtime password set (SCRAM verifier).
+3. superuser: owner password set, `owner-login.sql -v window=open` → `bg2_owner` LOGIN, VALID UNTIL +120 min.
+4. migrate job, verbatim start command from DEPLOYMENT §4 with `MIGRATION_DATABASE_URL` = owner URL and no `DATABASE_URL` → 60 migrations applied, `db:runtime-narrowing` "Script executed successfully", exit 0. `audit_events` already `bg2_app=ar/bg2_owner`, `_prisma_migrations` no app entry, before any admin step.
+5. superuser: `owner-login.sql -v window=close` → NOLOGIN, no password.
+6. superuser: `database-roles.sql` (owner_window=closed) → exit 0 (closing checks passed).
+
+### 2. Application as the runtime role only — PASS
+
+- API `node dist/main.js` with `DATABASE_URL` = `bg2_app` (no owner/superuser URL in its env). Ready 200.
+- `node dist/cli/iok-cli.js bootstrap-owner --email owner@example.test --name "Synthetic Owner" --operator "rehearsal operator" --output <0600 file>` with the API's env (runtime role) → exit 0. **The CLI works under the runtime role.**
+- Driver `setup` 12/12 PASS: activation, forced ENROLL, TOTP + 10 codes, 3 Owner sessions (one via a recovery code), 1 open challenge, 1 failed sign-in; synthetic Admin invited, activated, TOTP enrolled, session open.
+
+### 3. Total loss, full mode as the SUPERUSER — PASS
+
+- `lookup.sql` (superuser) → 1 Owner row, ACTIVE, PASSWORD_SET, unlinked, 1 authenticator, 9 codes, 3 sessions.
+- `psql -X -v target_email=… -v target_user_id=… -v reason=… -v operator=… -v mode=full -v app_url=http://localhost:3000 -f owner-recovery.sql` → exit 0, `BREAK-GLASS COMMITTED`, `mode=full authenticators=1 recovery_codes=9 challenges=1 sessions=3 superseded_resets=0 active_owners=1`. **The owner role stayed NOLOGIN throughout; no release window is needed.**
+- DB right after: `access_md5` and `others_md5` unchanged (roles, grants, invitations, the Admin's account/sessions/factors byte-identical); Owner RESET_REQUIRED, 0 factors/codes/challenges/sessions, 1 pending reset; audit +1 (actor CLI, `databaseUser=iok` i.e. the superuser, `created_xid` stamped by the owner-owned trigger).
+- Privilege/ownership snapshot (every object in `public`, role attributes, memberships, ACLs, audit triggers, presets): identical before and after.
+- Driver `afterFull` 21/21 PASS: old sessions/password/open challenge refused; link verifies via the API (`/password-reset/verify` 200), old password refused as new, new password set, link single-use; sign-in forces ENROLL; old TOTP/recovery code refused; re-enrolled (10 codes), session MFA-verified; **break-glass audit row visible in `GET /audit/events` to the Owner (served by the runtime role)**; codes regenerated, old set refused, new works; normal sign-in works; Admin's existing session and password+TOTP sign-in unaffected.
+
+### 4. After break-glass: role script + D-14 — PASS
+
+- `database-roles.sql` re-applied (closed window) → exit 0, output identical to the post-migration run; privilege snapshot identical to the baseline (sorted, 122 lines, same md5).
+- D-14: `\du bg2_app` = `No inheritance` only; `\du bg2_owner` = `Cannot login` (+ the expired-window VALID UNTIL); `rolcanlogin=f`, no password; `\dp audit_events` = `bg2_owner=arwdDxtm/bg2_owner, bg2_app=ar/bg2_owner`; `\dp _prisma_migrations` no app entry; DB ACL `{iok=CTc/iok,bg2_owner=Cc/iok,bg2_app=c/iok}` (no PUBLIC CONNECT, no T for either role); no presets; app owns 0 objects; `has_table_privilege` app on audit_events = INSERT,SELECT only; on `_prisma_migrations` none.
+- As `bg2_app`: DISABLE TRIGGER (`must be owner`), TRUNCATE / UPDATE / DELETE of the break-glass audit row (`permission denied for table audit_events`), CREATE TEMP TABLE (`permission denied to create temporary tables`), system-role change with `iok.allow_system_role_change` (`can only be changed by a migration`, DETAIL owner-only), SELECT `_prisma_migrations` (denied) — all refused. SELECT of the break-glass rows and an INSERT (rolled back) succeed.
+- D-15 `t|0`, D-16 `148|0|{}|0|{}|{}|…` as the runtime role (expected values).
+- `prisma migrate status` (superuser) "Database schema is up to date".
+
+### 5. mfa_only and negatives — PASS
+
+- Negative, wrong user id (Owner email + Admin id): exit 3, `target_email and target_user_id identify different accounts`. Extra: Admin as target: `does not hold an active, organization-wide Owner grant`. Extra (layout-specific): script run as `bg2_app`: `run as a PostgreSQL superuser (current user bg2_app is not one)`. Data and privilege snapshots unchanged after all three.
+- mfa_only (superuser): exit 0, `authenticators=1 recovery_codes=9 challenges=0 sessions=3`; password unchanged (`password_credentials.changed_at` same), PASSWORD_SET; privileges unchanged. Driver `afterMfaOnly` 7/7 PASS (after an API restart, see below). Two break-glass rows readable by the runtime role. Role script re-applied again → exit 0, privileges = baseline, D-14 output identical.
+
+### Differences from the single-role rehearsal
+
+- Owner/Admin flows and results are the same; the script needed **no change** under the role layout.
+- New facts established: the script runs with the owner role NOLOGIN (no release window, no owner credential); it changes no grant, ownership, role attribute, membership or preset (role script closing checks and D-14 still pass, snapshot identical); the superuser-written audit row is append-only to the runtime role (SELECT/INSERT only) and is visible in the audit viewer; the runtime role cannot run the script (superuser guard); `bootstrap-owner` works with the runtime role's `DATABASE_URL`.
+- Note: the runtime role can run `lookup.sql` (it only SELECTs tables the API already reads). Harmless; the procedure still says to run it as the superuser.
+
+### Rehearsal artifacts (not procedure failures)
+
+- First `afterMfaOnly` attempt: `429 RATE_LIMITED` on the Owner sign-in (in-memory per-account limit 10/15 min, used up by the rehearsal's own sign-ins; same artifact as the single-role rehearsal). API restarted, re-run 7/7 PASS.
+- Host psql 16 cannot run `\l` against PG 17 (`daticulocale`); `pg_database.datacl` was queried instead. Production psql must be ≥ the server major for `\l` in D-14 (operator tooling note, not a procedure change).
+- First D-14 INSERT probe failed on `audit_events_actor_check` (my probe lacked `actor_label`); privilege was granted; corrected probe succeeded.
+
+### Leakage
+
+- Reset token: 0 hits in API logs and the PostgreSQL container log; no `token=` in API logs. Runtime password: 0 hits in the container log (`log_statement=none`).
+
+### Clean-up
+
+- DB `iok_bg2_test` and roles `bg2_owner`, `bg2_app` dropped (none left). API stopped. Secret files (pgpass, passwords, MFA key, driver state, raw run output) deleted. Worktree removed.

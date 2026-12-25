@@ -553,7 +553,7 @@ Both modes write one audit row in the same transaction:
 
 1. In-app recovery is impossible: §6a (b) and (c) do not apply, or the recovery codes are almost used up. If a second Owner exists, that Owner uses `POST /users/:id/mfa/reset` or `POST /password-resets` instead.
 2. A break-glass window is declared and written down: date, time, reason, operator.
-3. The administrator has Railway access to the project and a local `psql` (client 10 or later). The administrator has `ops/break-glass/owner-recovery.sql` and `ops/break-glass/lookup.sql` from the reviewed repository revision, not a copy from chat or email.
+3. The administrator has Railway access to the project and a local `psql` at least as new as the server (17; an older client cannot run `\l` for D-14). The administrator has `ops/break-glass/owner-recovery.sql` and `ops/break-glass/lookup.sql` from the reviewed repository revision, not a copy from chat or email.
 4. Take a fresh backup first (§3). This is optional for the MFA-only case but recommended.
 5. The API can keep running. Kiosk attendance does not depend on the Owner account.
 
@@ -615,7 +615,7 @@ Keep this with the release records, and show it to the IOK officer at the next q
 - **No separation of duties.** One administrator resets both password and MFA. That is inherent in the single-administrator model (O-SA2) and is mitigated by the audit row, the written record and the quarterly review. The Railway superuser remains the ultimate recovery root.
 - **The lost MFA encryption key is a different incident** (§4). This procedure does not touch the key. After a key loss with no escrow, `mfa_only` lets the Owner re-enroll, but every other enrolled person still needs an MFA reset.
 - **The audit action is not in the contracts `AUDIT_ACTIONS` filter list.** The API accepts any well-formed action, so the viewer shows and filters the row. Adding the action to the catalogue is a small follow-up code change.
-- **Rehearsed only locally**: PostgreSQL 17 in Docker, and a single database role that migrated and ran the API (not the PR #83 production role layout). Railway connectivity, the superuser identity and the production role layout must be confirmed at the first production drill.
+- **Rehearsed only locally**, twice: PostgreSQL 17 in Docker, first with a single database role, then (main `f1b3754`) under the PR #83 production role layout (runtime and owner roles, owner window closed, API as the runtime role); the second run showed the procedure changes no grant, ownership, role attribute or setting, and the role script and D-14 checks pass unchanged afterwards (docs/phase-4/BREAK-GLASS-REHEARSAL.md). Railway connectivity and the superuser identity must be confirmed at the first production drill.
 - **No automation** (deferred to January 15, 2027). The input checks, the single transaction and the printed audit id are the controls.
 
 **O-SA1, DECIDED 2026-12-25:** a minimum viable manual procedure (d) is documented and rehearsed before go-live; additional scripting and automation by January 15, 2027, provided the initial procedure is sufficient and verified. Recovery capability, credential security, the prevention controls (a) and the recovery drill are not deferred. The Railway superuser remains the ultimate recovery root, and kiosk attendance does not depend on the Owner account. **Production confirmation:** the Railway connection, the superuser identity and the PR #83 role layout are confirmed at the first production recovery drill.
