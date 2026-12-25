@@ -195,6 +195,7 @@ export const AUDIT_ACTION_LABEL: Readonly<Record<string, string>> = {
   'organization.work_location.reactivated': 'Work location reactivated',
   'organization.program_location.linked': 'Program linked to a work location',
   'organization.program_location.ended': 'Program work-location link ended',
+  'schedule.busy.disclosed': 'Busy time in another program shown',
   'workforce.person.created': 'Person created',
   'workforce.person.updated': 'Person changed',
   'workforce.person.age_reclassified': 'Person age category changed',

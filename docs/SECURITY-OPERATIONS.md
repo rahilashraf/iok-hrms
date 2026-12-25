@@ -234,6 +234,11 @@ needs organization-wide `workforce.read_protected`, and own protected-detail rea
 Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
 weekly audit review.
 
+In the same review, look for repeated `schedule.busy.disclosed` events (Phase 3 D-5) by one actor
+for the same Person (`subjectId` or `details.personIds`), especially next to
+`schedule.occurrence.created` and `schedule.occurrence.cancelled` events for that Person in a
+short window: the create, read, cancel probing pattern of P33-14.
+
 **A1 (account takeover by recovery) is enforced closed** by decision B13-6 (2026-11-08). Password
 reset, MFA reset, reactivation, invitation reissue and a new invitation for a pending account
 linked to a Person need organization-wide `workforce.read_protected`.

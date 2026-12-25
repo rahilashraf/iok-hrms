@@ -55,10 +55,17 @@ import {
   type DutyFacts,
   eligibilityView,
   type SubstituteAssessment,
+  type SubstituteConflicts,
   substituteConflicts,
   substituteFacts,
   type SubstituteFacts,
 } from './coverage-substitute.js';
+import {
+  type BusyDisclosureView,
+  BusyTally,
+  hiddenCommitments,
+  recordBusyDisclosure,
+} from './busy-disclosure.js';
 import { enforcementActive } from './eligibility.js';
 import {
   type ScheduleAccess,
@@ -73,6 +80,16 @@ import { daysBetween } from './wall-time.js';
 
 type Tx = Prisma.TransactionClient;
 type Reader = Tx | PrismaService;
+
+/** D-5: who receives a detailed coverage view, and where its BUSY read audit is written. */
+interface BusyAudit {
+  readonly auth: AuthContext;
+  readonly tx: Tx;
+  readonly view: BusyDisclosureView;
+  readonly context: Record<string, string>;
+  /** The one coverage a coverage response returns (the others are computed, not returned). */
+  readonly onlyCoverageId?: string;
+}
 
 const NOT_FOUND_DUTY = 'No duty with this ID.';
 const NOT_FOUND_REQUEST = 'No coverage request with this ID.';
@@ -546,7 +563,13 @@ export class CoverageService {
               selfPrepared: self,
             },
           );
-          const [view] = await this.views(ctx.tx, ctx, [id], true);
+          const [view] = await this.views(
+            ctx.tx,
+            ctx,
+            [id],
+            true,
+            CoverageService.busyAudit(ctx, 'coverage_request', { requirementId: id }),
+          );
           if (!view) throw new Error('coverage request not created');
           return { status: 201, body: view };
         },
@@ -612,7 +635,13 @@ export class CoverageService {
           reasonCategory: input.reasonCategory,
         },
       );
-      const [view] = await this.views(ctx.tx, ctx, [id], true);
+      const [view] = await this.views(
+        ctx.tx,
+        ctx,
+        [id],
+        true,
+        CoverageService.busyAudit(ctx, 'coverage_request', { requirementId: id }),
+      );
       if (!view) throw new Error('coverage request missing');
       return view;
     });
@@ -693,7 +722,13 @@ export class CoverageService {
           proposedCancelled: proposed.length,
         },
       );
-      const [view] = await this.views(ctx.tx, ctx, [id], true);
+      const [view] = await this.views(
+        ctx.tx,
+        ctx,
+        [id],
+        true,
+        CoverageService.busyAudit(ctx, 'coverage_request', { requirementId: id }),
+      );
       if (!view) throw new Error('coverage request missing');
       return view;
     });
@@ -1106,7 +1141,13 @@ export class CoverageService {
     requirementId: string,
     id: string,
   ): Promise<CoverageAssignment> {
-    const [view] = await this.views(ctx.tx, ctx, [requirementId], true);
+    const [view] = await this.views(
+      ctx.tx,
+      ctx,
+      [requirementId],
+      true,
+      CoverageService.busyAudit(ctx, 'coverage_assignment', { requirementId, coverageId: id }, id),
+    );
     const c = view?.coverage.find((x) => x.id === id);
     if (!c) throw new Error('coverage missing from its request');
     return c;
@@ -1115,6 +1156,22 @@ export class CoverageService {
   // -------------------------------------------------------------------------
   // Views (board, mutation responses)
   // -------------------------------------------------------------------------
+
+  /** D-5: the BUSY read audit of a mutation response's detailed view (in its transaction). */
+  private static busyAudit(
+    ctx: Ctx,
+    view: BusyDisclosureView,
+    context: Record<string, string>,
+    onlyCoverageId?: string,
+  ): BusyAudit {
+    return {
+      auth: ctx.auth,
+      tx: ctx.tx,
+      view,
+      context,
+      ...(onlyCoverageId ? { onlyCoverageId } : {}),
+    };
+  }
 
   /**
    * Request views with their coverage. Working readers (schedules.manage + workforce.read on
@@ -1134,8 +1191,12 @@ export class CoverageService {
     },
     ids: readonly string[],
     detailed: boolean,
+    busy?: BusyAudit,
   ): Promise<CoverageRequirement[]> {
     if (ids.length === 0) return [];
+    // D-5: conflicts are computed only for detailed (mutation) views, which are audited.
+    if (detailed && !busy) throw new Error('a detailed coverage view needs its BUSY audit');
+    const tally = new BusyTally();
     const reqs = await reader.$queryRaw<
       (RequirementRow & {
         local_date: Date;
@@ -1275,6 +1336,10 @@ export class CoverageService {
               endAt: o.end.toISOString(),
               authorized: o.authorized,
             }));
+            const hidden = await hiddenCommitments(reader, a.acc, a.today, found.others);
+            if (!busy?.onlyCoverageId || busy.onlyCoverageId === c.id) {
+              tally.add(sub.personId, found.others.filter((o) => hidden.has(o.id)).length);
+            }
           }
         }
         const status = working ? c.status : (c.published_status ?? c.status);
@@ -1355,6 +1420,9 @@ export class CoverageService {
           : null,
         version: q.version,
       });
+    }
+    if (busy) {
+      await recordBusyDisclosure(this.audit, busy.auth, busy.view, tally, busy.context, busy.tx);
     }
     return out;
   }
@@ -1560,6 +1628,7 @@ export class CoverageService {
     const active = await enforcementActive(this.prisma);
     const assessed = await assessSubstitutes(this.prisma, facts, subs, active);
     const items: CoverageCandidatesResponse['items'] = [];
+    const disclosed: { personId: string; others: SubstituteConflicts['others'] }[] = [];
     for (const x of page) {
       const sub = subs.find((s) => s.assignmentId === x.id);
       const a = assessed.get(x.id);
@@ -1574,6 +1643,7 @@ export class CoverageService {
         end: new Date(interval.end),
         coverageId: null,
       });
+      disclosed.push({ personId: sub.personId, others: found.others });
       items.push({
         assignmentId: sub.assignmentId,
         person: { personId: sub.personId, displayName: sub.displayName },
@@ -1588,6 +1658,19 @@ export class CoverageService {
         })),
       });
     }
+    // D-5 (P33-14): one read-audit event when the page discloses busy time from duties or
+    // coverage the caller cannot read; written before the response is released (fail closed).
+    const hidden = await hiddenCommitments(
+      this.prisma,
+      acc,
+      today,
+      disclosed.flatMap((x) => x.others),
+    );
+    const tally = new BusyTally();
+    for (const x of disclosed) {
+      tally.add(x.personId, x.others.filter((o) => hidden.has(o.id)).length);
+    }
+    await recordBusyDisclosure(this.audit, auth, 'coverage_candidates', tally, { requirementId });
     const last = page[page.length - 1];
     return {
       requirementId,

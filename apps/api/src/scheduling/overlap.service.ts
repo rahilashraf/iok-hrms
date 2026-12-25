@@ -44,6 +44,7 @@ import {
   scheduleVisibleSql,
   scheduleWorkingSql,
 } from './scheduling-access.js';
+import { BusyTally, recordBusyDisclosure } from './busy-disclosure.js';
 import { databaseCause } from './scheduling.service.js';
 import { slotNeedsOrganizationSql } from './slot-management.js';
 import { daysBetween } from './wall-time.js';
@@ -225,6 +226,15 @@ export class OverlapService {
     return out;
   }
 
+  /** D-5: the BUSY sides of projected overlaps, per Person. */
+  static busyTally(overlaps: readonly Overlap[]): BusyTally {
+    const tally = new BusyTally();
+    for (const o of overlaps) {
+      tally.add(o.personId, [o.a, o.b].filter((side) => side.visibility === 'BUSY').length);
+    }
+    return tally;
+  }
+
   // -------------------------------------------------------------------------
   // GET /schedules/overlaps
   // -------------------------------------------------------------------------
@@ -293,6 +303,15 @@ export class OverlapService {
     }
     const page = keyed.slice(0, q.limit);
     const last = page.at(-1);
+    // D-5 (P33-14): one read-audit event when this page discloses BUSY sides; written before
+    // the response is released (fail closed).
+    await recordBusyDisclosure(
+      this.audit,
+      auth,
+      'overlaps',
+      OverlapService.busyTally(page.map((k) => k.o)),
+      { overlapView: q.view },
+    );
     return {
       items: page.map((k) => k.o),
       nextCursor:
@@ -969,6 +988,16 @@ export class OverlapService {
             affectedRows.map((r) => ({ ...r, authorization_id: null })),
             'PUBLISHED',
             access,
+          );
+          // D-5 (P33-14): the affected overlaps can carry BUSY sides; audited in this
+          // transaction (fail closed: no event, no revocation).
+          await recordBusyDisclosure(
+            this.audit,
+            auth,
+            'overlap_revoke',
+            OverlapService.busyTally(affected),
+            { authorizationId: id },
+            tx,
           );
           await this.audit.record(
             {

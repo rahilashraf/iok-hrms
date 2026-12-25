@@ -315,6 +315,31 @@ tables above:
 workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are the
   overlapping portion; `authorizationId` and `differentLocations` are `null` unless both sides
   are visible. `BUSY` is returned only to a caller who manages the visible side (P33-7).
+- **Read audit of BUSY disclosures (D-5, pre-production; no request, response or status
+  change).** When a response carries busy time from a duty or coverage the caller cannot read
+  (`schedules.read` over its assignment with its frozen program, and age protection), the API
+  writes **one** `schedule.busy.disclosed` audit event per request: actor, `subject` the Person
+  when exactly one Person is disclosed, and `details` `{view, persons, busyIntervals, personIds
+(at most 25, sorted), personIdsOmitted}` plus the request's own ids (`overlapView`;
+  `authorizationId`; `requirementId`; `coverageId`). Never times, names, labels, locations, or
+  the hidden records' ids or programs. Routes: `GET /schedules/overlaps` (`BUSY` sides on the
+  returned page, `view: overlaps`), `POST /schedules/overlap-authorizations/:id/revoke`
+  (`BUSY` sides in `affected`, `overlap_revoke`), `GET /schedules/coverage-requirements/:id/candidates`
+  (`coverage_candidates`), and the coverage responses that carry `conflicts`: request create,
+  release and withdraw (`coverage_request`) and coverage create, stage, release and cancel
+  (`coverage_assignment`; only the returned coverage counts), and
+  `GET /schedules/assignments/:id/move-future-duties/preview` (`move_preview`, with `assignmentId`
+  and `toAssignmentId`): a moved duty's `OVERLAP_UNAUTHORIZED` or `OVERLAP_DIFFERENT_LOCATIONS`
+  held reason says the Person is busy at that time in another assignment; each such overlap with
+  a duty or coverage the caller cannot read is one busy interval. **Not audited (Owner D-5 scope
+  decision, 2026-12-25):** counts limited to the changed assignment's own duties (and the
+  coverage it provides) in assignment-change responses: `GET /assignments/:id/schedule-impact`,
+  the `scheduleImpact` of `409 SCHEDULE_IMPACT`, `SCHEDULE_IMPACT_CHANGED` and
+  `ASSIGNMENT_HAS_STARTED_DUTIES`, the resolved Phase 2 change, and the move itself (its response
+  carries no held reasons). In-scope-only and empty results write nothing. **Fail closed:** the
+  event is written before the response is released (in the mutation's transaction where there
+  is one); if it cannot be written the request fails with the generic `500` and nothing is
+  returned or committed. An idempotent replay returns the stored response without a new event.
 - `GET /schedules/overlap-authorizations` filters by `personId`, `assignmentId` and `state`
   (`ACTIVE`, `EXPIRED`, `REVOKED`; P33-10); paginated by `cursor`.
 - `POST /schedules/overlap-authorizations`: `occurrenceIds` (2–50) only for `ONE_TIME`;
@@ -428,7 +453,7 @@ See [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md) §0 (reconciliation) and OPEN-D
 
 - **New:** `GET /schedules/assignments/:id/move-future-duties/preview?toAssignmentId=&fromDate=`.
   - Authorization is the move's own: `schedules.manage` working access to both assignments, the same Person, an ACTIVE destination, and never the caller's own duties (R6). A minor's assignments are hidden (`404`) without age-protection access. Refusals are audited as before.
-  - It is **non-mutating**. It runs the move itself in a transaction, under the same exclusive access lock, and always rolls it back. Nothing is written: no duties, templates, publications, notifications, audit success events or idempotency rows.
+  - It is **non-mutating**. It runs the move itself in a transaction, under the same exclusive access lock, and always rolls it back. Nothing is written: no duties, templates, publications, notifications, audit success events or idempotency rows. The one exception is the D-5 read audit: when a moved duty's `OVERLAP_*` held reason comes from a duty or coverage the caller cannot read, one `schedule.busy.disclosed` event (`view: move_preview`) is written after the rollback and before the response (fail closed; see Batch 3.3, read audit of BUSY disclosures).
   - The response (`moveFutureDutiesPreviewSchema`) contains:
     - the source assignment's `version`, and `templateCutoff` = `max(fromDate − 1, today)`;
     - `canMove`, and `blockers` (`SLOT_DUTY`, `COVERAGE_REQUEST`, `OUTSIDE_DESTINATION`, each with its duty ids);

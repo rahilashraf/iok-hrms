@@ -1317,9 +1317,18 @@ describe('eligibility enforcement (PostgreSQL, scratch database)', () => {
             // Fully parked: pg_locks lists the ungranted request as soon as it is queued, and
             // the backend sets wait_event_type = 'Lock' a moment later, just before sleeping.
             // Wait for both (an observation taken in between is not yet a parked request).
+            // pg_stat_activity.query comes from a backend-status snapshot that is not atomic
+            // with pg_locks or the live wait_event_type: one sample can pair a request already
+            // parked on the lock with the text of its previous statement (the route guard's
+            // grant lookup). Wait until the same sample also shows the lock statement.
             if (
               settled ||
-              (parked.length >= 1 && parked.every((p) => p.wait_event_type === 'Lock'))
+              (parked.length >= 1 &&
+                parked.every(
+                  (p) =>
+                    p.wait_event_type === 'Lock' &&
+                    /pg_advisory_xact_lock(_shared)?\(/.test(p.query),
+                ))
             ) {
               break;
             }
