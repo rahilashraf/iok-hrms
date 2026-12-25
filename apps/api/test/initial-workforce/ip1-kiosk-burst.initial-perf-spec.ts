@@ -24,9 +24,15 @@ import type { TestKiosk } from '../support/kiosk.js';
  * - identify p50 ≤ 250 ms, p95 ≤ 600 ms; capture action p50 ≤ 150 ms, p95 ≤ 400 ms;
  * - capture Person-lock hold p95 ≤ 15 ms (the attendance-capture-performance method);
  * - a shift-start (and shift-end) burst of all 15 Persons, 5 per kiosk back to back on each kiosk
- *   and concurrent across the 3 kiosks, completes within 1.5 s. The burst wall clock INCLUDES each
- *   identification and nonce (a kiosk holds one interaction at a time, so identifications cannot
- *   be prepared ahead), the stricter reading of "the whole 15-capture burst";
+ *   and concurrent across the 3 kiosks, completes within 1.5 s. Two walls are recorded per burst
+ *   and BOTH are gated at 1.5 s (max over the 6 bursts):
+ *   - captures only (the EXISTING bound's meaning, attendance-capture-performance.perf-spec.ts
+ *     burst test: identifications, nonces and signatures prepared before the timer). A kiosk
+ *     holds one interaction at a time (kiosk-identify.service.ts), so the 5 identifications of a
+ *     kiosk cannot be prepared ahead; the captures-only wall is therefore the critical path of
+ *     the captures: the largest per-kiosk sum of capture latencies;
+ *   - the full interaction, INCLUDING each identification and nonce (the stricter reading of
+ *     "the whole 15-capture burst", approved by the Owner 2026-12-25);
  * - every capture recorded exactly once, no 5xx, no lock or serialization timeout;
  * - adversarial cases (same Person at two kiosks at once, a double tap, a Retry after an
  *   uncertain outcome) each record exactly one event per intended action.
@@ -49,8 +55,14 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
     return rows[0]!.n;
   }
 
-  /** All 15 Persons, 5 per kiosk: sequential per kiosk, concurrent across kiosks. */
-  async function burst(action: 'CLOCK_IN' | 'CLOCK_OUT'): Promise<number> {
+  /**
+   * All 15 Persons, 5 per kiosk: sequential per kiosk, concurrent across kiosks. Returns the full
+   * wall (identification included) and the captures-only wall (the largest per-kiosk sum of
+   * capture latencies).
+   */
+  async function burst(
+    action: 'CLOCK_IN' | 'CLOCK_OUT',
+  ): Promise<{ full: number; capturesOnly: number }> {
     const lanes = w.kiosks.map((k, i) => ({
       k,
       persons: w.people.filter((_, j) => j % INITIAL_WORKLOAD.kiosks === i),
@@ -59,7 +71,8 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
     const barrier = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const run = lanes.map(async ({ k, persons }) => {
+    const laneCaptureMs = lanes.map(() => 0);
+    const run = lanes.map(async ({ k, persons }, lane) => {
       await barrier;
       for (const p of persons) {
         const id = await identifyTimed(k, p);
@@ -70,12 +83,13 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
         statuses.push(cap.res.status);
         expect(cap.res.status, `${action} ${cap.res.text.slice(0, 200)}`).toBe(201);
         actionMs.push(cap.ms);
+        laneCaptureMs[lane]! += cap.ms;
       }
     });
     const start = performance.now();
     release();
     await Promise.all(run);
-    return performance.now() - start;
+    return { full: performance.now() - start, capturesOnly: Math.max(...laneCaptureMs) };
   }
 
   beforeAll(async () => {
@@ -92,13 +106,19 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
 
   it('shift-start and shift-end bursts: 15 Persons on 3 kiosks, each capture exactly once', async () => {
     const walls: number[] = [];
+    const captureWalls: number[] = [];
     // Three operating days (days 63–65), a shift-start and a shift-end burst each.
     for (let day = 63; day <= 65; day++) {
       const date = w.d(day);
-      w.clock.moveTo(w.at(date, '08:55'));
-      walls.push(await burst('CLOCK_IN'));
-      w.clock.moveTo(w.at(date, '17:02'));
-      walls.push(await burst('CLOCK_OUT'));
+      for (const [hhmm, action] of [
+        ['08:55', 'CLOCK_IN'],
+        ['17:02', 'CLOCK_OUT'],
+      ] as const) {
+        w.clock.moveTo(w.at(date, hhmm));
+        const b = await burst(action);
+        walls.push(b.full);
+        captureWalls.push(b.capturesOnly);
+      }
       for (const p of w.people) {
         expect(await kioskEvents(p.id, date, 'CLOCK_IN'), `${date} CLOCK_IN`).toBe(1);
         expect(await kioskEvents(p.id, date, 'CLOCK_OUT'), `${date} CLOCK_OUT`).toBe(1);
@@ -109,10 +129,29 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
       expect(sessions[0]!.n).toBe(INITIAL_WORKLOAD.persons);
     }
     expect(statuses.filter((s) => s >= 500)).toEqual([]);
-    report.record('burst wall clock (15 identify + capture, 3 kiosks)', walls);
+    // 6 bursts: the gate is the maximum of 6 walls (no percentile).
+    report.record(
+      'burst wall: captures only [existing bound] (max per-kiosk capture sum)',
+      captureWalls,
+    );
+    report.record(
+      'burst wall: full interaction incl. identification [approved stricter reading]',
+      walls,
+    );
     report.record('POST /kiosk/identify (in bursts)', identifyMs);
     report.record('POST /kiosk/actions CLOCK_IN/CLOCK_OUT (in bursts)', actionMs);
-    timing('burst of 15 on 3 kiosks', 'max wall', Math.max(...walls), X.burstWallMs);
+    timing(
+      'burst of 15 on 3 kiosks, captures only [existing]',
+      'max wall',
+      Math.max(...captureWalls),
+      X.burstWallMs,
+    );
+    timing(
+      'burst of 15 on 3 kiosks, incl. identification [approved stricter reading]',
+      'max wall',
+      Math.max(...walls),
+      X.burstWallMs,
+    );
     timing('identify (bursts)', 'p50', pct(identifyMs, 0.5), X.identifyP50Ms);
     timing('identify (bursts)', 'p95', pct(identifyMs, 0.95), X.identifyP95Ms);
     timing('capture action (bursts)', 'p50', pct(actionMs, 0.5), X.actionP50Ms);
@@ -170,6 +209,7 @@ describe('IP-1 initial workforce: simultaneous kiosk use (PostgreSQL)', () => {
         expect((await captureTimed(k, id.token!, 'CLOCK_OUT')).res.status).toBe(201);
       }
     }
+    // n = 30: the p95 is the 29th of 30 sorted values (pct: index floor(30 × 0.95) = 28).
     report.record('Person lock hold (capture CLOCK_IN, lock to commit)', hold);
     timing('capture Person-lock hold', 'p95', pct(hold, 0.95), X.lockHoldP95Ms);
   }, 1_800_000);

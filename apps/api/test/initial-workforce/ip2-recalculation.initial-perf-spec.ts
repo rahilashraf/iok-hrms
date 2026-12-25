@@ -14,7 +14,9 @@ import {
   buildInitialWorld,
   captureTimed,
   dayTotals,
+  drainBatches,
   EXISTING_THRESHOLDS as X,
+  expectDefaultSchedulerSettings,
   expectNoInvariantViolations,
   failedJobRuns,
   freshDerivationOracle,
@@ -23,7 +25,10 @@ import {
   INITIAL_WORKLOAD,
   perfReport,
   pct,
-  PROPOSED_THRESHOLDS_OWNER_PENDING as P,
+  personDaysPerSecond,
+  recomputeBatch,
+  schedulerSettlement,
+  APPROVED_INITIAL_THRESHOLDS as P,
   SHIFT_MS,
   timed,
   timedRules,
@@ -49,8 +54,15 @@ import {
  *   net = 8 h, 30 min paid break; day 1: net = 7.5 h, 30 min unpaid);
  * - approvals change only through the existing invalidation rule: approved days whose derivation
  *   changed return to PENDING (INVALIDATED, DERIVATION_CHANGED); the unchanged day stays APPROVED;
- * - preview p95 ≤ 10 s, commit (to fully re-derived) p95 ≤ 30 s per recalculation (PROPOSED,
- *   Owner PENDING); concurrent captures meet the IP-1 thresholds (existing).
+ * - preview p95 ≤ 10 s, commit (to fully re-derived, batch runs back to back) p95 ≤ 30 s per
+ *   recalculation (approved by the Owner 2026-12-25); concurrent captures meet the IP-1
+ *   thresholds (existing); no job run fails (every batch is a recorded job run).
+ * There are only 2 recalculations, so each p95 is the maximum of 2 values.
+ *
+ * Reported, NOT gated: the production settlement delay, i.e. the batch runs each re-derivation
+ * needed × the default 15-minute scheduler interval (schedulerSettlement). No threshold has been
+ * set for it (Owner decision); during it, approvals near an unprocessed Person-day are refused
+ * with ATTENDANCE_RECOMPUTE_PENDING.
  */
 describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => {
   const report = perfReport('INITIAL-IP2');
@@ -62,6 +74,8 @@ describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => 
   const previewMs: number[] = [];
   const commitMs: number[] = [];
   const committedThroughDerivedMs: number[] = [];
+  const settlement: Record<string, unknown> = {};
+  const rates: Record<string, unknown> = {};
   const recalculationIds: string[] = [];
   const NEXT: Record<string, 'CLOCK_IN' | 'BREAK_START' | 'BREAK_END' | 'CLOCK_OUT'> = {
     CLOCK_IN: 'BREAK_START',
@@ -121,6 +135,7 @@ describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => 
   beforeAll(async () => {
     report.banner();
     w = await buildInitialWorld({ label: 'b6p_ip2' });
+    expectDefaultSchedulerSettings(w.app);
     w.clock.moveTo(w.at(w.d(63), '09:00'));
   }, 3_600_000);
 
@@ -214,25 +229,33 @@ describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => 
         commitMs.push(cMs);
         const committed = attendanceRecalculationSchema.parse(cRes.body);
         recalculationIds.push(committed.id);
-        // The consumer re-derives (the load's captures are derived too).
+        // The consumer re-derives, one recorded batch run after another (as scheduler ticks would
+        // run them, but back to back); the load's captures are derived too.
+        let batchRuns = 0;
         for (let guard = 0; ; guard++) {
           expect(guard).toBeLessThan(10_000);
-          const r = await w.jobs.recompute.run();
-          expect(r.failed).toBe(0);
+          const r = await recomputeBatch(w.jobs);
+          if ((r.details?.claimed ?? 0) > 0) batchRuns++;
           const rec = attendanceRecalculationSchema.parse(
             (await w.call(owner)('get', `/attendance/recalculations/${committed.id}`)).body,
           );
           if (rec.pendingPersonDays === 0) break;
         }
-        committedThroughDerivedMs.push(performance.now() - started);
+        const throughDerived = performance.now() - started;
+        committedThroughDerivedMs.push(throughDerived);
+        settlement[`Program ${i === 0 ? 'A' : 'B'}`] = {
+          requestedPersonDays: committed.requestedPersonDays,
+          ...schedulerSettlement(batchRuns, throughDerived),
+        };
+        rates[`Program ${i === 0 ? 'A' : 'B'}`] = personDaysPerSecond(
+          committed.requestedPersonDays,
+          throughDerived,
+        );
       } finally {
         await load.stop();
       }
-    }
-    // Derive whatever the load left.
-    for (;;) {
-      const r = await w.jobs.recompute.run();
-      if ((r.details?.claimed ?? 0) === 0) break;
+      // Derive whatever the load left before the next Program (recorded batch runs).
+      await drainBatches(w);
     }
     expect(statuses.filter((s) => s >= 500)).toEqual([]);
 
@@ -287,22 +310,27 @@ describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => 
     expect(await failedJobRuns(w.prisma)).toBe(0);
     await expectNoInvariantViolations(w.prisma);
 
-    report.record('recalculation preview (per Program)', previewMs);
+    report.results['settlement delay at the default scheduler interval (REPORTED, not gated)'] =
+      settlement;
+    report.results[
+      'commit to re-derived as Person-days/s (information only, beside the existing >= 50/s)'
+    ] = rates;
+    report.record('recalculation preview (per Program; n = 2, p95 = max)', previewMs);
     report.record('recalculation commit request (per Program)', commitMs);
     report.record(
-      'recalculation commit to fully re-derived (per Program)',
+      'recalculation commit to fully re-derived (per Program; n = 2, p95 = max)',
       committedThroughDerivedMs,
     );
     report.record('POST /kiosk/identify (concurrent with recalculation)', identifyMs);
     report.record('POST /kiosk/actions (concurrent with recalculation)', actionMs);
     timing(
-      'recalculation preview [PROPOSED, Owner pending]',
+      'recalculation preview [approved 2026-12-25]',
       'p95',
       pct(previewMs, 0.95),
       P.recalculationPreviewP95Ms,
     );
     timing(
-      'recalculation commit to re-derived [PROPOSED, Owner pending]',
+      'recalculation commit to re-derived [approved 2026-12-25]',
       'p95',
       pct(committedThroughDerivedMs, 0.95),
       P.recalculationCommitP95Ms,

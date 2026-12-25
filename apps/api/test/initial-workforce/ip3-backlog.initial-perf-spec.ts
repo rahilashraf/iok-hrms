@@ -9,6 +9,7 @@ import {
   captureTimed,
   dayTotals,
   EXISTING_THRESHOLDS as X,
+  expectDefaultSchedulerSettings,
   expectNoInvariantViolations,
   failedJobRuns,
   freshDerivationOracle,
@@ -17,7 +18,10 @@ import {
   INITIAL_WORKLOAD,
   perfReport,
   personDays,
-  PROPOSED_THRESHOLDS_OWNER_PENDING as P,
+  personDaysPerSecond,
+  recomputeBatch,
+  schedulerSettlement,
+  APPROVED_INITIAL_THRESHOLDS as P,
   SHIFT,
   SHIFT_MS,
   timed,
@@ -26,29 +30,32 @@ import {
 /**
  * IP-3, derivation backlog and daily cycle (INITIAL-DEPLOYMENT-PLAN §5.1):
  * - a backlog of 15 × 31 = 465 Person-days is derived correctly within 60 s of processing
- *   (PROPOSED, Owner pending), by the real consumer at the configured (default) batch size, each
- *   batch run as the scheduler runs it (recorded job runs). The number of scheduler ticks that
- *   takes is reported: at the default batch size (100) and interval (15 min) a backlog drains one
- *   batch per tick;
+ *   (approved by the Owner 2026-12-25), by the real consumer at the default batch size (checked),
+ *   each batch run as the scheduler runs it (recorded job runs) but back to back. That is the
+ *   PROCESSING time. Reported separately, NOT gated (no threshold set; Owner decision): the
+ *   production SETTLEMENT delay, i.e. the batch runs needed × the default 15-minute interval
+ *   (the scheduler runs one batch per tick; schedulerSettlement);
  * - one operating day (15 Persons × 4 kiosk captures) is derived by ONE scheduler tick, which
  *   completes within the job interval (15 min, the default);
- * - no job run fails; the leader lock is held by exactly one of two API instances.
+ * - no job run fails; the leader lock is acquired from scratch by exactly one of two fresh API
+ *   instances ticking simultaneously.
  * Synthetic data only.
  */
 describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL)', () => {
   const report = perfReport('INITIAL-IP3');
   const { timing } = report;
   let w: InitialWorld;
-  let second: INestApplication | undefined;
+  const fresh: INestApplication[] = [];
 
   beforeAll(async () => {
     report.banner();
     w = await buildInitialWorld({ label: 'b6p_ip3' });
+    expectDefaultSchedulerSettings(w.app);
   }, 3_600_000);
 
   afterAll(async () => {
     report.finish();
-    await second?.close();
+    for (const app of fresh) await app.close();
     await w?.close();
   });
 
@@ -72,14 +79,10 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
     let ticks = 0;
     const started = performance.now();
     for (;;) {
-      const outcome = await w.jobs.runJob('PHYSICAL_RECOMPUTE', (onItem) =>
-        w.jobs.recompute.run(onItem),
-      );
-      expect(outcome, 'a job run failed').not.toBeNull();
-      expect(outcome!.failed).toBe(0);
-      if ((outcome!.details?.claimed ?? 0) === 0) break;
+      const outcome = await recomputeBatch(w.jobs);
+      if ((outcome.details?.claimed ?? 0) === 0) break;
       ticks++;
-      processed += outcome!.processed;
+      processed += outcome.processed;
     }
     const ms = performance.now() - started;
     const done = await w.prisma.$queryRaw<{ n: number }[]>`
@@ -95,9 +98,12 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
       ms: Math.round(ms),
       perSecond: Math.round((backlog.length / ms) * 1000),
       batchRuns: ticks,
-      // Informational: at the default 15-minute interval, one batch per tick.
-      impliedSchedulerMinutesAtDefaultInterval: ticks * 15,
     };
+    report.results[
+      'backlog settlement delay at the default scheduler interval (REPORTED, not gated)'
+    ] = schedulerSettlement(ticks, ms);
+    report.results['backlog as Person-days/s (information only, beside the existing >= 50/s)'] =
+      personDaysPerSecond(backlog.length, ms);
     // Correct: the fresh derivation of the same evidence, the unchanged hashes and the arithmetic.
     const oracle = await freshDerivationOracle(w.prisma, backlog);
     expect(oracle.mismatches).toEqual([]);
@@ -123,7 +129,7 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
       });
     }
     timing(
-      'backlog of 465 Person-days [PROPOSED, Owner pending]',
+      'backlog of 465 Person-days, processing [approved 2026-12-25]',
       'processing',
       ms,
       P.backlog465Ms,
@@ -148,6 +154,10 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
       }
     }
     w.clock.moveTo(w.at(date, '17:15'));
+    // There is work for the tick: one pending request per Person-day of today.
+    const before = await w.jobs.status();
+    expect(before.physicalBacklog.pending).toBe(INITIAL_WORKLOAD.persons);
+    expect(before.derivationBacklog.pending).toBe(INITIAL_WORKLOAD.persons);
     const [tickMs, leader] = await timed(() => w.jobs.tick());
     expect(leader).toBe(true);
     report.results['one scheduler tick (one operating day)'] = { ms: Math.round(tickMs) };
@@ -171,24 +181,49 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
     timing('one tick derives one operating day', 'tick', tickMs, X.jobIntervalMs);
   }, 1_800_000);
 
-  it('the leader lock is held by exactly one of two API instances; no job run failed', async () => {
-    second = await startApp(
-      testConfig({
-        DATABASE_URL: w.scratch.url,
-        RATE_LIMIT_MAX: '100000',
-        TRUST_PROXY_HOPS: '1',
-      }),
-      { clock: w.clock },
-    );
-    const other = second.get(AttendanceJobsService);
-    for (let round = 0; round < 3; round++) {
-      await Promise.all([w.jobs.tick(), other.tick()]);
-      expect([w.jobs.isLeader(), other.isLeader()].filter(Boolean)).toHaveLength(1);
-      const held = await w.prisma.$queryRaw<{ n: number }[]>`
-        SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted
-          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-          AND classid = ${JOB_LEADER_LOCK.classId}::oid AND objid = ${JOB_LEADER_LOCK.key}::oid`;
-      expect(held[0]!.n).toBe(1);
+  it('two fresh API instances ticking at once: exactly one acquires the leader lock; no job run failed', async () => {
+    const held = async () =>
+      (
+        await w.prisma.$queryRaw<{ n: number }[]>`
+          SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND classid = ${JOB_LEADER_LOCK.classId}::oid AND objid = ${JOB_LEADER_LOCK.key}::oid`
+      )[0]!.n;
+    // The seeding instance led the previous tick: it gives up leadership (its shutdown path,
+    // which releases the lock; the application itself stays open for the queries below).
+    await w.jobs.onApplicationShutdown();
+    expect(w.jobs.isLeader()).toBe(false);
+    expect(await held(), 'no instance holds the leader lock before the race').toBe(0);
+    const start = () =>
+      startApp(
+        testConfig({
+          DATABASE_URL: w.scratch.url,
+          RATE_LIMIT_MAX: '100000',
+          TRUST_PROXY_HOPS: '1',
+        }),
+        { clock: w.clock },
+      ).then((app) => {
+        fresh.push(app);
+        return app.get(AttendanceJobsService);
+      });
+    const [a, b] = await Promise.all([start(), start()]);
+    // Neither fresh instance has tried yet: acquisition is from scratch, simultaneously.
+    expect([a.isLeader(), b.isLeader()]).toEqual([false, false]);
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const race = Promise.all([barrier.then(() => a.tick()), barrier.then(() => b.tick())]);
+    release();
+    const leaders = await race;
+    expect(leaders.filter(Boolean), 'exactly one tick reports leadership').toHaveLength(1);
+    expect([a.isLeader(), b.isLeader()].filter(Boolean)).toHaveLength(1);
+    expect(await held()).toBe(1);
+    // Further simultaneous ticks keep exactly one leader.
+    for (let round = 0; round < 2; round++) {
+      await Promise.all([a.tick(), b.tick()]);
+      expect([a.isLeader(), b.isLeader()].filter(Boolean)).toHaveLength(1);
+      expect(await held()).toBe(1);
     }
     expect(await failedJobRuns(w.prisma)).toBe(0);
     await expectNoInvariantViolations(w.prisma);

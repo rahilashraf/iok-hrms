@@ -13,9 +13,11 @@ import type request from 'supertest';
 import { expect } from 'vitest';
 import { TimingGate, timingModeFrom } from '../../scripts/perf-timing-gate.js';
 import { AttendanceJobsService } from '../../src/attendance-jobs/attendance-jobs.service.js';
+import type { JobOutcome } from '../../src/attendance-jobs/job-runs.js';
 import { loadWindow } from '../../src/attendance-derivation/derivation-inputs.js';
 import { deriveWindow } from '../../src/attendance-derivation/derive.js';
 import { Clock } from '../../src/common/clock.js';
+import { APP_CONFIG, type AppConfig } from '../../src/config/app-config.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { startApp, testConfig } from '../helpers.js';
 import { type Actor, actorWith } from './access.js';
@@ -71,31 +73,86 @@ export const EXISTING_THRESHOLDS = {
 } as const;
 
 /**
- * NEW thresholds proposed in INITIAL-DEPLOYMENT-PLAN §5.1. **Owner decision PENDING**: they are
- * proposals, not approved acceptance criteria, until the Owner approves them. Changing one needs
- * review (PERF-TIMING-POLICY §4.1 item 2).
+ * NEW thresholds of INITIAL-DEPLOYMENT-PLAN §5.1, approved by the Owner 2026-12-25 (values
+ * unchanged from the proposal). Changing one needs review (PERF-TIMING-POLICY §4.1 item 2).
  */
-export const PROPOSED_THRESHOLDS_OWNER_PENDING = {
+export const APPROVED_INITIAL_THRESHOLDS = {
   /** IP-2: recalculation preview, per recalculation of at most 500 Person-days (p95). */
   recalculationPreviewP95Ms: 10_000,
   /**
    * IP-2: recalculation commit, per recalculation of at most 500 Person-days (p95). Applied to the
-   * commit request PLUS the re-derivation of every requested Person-day (commit to fully
-   * re-derived), the stricter reading; the commit request alone is also reported.
+   * commit request PLUS the re-derivation of every requested Person-day by back-to-back batch
+   * runs (commit to fully re-derived), the stricter reading approved by the Owner; the commit
+   * request alone is also reported.
    */
   recalculationCommitP95Ms: 30_000,
-  /** IP-3: a 465 Person-day backlog derived (processing time). */
+  /** IP-3: a 465 Person-day backlog derived (processing time, back-to-back batch runs). */
   backlog465Ms: 60_000,
   /** IP-4: the p95 of the last window is at most 20% above that of the first window. */
   sustainedDriftRatio: 1.2,
   /**
-   * IP-4 "flat, no monotonic growth" made measurable (B6p proposal, Owner PENDING): API process
-   * heap in the last window at most 1.5 × the first window (median), and database connections in
-   * the last window at most the first window's maximum plus 2.
+   * IP-4 "flat, no monotonic growth" made measurable (approved by the Owner 2026-12-25): API
+   * heap (the vitest worker's V8 heap: the API runs in-process) in the last window at most 1.5 ×
+   * the first window (median), and database connections in the last window at most the first
+   * window's maximum plus 2.
    */
   sustainedHeapGrowthRatio: 1.5,
   sustainedConnectionSlack: 2,
 } as const;
+
+/**
+ * Information only, NOT an assertion: a processing rate in Person-days per second beside the
+ * existing ≥ 50 Person-days/s figure of the full-scale derivation and backlog-recovery specs
+ * (attendance-derivation-performance.perf-spec.ts; REFERENCE-MACHINE.md §3). The initial-workforce
+ * gates are the approved time limits; this figure is printed so the Owner can compare.
+ */
+export function personDaysPerSecond(personDays: number, ms: number) {
+  const rate = round1((personDays / ms) * 1000);
+  return {
+    gated: false,
+    personDays,
+    ms: Math.round(ms),
+    personDaysPerSecond: rate,
+    existingFullScaleFigure: '>= 50 Person-days/s (full-scale specs; information only here)',
+    atOrAboveExistingFigure: rate >= 50,
+  };
+}
+
+/**
+ * The scheduler defaults (env.schema.ts: ATTENDANCE_JOBS_INTERVAL_MS default 900 000,
+ * ATTENDANCE_JOBS_BATCH_SIZE default 100). IP-2 and IP-3 run at the default batch size and
+ * check it; the settlement-delay report assumes the default interval.
+ */
+export const SCHEDULER_DEFAULTS = { intervalMs: 900_000, batchSize: 100 } as const;
+
+/**
+ * The production SETTLEMENT DELAY implied by a number of PHYSICAL_RECOMPUTE batch runs. REPORTED,
+ * never gated: no threshold has been set for it (Owner decision). It is separate from the
+ * processing time that IP-2 and IP-3 gate (batch runs back to back).
+ *
+ * The scheduler (attendance-jobs.service.ts `tick`/`runAll`/`schedule`) runs ONE
+ * PHYSICAL_RECOMPUTE batch per tick (one claim of at most `batchSize` requests,
+ * physical-recompute.job.ts `run`/`claim`) and arms the next tick one interval after the
+ * previous tick ENDS. Requests written at an arbitrary instant wait 0..1 interval for the first
+ * tick, so `batchRuns` runs settle between (batchRuns − 1) and batchRuns intervals later, plus
+ * the processing time. Until then an approval of a Person-day within ±2 days of an unprocessed
+ * request is refused with ATTENDANCE_RECOMPUTE_PENDING (attendance_approval_recompute_pending,
+ * migration 20261213120000; attendance-approvals.service.ts `decideOne`).
+ */
+export function schedulerSettlement(
+  batchRuns: number,
+  processingMs: number,
+  intervalMs: number = SCHEDULER_DEFAULTS.intervalMs,
+) {
+  return {
+    gated: false,
+    note: 'REPORTED only: production settlement delay at the default scheduler interval (one batch per tick); no threshold set (Owner decision)',
+    batchRuns,
+    intervalMin: intervalMs / 60_000,
+    earliestMin: round1((Math.max(0, batchRuns - 1) * intervalMs + processingMs) / 60_000),
+    latestMin: round1((batchRuns * intervalMs + processingMs) / 60_000),
+  };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Clock: manual during the seed, optionally following real time for the sustained run
@@ -622,16 +679,51 @@ async function seed(
   return world;
 }
 
-/** Runs the recompute consumer until nothing is claimed; returns the Person-days processed. */
-export async function drainAll(w: Pick<InitialWorld, 'jobs'>): Promise<number> {
+/**
+ * One PHYSICAL_RECOMPUTE batch run exactly as a scheduler tick runs it: through
+ * `AttendanceJobsService.runJob`, so the run is recorded in attendance_job_runs and a run-level
+ * or item-level failure is visible (a failed run returns null; `failedJobRuns` counts it).
+ */
+export async function recomputeBatch(jobs: AttendanceJobsService): Promise<JobOutcome> {
+  const outcome = await jobs.runJob('PHYSICAL_RECOMPUTE', (onItem) => jobs.recompute.run(onItem));
+  expect(outcome, 'a PHYSICAL_RECOMPUTE job run failed (see attendance_job_runs)').not.toBeNull();
+  expect(outcome!.failed, 'failed items in a PHYSICAL_RECOMPUTE job run').toBe(0);
+  return outcome!;
+}
+
+/**
+ * Runs recorded PHYSICAL_RECOMPUTE batches back to back until one claims nothing. Returns the
+ * consumer items processed and the number of batch runs that claimed work (each is one scheduler
+ * tick in production).
+ */
+export async function drainBatches(
+  w: Pick<InitialWorld, 'jobs'>,
+): Promise<{ processed: number; batchRuns: number }> {
   let processed = 0;
+  let batchRuns = 0;
   for (let i = 0; i < 1_000; i++) {
-    const r = await w.jobs.recompute.run();
+    const r = await recomputeBatch(w.jobs);
+    if ((r.details?.claimed ?? 0) === 0) return { processed, batchRuns };
+    batchRuns++;
     processed += r.processed;
-    expect(r.failed).toBe(0);
-    if ((r.details?.claimed ?? 0) === 0) return processed;
   }
   throw new Error('the recompute backlog did not drain');
+}
+
+/** {@link drainBatches}; returns the consumer items processed. */
+export async function drainAll(w: Pick<InitialWorld, 'jobs'>): Promise<number> {
+  return (await drainBatches(w)).processed;
+}
+
+/** The processing gates run at the scheduler defaults: fail if this instance does not. */
+export function expectDefaultSchedulerSettings(app: INestApplication): void {
+  const cfg = app.get<AppConfig>(APP_CONFIG).attendanceJobs;
+  expect(cfg.batchSize, 'ATTENDANCE_JOBS_BATCH_SIZE must be the default').toBe(
+    SCHEDULER_DEFAULTS.batchSize,
+  );
+  expect(cfg.intervalMs, 'ATTENDANCE_JOBS_INTERVAL_MS must be the default').toBe(
+    SCHEDULER_DEFAULTS.intervalMs,
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
