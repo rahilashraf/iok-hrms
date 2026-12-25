@@ -16,7 +16,7 @@
 
 ## What the kiosk does for reliability (B2)
 
-- **Storage persistence.** After enrollment, the kiosk asks Chrome to keep its storage, which holds the device key (`navigator.storage.persist()`). Chrome decides; a refusal is not an error. The proof that it worked is T3 and T4: the key survives reboots and a long sleep.
+- **Storage persistence.** After enrollment, the kiosk asks Chrome to keep its storage, which holds the device key (`navigator.storage.persist()`). Chrome decides; a refusal is not an error. T3 and T4 show that the enrollment survives normal use (reboots and a long sleep). They do not prove that persistence was granted: Chrome evicts storage only under storage pressure, often refuses `persist()` for a site that is not installed, and the result is not visible on the tablet in this release (no status panel). If a tablet loses its enrollment, re-enroll it (T1) and record it.
 - **Screen wake lock.** While the kiosk is enrolled, it asks Chrome to keep the screen on. Chrome drops the lock when the page is hidden or the screen goes off. The kiosk takes it again when the page is visible, or on the next touch. Where Chrome refuses (for example in battery saver), the tablet's own screen-timeout setting applies.
 - **Not provided:** offline attendance. With no connection the kiosk shows "Not recorded" and queues nothing (P4-D8).
 
