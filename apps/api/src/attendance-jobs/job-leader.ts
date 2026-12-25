@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { DATABASE_SESSION_OPTIONS } from '../prisma/session-options.js';
 
 /** Advisory lock (class, key) held by the one leading API instance (P4-D22 option a). */
 export const JOB_LEADER_LOCK = { classId: 7420, key: 1 } as const;
@@ -76,6 +77,7 @@ export class JobLeader {
     // hang a tick nor keep the session lock on an orphaned server backend for hours.
     const client = new pg.Client({
       connectionString: this.connectionString,
+      options: DATABASE_SESSION_OPTIONS,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10_000,
       connectionTimeoutMillis: LEADER_IO_TIMEOUT_MS,

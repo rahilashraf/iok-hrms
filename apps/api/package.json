@@ -20,6 +20,7 @@
     "db:validate": "prisma validate",
     "db:migrate:dev": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
+    "db:runtime-narrowing": "prisma db execute --file prisma/roles/runtime-narrowing.sql",
     "db:guard:test": "node scripts/test-database-guard.ts",
     "db:migrate:deploy:test": "node scripts/test-database-guard.ts && prisma migrate deploy",
     "db:migrate:status": "prisma migrate status",
