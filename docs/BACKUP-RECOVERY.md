@@ -40,18 +40,19 @@ whose SHA-256 or size does not match the recorded version.
 ### Manual logical backup (implemented; rehearsed)
 
 Before each release with a migration, and on a schedule IOK approves, run from a trusted
-workstation or a Railway shell:
+workstation (through `railway connect Postgres --tunnel-only` or another private path):
 
 ```bash
-pg_dump --format=custom --no-owner --no-privileges --file="iok-hrms-$(date +%Y%m%d-%H%M).dump" "$MIGRATION_DATABASE_URL"
+pg_dump --format=custom --no-owner --no-privileges --file="iok-hrms-$(date +%Y%m%d-%H%M).dump" "<owner or administrator URL, from the environment>"
 ```
 
-Use the **owner** role's URL (`iok_owner`, B13-5): the API's runtime role cannot read
-`_prisma_migrations`, so `pg_dump` with the API's `DATABASE_URL` is refused (rehearsed by
-`scripts/database-roles-rehearsal.sh`). If `MIGRATION_DATABASE_URL` is a sealed Railway variable (or lives
-only in a separate migration service, SECURITY-OPERATIONS "Migration credential isolation"), it
-cannot be read back from Railway: take it from IOK's password manager for a workstation backup
-and never echo it into a log or a shell history.
+The API's runtime role cannot read `_prisma_migrations`, so `pg_dump` with the API's
+`DATABASE_URL` is refused (rehearsed by `scripts/database-roles-rehearsal.sh`). The owner role
+`iok_owner` can sign in only during a release window (SECURITY-OPERATIONS "Database roles",
+R-TF3-3): take the **pre-release** backup as the owner inside the window, with that window's
+password (rehearsed), and any **scheduled** backup as the administrator (`postgres`), whose
+credential stays in the PostgreSQL service. Pass the URL through the environment or a password
+file, never on a command line, and never echo it into a log or a shell history.
 
 Encrypt it immediately. The dump contains personal data and hashes:
 
@@ -413,17 +414,18 @@ Details are in [`PHASE-1-ACCEPTANCE.md`](PHASE-1-ACCEPTANCE.md#9-backup-and-rest
    object owned by the restoring user and grants the runtime role nothing. As the administrator,
    run `apps/api/prisma/roles/database-roles.sql` on the new database (SECURITY-OPERATIONS
    "Database roles"; it transfers ownership to `iok_owner`, grants `iok_app`, revokes `TEMPORARY`
-   on the new database from `PUBLIC` and both roles (R-TF3-2: a new database grants it to `PUBLIC`
-   by default) and re-checks), then record D-14. Until ownership is back with `iok_owner`, the
+   and `CONNECT` on the new database from `PUBLIC` (R-TF3-2, N8: a new database grants both to
+   `PUBLIC` by default) and re-checks), then record D-14. Until ownership is back with `iok_owner`, the
    guard flags reserved for the migration owner are honoured for the restoring administrator only
    (they follow the table owner). A platform (volume) restore keeps the roles and grants; run the
    script anyway, it is idempotent. Neither `pg_dump` nor `pg_restore` needs temporary tables.
 4. **Verify the restore.** Point a one-off shell at the new database and run the fingerprint
    queries from the rehearsal script. Then run `pnpm --filter @iok/api exec prisma migrate status`
-   with the owner URL as `DATABASE_URL`.
+   with the administrator URL of the new database as `DATABASE_URL` (the owner role is `NOLOGIN`
+   outside a release window).
 5. **Check the MFA key.** Confirm the key in Railway is the one that was in use when the backup
    was taken (§4).
-6. **Switch over.** Point `api`'s `DATABASE_URL` (as `iok_app`) and `MIGRATION_DATABASE_URL` (as `iok_owner`) at the restored database, start `api`, check
+6. **Switch over.** Point `api`'s `DATABASE_URL` (as `iok_app`) at the restored database (`migrate`'s `MIGRATION_DATABASE_URL` is set only in the next release window, with the new host), start `api`, check
    `/api/v1/health/ready`, sign in as an Owner, and open the audit log.
 7. **Record the restore.** Note in IOK's incident log the backup timestamp, the data-loss window
    and who performed the restore. Changes after the backup point, including audit events, are
