@@ -1,6 +1,6 @@
-# MacBook (Apple M3, 24 GB) local runbook: verification, qualification and initial-workforce gates
+# MacBook (Apple M3, 24 GB) local runbook: verification, machine conditions and initial-workforce gates
 
-**Status:** prepared 2026-12-25 for the Owner's MacBook, the nominated reference-machine candidate. It replaces the separate Windows PC for this purpose. Everything here is local, synthetic and $0:
+**Status:** prepared 2026-12-25 for the Owner's MacBook, the machine for initial-release performance acceptance. It replaces the separate Windows PC for this purpose. Everything here is local, synthetic and $0:
 
 - no deployment, no paid service, no real employee data;
 - results are **local results**, never CI.
@@ -8,7 +8,7 @@
 **Steps, in order:**
 
 - §1 checks Docker and the toolchain.
-- §2 qualifies the machine.
+- §2 records machine conditions, keeps the existing scheduling session and measures disk latency separately (initial-release acceptance, Owner decision 2026-12-25).
 - §3 starts the isolated synthetic test databases that the gates need.
 - §4 runs the initial-workforce accuracy and performance gates once their branches exist.
 
@@ -94,7 +94,7 @@ Expect:
 - `CPUs` of 4 or more, and `memoryBytes` of 6,442,450,944 or more;
 - `DOCKER_DEFAULT_PLATFORM=unset`.
 
-If it is set to `linux/amd64`, run `unset DOCKER_DEFAULT_PLATFORM` and remove it from `~/.zshrc`. The qualification script records the actual allocation in `environment.txt`.
+If it is set to `linux/amd64`, run `unset DOCKER_DEFAULT_PLATFORM` and remove it from `~/.zshrc`. The session script records the actual allocation in `environment.txt`.
 
 ### 1.4 Native PostgreSQL 17 image
 
@@ -133,35 +133,49 @@ pnpm verify
 
 `pnpm verify` runs the format check, lint, typecheck, unit tests and build. It must end without errors. That confirms the ARM64 toolchain.
 
-## 2. Reference-machine qualification (about 1.5 hours; nothing else running)
+## 2. Machine conditions and disk calibration (initial-release acceptance)
 
-The binding procedure is [`docs/perf/REFERENCE-MACHINE.md`](../perf/REFERENCE-MACHINE.md) §2–§3. This section is that procedure for macOS, in one script: [`scripts/macbook-perf-session.sh`](../../scripts/macbook-perf-session.sh).
+**Initial-release acceptance (Owner decision 2026-12-25).** IOK-HRMS is a small internal application: about 10–12 employees on two tablets, tested with headroom at 15 employees and 3 kiosks. Initial-release performance acceptance therefore:
 
-**What qualifies a session.** The script's final verdict requires **all** of these; any one missing makes the session **not qualifying**:
+- records machine conditions and investigates meaningful anomalies. CPU calibration is recorded but is **not a gate**;
+- measures disk sync latency (`pg_test_fsync`) with the corrected capture at the start and end of every §4.2 session (a standalone run, §2.4, is optional);
+- runs the realistic gates (§4.2): **3 consecutive runs** each for IP-1 to IP-3 and **one 30-minute** IP-4 session, all with the existing thresholds enforced.
 
-| Check                        | Required                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| CPU calibration samples      | exactly **33** (3 before each of the 10 runs and 3 after the last)                                   |
-| CPU stability                | every sample within **±5%** of the session median                                                    |
-| fdatasync in `/tmp`          | exactly **2** samples (start and end), each ≤ **1000 µs** (the existing measurement, for comparison) |
-| fdatasync in PostgreSQL data | exactly **2** samples (start and end) on the actual `data_directory` filesystem, each ≤ **1000 µs**  |
-| Smoke runs recorded          | exactly **10**, numbered 1–10 in order                                                               |
-| Smoke run exit status        | **0** for all 10, and the run's log written completely (`tee` exit 0)                                |
-| Smoke run logs               | all 10 logs show only passed test files and tests, none failed                                       |
+**Full-scale benchmark qualification** (`docs/perf/REFERENCE-MACHINE.md`: 10-of-10 sessions, 120-minute sustained runs, S31 scale) is **deferred and non-blocking**. It will be reconsidered if the organization grows. The script still supports the 10-run scheduling smoke (`GATE=qualification-smoke`), but the initial release does not need it.
 
-The session runs the CI scheduling smoke (`test/scheduling-performance.perf-spec.ts`) 10 times between calibration points. It never stops early: every run and every status is recorded. Acceptance sessions (§4.2) use the same script and qualify themselves the same way.
+**The script:** [`scripts/macbook-perf-session.sh`](../../scripts/macbook-perf-session.sh).
 
-**What the script does not do.** It installs nothing, creates or migrates no database and deletes nothing. It reads the existing `iok-perf-pg` container, refuses to start if the container is not running, if `PERF_TIMING_MODE` is set to anything but `enforce` (diagnostic mode is CI-only), if the repository's test-database guard fails, or if Docker has less than 4 CPUs or 6 GiB.
+**What decides the result:** the test runs only. Every run must be recorded in order, exit 0 with its log written completely, and show exactly one `Test Files N passed (N)` and one `Tests M passed (M)` line (nothing skipped, todo or failed) and no `Errors` line. The last line is `RUNS PASSED` or `RUNS DID NOT PASS`, or `DISK CALIBRATION PASSED` / `DID NOT PASS` for the optional standalone run in §2.4. A run that fails is reported and investigated, never hidden.
 
-**Where results go.** Every attempt gets its own directory, `~/iok-perf/results/qualification-smoke-<UTC time>/`, outside the repository. Nothing is overwritten. Each directory holds:
+**Recorded and reported for investigation, not a gate:** the last line also lists the **anomalies to review**:
 
-- `environment.txt`: commit, macOS, model, CPU, memory, Node, pnpm, the actual Docker allocation, running containers, PostgreSQL version and architecture, `data_directory`, power and thermal state;
-- `calibration.csv`, `exit-status.csv` (run, test exit status, log-write status), `guard.log` and the 10 run logs;
-- the complete `pg_test_fsync` output of each of the 4 storage measurements (`pg_test_fsync-<start|end>-<tmp|pgdata>.log`, also combined in `pg_test_fsync.log`). Each measurement runs to completion before its value is read; a failed run, an unreadable value or a test file left behind is recorded as `FAILED` and the session does not qualify (`invalidCalibrationValues`);
-- `verdict.json` with each check's value, requirement and result;
-- a copy of the script that produced them.
+- `cpuOutsideFivePercent`: a CPU sample more than 5% from the session median, for example from thermal slowdown;
+- `fsyncTmpOver1ms`, `fsyncPgdataOver1ms`: fdatasync above 1 ms;
+- `invalidCalibrationValues`: a calibration measurement that failed;
+- `noSleepDuringSession`: the Mac slept;
+- `onAcPowerAtEnd`: the charger was disconnected.
 
-**Thermal note.** `Mac15,12` is a fanless 13-inch MacBook Air. It may slow down under sustained load. The calibration detects this; nothing needs to be guessed.
+An anomaly does not change the result. Report it with the results. If it could explain a timing failure, it is investigated before the failure is accepted or dismissed.
+
+**What the script does not do.** It installs nothing, creates or migrates no database and deletes nothing. It reads the existing `iok-perf-pg` container. The whole script is one function that bash reads completely before running, so replacing the file on disk cannot change a session that is already running.
+
+**It refuses to start** (it prints `Refusing: <reason>` and measures nothing) when:
+
+- `~/iok-hrms` has local changes, another session is running, or `~/iok-perf/session.lock` was left by an earlier session (remove that folder only when no session is running);
+- the Mac is on battery or in Low Power Mode, Terminal runs under Rosetta, or Node is not 24;
+- an environment variable is set that could change the workload or test runner (`SCHEDULE_*`, `S31_*`, `PARITY_*`, `PERF_*`, `IOK_*` except `IOK_PERF_SUSTAINED_MINUTES` unset or 30, `VITEST*`, `NODE_OPTIONS`). Open a new Terminal window and try again;
+- `PERF_TIMING_MODE` is set to anything but `enforce` (diagnostic mode is CI-only);
+- Docker has less than 4 CPUs or 6 GiB, `iok-perf-pg` is not published on `127.0.0.1:5439` only, PostgreSQL is not 17, or `fsync`, `synchronous_commit` or `full_page_writes` is off;
+- a `pg_test_fsync` process or test file is already in the container, or the repository's test-database guard fails.
+
+Pressing Ctrl-C stops the session, stops any `pg_test_fsync` in the container and writes `INTERRUPTED`. An interrupted session has no result.
+
+**Where results go.** Every attempt gets its own directory, `~/iok-perf/results/<gate>-<UTC time>/`, outside the repository. Nothing is overwritten. Each holds:
+
+- `environment.txt`: the script's SHA-256, commit, macOS, model, CPU, memory, Node, pnpm, Docker allocation, running containers, PostgreSQL version, `data_directory`, non-default PostgreSQL settings, and power and thermal state at the start and end;
+- `power.txt`, `calibration.csv`, `exit-status.csv`, `guard.log` and the run logs;
+- the complete `pg_test_fsync` output of each measurement;
+- `verdict.json`, a copy of the script, and `REFUSED` or `INTERRUPTED` where applicable.
 
 ### 2.1 Prepare the Mac
 
@@ -195,39 +209,73 @@ cd ~/iok-hrms && export DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:
 
 `perf_local_only` is a throwaway local value from REFERENCE-MACHINE.md. It protects nothing real.
 
-### 2.3 Continuation block: run the qualification session
+### 2.3 The existing 10-run scheduling session: recorded result (2026-12-25)
 
-For the existing setup: `main` checked out in `~/iok-hrms`, dependencies installed, `iok-perf-pg` running on port 5439 and migrated. Paste this one block into Terminal (zsh is fine). It:
+The Owner ran the CI scheduling smoke (`test/scheduling-performance.perf-spec.ts`) 10 times on the MacBook, using an earlier script version whose `pg_test_fsync` capture was defective. Results as reported by the Owner from `verdict.json`:
 
-- fetches this PR's branch **without** switching away from `main`;
-- copies the script to `~/iok-perf/perf-session.sh` and prints its SHA-256;
-- runs the session with bash.
+| Item                        | Result                                                              |
+| --------------------------- | ------------------------------------------------------------------- |
+| Benchmark runs              | **10 of 10 passed**; no nonzero exit status; all 10 logs passing    |
+| CPU calibration samples     | 33 of 33 collected                                                  |
+| CPU median / min / max      | 766 ms / 742 ms / 954 ms                                            |
+| CPU samples outside ±5%     | **5 of 33** (`cpuOutsideFivePercent` failed)                        |
+| fdatasync `/tmp`            | 65 µs and 61 µs (captured with the defective method; recorded only) |
+| fdatasync PostgreSQL data   | 88 µs and 84 µs (captured with the defective method; recorded only) |
+| Other `verdict.json` checks | passed                                                              |
+
+**Status under the original policy: formal reference-machine qualification FAILED** (`cpuOutsideFivePercent`, 5 of 33). That is not changed or reinterpreted. The machine is not a qualified reference machine under `docs/perf/REFERENCE-MACHINE.md`.
+
+**Status under the revised initial-release strategy (Owner decision 2026-12-25):** the session is kept as **preliminary performance evidence**: the realistic scheduling workload passed 10 of 10 with its thresholds enforced. It is not repeated. Its limitations:
+
+- **CPU variation:** 5 of 33 samples more than 5% from the median, with a maximum of 954 ms (+25%). The likely cause is thermal or background load on a fanless MacBook Air, but this is not established. It is recorded as a machine-condition anomaly. All 10 runs passed despite it, so it did not hide a failure;
+- **disk values:** taken with the defective capture and not relied on. The IP-1 to IP-4 sessions (§4.2) measure disk latency with the corrected capture at their start and end, so no separate disk session is needed;
+- **scope:** it is not full-scale benchmark qualification, which is deferred and non-blocking.
+
+**Evidence kept.** The results directory `~/iok-perf/results/qualification-smoke-<UTC time>/` stays on the Mac unchanged, with all run logs, `calibration.csv`, `exit-status.csv`, `verdict.json` and the script copy. It holds synthetic data only. Optionally mark it and print the script copy's SHA-256 (compare it with the table below):
 
 ```bash
-cd ~/iok-hrms && git status --short && git rev-parse --short HEAD && git fetch origin docs/macbook-local-runbook && mkdir -p ~/iok-perf && git show FETCH_HEAD:scripts/macbook-perf-session.sh > ~/iok-perf/perf-session.sh && shasum -a 256 ~/iok-perf/perf-session.sh && bash ~/iok-perf/perf-session.sh
+D=$(ls -d ~/iok-perf/results/qualification-smoke-* | tail -1); echo "$D"; shasum -a 256 "$D/perf-session.sh"; printf 'Preliminary performance evidence (initial release, Owner decision 2026-12-25). 10/10 runs passed. Formal qualification under the original policy FAILED (cpuOutsideFivePercent 5/33). Disk values from a defective capture, not relied on. Marked %s.\n' "$(date -u +%FT%TZ)" > "$D/PRELIMINARY.txt"
 ```
 
-Before the session starts, the block prints:
+| Earlier script commit | Script SHA-256 (results directory's `perf-session.sh`)             |
+| --------------------- | ------------------------------------------------------------------ |
+| `309a2b6`             | `68145d39751ed8e5f388814746b24cac27db8b07edcbde91cca0aaa61b00bc4d` |
+| `413a815`             | `84971c2ca259b1571911b255350f5cbe82d94b20aa307afbd4ef28d307bbb973` |
+| `bbe5778`             | `78cdf6a3f0c37f3ad4486ae07d91d3ff564790c2a6727c234b238fee202eaecb` |
 
-- `git status --short`: expect nothing;
-- the commit: expect `0938627` or the current `main`.
+### 2.4 Install the verified script (and optional standalone disk calibration)
 
-The session then prints the results directory and the environment record. The last line is either **`SESSION QUALIFIES`** or **`SESSION DOES NOT QUALIFY`**, preceded by the full `verdict.json`.
+This installs the verified script used in §4.2. It also runs a 2-minute standalone disk calibration; that is optional, because every §4.2 session measures disk latency with the corrected capture anyway. To install without calibrating, leave out `GATE=disk-calibration bash "$F"` at the end.
 
-**Results to report:**
+**Pinned script version:**
 
-- the final line and the `checks` block of `verdict.json`;
-- the results directory name and `environment.txt`;
-- the script's SHA-256 as printed;
-- whether the Mac was touched or anything else ran.
+- commit `3bed6ceda50f7252864d87951df29634677cc45e`;
+- SHA-256 `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`.
 
-**If it does not qualify:**
+The block:
 
-- `verdict.json` names the failing check. For example, `cpuOutsideFivePercent` with the maximum CPU time drifting upwards suggests thermal throttling;
-- repeat the same block once (a new directory is created; the first attempt is kept);
-- report both sessions. Neither is discarded.
+1. refuses if `~/iok-hrms` has local changes;
+2. fetches this PR's branch **without** switching away from `main`;
+3. checks that the pinned commit exists and is part of that branch;
+4. writes the script from that commit to a temporary file and compares its SHA-256 with the pinned value;
+5. only if both match, saves it as `~/iok-perf/perf-session-<commit>.sh`, a new file name;
+6. runs the disk calibration. If any check fails, it prints `STOPPED` and runs nothing.
 
-Keep `iok-perf-pg` for §4.2.
+```bash
+C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && mkdir -p ~/iok-perf && git show "$C:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; GATE=disk-calibration bash "$F"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
+```
+
+It measures fdatasync twice in `/tmp` and twice in PostgreSQL's `data_directory`, keeping each measurement's complete output. The last line is `DISK CALIBRATION PASSED` (four valid values) with any values above 1 ms listed as anomalies.
+
+**Report:**
+
+- the `VERIFIED` line and the last line;
+- `verdict.json` (the `fsyncUs` values);
+- `script_sha256` from `environment.txt`, which must equal the pinned value.
+
+### 2.5 Full-scale benchmark qualification (deferred, non-blocking)
+
+The complete `docs/perf/REFERENCE-MACHINE.md` procedure is not needed for the initial release. It will be reconsidered if the organization grows. When it is run, it uses `GATE=qualification-smoke bash "$F"`, and the Owner decides at that time how its calibration results are judged.
 
 ## 3. Isolated synthetic test databases (only what the gates need)
 
@@ -237,10 +285,10 @@ No application server, web app or user account is started; the tests start what 
 - **Synthetic.** They hold only data that the tests generate.
 - **Guarded.** The repository's test-database guard refuses anything that is not a local `*_test` database.
 
-| Database                                                                        | Used by                                         | Started in |
-| ------------------------------------------------------------------------------- | ----------------------------------------------- | ---------- |
-| `iok_hrms_test` on port 5432 (`docker compose`, local-only default credentials) | Accuracy gate (§4.1) and the integration suite  | §3.1       |
-| `iok_hrms_perf_test` on port 5439 (`iok-perf-pg`, disposable)                   | Performance gates (§4.2) and qualification (§2) | §2.2       |
+| Database                                                                        | Used by                                            | Started in |
+| ------------------------------------------------------------------------------- | -------------------------------------------------- | ---------- |
+| `iok_hrms_test` on port 5432 (`docker compose`, local-only default credentials) | Accuracy gate (§4.1) and the integration suite     | §3.1       |
+| `iok_hrms_perf_test` on port 5439 (`iok-perf-pg`, disposable)                   | Performance gates (§4.2) and disk calibration (§2) | §2.2       |
 
 ### 3.1 Test database for the accuracy gate
 
@@ -288,22 +336,25 @@ Then, alone on the Mac, run the whole integration suite once. It takes longer:
 pnpm test:integration
 ```
 
-### 4.2 Performance: IP-1 to IP-4 (a qualified session; nothing else running)
+### 4.2 Performance: IP-1 to IP-4 (initial-release acceptance; nothing else running)
 
 **Rules:**
 
-- IP-1 to IP-3: 10 of 10 runs each;
-- IP-4: 2 runs;
-- every run and every miss is recorded. Acceptance is the Owner's decision.
+- realistic workload: 15 employees and 3 kiosks;
+- IP-1 to IP-3: **3 consecutive runs** each, all passing;
+- IP-4: **one 30-minute** sustained session;
+- existing thresholds are enforced;
+- every run and every miss is recorded. A failed run is reported and investigated; the session is not simply repeated until it passes. Acceptance is the Owner's decision.
 
 **Before you start:**
 
 - stop the accuracy test database first (§3.2);
 - prepare the Mac as in §2.1;
-- `~/iok-perf/perf-session.sh` from §2.3 is used unchanged.
+- use the verified script from §2.4 unchanged. In a new Terminal window, set `F` first and check its SHA-256 equals the pinned value: `F="$HOME/iok-perf/perf-session-3bed6ceda50f7252864d87951df29634677cc45e.sh"; shasum -a 256 "$F"`;
+- the script refuses local changes in `~/iok-hrms`, so `git status --short` must print nothing after `pnpm prepare:codegen`.
 
 ```bash
-cd ~/iok-hrms && git fetch origin test/initial-workforce-acceptance && git checkout test/initial-workforce-acceptance && pnpm install --frozen-lockfile && pnpm prepare:codegen
+cd ~/iok-hrms && git fetch origin test/initial-workforce-acceptance && git checkout test/initial-workforce-acceptance && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
 ```
 
 The branch may add migrations, so apply them to the disposable performance database:
@@ -312,25 +363,29 @@ The branch may add migrations, so apply them to the disposable performance datab
 DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test && ls apps/api/test/initial-workforce/
 ```
 
-Each spec gets its own session, with the same checks as §2 for its run count: 3 × (runs + 1) CPU samples, 2 + 2 fdatasync samples, every run recorded, exit 0 and a passing log. A failing session does not stop the next one. The script refuses diagnostic timing mode (`PERF_TIMING_MODE` must be unset) and a shortened IP-4 (`IOK_PERF_SUSTAINED_MINUTES` must be unset or 120), so each IP-4 run lasts about 2 hours plus seeding. The file names start with `ip1`, `ip2`, `ip3` and `ip4`.
+Each spec gets its own session and results directory. A failing session does not stop the next one. The file names start with `ip1`, `ip2`, `ip3` and `ip4`.
 
 ```bash
-for f in apps/api/test/initial-workforce/ip[123]-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" RUNS=10 bash ~/iok-perf/perf-session.sh; done
+for f in apps/api/test/initial-workforce/ip[123]-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" bash "$F"; done
 ```
 
 ```bash
-for f in apps/api/test/initial-workforce/ip4-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" RUNS=2 bash ~/iok-perf/perf-session.sh; done
+for f in apps/api/test/initial-workforce/ip4-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" bash "$F"; done
+```
+
+**Scheduling smoke on the release commit (only if the Owner requires it; pending decision).** 3 consecutive runs of the CI scheduling smoke, about 30 minutes:
+
+```bash
+GATE=scheduling-smoke bash "$F"
 ```
 
 ```bash
-grep -H '"qualifies"' ~/iok-perf/results/ip*/verdict.json
+grep -H -E '"passed"|"anomalies"' ~/iok-perf/results/*/verdict.json
 ```
 
-**Rules:** IP-1 to IP-3 need 10 of 10 runs each and IP-4 needs 2, each in a qualifying session. Every run and every miss is recorded. Acceptance is the Owner's decision.
+**Report:** the `grep` output, each session's `verdict.json` and `environment.txt`, the results directories, and any anomalies.
 
-**Report:** the `grep` output, each session's `verdict.json` and `environment.txt`, and the results directories.
-
-The PR for the initial-workforce tests explains each spec's thresholds and its own runbook details. If the configuration name or file names differ from this section, the PR's runbook takes precedence.
+The script accepts only `GATE=<file name without .initial-perf-spec.ts>` starting with `ip1-` to `ip4-`, `CONFIG=vitest.perf-initial.config.ts`, the matching `SPEC`, 3 runs for IP-1 to IP-3 and 1 run for IP-4 (the defaults), and `IOK_PERF_SUSTAINED_MINUTES` unset or 30. If the initial-workforce PR changes a configuration or file name, the script needs an update and a new pinned commit and SHA-256 here.
 
 ### 4.3 Cleanup after all performance work
 
@@ -340,11 +395,11 @@ docker rm -f iok-perf-pg
 
 Keep `~/iok-perf/results/`. It holds synthetic results only and is the evidence for §2 and §4.2.
 
-## 5. Suggested timing (earliest possible)
+## 5. Suggested order
 
-| When                                     | What                                                                                                    |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| **Now**                                  | §2.3 qualification (about 1.5 h, Mac untouched); §1 is already done                                     |
-| **As soon as the test PRs are reported** | §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-4, each a qualified session with nothing else running |
+| When                                     | What                                                                                                                                             |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Done**                                 | §2.3 10-run scheduling session: preliminary evidence; formal qualification failed on CPU variation                                               |
+| **As soon as the test PRs are reported** | §2.4 install the verified script; §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-3 (3 runs each) and one 30-minute IP-4, nothing else running |
 
 Tablets: Railway HTTPS acceptance only, after the Owner's separate expenditure and deployment authorization (see "Out of scope: tablets" above).
