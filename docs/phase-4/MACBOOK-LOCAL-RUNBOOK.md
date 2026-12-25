@@ -264,7 +264,7 @@ The block:
 The verification fetches the branch `docs/macbook-local-runbook`. It stays available after this PR is merged (branches are not deleted on merge); do not delete it until the performance work is finished.
 
 ```bash
-C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && mkdir -p ~/iok-perf && git show "$C:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; GATE=disk-calibration bash "$F"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
+C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "${C}^{commit}" && git merge-base --is-ancestor "${C}" FETCH_HEAD && mkdir -p ~/iok-perf && git show "${C}:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; GATE=disk-calibration bash "$F"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
 ```
 
 It measures fdatasync twice in `/tmp` and twice in PostgreSQL's `data_directory`, keeping each measurement's complete output. The last line is `DISK CALIBRATION PASSED` (four valid values) with any values above 1 ms listed as anomalies.
@@ -347,7 +347,7 @@ The diagnostic commit `029eeb3c16e487dae26447a69fbbdbef53a509d5` (branch `diag/i
 Prerequisites: §2.1 (prepared Mac), §2.2 (`iok-perf-pg` on 127.0.0.1:5439), nothing else running (stop the manual UAT stack if it was used), and the verified script from §2.4. If the script is not installed yet, this installs it without running the disk calibration (prints `VERIFIED` or `STOPPED`):
 
 ```bash
-C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && mkdir -p ~/iok-perf && git show "$C:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
+C=3bed6ceda50f7252864d87951df29634677cc45e; H=0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb; F="$HOME/iok-perf/perf-session-$C.sh"; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin docs/macbook-local-runbook && git cat-file -e "${C}^{commit}" && git merge-base --is-ancestor "${C}" FETCH_HEAD && mkdir -p ~/iok-perf && git show "${C}:scripts/macbook-perf-session.sh" > "$F.tmp" && [ "$(shasum -a 256 "$F.tmp" | cut -d' ' -f1)" = "$H" ] && mv "$F.tmp" "$F"; then echo "VERIFIED commit $C sha256 $H"; else rm -f "$F.tmp"; echo "STOPPED: verification failed; nothing was run"; fi
 ```
 
 In a new Terminal window, set `F` and check its SHA-256 equals `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`:
@@ -387,6 +387,29 @@ grep -H -E '"passed"|"anomalies"' ~/iok-perf/results/ip[12]-*/verdict.json; cd ~
 ```
 
 **Report:** the round-trip line, the `grep` output, and each session's `verdict.json`, `environment.txt` and run logs (results directories). A miss is reported as a miss; the session is not repeated until it passes.
+
+**zsh (the macOS default shell).** The install and extraction lines write `"${C}:scripts/macbook-perf-session.sh"` and `"${C}^{commit}"` with braces. Without them, zsh reads `$C:s…` as a history modifier on `$C`, so `git show` prints the commit and patch instead of the script blob. The SHA-256 check then fails and the line prints `STOPPED` without running anything (Owner report 2026-12-25: a 12,060-byte file was refused). With braces the line extracts blob `2180300975de72177eaaf086c84fbbfad13cc9a4` with the pinned SHA-256 in both zsh and bash; checked locally in zsh 5 and bash 5 against a scratch clone (2026-12-25). No guard was changed.
+
+#### Recorded result (Owner, 2026-12-25): diagnostic only
+
+**Diagnostic evidence, not initial-release acceptance.** It does not count towards §4.2, marks no gate as passed (nor the deferred full-scale qualification), and changes no threshold. Pinned diagnostic commit `029eeb3c16e487dae26447a69fbbdbef53a509d5`; script commit `3bed6ceda50f7252864d87951df29634677cc45e`, SHA-256 `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`; timing mode enforce; no uncommitted changes. Machine: Mac15,12, Apple M3 (4 performance + 4 efficiency cores), 24 GiB, macOS 26.5.2, Docker 6 CPUs and about 11.67 GiB, PostgreSQL 17.11 aarch64, Node 24.22.2.
+
+| Item                              | Result                                                                                                                                                                                                                                    |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database round trip               | p50 0.319 ms, p95 0.384 ms                                                                                                                                                                                                                |
+| IP-1 (session `20261225T205851Z`) | `passed: true`: 3/3 runs, 9/9 tests, 21/21 timing assertions. Person-lock hold p95 6.3, 7.5 and 6.3 ms (limit 15 ms). Anomaly `cpuOutsideFivePercent` (below)                                                                             |
+| IP-2 (session `20261225T210730Z`) | `passed: true`: 3/3 runs, 3/3 tests, 18/18 timing assertions. Preview 4075.3, 4201.0 and 4101.5 ms (limit 10 s); commit to fully re-derived 6325.4, 6532.9 and 6570.4 ms (limit 30 s); 2811 Person-day checks, 0 mismatches. No anomalies |
+| Conditions (both sessions)        | fdatasync 58–71 µs (limit 1 ms); no sleep; AC power at start and end; no thermal or performance warning recorded at start or end                                                                                                          |
+
+The round trip (0.319 ms) was in the range that made an IP-1 lock-hold miss likely before PR #89; the measured hold (at most 7.5 ms) is well inside the limit with PR #89's changes.
+
+**IP-1 CPU anomaly: reviewed, non-blocking for this diagnostic (independent review, 2026-12-25).**
+
+- **Arithmetic confirmed.** Session median 763 ms (12 samples); ±5% band 724.85–801.15 ms. Two samples fall outside, both at the calibration point immediately before run 3: 1000 ms (+31.1%) and 846 ms (+10.9%). The first sample at that point (782 ms) and all others are inside, including the three after run 3 (761, 774, 763 ms) and all 12 IP-2 samples about 4–12 minutes later (738–780 ms).
+- **No effect on results.** All 21 IP-1 timing assertions passed. Run 3's lock-hold p95 (6.3 ms, by the reported run order) was no higher than the other runs'. Run 2, with the fastest calibration samples, had the highest hold (7.5 ms), so lock-hold variation did not follow CPU calibration here. A slowdown could only have made run 3 slower, so it cannot have hidden or explained a failure.
+- **Interpretation.** A transient slowdown that was already recovering (1000, then 846 ms), cause unconfirmed. The thermal check covers the start and end only, and other background load (for example Spotlight, backups, updates) was not captured, so a transient cause between them is not excluded.
+- **Not a one-off on this machine.** The qualification session (§2.3) also had intermittent outliers (5 of 33, maximum 954 ms). This is recorded, not a gate.
+- **Governance.** CPU calibration is recorded, not a gate, for initial-release acceptance (REFERENCE-MACHINE.md §0; INITIAL-WORKFORCE-ACCEPTANCE.md). An anomaly is investigated when it may explain a result; here no result was missed. Calibration is never used to choose, drop or rerun gate runs, so **no repeat run is required**. This review does not carry over: each release-commit session (§4.2) records and reviews its own conditions.
 
 ### 4.2 Performance: IP-1 to IP-4 (initial-release acceptance; nothing else running)
 
