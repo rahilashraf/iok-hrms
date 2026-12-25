@@ -146,7 +146,7 @@ The binding procedure is [`docs/perf/REFERENCE-MACHINE.md`](../perf/REFERENCE-MA
 | fdatasync in `/tmp`          | exactly **2** samples (start and end), each ≤ **1000 µs** (the existing measurement, for comparison) |
 | fdatasync in PostgreSQL data | exactly **2** samples (start and end) on the actual `data_directory` filesystem, each ≤ **1000 µs**  |
 | Smoke runs recorded          | exactly **10**, numbered 1–10 in order                                                               |
-| Smoke run exit status        | **0** for all 10                                                                                     |
+| Smoke run exit status        | **0** for all 10, and the run's log written completely (`tee` exit 0)                                |
 | Smoke run logs               | all 10 logs show only passed test files and tests, none failed                                       |
 
 The session runs the CI scheduling smoke (`test/scheduling-performance.perf-spec.ts`) 10 times between calibration points. It never stops early: every run and every status is recorded. Acceptance sessions (§4.2) use the same script and qualify themselves the same way.
@@ -156,7 +156,8 @@ The session runs the CI scheduling smoke (`test/scheduling-performance.perf-spec
 **Where results go.** Every attempt gets its own directory, `~/iok-perf/results/qualification-smoke-<UTC time>/`, outside the repository. Nothing is overwritten. Each directory holds:
 
 - `environment.txt`: commit, macOS, model, CPU, memory, Node, pnpm, the actual Docker allocation, running containers, PostgreSQL version and architecture, `data_directory`, power and thermal state;
-- `calibration.csv`, `exit-status.csv`, `pg_test_fsync.log`, `guard.log` and the 10 run logs;
+- `calibration.csv`, `exit-status.csv` (run, test exit status, log-write status), `guard.log` and the 10 run logs;
+- the complete `pg_test_fsync` output of each of the 4 storage measurements (`pg_test_fsync-<start|end>-<tmp|pgdata>.log`, also combined in `pg_test_fsync.log`). Each measurement runs to completion before its value is read; a failed run, an unreadable value or a test file left behind is recorded as `FAILED` and the session does not qualify (`invalidCalibrationValues`);
 - `verdict.json` with each check's value, requirement and result;
 - a copy of the script that produced them.
 

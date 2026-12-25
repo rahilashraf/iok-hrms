@@ -39,6 +39,7 @@ command -v caffeinate >/dev/null && { caffeinate -dimsu -w $$ & }
 [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] || { echo "Refusing: $CONTAINER is not running"; exit 1; }
 pnpm --filter @iok/api db:guard:test > "$OUT/guard.log" 2>&1 || { echo "Refusing: the test-database guard failed (see guard.log)"; exit 1; }
 PGDATA_DIR=$(docker exec -u postgres "$CONTAINER" psql -U iok -d postgres -Atc 'show data_directory') || { echo "Refusing: cannot read data_directory"; exit 1; }
+[ -n "$PGDATA_DIR" ] || { echo "Refusing: data_directory is empty"; exit 1; }
 DOCKER_CPUS=$(docker info --format '{{.NCPU}}')
 DOCKER_MEM=$(docker info --format '{{.MemTotal}}')
 
@@ -76,20 +77,37 @@ fi
 cpu_ms() {
   node -e "const c=require('node:crypto');let h=Buffer.alloc(32);const t=process.hrtime.bigint();for(let i=0;i<1e6;i++)h=c.createHash('sha256').update(h).digest();const a=Array.from({length:1e6},(_,i)=>(i*2654435761)%1000003);a.sort((x,y)=>x-y);console.log(Math.round(Number(process.hrtime.bigint()-t)/1e6))"
 }
-calibrate_cpu() { # $1 position
+calibrate_cpu() { # $1 position. A failed benchmark is recorded as FAILED, never as a number.
   for s in 1 2 3; do
-    echo "$(date -u +%FT%TZ),$GATE,$1,cpu_ms,$s,$(cpu_ms)" >> "$OUT/calibration.csv"
+    v=$(cpu_ms) || v=FAILED
+    case "$v" in '' | *[!0-9]*) v=FAILED ;; esac
+    echo "$(date -u +%FT%TZ),$GATE,$1,cpu_ms,$s,$v" >> "$OUT/calibration.csv"
   done
 }
-fsync_us_in() { # $1 directory inside the container; the test file is removed by pg_test_fsync
-  docker exec -u postgres "$CONTAINER" pg_test_fsync -s 2 -f "$1/iok_pg_test_fsync.tmp" 2>>"$OUT/fsync-errors.log" \
-    | tee -a "$OUT/pg_test_fsync.log" | awk '/^ +fdatasync/ {print $(NF-1); exit}'
+# pg_test_fsync's complete output goes to its own file first, and its exit status is checked
+# before the value is read. Nothing reads the live stream, so no reader can stop early,
+# truncate the log, or leave pg_test_fsync running into the next measurement.
+fsync_us_in() { # $1 directory inside the container, $2 label; prints the value or FAILED
+  raw="$OUT/pg_test_fsync-$2.log"
+  if docker exec -u postgres "$CONTAINER" pg_test_fsync -s 2 -f "$1/iok_pg_test_fsync.tmp" > "$raw" 2>> "$OUT/fsync-errors.log"; then
+    v=$(awk '/^ +fdatasync/ {print $(NF-1); exit}' "$raw")
+  else
+    echo "$(date -u +%FT%TZ) pg_test_fsync failed in $1 ($2)" >> "$OUT/fsync-errors.log"
+    v=FAILED
+  fi
+  if docker exec "$CONTAINER" test -e "$1/iok_pg_test_fsync.tmp"; then
+    echo "$(date -u +%FT%TZ) test file left behind in $1 ($2)" >> "$OUT/fsync-errors.log"
+    v=FAILED
+  fi
+  { echo "=== $2: $1"; cat "$raw"; } >> "$OUT/pg_test_fsync.log"
+  case "$v" in '' | *[!0-9.]* | .*) v=FAILED ;; esac
+  echo "$v"
 }
-calibrate_fsync() { # $1 position (start or end)
-  t=$(fsync_us_in /tmp)
-  d=$(fsync_us_in "$PGDATA_DIR")
-  echo "$(date -u +%FT%TZ),$GATE,$1,fsync_us,1,${t:-MISSING}" >> "$OUT/calibration.csv"
-  echo "$(date -u +%FT%TZ),$GATE,$1,fsync_us_pgdata,1,${d:-MISSING}" >> "$OUT/calibration.csv"
+calibrate_fsync() { # $1 position (start or end); one measurement at a time
+  t=$(fsync_us_in /tmp "$1-tmp")
+  d=$(fsync_us_in "$PGDATA_DIR" "$1-pgdata")
+  echo "$(date -u +%FT%TZ),$GATE,$1,fsync_us,1,$t" >> "$OUT/calibration.csv"
+  echo "$(date -u +%FT%TZ),$GATE,$1,fsync_us_pgdata,1,$d" >> "$OUT/calibration.csv"
 }
 
 # Session: RUNS consecutive runs, no early stop, every status recorded.
@@ -97,8 +115,8 @@ calibrate_fsync start
 for i in $(seq 1 "$RUNS"); do
   calibrate_cpu "before-run-$i"
   (cd apps/api && pnpm exec vitest run --config "$CONFIG" "$SPEC") 2>&1 | tee "$OUT/$GATE-$i.log"
-  status=${PIPESTATUS[0]}
-  echo "$(date -u +%FT%TZ),$GATE,$i,$status" >> "$OUT/exit-status.csv"
+  status=("${PIPESTATUS[@]}")   # [0] the test run, [1] tee writing its log
+  echo "$(date -u +%FT%TZ),$GATE,$i,${status[0]},${status[1]}" >> "$OUT/exit-status.csv"
 done
 calibrate_cpu "after-run-$RUNS"
 calibrate_fsync end
@@ -111,7 +129,9 @@ const [out, gate, runsS, cpuExpS, fsExpS] = process.argv.slice(2);
 const runs = +runsS, cpuExp = +cpuExpS, fsExp = +fsExpS;
 const read = (f) => (fs.existsSync(path.join(out, f)) ? fs.readFileSync(path.join(out, f), 'utf8').trim() : '');
 const cal = read('calibration.csv').split('\n').filter(Boolean).map((l) => l.split(','));
-const values = (m) => cal.filter((r) => r[3] === m).map((r) => Number(r[5]));
+const raw = (m) => cal.filter((r) => r[3] === m).map((r) => r[5]);
+const values = (m) => raw(m).map((v) => (/^[0-9]+(\.[0-9]+)?$/.test(v) ? Number(v) : NaN));
+const invalid = ['cpu_ms', 'fsync_us', 'fsync_us_pgdata'].flatMap(raw).filter((v) => !/^[0-9]+(\.[0-9]+)?$/.test(v)).length;
 const cpu = values('cpu_ms'), fsTmp = values('fsync_us'), fsPg = values('fsync_us_pgdata');
 const sorted = [...cpu].sort((a, b) => a - b), n = sorted.length;
 const median = n ? (n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2) : NaN;
@@ -119,7 +139,7 @@ const cpuOutside = cpu.filter((v) => !(Number.isFinite(v) && Math.abs(v - median
 const over1ms = (a) => a.filter((v) => !(Number.isFinite(v) && v <= 1000)).length;
 const status = read('exit-status.csv').split('\n').filter(Boolean).map((l) => l.split(',')).filter((r) => r[1] === gate);
 const order = status.map((r) => r[2]).join(',') === Array.from({ length: runs }, (_, i) => String(i + 1)).join(',');
-const nonZero = status.filter((r) => r[3] !== '0').length;
+const nonZero = status.filter((r) => r[3] !== '0' || r[4] !== '0').length;
 let logsPassed = 0;
 for (let i = 1; i <= runs; i++) {
   const text = read(`${gate}-${i}.log`).replace(/\x1b\[[0-9;]*m/g, '');
@@ -127,6 +147,7 @@ for (let i = 1; i <= runs; i++) {
   if (summary.length >= 2 && summary.every((l) => /\d+ passed/.test(l) && !/failed/.test(l))) logsPassed++;
 }
 const checks = {
+  invalidCalibrationValues: { value: invalid, required: 0, ok: invalid === 0 },
   cpuSamples: { value: n, required: cpuExp, ok: n === cpuExp },
   cpuOutsideFivePercent: { value: cpuOutside, required: 0, ok: n > 0 && cpuOutside === 0 },
   fsyncTmpSamples: { value: fsTmp.length, required: fsExp, ok: fsTmp.length === fsExp },
@@ -134,7 +155,7 @@ const checks = {
   fsyncPgdataSamples: { value: fsPg.length, required: fsExp, ok: fsPg.length === fsExp },
   fsyncPgdataOver1ms: { value: over1ms(fsPg), required: 0, ok: fsPg.length > 0 && over1ms(fsPg) === 0 },
   runsRecordedInOrder: { value: status.length, required: runs, ok: status.length === runs && order },
-  runsWithNonZeroExit: { value: nonZero, required: 0, ok: nonZero === 0 },
+  runsWithNonZeroExitOrLogWrite: { value: nonZero, required: 0, ok: nonZero === 0 },
   logsAllTestsPassed: { value: logsPassed, required: runs, ok: logsPassed === runs },
 };
 const qualifies = Object.values(checks).every((c) => c.ok);
