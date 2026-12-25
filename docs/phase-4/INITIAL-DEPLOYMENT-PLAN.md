@@ -47,7 +47,8 @@
 1. **Organization.** IOK Foundation is the legal employer (Institute of Knowledge Foundation; DECISIONS, Phase 2 organizational clarification). IOK Foundation and IOK Islamic School are Programs.
 2. **Initial workforce.** Approximately 10–12 employees.
 3. **Tablets.** IOK has two Samsung tablets.
-4. **Performance machine.** An existing PC is available for performance testing. It has not yet been qualified (REFERENCE-MACHINE.md). On 2026-12-25 the Owner specified it: their M3 MacBook.
+4. **Performance machine.** An existing PC is available for performance testing. On 2026-12-25 the Owner specified it: their M3 MacBook.
+   - **Update, 2026-12-25 (Owner decision; DECISIONS.md, "Proportionate, risk-based acceptance"):** the MacBook session ran 10 scheduling smoke runs; all 10 passed. Formal qualification under REFERENCE-MACHINE.md **failed** (`cpuOutsideFivePercent`, 5 of 33 samples outside ±5%). Its disk values came from a defective capture and are not relied on. The session is kept as preliminary evidence and is not repeated. The MacBook is used for the initial-release runs with machine conditions recorded; it is not a qualified reference machine.
 5. **Hosting.** Production hosting will use Railway, with minimal recurring costs. Expenditure needs separate authorization; plan, monthly cap and backups remain pending (D-I5).
 6. **Monthly exports.** Monthly exports of complete attendance and timesheet records are required for historical retention. An initial manual workflow is proposed in §13; automated exports are deferred. The export format and implementation batch remain pending (D-I15).
 7. **Retention.** Monthly exports do not permit early deletion of legally required employment records (§13.4).
@@ -124,7 +125,7 @@ Leaving any limit triggers the matching expansion condition in §5.4.
 **Performance**
 
 - The user-facing latency thresholds keep their existing values (§5.1).
-- The timing-policy rule that a production release needs a reference run (PERF-TIMING-POLICY §4.1(5)) applies to the initial-workforce workload (§5.1, IP-5).
+- The timing-policy rule that a production release needs a reference run (PERF-TIMING-POLICY §4.1(5)) applies to the initial-workforce workload (§5.1, IP-5). Since 2026-12-25 a reference run for the initial release means enforce mode on the Owner's MacBook, machine conditions recorded, and three consecutive passing runs (PERF-TIMING-POLICY §4.1, "Initial release").
 
 **Physical devices:** the tablet verification in §9.3 runs on each tablet model, first locally and then against the deployment.
 
@@ -189,7 +190,7 @@ The two sets are separate. Passing the initial-workforce set authorizes nothing 
 
 **IP-4: Sustained operational workload**
 
-- **Workload:** a continuous run of at least 2 hours, at three times the expected initial peak, with background jobs enabled at the minimum interval (60 s). It includes:
+- **Workload:** one continuous 30-minute run (Owner decision 2026-12-25; it replaces the two runs of at least 2 hours proposed earlier, now deferred full-scale work), at three times the expected initial peak, with background jobs enabled at the minimum interval (60 s). It includes:
   - captures from 3 devices;
   - daily-list and timesheet reads by 2 supervisors;
   - one recalculation;
@@ -197,23 +198,25 @@ The two sets are separate. Passing the initial-workforce set authorizes nothing 
 - **Pass criteria:**
   - day-read p95 ≤ 300 ms (existing);
   - kiosk thresholds as in IP-1;
-  - the p95 of the last 15 minutes is no more than 20% above that of the first 15 minutes _(new, proposed)_;
+  - the p95 of the last quarter of the run is no more than 20% above that of the first quarter (7.5 minutes each at 30 minutes) _(new, proposed; the window was 15 minutes for the 2-hour run; the quarter reading is pending Owner confirmation)_;
   - database connections and API memory stay flat, with no monotonic growth;
   - 0 failed jobs, 0 errors and 0 lock waits above the lock-hold threshold.
 
 **IP-5: Run protocol**
 
-- **Machine:** a qualified existing machine nominated by the Owner, as in REFERENCE-MACHINE.md: dedicated CPU and storage, no competing load.
-- **Runs:**
-  - IP-1 to IP-3: 10 of 10 runs;
-  - IP-4: 2 runs;
+- **Machine:** the Owner's MacBook (D-I6), with machine conditions recorded as in REFERENCE-MACHINE.md §0: hardware, OS, Docker allocation, power state, other load, the CPU benchmark values and the `pg_test_fsync` disk measurement. CPU calibration is not a pass/fail gate; an fsync above 1 ms, or another meaningful anomaly, is investigated and reported.
+- **Runs (Owner decision 2026-12-25):**
+  - IP-1 to IP-3: three consecutive passing runs each, in enforce mode;
+  - IP-4: one 30-minute run;
   - on the release candidate commit.
-- **Records:** every miss is recorded. Results are reported as local reference runs, never as CI.
-- **Blocker:** if no qualified $0 machine is available, this is a named blocker for the Owner (D-I6). A shared or noisy machine does not substitute.
+- **Records:** every run is recorded, failed runs included. A failure is investigated and explained before acceptance; rerunning until a run passes is not acceptance. Results are reported as local runs, never as CI.
+- **Blocker:** none for machine qualification at the initial release. Qualification on a reference machine and 10 of 10 runs belong to full-scale benchmark qualification (§5.2), which is deferred and non-blocking.
 
 ### 5.2 Full-scale performance acceptance (retained unchanged)
 
-**P4-R4 gates** (enforce mode, 10 of 10 runs, on a reference machine):
+Since 2026-12-25 this is **full-scale benchmark qualification**: deferred and non-blocking for the initial release, still **Open**, not passed (DECISIONS.md, "Proportionate, risk-based acceptance").
+
+**P4-R4 gates** (enforce mode, 10 of 10 runs, on a qualified reference machine; full-scale, deferred):
 
 - presence consumer ≥ 50 Person-days/s;
 - presence lock hold p95 ≤ 15 ms;
@@ -236,13 +239,15 @@ The two sets are separate. Passing the initial-workforce set authorizes nothing 
 
 - lock hold passes 4 of 10 runs;
 - derivation is 33–40 Person-days/s;
-- no reference machine is qualified.
+- no reference machine is qualified (the Owner's MacBook did not qualify on 2026-12-25: `cpuOutsideFivePercent`).
 
 These gates remain **Open**.
 
 ### 5.3 Proposed deferrals to expansion (pending, D-I2)
 
 Each deferral would be recorded as **"deferred to expansion"**, never as waived or closed, with the matching condition in §5.4.
+
+**Decided 2026-12-25 (Owner; DECISIONS.md, "Proportionate, risk-based acceptance"):** the four P4-R4 gates at their existing workloads (the first two rows), the S31 scale run, 10 of 10 on a qualified machine and the 120-minute sustained sessions are deferred, non-blocking full-scale work. They stay **Open**, not waived or passed. D-7 was deferred earlier (§11, approved planning decisions). The other rows (capture and kiosk-performance specs at their 10-device workloads; Phase 4.9 parts for features outside the initial scope) remain pending D-I2.
 
 | Requirement                                                                                                                                           | Justification at ≤ 15 Persons and ≤ 3 kiosks                                                                                                                                        | Initial-workforce replacement           |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
@@ -274,7 +279,7 @@ Each deferral would be recorded as **"deferred to expansion"**, never as waived 
 
 - **State:** PR #50 stays **untouched** (R9).
 - **Before go-live:** not needed. If IP-1 lock hold fails, PR #50's O1/O2 are the first candidate fix. Bringing it forward needs separate Owner authorization.
-- **For full scale:** necessary but not sufficient. Closing P4-R4 also needs O3, a derivation query reduction, and 10 of 10 runs on a qualified machine.
+- **For full scale (deferred, non-blocking):** necessary but not sufficient. Closing P4-R4's full-scale part also needs O3, a derivation query reduction, and 10 of 10 runs on a qualified machine.
 - **After go-live:** an "expansion performance" batch (24–48 h, outcome uncertain until measured) is proposed. It requires separate authorization.
 
 ## 6. Attendance accuracy acceptance (revised; pending D-I1)
@@ -779,7 +784,7 @@ The memory figures come from local measurement: during the local browser regress
   - Proposed caps: `api` 1 vCPU and 1 GB, `web` 1 vCPU and 1 GB, PostgreSQL 1 vCPU and 1 GB.
   - That is about 2.5–4 times the measured memory. Node runs one main thread, so 1 vCPU matches how the API uses CPU.
   - **Before go-live:** record the peak memory during the local IP-2 recalculation runs, and the Railway metrics during synthetic acceptance. Raise any cap that is under 2 times the observed peak.
-  - The performance gates themselves run on the reference machine and are not changed.
+  - The performance gates themselves run on the Owner's MacBook (conditions recorded) and are not changed.
 - **Billing timing.**
   - The limit applies per billing cycle, which starts when the plan is subscribed. Railway restarts workloads at the next cycle.
   - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated**; it is checked on the usage page at provisioning.
@@ -824,7 +829,7 @@ The memory figures come from local measurement: during the local browser regress
 | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------- |
 | B2-min  | `storage.persist()` and Screen Wake Lock with re-acquire, plus unit tests and the existing kiosk e2e. Anything else only if the device session shows it is needed. Manifest, status panel and tablet project deferred. | 4–6, plus a 3–4 h device session | Authorized (B2), reduced    |
 | B3      | TF3/B13-5 runtime-role separation (grants, integration suite run as the runtime role, apply procedure); D-5 BUSY-disclosure audit; P38C-L2 preview limiter. Three parallel PRs.                                        | 14–22                            | Needs authorization         |
-| B6-min  | Initial-workforce performance specs IP-1 to IP-4, the §6.2 golden set, PC qualification and IP-5 runs                                                                                                                  | 11–16                            | Needs authorization         |
+| B6-min  | Initial-workforce performance specs IP-1 to IP-4, the §6.2 golden set and IP-5 runs (machine qualification dropped, 2026-12-25)                                                                                        | 11–16                            | Needs authorization         |
 | Release | Full local regression twice, plus CI, on the release commit                                                                                                                                                            | 3–4                              | —                           |
 | B7      | Railway deployment (§10)                                                                                                                                                                                               | 6–8                              | Needs hosting authorization |
 | B8      | Go-live setup support, on-site checks, day-one support                                                                                                                                                                 | 6–8                              | —                           |
@@ -846,7 +851,7 @@ The memory figures come from local measurement: during the local browser regress
 **Owner direction on testing and hosting (2026-12-25):**
 
 - **Tablets.** Both tablets are verified directly against the Railway HTTPS deployment, with no USB debugging, ADB or local HTTPS (KIOSK-TABLET-VERIFICATION.md).
-- **Reference machine.** Qualification and the IP-5 runs use the Owner's M3 MacBook.
+- **Performance machine.** The IP-5 runs use the Owner's M3 MacBook, with machine conditions recorded. Its 2026-12-25 qualification session is done: formal qualification failed (`cpuOutsideFivePercent`); its 10 passing smoke runs are preliminary evidence; it is not repeated (Owner decision 2026-12-25).
 - **One Railway deployment.** It is used first for synthetic-data acceptance, then for production; there is no separate paid test environment. Before real onboarding, the synthetic data and test credentials are removed by reinitializing the database (below).
 - **Real data.** No real employee data until every applicable production acceptance requirement passes.
 - **Spending.** Railway expenditure needs the Owner's explicit approval before provisioning.
@@ -854,8 +859,8 @@ The memory figures come from local measurement: during the local browser regress
 | Date             | Work                                                                                                                                                                                                                                                                                                                                                                                                   | Owner involvement                                         |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
 | Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                                                                    | Review                                                    |
-| Dec 27           | Qualify the M3 MacBook (REFERENCE-MACHINE.md); fixes from review                                                                                                                                                                                                                                                                                                                                       | MacBook about 2 h                                         |
-| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 reference runs on the release commit (into the night)                                                                                                                                                                                                                                                | Merge and Railway expenditure approval; MacBook about 6 h |
+| Dec 27           | Fixes from review (MacBook qualification dropped: the 2026-12-25 session is preliminary evidence)                                                                                                                                                                                                                                                                                                      | Review                                                    |
+| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 initial-release runs on the release commit (three consecutive passing runs per IP-1 to IP-3 spec; one 30-minute IP-4 run; conditions recorded)                                                                                                                                                       | Merge and Railway expenditure approval; MacBook about 6 h |
 | Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                                                                    | About 4 h with both tablets on site                       |
 | Dec 30 (morning) | T4 result. **Reinitialization (§11.1, R1–R14):** replace the synthetic PostgreSQL service and its volume, after deleting its backups and any restored copies; new role passwords and application secrets; migrate the empty database as `iok_owner`; re-run D-9, D-14, D-15 and D-16; confirm it is empty; remove the synthetic device keys from the tablets. Then bootstrap the real Owners with MFA. | Owners about 1 h                                          |
 | Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                                                                           | About 6 h of IOK staff time                               |
@@ -871,7 +876,7 @@ The memory figures come from local measurement: during the local browser regress
 **Mandatory; no workaround without an Owner decision:**
 
 - Railway expenditure approval by Dec 28;
-- the MacBook qualification and reference runs;
+- the IP-1 to IP-4 initial-release runs on the MacBook (§5.1, IP-5);
 - the approved "before production" controls (TF3, D-5, P38C-L2);
 - the restore drill and the reinitialization (§11.1).
 
@@ -1001,11 +1006,11 @@ Items are pending except where a row says APPROVED. Recommendations are proposal
 | ID    | Decision                                                                                                                                                                                                                                                                                                                                                                       | Proposal                           |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
 | D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only. Pending: the go-live gate (§7.1), operational criteria (§7.2), accuracy bases (§6)                                                                                                                                                                          | As written                         |
-| D-I2  | Performance: IP-1 to IP-5 and their new (proposed) thresholds; the §5.3 deferrals other than D-7; expansion conditions; optional 15-identity warning                                                                                                                                                                                                                           | As written                         |
+| D-I2  | Performance. APPROVED 2026-12-25: IP-5 run protocol (3 consecutive runs, one 30-minute IP-4) and deferral of the full-scale gates (§5.3). Pending: the new (proposed) thresholds; IP-4 quarter-window reading; the other §5.3 rows; expansion conditions; optional 15-identity warning                                                                                         | As written                         |
 | D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                                                                                                                                                                                                    | Option A, after go-live            |
 | D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                                                                                                                                                                                               | As written, after go-live          |
 | D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Owner preference 2026-12-25: Hobby, US East, on the Owner's existing Hobby subscription (no purchase or upgrade); Option D proposed (not yet authorized). Pending: spending controls (§10.3, options A–D; none approved), backups, expenditure authorization; RPO and RTO (E10); domain | Requested only at deployment-ready |
-| D-I6  | Reference machine: the Owner's M3 MacBook (confirmed 2026-12-25), after qualification under REFERENCE-MACHINE.md                                                                                                                                                                                                                                                               | Qualify Dec 27                     |
+| D-I6  | Performance machine: the Owner's M3 MacBook (confirmed 2026-12-25), with machine conditions recorded; not a qualified reference machine. Its 2026-12-25 qualification failed (`cpuOutsideFivePercent`); kept as preliminary evidence, not repeated (Owner decision 2026-12-25)                                                                                                 | APPROVED 2026-12-25                |
 | D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                                                                                                                                                                                                | Chrome plus pinning                |
 | D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                                                                                                                                                                                                  | Owner to supply                    |
 | D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                                                                                                                                                                                                               | As proposed                        |

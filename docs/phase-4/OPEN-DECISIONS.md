@@ -1010,6 +1010,7 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - B3, the reduced B2, the performance and accuracy tests, and Railway preparation without provisioning are authorized.
 - Both tablets are verified against the Railway HTTPS deployment, with no USB, ADB or local HTTPS.
 - The reference machine is the Owner's M3 MacBook.
+- **Later on 2026-12-25:** superseded in part by the Owner decision "Proportionate, risk-based acceptance" (DECISIONS.md): the MacBook's formal qualification failed (`cpuOutsideFivePercent`); it is used for the initial-release runs with conditions recorded (3 consecutive runs per IP-1 to IP-3 spec, one 30-minute IP-4), not as a qualified reference machine. Full-scale benchmark qualification is deferred and non-blocking; its gates stay open (INITIAL-DEPLOYMENT-PLAN.md §5.1, §5.3).
 - One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
 - Spending controls are not approved. The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
 - No real data until all applicable production acceptance passes.
