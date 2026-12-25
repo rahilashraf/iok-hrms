@@ -13,6 +13,7 @@
     "prisma.config.ts",
     "vitest.config.ts",
     "vitest.integration.config.ts",
-    "vitest.perf.config.ts"
+    "vitest.perf.config.ts",
+    "vitest.perf-initial.config.ts"
   ]
 }

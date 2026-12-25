@@ -1,7 +1,11 @@
 import type { KioskAction } from '@iok/contracts';
 import { localDate } from '../common/local-date.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import { loadPolicyFacts, resolveFromFacts } from '../attendance/policy-resolution.js';
+import {
+  loadPolicyFacts,
+  type PolicyAssignmentRow,
+  resolveFromFacts,
+} from '../attendance/policy-resolution.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -21,6 +25,14 @@ export interface KioskEligibility {
    */
   readonly presenceRevisionIds: readonly string[];
 }
+
+/** The organization row (`id`, `timezone`); both null when there is none. */
+export interface KnownOrganization {
+  readonly id: string | null;
+  readonly tz: string | null;
+}
+
+const NO_ORGANIZATION: KnownOrganization = Object.freeze({ id: null, tz: null });
 
 const NOT_ELIGIBLE: KioskEligibility = Object.freeze({
   eligible: false,
@@ -49,19 +61,26 @@ export async function kioskEligibility(
   tx: Tx,
   personId: string,
   now: Date,
-  /** The organization time zone when the caller already read it (capture, shorter lock hold). */
-  knownTz?: string,
+  /**
+   * The organization row (`id`, `timezone`) when the caller already read it in the same
+   * transaction (capture: before the Person lock, for a shorter lock hold). Omitted: read here.
+   */
+  knownOrganization?: KnownOrganization,
 ): Promise<KioskEligibility> {
-  const tz =
-    knownTz ??
+  const org =
+    knownOrganization ??
     (
-      await tx.$queryRaw<{ tz: string }[]>`
-        SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`
-    )[0]?.tz ??
-    'America/Toronto';
+      await tx.$queryRaw<{ id: string; tz: string }[]>`
+        SELECT id, timezone AS tz FROM organizations LIMIT 1`
+    )[0] ??
+    NO_ORGANIZATION;
+  const tz = org.tz ?? 'America/Toronto';
   const today = localDate(now, tz);
-  const rows = await tx.$queryRaw<{ id: string }[]>`
-    SELECT a.id
+  // The assignment columns `loadPolicyFacts` needs are read here, in the same statement, so it
+  // does not read the same rows again (one statement fewer under the capture's Person lock).
+  const rows = await tx.$queryRaw<PolicyAssignmentRow[]>`
+    SELECT a.id, a.person_id, a.position_id, a.program_id, a.start_date, a.end_date,
+           a.status::text AS status
     FROM persons p
     JOIN assignments a ON a.person_id = p.id
     JOIN engagements e ON e.id = a.engagement_id
@@ -76,6 +95,8 @@ export async function kioskEligibility(
     assignmentIds: rows.map((r) => r.id),
     from: today,
     to: today,
+    organization: org,
+    assignmentRows: rows,
   });
   const actions = new Set<KioskAction>();
   const revisions = new Set<string>();

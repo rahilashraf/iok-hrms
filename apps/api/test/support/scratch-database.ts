@@ -28,14 +28,30 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
   target.pathname = `/${name}`;
   const env: NodeJS.ProcessEnv = { ...process.env, ...TEST_ENV, DATABASE_URL: target.toString() };
   assertSafeTestDatabase(env);
+  const split = roleSplit();
+  // Role-split mode: the administrator creates and drops; the application keeps DATABASE_URL.
+  const adminBase = split ? split.admin : base;
 
-  const admin = new PrismaClient({ adapter: new PrismaPg({ connectionString: base.toString() }) });
+  const admin = new PrismaClient({
+    adapter: new PrismaPg({ connectionString: adminBase.toString() }),
+  });
   try {
     await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
   } finally {
     await admin.$disconnect();
   }
-  await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+  if (split) {
+    await applyRoles(split, name);
+    const owner = new URL(split.owner);
+    owner.pathname = `/${name}`;
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], {
+      env: { ...env, DATABASE_URL: owner.toString() },
+      cwd: process.cwd(),
+    });
+    await applyRoles(split, name);
+  } else {
+    await run('pnpm', ['exec', 'prisma', 'migrate', 'deploy'], { env, cwd: process.cwd() });
+  }
 
   return {
     url: target.toString(),
@@ -50,7 +66,7 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
         return;
       }
       const client = new PrismaClient({
-        adapter: new PrismaPg({ connectionString: base.toString() }),
+        adapter: new PrismaPg({ connectionString: adminBase.toString() }),
       });
       try {
         await dropDatabase(client, name);
@@ -59,6 +75,68 @@ export async function createScratchDatabase(label: string): Promise<ScratchDatab
       }
     },
   };
+}
+
+interface RoleSplit {
+  readonly admin: URL;
+  readonly owner: URL;
+  readonly ownerRole: string;
+  readonly appRole: string;
+}
+
+/**
+ * Optional database role separation for scratch databases (B13-5 / TF3 rehearsal; off unless
+ * both variables are set). `TEST_DB_ADMIN_URL` names a superuser on the same server, used only
+ * to create and drop databases and to run `prisma/roles/database-roles.sql`;
+ * `TEST_DB_OWNER_URL` names the migration owner role. The application under test keeps
+ * `DATABASE_URL`, the runtime role, exactly as in production. Every URL passes the guard.
+ */
+function roleSplit(): RoleSplit | undefined {
+  const adminUrl = process.env.TEST_DB_ADMIN_URL;
+  const ownerUrl = process.env.TEST_DB_OWNER_URL;
+  if (!adminUrl && !ownerUrl) return undefined;
+  if (!adminUrl || !ownerUrl) {
+    throw new Error('Set both TEST_DB_ADMIN_URL and TEST_DB_OWNER_URL, or neither.');
+  }
+  for (const url of [adminUrl, ownerUrl]) {
+    assertSafeTestDatabase({ ...process.env, DATABASE_URL: url });
+  }
+  const admin = new URL(adminUrl);
+  const owner = new URL(ownerUrl);
+  const app = new URL(process.env.DATABASE_URL ?? '');
+  if (admin.host !== app.host || owner.host !== app.host) {
+    throw new Error('TEST_DB_ADMIN_URL, TEST_DB_OWNER_URL and DATABASE_URL must name one server.');
+  }
+  return {
+    admin,
+    owner,
+    ownerRole: decodeURIComponent(owner.username),
+    appRole: decodeURIComponent(app.username),
+  };
+}
+
+/** Apply the role script as the administrator (password through the environment only). */
+async function applyRoles(split: RoleSplit, database: string): Promise<void> {
+  const url = new URL(split.admin);
+  const password = decodeURIComponent(url.password);
+  url.password = '';
+  url.pathname = `/${database}`;
+  await run(
+    'psql',
+    [
+      url.toString(),
+      '-qX',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-v',
+      `owner_role=${split.ownerRole}`,
+      '-v',
+      `app_role=${split.appRole}`,
+      '-f',
+      'prisma/roles/database-roles.sql',
+    ],
+    { env: { ...process.env, PGPASSWORD: password }, cwd: process.cwd() },
+  );
 }
 
 /**

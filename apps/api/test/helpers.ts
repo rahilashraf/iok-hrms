@@ -24,9 +24,17 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
   KIOSK_PIN_PEPPER: process.env.KIOSK_PIN_PEPPER ?? TEST_KIOSK_PIN_PEPPER,
 };
 
-/** Load configuration from the test environment, with optional overrides. */
+/**
+ * Load configuration from the test environment, with optional overrides.
+ *
+ * P38C-L2: the per-user preview limit (Owner-approved default 10 per minute) is raised here, because
+ * suites preview many times as one user under a clock that does not advance. The limit itself is
+ * covered with its approved values by `preview-rate-limit.int-spec.ts`; the concurrency cap keeps
+ * its default (1) everywhere. A suite or the environment can still set either value.
+ */
 export function testConfig(overrides: NodeJS.ProcessEnv = {}): AppConfig {
   return loadConfig({
+    PREVIEW_RATE_LIMIT_MAX: '1000',
     ...process.env,
     ...TEST_ENV,
     NODE_ENV: 'test',

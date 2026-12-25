@@ -21,6 +21,18 @@ function isPostgresUrl(value: string): boolean {
   }
 }
 
+/**
+ * A `options` query parameter would replace the startup options the API pins on every connection
+ * (src/prisma/session-options.ts; review S4), so it is refused, in any letter case.
+ */
+function hasOptionsParameter(value: string): boolean {
+  try {
+    return [...new URL(value).searchParams.keys()].some((key) => key.toLowerCase() === 'options');
+  } catch {
+    return false;
+  }
+}
+
 function boundedInt(min: number, max: number, fallback: number) {
   const message = `must be an integer between ${min} and ${max}`;
   return z.coerce
@@ -111,7 +123,11 @@ export const envSchema = z
       .string({ error: 'is required' })
       .trim()
       .min(1, 'is required')
-      .refine(isPostgresUrl, 'must be a postgresql:// connection URL'),
+      .refine(isPostgresUrl, 'must be a postgresql:// connection URL')
+      .refine(
+        (value) => !hasOptionsParameter(value),
+        'must not carry an options parameter (the API sets its session options itself)',
+      ),
     DATABASE_HEALTH_TIMEOUT_MS: z.coerce
       .number({ error: 'must be an integer between 100 and 30000' })
       .int('must be an integer between 100 and 30000')
@@ -124,6 +140,16 @@ export const envSchema = z
     RATE_LIMIT_ENABLED: booleanFlag.default(true),
     RATE_LIMIT_WINDOW_MS: boundedInt(1000, 3_600_000, 60_000),
     RATE_LIMIT_MAX: boundedInt(1, 100_000, 300),
+    // P38C-L2: per-user, per-route limit of the expensive previews (schedule impact, move-future-
+    // duties preview, attendance recalculation preview, schedule publication preview). Values approved by the Owner on
+    // 2026-12-25: 10 per 60 s and 1 in progress (the defaults).
+    PREVIEW_RATE_LIMIT_MAX: boundedInt(1, 1000, 10).describe(
+      'Requests per user per preview route per PREVIEW_RATE_LIMIT_WINDOW_MS (P38C-L2; Owner-approved default 10).',
+    ),
+    PREVIEW_RATE_LIMIT_WINDOW_MS: boundedInt(1000, 3_600_000, 60_000),
+    PREVIEW_CONCURRENCY_MAX: boundedInt(1, 10, 1).describe(
+      'Previews in progress at once per user per preview route (P38C-L2; Owner-approved default 1).',
+    ),
     HTTP_HSTS_ENABLED: booleanFlag.optional().describe('Defaults to true in production.'),
     REQUEST_BODY_LIMIT_KB: boundedInt(1, 10_240, 100),
     DEFAULT_TIMEZONE: z

@@ -43,7 +43,8 @@ import {
   evaluateDuties,
   findingsOf,
 } from './eligibility.js';
-import { publicationOverlapCheck } from './overlap-detection.js';
+import { type OverlapCounterpart, publicationOverlapCheck } from './overlap-detection.js';
+import { BusyTally, hiddenCommitments, recordBusyDisclosure } from './busy-disclosure.js';
 import { slotNeedsOrganizationSql } from './slot-management.js';
 import { type Interval, localTimeOf, subtract } from './coverage-intervals.js';
 import {
@@ -214,6 +215,8 @@ interface MoveOutcome {
   publishedOriginals: string[];
   publishedSuccessors: Set<string>;
   held: Map<string, MoveHeldReason[]>;
+  /** D-5: the other sides of the overlaps behind OVERLAP_* held reasons (never returned). */
+  overlapCounterparts: readonly OverlapCounterpart[];
   findings: EligibilityFinding[];
   enforcement: boolean;
   undeliverable: ReadonlyMap<string, UndeliverableReason>;
@@ -1762,7 +1765,12 @@ export class WorkforceImpactService {
     ctx: { tx: Tx; auth: AuthContext; grants: readonly EffectiveGrant[] },
     created: { id: string; publish: boolean }[],
     originals: readonly string[],
-  ): Promise<{ allowed: string[]; held: Map<string, MoveHeldReason[]> }> {
+  ): Promise<{
+    allowed: string[];
+    held: Map<string, MoveHeldReason[]>;
+    /** D-5: the other sides of the overlaps behind OVERLAP_* held reasons (internal ids). */
+    overlapCounterparts: readonly OverlapCounterpart[];
+  }> {
     const held = new Map<string, MoveHeldReason[]>();
     const hold = (id: string, reason: MoveHeldReason) => {
       const list = held.get(id) ?? [];
@@ -1771,7 +1779,7 @@ export class WorkforceImpactService {
     };
     for (const c of created) if (!c.publish) hold(c.id, 'ORIGINAL_UNPUBLISHED');
     const candidates = created.filter((c) => c.publish).map((c) => c.id);
-    if (candidates.length === 0) return { allowed: [], held };
+    if (candidates.length === 0) return { allowed: [], held, overlapCounterparts: [] };
     const cov = await coverageFor(ctx.tx, ctx.auth.user.id, nonSelf(ctx.grants), [
       'schedules.publish',
     ] as const);
@@ -1792,7 +1800,7 @@ export class WorkforceImpactService {
     const ok = new Set(rows.map((r) => r.id));
     for (const id of candidates) if (!ok.has(id)) hold(id, 'NO_PUBLISH_PERMISSION');
     const allowed = candidates.filter((id) => ok.has(id));
-    if (allowed.length === 0) return { allowed: [], held };
+    if (allowed.length === 0) return { allowed: [], held, overlapCounterparts: [] };
     // Batch 4.5B-1 (Q2): the successors' Persons were locked before any duty or coverage row
     // (`apply`, `executeMove`); held here, they are granted at once. A Person discovered only
     // now is never waited for while the duties are held: the request is refused for a retry.
@@ -1805,6 +1813,7 @@ export class WorkforceImpactService {
     );
     const overlap = await publicationOverlapCheck(ctx.tx, [...originals, ...allowed], allowed, {
       includeCoverage: true,
+      counterparts: true,
     });
     for (const id of overlap.unauthorized) hold(id, 'OVERLAP_UNAUTHORIZED');
     for (const id of overlap.differentLocations) hold(id, 'OVERLAP_DIFFERENT_LOCATIONS');
@@ -1817,7 +1826,11 @@ export class WorkforceImpactService {
     for (const p of eligibility.problems) hold(p.subjectId, 'ELIGIBILITY_BLOCKING');
     for (const w of eligibility.warnings)
       for (const id of w.subjectIds) hold(id, 'ELIGIBILITY_WARNING');
-    return { allowed: allowed.filter((id) => !held.has(id)), held };
+    return {
+      allowed: allowed.filter((id) => !held.has(id)),
+      held,
+      overlapCounterparts: overlap.counterparts ?? [],
+    };
   }
 
   /**
@@ -2339,6 +2352,7 @@ export class WorkforceImpactService {
       publishedOriginals: [],
       publishedSuccessors: new Set(),
       held: new Map(),
+      overlapCounterparts: [],
       findings: [],
       enforcement: await enforcementActive(tx),
       undeliverable: new Map(),
@@ -2402,6 +2416,7 @@ export class WorkforceImpactService {
     );
     outcome.publishedSuccessors = new Set(decided.allowed);
     outcome.held = decided.held;
+    outcome.overlapCounterparts = decided.overlapCounterparts;
     const toPublish = [...outcome.publishedOriginals, ...decided.allowed];
     if (toPublish.length > 0) {
       const written = await writePublication(tx, {
@@ -2627,16 +2642,50 @@ export class WorkforceImpactService {
               o.undeliverable.size > 0
                 ? await undeliverableView(this.authz, tx, auth, grants, today, o.undeliverable)
                 : { count: 0, people: [] };
-            throw new MovePreviewRollback(this.previewOf(auth, o, undeliverable));
+            // D-5 (P33-14): read under the preview's own state, before it is rolled back.
+            const busy = await this.moveBusyTally(tx, auth, grants, today, o);
+            throw new MovePreviewRollback(this.previewOf(auth, o, undeliverable), busy);
           },
           { lock: 'exclusive', transaction: { maxWait: 10_000, timeout: 60_000 } },
         ),
       );
     } catch (error) {
-      if (error instanceof MovePreviewRollback) return error.preview;
-      throw error;
+      if (!(error instanceof MovePreviewRollback)) throw error;
+      // D-5 (P33-14): one read-audit event when the preview's held reasons disclose busy time
+      // from a duty or coverage the caller cannot read. Written after the rollback (the preview
+      // changes nothing) and before the response is released: fail closed.
+      await recordBusyDisclosure(this.audit, auth, 'move_preview', error.busy, {
+        assignmentId,
+        toAssignmentId: q.toAssignmentId,
+      });
+      return error.preview;
     }
     throw new Error('the move preview must roll back');
+  }
+
+  /**
+   * D-5 (P33-14): the busy time a move preview discloses. A moved duty's `OVERLAP_UNAUTHORIZED`
+   * or `OVERLAP_DIFFERENT_LOCATIONS` held reason says that the Person is busy at that time in
+   * another assignment; each overlap behind it with a duty or coverage the caller cannot read
+   * (`schedules.read` over its assignment with its frozen program, and age protection) is one
+   * disclosed busy interval. Held reasons are shown only when the move can be made.
+   */
+  private async moveBusyTally(
+    tx: Tx,
+    auth: AuthContext,
+    grants: readonly EffectiveGrant[],
+    today: string,
+    o: MoveOutcome,
+  ): Promise<BusyTally> {
+    const tally = new BusyTally();
+    if (o.blockers.length > 0 || o.overlapCounterparts.length === 0) return tally;
+    const acc = await scheduleAccess(tx, auth, grants);
+    const hidden = await hiddenCommitments(tx, acc, today, o.overlapCounterparts);
+    const pairs = new Set(
+      o.overlapCounterparts.filter((c) => hidden.has(c.id)).map((c) => `${c.subject}|${c.id}`),
+    );
+    tally.add(o.from.person_id, pairs.size);
+    return tally;
   }
 
   private previewOf(
@@ -2823,7 +2872,11 @@ export class WorkforceImpactService {
 
 /** Batch 3.8C (D-2): rolls the preview's transaction back, carrying its result out. */
 class MovePreviewRollback extends Error {
-  constructor(readonly preview: MoveFutureDutiesPreview) {
+  constructor(
+    readonly preview: MoveFutureDutiesPreview,
+    /** D-5: the busy time the preview discloses (audited after the rollback). */
+    readonly busy: BusyTally,
+  ) {
     super('move preview rolled back');
     this.name = 'MovePreviewRollback';
   }
