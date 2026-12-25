@@ -144,7 +144,7 @@ Until F6 or later:
 Prerequisites, all with evidence recorded:
 
 - [ ] Owner decisions in §5 recorded; approved gates closed or explicitly dispositioned by the Owner (never assumed).
-- [ ] Performance gates and P4-R4 passed on a reference environment.
+- [ ] Performance gates and P4-R4 passed on a reference environment. _Amended 2026-12-25: the initial release needs P4-R4's initial-release part only (MVP-ACCEPTANCE-AND-GATE-PLAN §5.6)._
 - [ ] Deployment checklist D-1 to D-16 verified, including D-4 (client address through Railway, both hop settings) and D-14 (database roles) as ruled.
 - [ ] Provider backups enabled; one restore drill of the pilot database with attendance tables, timed against RPO and RTO; keys escrowed.
 - [ ] Kiosk runbook approved (P4-R2); IOK egress IPs recorded and entered as location networks.

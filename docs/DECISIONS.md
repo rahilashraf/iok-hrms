@@ -11,9 +11,57 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 - **Clarifications (Owner, 2026-12-22):**
   - The R2 paid reference-host plan and every other paid testing service are not authorized.
   - P4-R4 is verified on an existing, temporarily dedicated computer, qualified as in `docs/perf/REFERENCE-MACHINE.md`. Until then it is an outstanding verification requirement; thresholds are unchanged.
+    - **Amended 2026-12-25** (next section): this applies to the **full-scale** part of P4-R4, which no longer blocks the initial release. The initial release uses the proportionate method below.
   - Railway-specific checks run on the existing or eventually authorized deployment, with synthetic data. This is not authorization to deploy or modify production.
   - No real employee data on a local machine without explicit approval.
   - CI coverage, post-merge verification, repository visibility, billing, runner types and spending limits are unchanged.
+
+## Project-wide: proportionate, risk-based acceptance (Owner, 2026-12-25)
+
+**Context.** IOK-HRMS is an internal application for a small organization, not enterprise software. The immediate need is about 10–12 employees and two Samsung tablets, with a firm operational deadline of December 31, 2026.
+
+**Two levels of acceptance, kept separate:**
+
+- **Initial-release acceptance** blocks the initial operational release.
+- **Full-scale benchmark qualification** is deferred, non-blocking future scalability work. It is reconsidered on the organization's actual growth. It is not waived or passed: its gates stay **Open**, with their thresholds unchanged.
+
+**Initial-release acceptance:**
+
+1. **Retained in full:** security, authorization, privacy, attendance accuracy, data integrity, regression, and backup and recovery testing.
+2. **Performance workloads:** realistic, at 15 employees and 3 kiosks. This is headroom beyond the actual need.
+3. **Thresholds:** the existing thresholds apply to these workloads. None is relaxed. Functional assertions are not weakened, and failures are never concealed.
+4. **Repetitions:** three consecutive passing runs per performance spec, in enforce mode, on the release candidate commit, instead of ten. Every run is recorded, failed runs included.
+5. **Sustained load:** one realistic 30-minute session. It replaces the two 120-minute sessions proposed for the initial workforce.
+6. **Machine conditions:** recorded with the results:
+   - hardware, OS, Docker allocation, power state and other load;
+   - the CPU benchmark values and the `pg_test_fsync` disk measurement.
+
+   Meaningful anomalies are investigated and reported. CPU calibration (the ±5% rule) is **not** a pass/fail gate for initial-release acceptance.
+
+7. **The Owner's MacBook session of 2026-12-25.** Detailed record: the MacBook runbook (PR #80).
+   - **Session:** 10 runs of the CI scheduling smoke, made with an earlier script version whose `pg_test_fsync` capture was defective.
+   - **Result:** 10 of 10 runs passed; no nonzero exit status; all 10 logs passing.
+   - **CPU calibration:** 33 of 33 samples; median 766 ms, minimum 742 ms, maximum 954 ms; 5 of 33 samples outside ±5%. `cpuOutsideFivePercent` was the only failed check in `verdict.json`.
+   - **Disk values:** `/tmp` 65 and 61 µs; PGDATA 88 and 84 µs. They came from the defective capture, so they are recorded only and not relied on.
+   - **Under the original policy:** formal reference-machine qualification **FAILED** (`cpuOutsideFivePercent`). P4-R4 and the full-scale qualification are **not passed**. They stay outstanding as deferred, non-blocking work.
+   - **Under this decision:** the session is kept as preliminary performance evidence and is not repeated, by Owner direction. The corrected disk latency is measured at the start and end of every IP-1 to IP-4 session, so no separate disk session is required.
+
+**Deferred, non-blocking (full-scale benchmark qualification):**
+
+- the four P4-R4 gates at their existing workloads (TEST-AND-ACCEPTANCE-PLAN §3);
+- 10-of-10 runs on a reference machine qualified as in `docs/perf/REFERENCE-MACHINE.md`;
+- the S31-scale attendance run;
+- the 120-minute sustained sessions.
+
+**Remaining roadmap.** Every remaining phase uses the same proportionate, risk-based approach. The depth of testing follows the risk. No new tooling, qualification infrastructure, review cycle or documentation requirement is added unless it addresses a material operational, security or data-integrity risk.
+
+**Unchanged:**
+
+- the permanent $0 testing policy;
+- no merge, deployment, provisioning or spending without explicit Owner authorization;
+- no gate is marked passed without recorded evidence.
+
+**Where it applies:** TESTING-COST-POLICY §5 L1 and §5a; `docs/perf/REFERENCE-MACHINE.md`; PERF-TIMING-POLICY §4; phase-4 ROADMAP §3 (P4-R4), TEST-AND-ACCEPTANCE-PLAN §3, MVP-ACCEPTANCE-AND-GATE-PLAN §5.6 (gate classification), OPEN-DECISIONS §0n; IMPLEMENTATION-PLAN.
 
 ## Product and implementation
 
