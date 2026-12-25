@@ -19,14 +19,14 @@ Record every step with its date, the operator and the result. Never paste a secr
 
 ## 0. Before provisioning (all required)
 
-| #   | Item                                                                                                                                                       | Done |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2)                                                                           |      |
-| 0.2 | Release commit on `main` with all four CI checks green; local regression passed twice; Draft PRs for B2, B3 and the B6 tests merged by Owner authorization |      |
-| 0.3 | Initial-workforce reference runs (IP-1 to IP-4) passed on the M3 MacBook against the release commit, or the Owner has decided how to proceed               |      |
-| 0.4 | Two Owners available with authenticator phones; offline escrow ready for two secrets (sealed envelope or safe), separate from backups                      |      |
-| 0.5 | IOK's public egress IP address(es) known (P4-R2), or accepted as pending until the on-site check                                                           |      |
-| 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                               |      |
+| #   | Item                                                                                                                                                                                                                                                                                                                                                    | Done |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 0.1 | Owner approval of the Railway expenditure: plan, alert, hard-limit option (§1.2)                                                                                                                                                                                                                                                                        |      |
+| 0.2 | Release commit on `main` with all four CI checks green; local regression passed twice; Draft PRs for B2, B3 and the B6 tests merged by Owner authorization                                                                                                                                                                                              |      |
+| 0.3 | Initial-release performance runs passed on the Owner's MacBook against the release commit, with machine conditions recorded: three consecutive passing runs per IP-1 to IP-3 spec and one 30-minute IP-4 run (Owner decision 2026-12-25), or the Owner has decided how to proceed. Full-scale benchmark qualification is deferred and not required here |      |
+| 0.4 | Two Owners available with authenticator phones; offline escrow ready for two secrets (sealed envelope or safe), separate from backups                                                                                                                                                                                                                   |      |
+| 0.5 | IOK's public egress IP address(es) known (P4-R2), or accepted as pending until the on-site check                                                                                                                                                                                                                                                        |      |
+| 0.6 | Both tablets charged, updated, and with screen-lock PINs set                                                                                                                                                                                                                                                                                            |      |
 
 ## 1. Proposed configuration (pending approval)
 
@@ -126,7 +126,7 @@ The memory figures come from local measurement: during the local browser regress
   - Proposed caps: `api` 1 vCPU and 1 GB, `web` 1 vCPU and 1 GB, PostgreSQL 1 vCPU and 1 GB.
   - That is about 2.5–4 times the measured memory. Node runs one main thread, so 1 vCPU matches how the API uses CPU.
   - **Before go-live:** record the peak memory during the local IP-2 recalculation runs, and the Railway metrics during synthetic acceptance. Raise any cap that is under 2 times the observed peak.
-  - The performance gates themselves run on the reference machine and are not changed.
+  - The performance gates themselves run on the Owner's MacBook (conditions recorded) and are not changed.
 - **Billing timing.**
   - The limit applies per billing cycle, which starts when the plan is subscribed. Railway restarts workloads at the next cycle.
   - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated**; it is checked on the usage page at provisioning.
