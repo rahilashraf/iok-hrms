@@ -556,7 +556,7 @@ function Body({
   onForget: () => void;
   onCheckAgain: () => void;
   onPadChange: (step: 'number' | 'pin', number: string, pin: string) => void;
-  /** An entry that is not a valid employee ID (fewer than 5 digits, or all zeros) on Next: the generic refusal. */
+  /** A 5–10 digit entry that is not a valid employee ID (all zeros) on Next: the generic refusal. Shorter entries cannot reach Next. */
   onRefuseNumber: () => void;
   onIdentify: (number: string, pin: string) => void;
   onConfirmIdentity: (who: Identified) => void;
