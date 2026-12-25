@@ -83,6 +83,26 @@ These apply the proportionate acceptance above to the December 31, 2026 launch. 
 
 **Gates.** TF1–TF6, P4-R1 to P4-R5, B13-5 and the performance gates stay **Open** until verified with recorded evidence.
 
+## Owner decision package approvals (Owner, 2026-12-25)
+
+The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of `docs/phase-4/OWNER-DECISION-PACKAGE.md` as recommended, with the qualifications below (record: phase-4/OPEN-DECISIONS.md §0ao). **Approving a decision is not a completed technical verification, and does not close a release gate.** Nothing here authorizes a merge, deployment, provisioning, billing change or spending.
+
+1. **TF1/TF2:** formally closed, on the implementation, tests and review merged in PR #74.
+2. **TF3/B13-5 residuals:** accepted: the runtime login can change harmless session settings on itself; any future connection pooler must preserve the required connection options; the migration login-window script is verified by the rehearsal, not CI. Database role separation and other controls are not weakened. Not an authorization to merge PR #83, and D-14 is not complete.
+3. **TF4:** option A. The database-level exception-reopening guard is deferred; API enforcement is retained. Residual risk and deferred improvement recorded.
+4. **TF5 (E11):** the remediation procedure for unverifiable historical accounts is approved. Not applicable to the initial fresh production database.
+5. **TF6 (E8):** option A. For the initial deployment, the completed synthetic migration rehearsal and a successful migration onto an empty database are accepted. Once real production data exists, every later migration needs a rehearsal against a restored backup. Production migration verification and the recovery drill are not waived.
+6. **P4-R1, interim retention:** until IOK approves a formal records and privacy policy, attendance, kiosk and timesheet records are retained and not deleted automatically; data removed by authorized corrections may remain in provider backups until those backups expire; final retention periods are set by the formal records policy. This is interim, not permanent approval of indefinite retention.
+7. **P4-R3 and F3 (4), privacy:** signed off for the initial scope only: adult employees, TIMED attendance only, no attendance participation by minors or volunteers. Employee IDs may exist for all workforce profiles, but an ID grants no attendance eligibility. Further privacy and security review is required before expanding the scope.
+8. **Kiosk runbook (item 9):** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved, including enrollment, device loss, revocation, key handling and T1–T12. The documents are updated consistently with PR #90's employee ID. Physical tablet verification remains mandatory.
+9. **IP-4 drift rule (item 11):** option A. The final-window p95 must not exceed 1.2 × the initial-window p95, over the approved 7.5-minute windows. The threshold is not changed after release-run results are seen.
+10. **Railway spending controls (item 14, Option D):** on the existing Hobby plan, a US$15 usage alert and a US$25 hard limit; no plan upgrade. The Owner configures the billing controls. The billing semantics and the consequences of reaching the hard limit are documented in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2. Not an authorization for provisioning, deployment, paid testing or additional infrastructure. Development and testing remain $0.
+11. **Recovery targets (item 15):** RPO at most 24 hours of data loss; RTO at most 4 hours; parallel paper attendance during the initial operational period. Verified by the required recovery drill; reassessed before parallel paper records stop.
+12. **Phases 1 and 2 (item 20):** formally accepted on their acceptance records and the Owner's manual UAT. The employee ID requirement stays mandatory before the initial production deployment. Untested functionality is not classified as passed.
+13. **Go-live criteria (item 21):** G1–G10, O1–O7 and the attendance accuracy requirements approved, with the employee ID requirement and the December 30 attendance-policy deadline. Approval of the criteria does not mean any gate has passed; each needs its documented evidence or an explicitly authorized disposition.
+
+**Still open:** item 8 (IOK public egress IPs), item 10 (MacBook release runs and any resulting decision), items 12–13 (remaining PR merges, each separately), item 16 (provisioning and deployment), item 17 (release-window administrator), item 18 (Owners, authorized personnel, second schedule publisher), item 19 (Program record names), item 22 (physical tablet verification).
+
 ## Product and implementation
 
 - New standalone IOK-HRMS in a separate repository, not a portfolio-HRMS fork.

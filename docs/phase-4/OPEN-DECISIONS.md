@@ -753,16 +753,18 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
   - No threshold is waived or changed.
 - **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
 
-  | ID       | Item                                                                                                       | Status |
-  | -------- | ---------------------------------------------------------------------------------------------------------- | ------ |
-  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Open   |
-  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Open   |
-  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open   |
-  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Open   |
-  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Open   |
-  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Open   |
+  | ID       | Item                                                                                                       | Status                                                                                                                   |
+  | -------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Closed by Owner decision 2026-12-25 (§0ao; PR #74)                                                                       |
+  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Closed by Owner decision 2026-12-25 (§0ao; PR #74)                                                                       |
+  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open (three residuals accepted 2026-12-25, §0ao; needs PR #83 merged and D-14 verified)                                  |
+  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Deferred by Owner decision 2026-12-25 (§0ao); API enforcement retained; residual risk recorded                           |
+  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Procedure approved 2026-12-25 (§0ao); not applicable to the fresh production database                                    |
+  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Dispositioned for the initial deployment by option A, 2026-12-25 (§0ao); required for every later migration on real data |
 
   Closing or waiving any of them needs an explicit Owner decision. TF3 and TF6 are prerequisites for attendance production (ROADMAP §3, P4-R5).
+
+  _Amended 2026-12-25 (§0ao): status column updated with the Owner's decisions. P4-R5 stays Open until TF3 is complete._
 
 - **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
 - **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
@@ -926,6 +928,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E9: the attendance number as the MVP employee number;
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
+  - _Status 2026-12-25 (§0ao): E8, E10 and E11 decided; E9 decided by ID-1; E2 and E5 decided earlier; E6 open (decision package item 18)._
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
 - **Record:** MVP-ACCEPTANCE-AND-GATE-PLAN.md.
 
@@ -1074,6 +1077,26 @@ E1–E11 (§0ak) also remain pending.
 - **Readiness and merges:** no pilot or production readiness declared; no merge without separate Owner authorization.
 
 **Record:** INITIAL-DEPLOYMENT-PLAN.md.
+
+## 0ao. Owner decision package approvals (2026-12-25)
+
+The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of OWNER-DECISION-PACKAGE.md as recommended, with the qualifications below (recorded in DECISIONS.md, "Owner decision package approvals"). **An approved decision is not a completed technical verification and does not pass any gate.** Each gate still needs its documented evidence or an explicitly authorized disposition.
+
+- **Item 1, TF1/TF2:** closed, on the implementation, tests and review merged in PR #74 (§0am).
+- **Item 2, TF3/B13-5:** three residuals accepted: the runtime login can change harmless session settings on itself; any future connection pooler must preserve the required connection options; the migration login-window script is verified by the rehearsal, not CI. Role separation and other controls are not weakened. Not an authorization to merge PR #83 or to mark D-14 complete; TF3 stays Open.
+- **Item 3, TF4:** option A, deferred; API enforcement retained; residual risk and deferred improvement recorded.
+- **Item 4, TF5 (E11):** the remediation procedure for unverifiable historical accounts is approved; not applicable to the initial fresh production database.
+- **Item 5, TF6 (E8):** option A for the initial deployment (the synthetic rehearsal and migrations applied to an empty database); a rehearsal on a restored backup is required for every later migration once real production data exists. Production migration verification and the recovery drill are not waived.
+- **Item 6, P4-R1:** the interim retention statement is approved; interim only, not permanent approval of indefinite retention.
+- **Item 7, P4-R3 and F3 (4):** privacy sign-off for adult employees, TIMED attendance only, no attendance by minors or volunteers; employee IDs may exist for all workforce profiles but grant no attendance eligibility; further privacy and security review before any expansion.
+- **Item 9, kiosk runbook:** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved; to be aligned with PR #90; physical tablet verification stays mandatory.
+- **Item 11, IP-4 drift rule:** option A, last-window p95 ≤ 1.2 × first-window p95, 7.5-minute windows; not changed after release-run results are seen.
+- **Item 14, Option D:** US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures billing; no provisioning, deployment, paid testing or extra infrastructure authorized. Billing semantics recorded in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2.
+- **Item 15, RPO/RTO (E10):** RPO 24 h, RTO 4 h, paper attendance in parallel; verified by the recovery drill; reassessed before paper stops.
+- **Item 20:** Phases 1 and 2 formally accepted; the employee ID requirement stays mandatory before the initial production deployment; untested functionality is not classified as passed.
+- **Item 21:** G1–G10, O1–O7 and the accuracy requirements approved as criteria; no gate is passed by this.
+- **Still open:** items 8 (egress IPs), 10 (MacBook release runs), 12–13 (remaining PR merges), 16 (provisioning and deployment), 17 (release-window administrator), 18 (Owners, authorized personnel, second schedule publisher; E6), 19 (Program record names), 22 (physical tablet verification).
+- **Gates:** TF3, P4-R1–P4-R5, B13-5, G1–G10 and the initial-release performance runs stay Open until their evidence exists.
 
 ## 1. Decisions
 

@@ -129,13 +129,13 @@ Leaving any limit triggers the matching expansion condition in §5.4.
 
 **Physical devices:** the tablet verification in §9.3 runs on each tablet model, first locally and then against the deployment.
 
-**Formal acceptance:** Phases 1 and 2 are formally accepted by the Owner before go-live (D-I9).
+**Formal acceptance:** Phases 1 and 2 were formally accepted by the Owner on 2026-12-25 (D-I9, decision package item 20), on their acceptance records and the Owner's UAT. Untested functionality is not classified as passed, and the employee ID requirement remains mandatory before the initial production deployment.
 
-**Rulings with no code (pending, D-I9):**
+**Rulings with no code (APPROVED 2026-12-25, D-I9):**
 
-- TF4: defer the database-level reopen guard, since the API enforces it.
-- TF5: not applicable on a fresh database (E11).
-- TF6: accept the fresh-database form for a first deployment (E8).
+- TF4: deferred; the database-level reopen guard is a recorded residual risk and deferred improvement; the API enforcement stays (item 3).
+- TF5: the remediation procedure is approved; not applicable to the fresh production database (E11, item 4).
+- TF6: option A for the initial deployment; the full rehearsal on a restored backup is required for every later migration on real data; production migration verification and the recovery drill are not waived (E8, item 5).
 
 ## 5. Performance acceptance: initial workforce and full scale
 
@@ -282,7 +282,7 @@ Each deferral would be recorded as **"deferred to expansion"**, never as waived 
 - **For full scale (deferred, non-blocking):** necessary but not sufficient. Closing P4-R4's full-scale part also needs O3, a derivation query reduction, and 10 of 10 runs on a qualified machine.
 - **After go-live:** an "expansion performance" batch (24–48 h, outcome uncertain until measured) is proposed. It requires separate authorization.
 
-## 6. Attendance accuracy acceptance (revised; pending D-I1)
+## 6. Attendance accuracy acceptance (requirements APPROVED 2026-12-25, D-I1; not yet evidenced)
 
 The earlier "±5 minutes on 98% of days" tolerance is withdrawn. Accuracy is accepted on three separate bases.
 
@@ -357,9 +357,11 @@ The earlier "±5 minutes on 98% of days" tolerance is withdrawn. Accuracy is acc
 - 0 open system defects;
 - every day approved or carrying a recorded reason.
 
-**Window:** at least 2 weeks (proposed; pending D-I1).
+**Window:** at least 2 weeks (approved, D-I1).
 
-## 7. Go-live gate and operational acceptance (proposed; pending D-I1)
+## 7. Go-live gate and operational acceptance (criteria APPROVED 2026-12-25, D-I1; no gate passed)
+
+**Owner decision 2026-12-25 (decision package item 21):** G1–G10, O1–O7 and the §6 accuracy requirements are approved **as criteria**, with G9 including the manually entered employee ID and the December 30 attendance-policy deadline. Approving a criterion does not pass it: each gate still needs its documented evidence or an explicitly authorized disposition, recorded with its date.
 
 ### 7.1 Go-live gate (all before the first real clock-in)
 
@@ -665,7 +667,7 @@ Only then is the hosting decision (D-I5, E4) requested.
   - `web`: public, Railway domain, 1 replica;
   - `api`: no public domain, 1 replica, pre-deploy migration as the owner role, runtime role in `DATABASE_URL`;
   - PostgreSQL 17: `pg-acceptance` for the synthetic phase, replaced by `pg-production` (§11.1). Private, no TCP proxy, daily and weekly backup schedules turned on. Point-in-time recovery only on `pg-production`, if the Owner approves it.
-- **Spending controls:** NOT APPROVED. The $15 alert and $40 hard limit were the first proposal. Option D ($15 alert, $25 hard limit) is the Owner's proposed configuration (2026-12-25), on the Owner's existing Hobby subscription. The options and the recommendation are in §10.3.
+- **Spending controls:** Option D APPROVED as targets (Owner, 2026-12-25, item 14): $15 alert, $25 hard limit, on the Owner's existing Hobby subscription with no upgrade; the Owner configures them. Provisioning and deployment are not authorized (item 16). Details in §10.3.
 
 **Estimate:**
 
@@ -699,11 +701,11 @@ These are estimates from documented unit prices and assumed average usage, not a
 - on-site enrollment;
 - G4 and G5.
 
-### 10.3 Spending controls (NOT APPROVED)
+### 10.3 Spending controls (Option D targets APPROVED 2026-12-25; provisioning not authorized)
 
 <!-- spending-controls: begin (kept word-for-word identical in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2 and INITIAL-DEPLOYMENT-PLAN.md §10.3) -->
 
-**NOT APPROVED.** Option D below ($15 email alert, $25 hard limit) is the Owner's proposed configuration (2026-12-25). It, and every other option, still needs the Owner's explicit expenditure and deployment authorization before anything is provisioned. Any alert or hard limit above Option D needs the Owner's explicit approval. The earlier $15 alert with a $40 hard limit is not approved.
+**APPROVED as spending-control targets (Owner, 2026-12-25, decision package item 14).** Option D: on the existing Hobby plan, a **US$15 email alert** and a **US$25 hard limit** on Compute Usage; **no plan upgrade**. The Owner configures the billing controls personally. This approval is **not** an authorization to provision, deploy, run paid testing or add infrastructure: provisioning and deployment (item 16) remain open. Development and testing stay at $0. Any alert or hard limit above Option D, and any later raise of the limit, needs the Owner's explicit approval. Options A, B and C are not approved.
 
 **Verified facts** (Railway pricing and cost-control documentation, retrieved 2026-12-25):
 
@@ -713,16 +715,28 @@ These are estimates from documented unit prices and assumed average usage, not a
   - Free: apps sleep when idle. That is unsuitable for kiosks and the attendance jobs.
 - **Resource prices:** RAM $10 per GB-month; CPU $20 per vCPU-month; volume storage $0.15 per GB-month; egress $0.05 per GB.
 - **What is not charged, or charged incrementally:** builds are free. Backups are billed like volumes, on their incremental size only.
-- **Usage limits.** An email alert and a hard limit are set separately.
-  - The hard limit is optional; when set, its minimum is $10.
-  - Railway emails at 75%, 90% and 100% of the hard limit.
+- **Usage limits** (re-read 2026-12-25 for decision item 14: <https://docs.railway.com/pricing/cost-control>, <https://docs.railway.com/pricing/plans>).
+  - Set on the Workspace Usage page ("Set Usage Limits"), by a workspace admin, or with `railway usage limit set`. An email alert ("soft limit") and a hard limit are set separately.
+  - Limits apply per billing cycle and are tracked **separately for Compute Usage and Agent Usage**. Compute Usage covers CPU, memory, storage and network egress of the services: the Option D figures apply to Compute Usage. Agent Usage (Railway's built-in LLM agent) has its own hard limit, by default $5 on Hobby; reaching it disables only the agent, never the services. IOK does not use the agent.
+  - The email alert only notifies: "Your resources will remain unaffected."
+  - The hard limit is optional; when set, its minimum is $10. Railway emails at 75%, 90% and 100% of the hard limit.
+  - **Subscription versus usage.** The Hobby subscription is $5 a month and "goes towards your usage-costs": the bill is $5 when usage is $5 or less, otherwise $5 plus the usage above $5 (Railway's example: $7 of usage is a $7 bill). The documentation describes the limits as limits on resource usage, not on the invoice. **Not stated:** whether the hard limit is compared with gross usage or with usage after the $5 included amount. **Safe assumption until checked on the usage page:** the worst-case invoice is $25 if the limit counts gross usage, and at most $30 ($5 subscription plus $25) if it counts usage after the included amount; plan for $30 before tax and card fees. Taxes and card fees are not part of either.
 - **Reaching the hard limit.**
-  - **All workloads are taken offline.** Inferred from that: the database stops too, and so does production attendance. The kiosks cannot record, and administrators cannot sign in.
-  - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually.
+  - **All workloads are taken offline** ("we will shut down your workloads"). Inferred from that: the database stops too, and so does production attendance. The kiosks cannot record, and administrators cannot sign in.
+  - Raising or removing the limit redeploys the services automatically. If that fails, they are redeployed manually from the deployment's menu. Otherwise Railway "will try to automatically restart" them at the next billing cycle.
   - Railway itself calls setting a hard limit "a possibly destructive action".
+  - **Not stated:** whether volumes (the PostgreSQL data) and backups are kept while workloads are offline. The documentation speaks only of shutting down workloads, not of deleting data. **Safe assumption:** treat a hard-limit shutdown as an outage, not as data loss, but verify on the deployment that the database comes back with its data after any such event (row counts and the latest attendance record), and use the restore procedure if it does not.
+
+**Operational consequences of reaching the US$25 hard limit, and what to do:**
+
+1. The 75% ($18.75) and 90% ($22.50) emails come first: an Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
+2. If the limit is reached, production attendance is offline: kiosks and the web app stop. Staff use the **paper attendance procedure**; records are entered later through audited manual entry.
+3. The limit is raised (or the anomaly removed and the limit kept) **only with the Owner's explicit approval**, and the Owner changes it personally. Services then redeploy automatically; verify that the API, web and database are up and that the latest attendance record is present, then resume kiosk use.
+4. The event, its cause and the new limit are recorded in the operations log.
+
 - **Replica limits.** These cap the CPU and memory of each service. Railway documents that limits set too low "will cause your service to crash". Expected, but not documented: the service restarts and the other services keep running.
 
-**Owner preference (2026-12-25):** Hobby in US East, subject to final expenditure and deployment authorization. The Owner already has an active Hobby subscription: no plan is purchased or upgraded. Option D is retained as the proposed configuration. Nothing is provisioned.
+**Owner preference (2026-12-25):** Hobby in US East, subject to the deployment authorization (item 16, open). The Owner already has an active Hobby subscription: no plan is purchased or upgraded. Option D is approved as the spending-control target (item 14). Nothing is provisioned.
 
 **Estimated monthly usage** (US dollars; three services, no extras). Railway bills measured usage, not the limits. These are estimates, not a quote.
 
@@ -787,16 +801,16 @@ The memory figures come from local measurement: during the local browser regress
   - The performance gates themselves run on the Owner's MacBook (conditions recorded) and are not changed.
 - **Billing timing.**
   - The limit applies per billing cycle, which starts when the plan is subscribed. Railway restarts workloads at the next cycle.
-  - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated**; it is checked on the usage page at provisioning.
+  - Whether the hard limit is compared with gross usage or with usage after the $5 included amount is **not stated** (see "Subscription versus usage" above); the Owner checks it on the usage page when setting the limits.
 
-**Recommendation (proposal):** Option **D** is acceptable for the initial pilot on these conditions:
+**Approved (Owner, 2026-12-25): Option D**, operated on these conditions:
 
 1. the alerts go to an inbox an Owner reads daily;
 2. an Owner can raise the limit the same day; services then redeploy automatically;
 3. usage is reviewed on Railway's usage page daily in the first week. Then the limit is set to at least 2.5 times the observed monthly run-rate if that exceeds $25;
 4. the paper procedure, in parallel for at least the first two weeks, covers any outage.
 
-**Option B** ($100 limit) remains the lower-outage-risk choice if any condition cannot be met.
+If any condition cannot be met, the Owner decides whether to change the limit; Option B ($100) was the lower-outage-risk alternative and is not approved.
 
 **Under every option:**
 
@@ -1003,28 +1017,28 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 
 Items are pending except where a row says APPROVED. Recommendations are proposals.
 
-| ID    | Decision                                                                                                                                                                                                                                                                                                                                                                       | Proposal                           |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- |
-| D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only. Pending: the go-live gate (§7.1), operational criteria (§7.2), accuracy bases (§6)                                                                                                                                                                          | As written                         |
-| D-I2  | Performance. APPROVED 2026-12-25: IP-5 run protocol (3 consecutive runs, one 30-minute IP-4) and deferral of the full-scale gates (§5.3). Pending: the new (proposed) thresholds; IP-4 quarter-window reading; the other §5.3 rows; expansion conditions; optional 15-identity warning                                                                                         | As written                         |
-| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                                                                                                                                                                                                    | Option A, after go-live            |
-| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                                                                                                                                                                                               | As written, after go-live          |
-| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Owner preference 2026-12-25: Hobby, US East, on the Owner's existing Hobby subscription (no purchase or upgrade); Option D proposed (not yet authorized). Pending: spending controls (§10.3, options A–D; none approved), backups, expenditure authorization; RPO and RTO (E10); domain | Requested only at deployment-ready |
-| D-I6  | Performance machine: the Owner's M3 MacBook (confirmed 2026-12-25), with machine conditions recorded; not a qualified reference machine. Its 2026-12-25 qualification failed (`cpuOutsideFivePercent`); kept as preliminary evidence, not repeated (Owner decision 2026-12-25)                                                                                                 | APPROVED 2026-12-25                |
-| D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                                                                                                                                                                                                | Chrome plus pinning                |
-| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                                                                                                                                                                                                  | Owner to supply                    |
-| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                                                                                                                                                                                                               | As proposed                        |
-| D-I10 | Privacy. APPROVED 2026-12-25: preserve all attendance records, no automatic deletion; adults only, no volunteers. Pending: P4-R1 statement text, P4-R3 sign-off                                                                                                                                                                                                                | As proposed                        |
-| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                                                                                                                                                                                                                       | Owner to name                      |
-| D-I12 | Organization. APPROVED 2026-12-25: two Programs under IOK Foundation as legal employer; attendance number as employee number (E9). Pending: exact Program record names                                                                                                                                                                                                         | Owner to confirm                   |
-| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                                                                                                                                                                                                                          | Session after the B2 PR is ready   |
-| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                                                                                                                                                                                                                          | As written                         |
-| D-I15 | Monthly export. APPROVED 2026-12-25: a separate batch, completed before January 31, 2027. Pending: format and batch scope                                                                                                                                                                                                                                                      | §13.2 workflow as interim          |
-| D-I16 | D-7. APPROVED 2026-12-25: deferred, provided initial-scale performance is verified; requirement stays recorded for expansion                                                                                                                                                                                                                                                   | —                                  |
-| D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                                                                                                                                                                                                     | Approve                            |
-| D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel. Pending: RPO 24 h and RTO 4 h (E10)                                                                                                                                                                                                                         | Approve                            |
+| ID    | Decision                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Proposal                                  |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only; and (item 21) the go-live gate (§7.1), operational criteria (§7.2) and accuracy requirements (§6) as criteria. No gate is passed by this approval                                                                                                                                                                                         | APPROVED as criteria                      |
+| D-I2  | Performance. APPROVED 2026-12-25: IP-5 run protocol (3 consecutive runs, one 30-minute IP-4), deferral of the full-scale gates (§5.3), the IP-1 to IP-4 thresholds (DECISIONS item 10) and (item 11) the IP-4 drift rule option A: last-window p95 ≤ 1.2 × first-window p95 over 7.5-minute windows, not changed after results are seen. Pending: the release-commit runs (item 10); the other §5.3 rows; expansion conditions; optional 15-identity warning | As written                                |
+| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                                                                                                                                                                                                                                                                                  | Option A, after go-live                   |
+| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                                                                                                                                                                                                                                                                             | As written, after go-live                 |
+| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost; Hobby, US East, on the Owner's existing subscription (no purchase or upgrade). APPROVED 2026-12-25 (item 14): Option D spending-control targets, US$15 alert and US$25 hard limit, configured by the Owner (§10.3). APPROVED (item 15): RPO 24 h, RTO 4 h. Pending: provisioning and deployment authorization (item 16); domain                                       | Requested only at deployment-ready        |
+| D-I6  | Performance machine: the Owner's M3 MacBook (confirmed 2026-12-25), with machine conditions recorded; not a qualified reference machine. Its 2026-12-25 qualification failed (`cpuOutsideFivePercent`); kept as preliminary evidence, not repeated (Owner decision 2026-12-25)                                                                                                                                                                               | APPROVED 2026-12-25                       |
+| D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                                                                                                                                                                                                                                                                              | Chrome plus pinning                       |
+| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                                                                                                                                                                                                                                                                                | Owner to supply                           |
+| D-I9  | Gate rulings. APPROVED 2026-12-25: TF1/TF2 closed (item 1); TF3 residuals accepted, TF3 itself still needs PR #83 and D-14 (item 2); TF4 deferred with API enforcement retained (item 3); TF5 procedure approved, not applicable at launch (item 4); TF6 option A for the initial deployment (item 5); F3 (4) sign-off for the initial scope (item 7); formal Phase 1 and 2 acceptance (item 20)                                                             | APPROVED (gates stay Open until evidence) |
+| D-I10 | Privacy. APPROVED 2026-12-25: preserve all attendance records, no automatic deletion; adults only, no volunteers; the interim P4-R1 statement (item 6, interim, not permanent indefinite retention); the P4-R3 sign-off for adults, TIMED only, no minors or volunteers in attendance, employee IDs granting no eligibility (item 7); re-review before any expansion                                                                                         | APPROVED                                  |
+| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                                                                                                                                                                                                                                                                                                     | Owner to name                             |
+| D-I12 | Organization. APPROVED 2026-12-25: two Programs under IOK Foundation as legal employer; attendance number as employee number (E9). Pending: exact Program record names                                                                                                                                                                                                                                                                                       | Owner to confirm                          |
+| D-I13 | B2 implementation: authorized 2026-12-24; merged 2026-12-25 (PR #82). Kiosk runbook APPROVED 2026-12-25 (item 9), to be aligned with PR #90. Pending: the physical device session (item 22)                                                                                                                                                                                                                                                                  | Session on Dec 29 and Dec 30              |
+| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                                                                                                                                                                                                                                                                                                        | As written                                |
+| D-I15 | Monthly export. APPROVED 2026-12-25: a separate batch, completed before January 31, 2027. Pending: format and batch scope                                                                                                                                                                                                                                                                                                                                    | §13.2 workflow as interim                 |
+| D-I16 | D-7. APPROVED 2026-12-25: deferred, provided initial-scale performance is verified; requirement stays recorded for expansion                                                                                                                                                                                                                                                                                                                                 | —                                         |
+| D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                                                                                                                                                                                                                                                                                   | Approve                                   |
+| D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel; RPO 24 h and RTO 4 h (E10, item 15), verified by the recovery drill and reassessed before paper stops                                                                                                                                                                                                                                     | APPROVED                                  |
 
-The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak) also remain pending. D-I items reference them where they overlap.
+The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak): E8 (TF6 option A), E10 (RPO 24 h, RTO 4 h) and E11 (TF5 procedure) were decided 2026-12-25 (OPEN-DECISIONS §0ao); E1–E5, E7 and E9 were settled by later decisions (OWNER-DECISION-PACKAGE.md Part G); E6 remains open with item 18.
 
 ## 13. Monthly attendance export for historical retention (proposed; pending D-I15)
 
