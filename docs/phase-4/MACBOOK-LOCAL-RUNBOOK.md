@@ -10,7 +10,7 @@
 - §1 checks Docker and the toolchain.
 - §2 records machine conditions, keeps the existing scheduling session and measures disk latency separately (initial-release acceptance, Owner decision 2026-12-25).
 - §3 starts the isolated synthetic test databases that the gates need.
-- §4 runs the initial-workforce accuracy and performance gates once their branches exist.
+- §4 runs the initial-workforce accuracy and performance gates on the release commit.
 
 **Out of scope: tablets.** The tablets are not tested against the MacBook, and no browser security setting is changed.
 
