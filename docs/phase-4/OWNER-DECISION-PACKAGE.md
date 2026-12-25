@@ -1,10 +1,12 @@
 # Owner decision package: remaining decisions before the December 31, 2026 launch
 
-**Status: FOR OWNER DECISION. Nothing in this document is decided, closed or passed by being written here.** Prepared 2026-12-25 against `main` `862d443` (PR #81 merged). Every gate named here (TF1–TF6, P4-R1–P4-R5, B13-5, the IP gates) **stays Open** until the Owner decides or the evidence exists.
+**Status: DECISIONS RECORDED 2026-12-25 (table below); open: items 8, 10, 13 (remaining merges), 16, 22. Nothing is closed or passed by being written here.** Prepared 2026-12-25 against `main` `862d443` (PR #81 merged). Every gate named here (TF1–TF6, P4-R1–P4-R5, B13-5, the IP gates) **stays Open** until the Owner decides or the evidence exists.
 
-**Update 2026-12-25 (Owner's consolidated approval):** items **1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 are APPROVED as recommended**, with the Owner's qualifications (DECISIONS.md, "Owner decision package approvals"; OPEN-DECISIONS §0ao). Items **8, 10, 12, 13, 16, 17, 18, 19 and 22 remain OPEN**. **Later the same day, items 17, 18 and 19 were DECIDED** (single-administrator operating model; DECISIONS.md and OPEN-DECISIONS §0ap). **New open items:** O-SA1 timing of the database break-glass procedure (BACKUP-RECOVERY §6a (d); recommended by January 15, 2027, with prevention mandatory at launch) and O-SA2 whether the Owner participates in attendance and, if so, which supervisor account approves his time. Three things are kept distinct throughout:
+**Update 2026-12-25 (Owner's consolidated approval):** items **1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 are APPROVED as recommended**, with the Owner's qualifications (DECISIONS.md, "Owner decision package approvals"; OPEN-DECISIONS §0ao). Items **8, 10, 12, 13, 16, 17, 18, 19 and 22 remain OPEN**. **Later the same day, items 17, 18 and 19 were DECIDED** (single-administrator operating model; DECISIONS.md and OPEN-DECISIONS §0ap). O-SA1 and O-SA2 were raised and decided the same day (next paragraph).
 
-**Update 2026-12-25 (O-SA1, O-SA2):** O-SA1 decided: a documented and rehearsed minimum viable break-glass database recovery procedure is required before go-live; scripting and automation deferred to January 15, 2027. O-SA2 resolved: the Owner does not take part in attendance; no workforce profile, enrollment, PIN, schedule or timesheet-approval arrangement for the administrative account (DECISIONS.md, "O-SA1 and O-SA2"; OPEN-DECISIONS §0aq).
+**Update 2026-12-25 (O-SA1, O-SA2):** O-SA1 decided: a documented and rehearsed minimum viable break-glass database recovery procedure is required before go-live (documented and rehearsed locally on synthetic data (docs/phase-4/BREAK-GLASS-REHEARSAL.md); production confirmation at the first recovery drill); scripting and automation deferred to January 15, 2027. O-SA2 resolved: the Owner does not take part in attendance; no workforce profile, enrollment, PIN, schedule or timesheet-approval arrangement for the administrative account (DECISIONS.md, "O-SA1 and O-SA2"; OPEN-DECISIONS §0aq).
+
+Three things are kept distinct throughout:
 
 - **Approved decision:** the Owner's ruling is recorded.
 - **Technical verification:** the evidence (tests, rehearsals, drills, tablet checks, release runs) exists and is recorded. No approval above supplies it.
@@ -40,13 +42,13 @@ It consolidates the pending items from INITIAL-DEPLOYMENT-PLAN.md §12 (D-I1 to 
 
 ## Deadlines on the critical path
 
-| Date   | What needs the Owner                                                                                         |
-| ------ | ------------------------------------------------------------------------------------------------------------ |
-| Dec 26 | Item 11 (IP-4 drift rule, before the release run); the IP-1/IP-2 diagnostic on the MacBook                   |
-| Dec 27 | Merge authorizations (item 13); items 1–5 (gate rulings), so the release commit can be fixed                 |
-| Dec 28 | MacBook release runs (item 10); items 6–9 and 15–21; spending and deployment authorization (items 14 and 16) |
-| Dec 29 | Deployment, D-1 to D-16, restore drill, tablets T1–T11; administrator for the migration window (item 17)     |
-| Dec 30 | Real data entry; **attendance policies saved by Dec 30** (P4-D34); egress IPs recorded on site (item 8)      |
+| Date   | What needs the Owner                                                                                                            |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| Dec 26 | Item 11 (IP-4 drift rule, before the release run); the IP-1/IP-2 diagnostic on the MacBook                                      |
+| Dec 27 | Merge authorizations (item 13); items 1–5 (gate rulings), so the release commit can be fixed                                    |
+| Dec 28 | MacBook release runs (item 10); items 6–9 and 15–21; spending and deployment authorization (items 14 and 16)                    |
+| Dec 29 | Deployment, D-1 to D-16, restore drill, tablets T1–T11; administrator for the migration window: Rahil Ashraf (item 17, decided) |
+| Dec 30 | Real data entry; **attendance policies saved by Dec 30** (P4-D34); egress IPs recorded on site (item 8)                         |
 
 ## Part A. Gate rulings (P4-R5: TF1–TF6, B13-5)
 
@@ -133,7 +135,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 - **Recommendation: (a) keep the rule, and decide now, before the release run.** Changing it after seeing a result would weaken the gate.
 - Blocks: G2.
 
-**12. PR #89 (capture and preview performance)** — **OPEN**
+**12. PR #89 (capture and preview performance)** — **AUTHORIZED 2026-12-25 (merge sequence #83 → #85 → #89)**
 
 - Reduces the capture lock statements from 17 to 14 and preview statements by 27%. Independent review (2026-12-25): no blockers; its one test gap (per-Person overlap authorizations in the shared preview cache) was closed with a test that fails under the mutation (head `c5da558`).
 - **Recommendation: merge before the release commit if the review finds no blockers**, because IP-1 is marginal.
@@ -142,8 +144,9 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 
 **13. Merge authorizations (each separately, with head, review and CI presented)** — **OPEN**
 
-- Ready: #82 (kiosk tablet reliability), #84 (preview rate limit), #86 (D-5 audit), #83 (TF3), #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist).
-- After review: #85 (IP specs), #89 (performance), and the employee ID PR (`feat/employee-id`, in progress; ID-1 to ID-5 approved 2026-12-25).
+- Merged: #82 (kiosk tablet reliability), #84 (preview rate limit), #86 (D-5 audit).
+- Authorized, in order: #83 (TF3), #85 (IP specs), #89 (performance).
+- Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), #90 (`feat/employee-id`; ID-1 to ID-5 approved 2026-12-25).
 
 **14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
 

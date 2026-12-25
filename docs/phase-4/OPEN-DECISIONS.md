@@ -928,7 +928,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E9: the attendance number as the MVP employee number;
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
-  - _Status 2026-12-25 (§0ao): E8, E10 and E11 decided; E9 decided by ID-1; E2 and E5 decided earlier; E6 open (decision package item 18)._
+  - _Status 2026-12-25 (§0ao): E8, E10 and E11 decided; E9 decided by ID-1; E2 and E5 decided earlier; E6 decided by item 18 (§0ap)._
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
 - **Record:** MVP-ACCEPTANCE-AND-GATE-PLAN.md.
 
@@ -1023,7 +1023,7 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - The reference machine is the Owner's M3 MacBook.
 - **Later on 2026-12-25:** superseded in part by the Owner decision "Proportionate, risk-based acceptance" (DECISIONS.md): the MacBook's formal qualification failed (`cpuOutsideFivePercent`); it is used for the initial-release runs with conditions recorded (3 consecutive runs per IP-1 to IP-3 spec, one 30-minute IP-4), not as a qualified reference machine. Full-scale benchmark qualification is deferred and non-blocking; its gates stay open (INITIAL-DEPLOYMENT-PLAN.md §5.1, §5.3).
 - One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
-- Spending controls are not approved. The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
+- Spending controls are not approved (superseded by §0ao item 14: Option D approved). The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
 - No real data until all applicable production acceptance passes.
 - Railway expenditure needs explicit approval before provisioning.
 - D-I9 evidence is to be provided before its approval.
@@ -1105,7 +1105,7 @@ DECIDED by the Owner (recorded in DECISIONS.md, "Single-administrator operating 
 - **Item 17:** Rahil Ashraf is release administrator and migration-window administrator. R-TF3-3's "independently authorized administrator" is amended to the designated administrator. All technical controls are retained; PR #83 unchanged; D-14 mandatory.
 - **Item 18 (E6):** Rahil Ashraf is the sole HRMS Owner; a second Owner and a second schedule publisher are optional and deferred; Owners only for account linking and protected details.
 - **Item 19:** Program record names "IOK Foundation" and "IOK Islamic School".
-- **Owner recovery:** the two-person procedure is replaced by the single-Owner procedure in BACKUP-RECOVERY §6a. Prevention mandatory before go-live; database break-glass PROPOSED, not implemented.
+- **Owner recovery:** the two-person procedure is replaced by the single-Owner procedure in BACKUP-RECOVERY §6a. Prevention mandatory before go-live; database break-glass PROPOSED, not implemented (superseded the same day by O-SA1, §0aq).
 - **Employee ID self-correction:** in-code prohibition retained; procedural rule for the sole Owner's own Person; no implementation needed before launch.
 - **New open items:** O-SA1 (break-glass timing), O-SA2 (Owner attendance). Both decided the same day (§0aq).
 

@@ -56,18 +56,18 @@
 
 ## 2. Required revisions and where each is addressed
 
-| #   | Owner revision                                                                                                                     | Section                |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| R1  | Preserve all mandatory functional, privacy, security, integrity and recovery requirements                                          | §4                     |
-| R2  | Separate initial-workforce and full-scale performance acceptance; retain full scale; document proposed deferrals and justification | §5                     |
-| R3  | Initial performance verification covers simultaneous kiosks, historical recalculation and sustained workloads                      | §5.1 (IP-1 to IP-5)    |
-| R4  | Accuracy: raw-event preservation, calculations against independently verified expected results, investigated paper discrepancies   | §6                     |
-| R5  | Bidirectional linking before go-live                                                                                               | §7 (B4 before go-live) |
-| R6  | Reassess the 28–40 h deletion estimate; detailed breakdown; simpler compliant design; preserve history and database protections    | §8                     |
-| R7  | Chrome; evaluate native Android screen pinning before paid device management                                                       | §9.2                   |
-| R8  | Expansion conditions matched to the risks each expansion introduces                                                                | §5.4                   |
-| R9  | PR #50 untouched, subject to successful initial-workforce performance acceptance                                                   | §5.5                   |
-| R10 | No Railway or other paid infrastructure; hosting pending until deployment-ready                                                    | §10                    |
+| #   | Owner revision                                                                                                                     | Section                     |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| R1  | Preserve all mandatory functional, privacy, security, integrity and recovery requirements                                          | §4                          |
+| R2  | Separate initial-workforce and full-scale performance acceptance; retain full scale; document proposed deferrals and justification | §5                          |
+| R3  | Initial performance verification covers simultaneous kiosks, historical recalculation and sustained workloads                      | §5.1 (IP-1 to IP-5)         |
+| R4  | Accuracy: raw-event preservation, calculations against independently verified expected results, investigated paper discrepancies   | §6                          |
+| R5  | Bidirectional linking before go-live                                                                                               | §7 (B4 deferred 2026-12-24) |
+| R6  | Reassess the 28–40 h deletion estimate; detailed breakdown; simpler compliant design; preserve history and database protections    | §8                          |
+| R7  | Chrome; evaluate native Android screen pinning before paid device management                                                       | §9.2                        |
+| R8  | Expansion conditions matched to the risks each expansion introduces                                                                | §5.4                        |
+| R9  | PR #50 untouched, subject to successful initial-workforce performance acceptance                                                   | §5.5                        |
+| R10 | No Railway or other paid infrastructure; hosting pending until deployment-ready                                                    | §10                         |
 
 ## 3. Initial scope (proposed limits)
 
@@ -97,10 +97,10 @@ Leaving any limit triggers the matching expansion condition in §5.4.
 
 **Security**
 
-- MFA for Owners and Admins. Two Owners and an approved emergency recovery procedure.
+- MFA for the Owner and Admins. Sole Owner (item 18); single-Owner recovery per BACKUP-RECOVERY §6a: prevention (a) and the break-glass procedure (d), documented and rehearsed locally on synthetic data (docs/phase-4/BREAK-GLASS-REHEARSAL.md); production confirmation at the first recovery drill, before go-live (O-SA1).
 - PIN protection: peppered hashes and lockout. A kiosk PIN is never a user session.
 - **TF3 / B13-5:** separate migration and runtime database roles. The runtime role cannot run DDL, bypass triggers or truncate.
-- **TF1 and TF2:** code merged in PR #74; the Owner's closure ruling is pending.
+- **TF1 and TF2:** code merged in PR #74; closed by Owner decision 2026-12-25 (item 1).
 - **Phase 3 production controls:**
   - D-5: audit of cross-Program BUSY disclosures. Approved "before production"; both Programs make it relevant.
   - P38C-L2: per-route rate limit on schedule-move previews.
@@ -365,18 +365,18 @@ The earlier "±5 minutes on 98% of days" tolerance is withdrawn. Accuracy is acc
 
 ### 7.1 Go-live gate (all before the first real clock-in)
 
-| #   | Criterion                                                                                                                                                                                                                                                                                     |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| G1  | **Release quality.** 4 CI checks green on the release commit. Local integration and browser suites pass on 2 consecutive runs. gitleaks is clean. No open Critical or High finding.                                                                                                           |
-| G2  | **Initial-workforce performance.** IP-1 to IP-5 (§5.1) pass.                                                                                                                                                                                                                                  |
-| G3  | **Accuracy.** §6.1 preservation verified on the deployed database; §6.2 golden set at 100%.                                                                                                                                                                                                   |
-| G4  | **Physical tablets.** §9.3 passes, locally and against the deployment.                                                                                                                                                                                                                        |
-| G5  | **Network.** Check D-4. IOK Wi-Fi captures are not flagged; a hotspot capture is flagged `NETWORK_UNEXPECTED`; IOK egress IPs are recorded (P4-R2).                                                                                                                                           |
-| G6  | **Security.** D-1 to D-16; the TF3 role split verified; D-5 and P38C-L2 implemented; MFA for all Owners and Admins; 2 Owners; emergency recovery; secret escrow.                                                                                                                              |
-| G7  | **Recovery.** Backups enabled; restore drill within the approved RPO/RTO; the restored database passes D-15/D-16.                                                                                                                                                                             |
-| G8  | **Privacy.** P4-R1 and P4-R3 recorded; no minors' data.                                                                                                                                                                                                                                       |
-| G9  | **Setup data.** Each employee is entered once with the correct Program, assignment, published schedule, manually entered employee ID (which is also the kiosk ID) and private PIN, linked where applicable. Policy and binding are saved by Dec 30, at least one day before go-live (P4-D34). |
-| G10 | **Functional walkthrough.** All initial-scope capabilities on the release build, using the existing linking, deactivation and reactivation (B4 and B5 deferred, approved 2026-12-24).                                                                                                         |
+| #   | Criterion                                                                                                                                                                                                                                                                                                        |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1  | **Release quality.** 4 CI checks green on the release commit. Local integration and browser suites pass on 2 consecutive runs. gitleaks is clean. No open Critical or High finding.                                                                                                                              |
+| G2  | **Initial-workforce performance.** IP-1 to IP-5 (§5.1) pass.                                                                                                                                                                                                                                                     |
+| G3  | **Accuracy.** §6.1 preservation verified on the deployed database; §6.2 golden set at 100%.                                                                                                                                                                                                                      |
+| G4  | **Physical tablets.** §9.3 passes, locally and against the deployment.                                                                                                                                                                                                                                           |
+| G5  | **Network.** Check D-4. IOK Wi-Fi captures are not flagged; a hotspot capture is flagged `NETWORK_UNEXPECTED`; IOK egress IPs are recorded (P4-R2).                                                                                                                                                              |
+| G6  | **Security.** D-1 to D-16; the TF3 role split verified; D-5 and P38C-L2 implemented; MFA for the Owner and all Admins; sole Owner (second Owner optional, deferred, item 18) with BACKUP-RECOVERY §6a (a) prevention done and the §6a (d) break-glass procedure documented and rehearsed (O-SA1); secret escrow. |
+| G7  | **Recovery.** Backups enabled; restore drill within the approved RPO/RTO; the restored database passes D-15/D-16.                                                                                                                                                                                                |
+| G8  | **Privacy.** P4-R1 and P4-R3 recorded; no minors' data.                                                                                                                                                                                                                                                          |
+| G9  | **Setup data.** Each employee is entered once with the correct Program, assignment, published schedule, manually entered employee ID (which is also the kiosk ID) and private PIN, linked where applicable. Policy and binding are saved by Dec 30, at least one day before go-live (P4-D34).                    |
+| G10 | **Functional walkthrough.** All initial-scope capabilities on the release build, using the existing linking, deactivation and reactivation (B4 and B5 deferred, approved 2026-12-24).                                                                                                                            |
 
 ### 7.2 Operational acceptance (parallel window)
 
@@ -665,7 +665,8 @@ Only then is the hosting decision (D-I5, E4) requested.
 - **Region:** US East.
 - **Services:**
   - `web`: public, Railway domain, 1 replica;
-  - `api`: no public domain, 1 replica, pre-deploy migration as the owner role, runtime role in `DATABASE_URL`;
+  - `api`: no public domain, 1 replica, no pre-deploy command, runtime role (`iok_app`) in `DATABASE_URL`, never `MIGRATION_DATABASE_URL`;
+  - `migrate`: run-to-completion release job (DEPLOYMENT §4), restart policy Never; its `MIGRATION_DATABASE_URL` (`iok_owner`) exists only during a release window; `iok_owner` is NOLOGIN outside windows;
   - PostgreSQL 17: `pg-acceptance` for the synthetic phase, replaced by `pg-production` (§11.1). Private, no TCP proxy, daily and weekly backup schedules turned on. Point-in-time recovery only on `pg-production`, if the Owner approves it.
 - **Spending controls:** Option D APPROVED as targets (Owner, 2026-12-25, item 14): $15 alert, $25 hard limit, on the Owner's existing Hobby subscription with no upgrade; the Owner configures them. Provisioning and deployment are not authorized (item 16). Details in §10.3.
 
@@ -689,7 +690,7 @@ These are estimates from documented unit prices and assumed average usage, not a
 - secrets and escrow;
 - role split;
 - D-1 to D-16;
-- the Owners;
+- the Owner;
 - restore drill;
 - domain.
 
@@ -729,7 +730,7 @@ These are estimates from documented unit prices and assumed average usage, not a
 
 **Operational consequences of reaching the US$25 hard limit, and what to do:**
 
-1. The 75% ($18.75) and 90% ($22.50) emails come first: an Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
+1. The 75% ($18.75) and 90% ($22.50) emails come first: the Owner checks the usage page the same day and looks for the cause (a stuck process, memory growth, an egress spike).
 2. If the limit is reached, production attendance is offline: kiosks and the web app stop. Staff use the **paper attendance procedure**; records are entered later through audited manual entry.
 3. The limit is raised (or the anomaly removed and the limit kept) **only with the Owner's explicit approval**, and the Owner changes it personally. Services then redeploy automatically; verify that the API, web and database are up and that the latest attendance record is present, then resume kiosk use.
 4. The event, its cause and the new limit are recorded in the operations log.
@@ -839,15 +840,15 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
 - nonessential documentation and CI;
 - unrelated phases.
 
-| Batch   | Content (minimum)                                                                                                                                                                                                      | Engineering hours                | Status                      |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------- |
-| B2-min  | `storage.persist()` and Screen Wake Lock with re-acquire, plus unit tests and the existing kiosk e2e. Anything else only if the device session shows it is needed. Manifest, status panel and tablet project deferred. | 4–6, plus a 3–4 h device session | Authorized (B2), reduced    |
-| B3      | TF3/B13-5 runtime-role separation (grants, integration suite run as the runtime role, apply procedure); D-5 BUSY-disclosure audit; P38C-L2 preview limiter. Three parallel PRs.                                        | 14–22                            | Needs authorization         |
-| B6-min  | Initial-workforce performance specs IP-1 to IP-4, the §6.2 golden set and IP-5 runs (machine qualification dropped, 2026-12-25)                                                                                        | 11–16                            | Needs authorization         |
-| Release | Full local regression twice, plus CI, on the release commit                                                                                                                                                            | 3–4                              | —                           |
-| B7      | Railway deployment (§10)                                                                                                                                                                                               | 6–8                              | Needs hosting authorization |
-| B8      | Go-live setup support, on-site checks, day-one support                                                                                                                                                                 | 6–8                              | —                           |
-|         | **Total before go-live**                                                                                                                                                                                               | **about 48–69**                  |                             |
+| Batch   | Content (minimum)                                                                                                                                                                                                      | Engineering hours                | Status                                                    |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------- |
+| B2-min  | `storage.persist()` and Screen Wake Lock with re-acquire, plus unit tests and the existing kiosk e2e. Anything else only if the device session shows it is needed. Manifest, status panel and tablet project deferred. | 4–6, plus a 3–4 h device session | Authorized (B2), reduced                                  |
+| B3      | TF3/B13-5 runtime-role separation (grants, integration suite run as the runtime role, apply procedure); D-5 BUSY-disclosure audit; P38C-L2 preview limiter. Three parallel PRs.                                        | 14–22                            | Merge authorized (PR #83; D-5 #86 and P38C-L2 #84 merged) |
+| B6-min  | Initial-workforce performance specs IP-1 to IP-4, the §6.2 golden set and IP-5 runs (machine qualification dropped, 2026-12-25)                                                                                        | 11–16                            | Merge authorized (PR #85; performance fix PR #89)         |
+| Release | Full local regression twice, plus CI, on the release commit                                                                                                                                                            | 3–4                              | —                                                         |
+| B7      | Railway deployment (§10)                                                                                                                                                                                               | 6–8                              | Needs hosting authorization                               |
+| B8      | Go-live setup support, on-site checks, day-one support                                                                                                                                                                 | 6–8                              | —                                                         |
+|         | **Total before go-live**                                                                                                                                                                                               | **about 48–69**                  |                                                           |
 
 **Approved planning decisions (Owner, 2026-12-25):**
 
@@ -870,15 +871,15 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
 - **Real data.** No real employee data until every applicable production acceptance requirement passes.
 - **Spending.** Railway expenditure needs the Owner's explicit approval before provisioning.
 
-| Date             | Work                                                                                                                                                                                                                                                                                                                                                                                                   | Owner involvement                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                                                                    | Review                                                                                                                                                  |
-| Dec 27           | Fixes from review (MacBook qualification dropped: the 2026-12-25 session is preliminary evidence)                                                                                                                                                                                                                                                                                                      | Review                                                                                                                                                  |
-| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 initial-release runs on the release commit (three consecutive passing runs per IP-1 to IP-3 spec; one 30-minute IP-4 run; three consecutive scheduling smoke runs; conditions recorded)                                                                                                              | Merge and Railway expenditure approval; MacBook about 2.5 h (estimate: IP-1 to IP-3 about 1 h, IP-4 about 35 min, scheduling smoke about 30 min, setup) |
-| Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                                                                    | About 4 h with both tablets on site                                                                                                                     |
-| Dec 30 (morning) | T4 result. **Reinitialization (§11.1, R1–R14):** replace the synthetic PostgreSQL service and its volume, after deleting its backups and any restored copies; new role passwords and application secrets; migrate the empty database as `iok_owner`; re-run D-9, D-14, D-15 and D-16; confirm it is empty; remove the synthetic device keys from the tablets. Then bootstrap the real Owners with MFA. | Owners about 1 h                                                                                                                                        |
-| Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                                                                           | About 6 h of IOK staff time                                                                                                                             |
-| **Dec 31**       | **First real clock-ins**, paper in parallel; day-one support; end-of-day reconciliation (§6.1, §6.3)                                                                                                                                                                                                                                                                                                   | Supervisors                                                                                                                                             |
+| Date             | Work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Owner involvement                                                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                                                                                                                                                     | Review                                                                                                                                                  |
+| Dec 27           | Fixes from review (MacBook qualification dropped: the 2026-12-25 session is preliminary evidence)                                                                                                                                                                                                                                                                                                                                                                                       | Review                                                                                                                                                  |
+| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 initial-release runs on the release commit (three consecutive passing runs per IP-1 to IP-3 spec; one 30-minute IP-4 run; three consecutive scheduling smoke runs; conditions recorded)                                                                                                                                                                                               | Merge and Railway expenditure approval; MacBook about 2.5 h (estimate: IP-1 to IP-3 about 1 h, IP-4 about 35 min, scheduling smoke about 30 min, setup) |
+| Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                                                                                                                                                     | About 4 h with both tablets on site                                                                                                                     |
+| Dec 30 (morning) | T4 result. **Reinitialization (§11.1, R1–R14):** replace the synthetic PostgreSQL service and its volume, after deleting its backups and any restored copies; new role passwords and application secrets; run the release through the `migrate` job, with the role script and D-14 before `api`; then D-9, D-15 and D-16; confirm it is empty; remove the synthetic device keys from the tablets. Then bootstrap the Owner (Rahil Ashraf) with MFA and the backup authenticator device. | Owners about 1 h                                                                                                                                        |
+| Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                                                                                                                                                            | About 6 h of IOK staff time                                                                                                                             |
+| **Dec 31**       | **First real clock-ins**, paper in parallel; day-one support; end-of-day reconciliation (§6.1, §6.3)                                                                                                                                                                                                                                                                                                                                                                                    | Supervisors                                                                                                                                             |
 
 **Restore drill.** The Dec 29 drill restores a backup of the synthetic database into a new service and runs the fingerprint checks; that proves the mechanism on the production deployment. Proposed (pending): after go-live, repeat it once on a real-data backup within the first week, then delete the restored copy.
 
@@ -889,7 +890,7 @@ If any condition cannot be met, the Owner decides whether to change the limit; O
 
 **Mandatory; no workaround without an Owner decision:**
 
-- Railway expenditure approval by Dec 28;
+- provisioning and deployment authorization (item 16) by Dec 28; Option D spending controls approved;
 - the IP-1 to IP-4 initial-release runs on the MacBook (§5.1, IP-5);
 - the approved "before production" controls (TF3, D-5, P38C-L2);
 - the restore drill and the reinitialization (§11.1).
@@ -974,10 +975,10 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
    - The new service has its own administrator credentials (**verify**: not stated in the documentation).
 8. **R8 Roles and migration credentials.**
    - Through `railway connect pg-production`, as the administrator, apply `apps/api/prisma/roles/database-roles.sql`.
-   - Set **new** passwords for `iok_owner` (migrations) and `iok_app` (runtime), entered interactively.
+   - Set a **new** `iok_app` password interactively. `iok_owner` stays `NOLOGIN` without a password until R11 opens a window with a new password.
    - Never reuse a synthetic-phase password.
 9. **R9 Application secrets and environment references.** On `api`:
-   - `DATABASE_URL` (`iok_app`) and `MIGRATION_DATABASE_URL` (`iok_owner`) point at `pg-production` with the new passwords;
+   - `DATABASE_URL` (`iok_app`) points at `pg-production` with the new password; `api` has no `MIGRATION_DATABASE_URL`, and `migrate`'s is set only in the R11 window;
    - new `MFA_ENCRYPTION_KEY` and `KIOSK_PIN_PEPPER`;
    - `MFA_ENCRYPTION_PREVIOUS_KEYS` and `KIOSK_PIN_PREVIOUS_PEPPERS` stay **empty**, so no synthetic key survives as a "previous" key;
    - every secret variable is sealed.
@@ -987,8 +988,10 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
 10. **R10 Escrow.** Destroy the SYNTHETIC escrow copies, and escrow the new keys.
     - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
-    - Redeploy `api`: its pre-deploy command migrates the empty database as `iok_owner`. Then redeploy `web`.
-    - Re-run D-9, D-14, D-15 and D-16. All must pass.
+    - Run the release as in §2 step 6, against `pg-production`: open the owner window with a new password, set `migrate`'s `MIGRATION_DATABASE_URL`, deploy `migrate` and wait for **Completed**; close the window and remove `migrate`'s variable; re-apply the role script and pass D-14; only then deploy `api`, then `web`.
+    - The role-script re-run (DEPLOYMENT.md, "After every migration") is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). If the role script's closing checks ran without its convergence step, they would report `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
+    - Run D-9 and D-14 before deploying `api`; after it is live, run D-15 and D-16. All must pass.
+    - Complete the release record (§6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
 13. **R13 People and devices.**
     - Delete the synthetic Owners' authenticator entries, and destroy the synthetic recovery codes and test-PIN notes.
@@ -1038,7 +1041,7 @@ Items are pending except where a row says APPROVED. Recommendations are proposal
 | D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                                                                                                                                                                                                                                                                                   | Approve                                   |
 | D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel; RPO 24 h and RTO 4 h (E10, item 15), verified by the recovery drill and reassessed before paper stops                                                                                                                                                                                                                                     | APPROVED                                  |
 
-The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak): E8 (TF6 option A), E10 (RPO 24 h, RTO 4 h) and E11 (TF5 procedure) were decided 2026-12-25 (OPEN-DECISIONS §0ao); E1–E5, E7 and E9 were settled by later decisions (OWNER-DECISION-PACKAGE.md Part G); E6 remains open with item 18.
+The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak): E8 (TF6 option A), E10 (RPO 24 h, RTO 4 h) and E11 (TF5 procedure) were decided 2026-12-25 (OPEN-DECISIONS §0ao); E1–E5, E7 and E9 were settled by later decisions (OWNER-DECISION-PACKAGE.md Part G); E6 decided by item 18 (§0ap).
 
 ## 12a. Single-administrator operating model (Owner decision 2026-12-25)
 
@@ -1054,7 +1057,7 @@ Recorded in DECISIONS.md, "Single-administrator operating model", and OPEN-DECIS
 | R-SA4 Single point of failure (absence, lockout, lost authenticator)        | C-SA6 recovery prevention mandatory before go-live (BACKUP-RECOVERY §6a (a)), including a backup copy of the authenticator; kiosk attendance does not depend on the Owner account  |
 | R-SA5 Insider risk without a second person                                  | C-SA3, C-SA4; C-SA7 add a second Owner when staffing allows                                                                                                                        |
 
-**Employee ID self-correction:** the prohibition stays in code. For the sole Owner's own Person: entered correctly at creation (checked twice against the HR record); any later correction without a second Owner is an exceptional action with a written reason, recorded in the release record and the next monthly review. The system will not technically block it (the Owner's account cannot be linked to their Person), so the rule is procedural. No additional implementation is needed before launch.
+**Employee ID self-correction:** the prohibition stays in code. For the sole Owner's own Person: entered correctly at creation (checked twice against the HR record); any later correction without a second Owner is an exceptional action with a written reason, recorded in the release record and the next monthly review. The system will not technically block it (the Owner's account cannot be linked to their Person), so the rule is procedural. No additional implementation is needed before launch. The case does not arise while no Owner Person exists (O-SA2).
 
 **O-SA1 (decided 2026-12-25):** a documented, rehearsed minimum viable break-glass database procedure (BACKUP-RECOVERY §6a (d)) is required before go-live; scripting and automation deferred to January 15, 2027. **O-SA2 (resolved 2026-12-25):** the Owner does not clock in or out; no workforce profile, enrollment, PIN, schedule or timesheet approval arrangement for the administrative account; prohibitions retained; no new approval workflow.
 
