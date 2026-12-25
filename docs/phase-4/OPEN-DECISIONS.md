@@ -930,7 +930,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E6: who links accounts and edits protected details;
   - E7: parallel records;
   - E8: TF6 for a first deployment with no production backup;
-  - E9: the attendance number as the MVP employee number (**closed 2026-12-25**, §0an);
+  - E9: the attendance number as the MVP employee number (**closed 2026-12-25**, §0ar);
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
@@ -971,7 +971,7 @@ After PR #73 merged (main `97dc268`), the Owner authorized one narrowly scoped r
   - PR #50 unchanged; no other remediation PR started; Phase 5 not begun; personal-device clock-in/out deferred;
   - no pilot or production readiness declared; no merge without separate Owner authorization.
 
-## 0an. Employee ID (ID-1 to ID-5): DECIDED AND AUTHORIZED (2026-12-25)
+## 0ar. Employee ID (ID-1 to ID-5): DECIDED AND AUTHORIZED (2026-12-25)
 
 After PR #81 merged (main `862d443`), the Owner approved decisions ID-1 to ID-5 (DECISIONS.md, "Employee ID decisions") and authorized one narrowly scoped implementation PR.
 

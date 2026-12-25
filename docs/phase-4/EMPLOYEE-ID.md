@@ -1,6 +1,6 @@
 # Employee ID (ID-1 to ID-5)
 
-Decisions: DECISIONS.md, "Employee ID decisions ID-1 to ID-5" (Owner, 2026-12-25). Authorization: OPEN-DECISIONS.md §0an. This closes MVP open question E9.
+Decisions: DECISIONS.md, "Employee ID decisions ID-1 to ID-5" (Owner, 2026-12-25). Authorization: OPEN-DECISIONS.md §0ar. This closes MVP open question E9.
 
 ## 1. What the employee ID is
 

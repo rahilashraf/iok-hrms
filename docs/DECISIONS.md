@@ -85,7 +85,7 @@ These apply the proportionate acceptance above to the December 31, 2026 launch. 
 
 ## Employee ID decisions ID-1 to ID-5 (Owner, 2026-12-25)
 
-Record: `docs/phase-4/EMPLOYEE-ID.md`. Closes MVP open question E9 (OPEN-DECISIONS §0an).
+Record: `docs/phase-4/EMPLOYEE-ID.md`. Closes MVP open question E9 (OPEN-DECISIONS §0ar).
 
 - **ID-1 (approved).** The existing attendance number becomes the Person's permanent **employee ID**. There is no second identifier: the same value is shown on the profile and in the directory, searched, and typed at the kiosk with a separate private PIN. PIN issue, reset, suspension, restoration, unlock and revocation never change it, and it is kept across assignment changes, deactivation and reactivation.
 - **ID-2 (option B).** Only an **Owner** may correct an existing employee ID, with a mandatory reason and a durable audit record and profile-history entry. The previous ID is **retired permanently**: never reusable by anyone, including the same Person. Historical attendance stays attributed to the Person (attendance is keyed by Person, not by the ID).
