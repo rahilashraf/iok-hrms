@@ -5,6 +5,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import {
   type PolicyFacts,
   datesBetween,
+  loadPolicyAssignmentRows,
   loadPolicyFacts,
   nextDate,
   previousDate,
@@ -260,7 +261,47 @@ export async function inputWatermark(tx: Tx, personId: string, center: string): 
   return rows[0]?.w ?? '';
 }
 
-export async function loadWindow(tx: Tx, personId: string, center: string): Promise<WindowInputs> {
+/**
+ * Reads that `loadWindow` may share between the windows of ONE transaction that reads a single
+ * snapshot and writes nothing between those windows: the recalculation preview's dry run
+ * (REPEATABLE READ; its only write, the proposed revision, comes before the first window). Only
+ * reads that do not depend on the window's dates are shared: the organization row, per Person
+ * their assignments and overlap authorizations, and the session-rule revisions by id. Created by
+ * `windowReadCache`, which refuses a transaction below REPEATABLE READ (each READ COMMITTED
+ * statement takes a new snapshot).
+ */
+export interface WindowReadCache {
+  readonly reads: Map<string, Promise<unknown>>;
+}
+
+export async function windowReadCache(tx: Tx): Promise<WindowReadCache> {
+  const level = (
+    await tx.$queryRaw<{ level: string }[]>`
+      SELECT current_setting('transaction_isolation') AS level`
+  )[0]?.level;
+  if (level !== 'repeatable read' && level !== 'serializable') {
+    throw new Error(`windowReadCache needs one snapshot (REPEATABLE READ), not ${String(level)}`);
+  }
+  return { reads: new Map() };
+}
+
+function shared<T>(cache: WindowReadCache | undefined, key: string, read: () => Promise<T>) {
+  if (!cache) return read();
+  let p = cache.reads.get(key) as Promise<T> | undefined;
+  if (!p) {
+    p = read();
+    cache.reads.set(key, p);
+  }
+  return p;
+}
+
+export async function loadWindow(
+  tx: Tx,
+  personId: string,
+  center: string,
+  /** Only the recalculation preview passes one (see `WindowReadCache`). */
+  cache?: WindowReadCache,
+): Promise<WindowInputs> {
   const owners = [shiftDate(center, -1), center, shiftDate(center, 1)];
   const aggregateDates = datesBetween(shiftDate(center, -2), shiftDate(center, 2));
   const outerFrom = shiftDate(center, -3);
@@ -268,9 +309,14 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
 
   // Batch 4.5P (C3): the organization row is read once and shared with `loadPolicyFacts` (the
   // same singleton row, read between the two watermark reads, which include its time zone).
-  const org = await tx.$queryRaw<
-    { id: string; tz: string }[]
-  >`SELECT id, timezone AS tz FROM organizations LIMIT 1`;
+  const org = await shared(
+    cache,
+    'organization',
+    () =>
+      tx.$queryRaw<
+        { id: string; tz: string }[]
+      >`SELECT id, timezone AS tz FROM organizations LIMIT 1`,
+  );
   const timeZone = org[0]?.tz ?? 'America/Toronto';
 
   // Sessions of the seven owner dates (outer ones only for their allocations' context: open
@@ -332,12 +378,16 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
 
   // Every assignment of the Person (any status): segment policies, unscheduled-time candidates
   // (AMBIGUOUS_ALLOCATION) and the assignment inputs hashed per assignment-day (Q7).
-  const assignmentRows = await tx.$queryRaw<
-    { id: string; start_date: Date; end_date: Date | null; status: string; volunteer: boolean }[]
-  >`
+  const assignmentRows = await shared(
+    cache,
+    `assignments:${personId}`,
+    () => tx.$queryRaw<
+      { id: string; start_date: Date; end_date: Date | null; status: string; volunteer: boolean }[]
+    >`
     SELECT a.id, a.start_date, a.end_date, a.status::text AS status, (g.kind = 'VOLUNTEER') AS volunteer
     FROM assignments a JOIN engagements g ON g.id = a.engagement_id
-    WHERE a.person_id = ${personId}::uuid ORDER BY a.id`;
+    WHERE a.person_id = ${personId}::uuid ORDER BY a.id`,
+  );
   const assignments = new Map(
     assignmentRows.map((a) => [
       a.id,
@@ -355,6 +405,13 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
     from: outerFrom,
     to: outerTo,
     organization: { id: org[0]?.id ?? null, tz: org[0]?.tz ?? null },
+    ...(cache
+      ? {
+          assignmentRows: await shared(cache, `policyAssignments:${personId}`, () =>
+            loadPolicyAssignmentRows(tx, [...assignments.keys()]),
+          ),
+        }
+      : {}),
   });
 
   // Published segments (ORIGINAL minus published releases, published CONFIRMED coverage, never
@@ -475,37 +532,40 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
 
   // Overlap authorizations of ANY status: the as-of classification (Q2) uses their approval and
   // revocation instants, never the live status.
-  const authRows = await tx.$queryRaw<
-    {
-      id: string;
-      assignment_a_id: string;
-      assignment_b_id: string;
-      program_a_id: string;
-      program_b_id: string;
-      kind: 'STANDING' | 'TEMPORARY' | 'ONE_TIME';
-      valid_from: Date | null;
-      valid_to: Date | null;
-      approver_scope: 'ORGANIZATION' | 'PROGRAM';
-      approved_at: Date;
-      revoked_at: Date | null;
-    }[]
-  >`
+  const { authRows, authItems } = await shared(cache, `authorizations:${personId}`, async () => {
+    const authRows = await tx.$queryRaw<
+      {
+        id: string;
+        assignment_a_id: string;
+        assignment_b_id: string;
+        program_a_id: string;
+        program_b_id: string;
+        kind: 'STANDING' | 'TEMPORARY' | 'ONE_TIME';
+        valid_from: Date | null;
+        valid_to: Date | null;
+        approver_scope: 'ORGANIZATION' | 'PROGRAM';
+        approved_at: Date;
+        revoked_at: Date | null;
+      }[]
+    >`
     SELECT id, assignment_a_id, assignment_b_id, program_a_id, program_b_id, kind::text AS kind,
            valid_from, valid_to, approver_scope::text AS approver_scope, approved_at, revoked_at
     FROM overlap_authorizations WHERE person_id = ${personId}::uuid ORDER BY id`;
-  const authIds = authRows.map((a) => a.id);
-  const authItems =
-    authIds.length === 0
-      ? []
-      : await tx.$queryRaw<
-          { authorization_id: string; kind: string; item_id: string; s: Date; e: Date }[]
-        >`
+    const authIds = authRows.map((a) => a.id);
+    const authItems =
+      authIds.length === 0
+        ? []
+        : await tx.$queryRaw<
+            { authorization_id: string; kind: string; item_id: string; s: Date; e: Date }[]
+          >`
           SELECT authorization_id, 'OCCURRENCE' AS kind, occurrence_id AS item_id,
                  approved_start_at AS s, approved_end_at AS e
           FROM overlap_authorization_occurrences WHERE authorization_id = ANY(${authIds}::uuid[])
           UNION ALL
           SELECT authorization_id, 'COVERAGE', coverage_id, approved_start_at, approved_end_at
           FROM overlap_authorization_coverages WHERE authorization_id = ANY(${authIds}::uuid[])`;
+    return { authRows, authItems };
+  });
   const authOcc = authItems.filter((x) => x.kind === 'OCCURRENCE');
   const authCov = authItems.filter((x) => x.kind === 'COVERAGE');
   const authorizations: AuthorizationFact[] = authRows.map((a) => ({
@@ -538,8 +598,12 @@ export async function loadWindow(tx: Tx, personId: string, center: string): Prom
   const ruleRows =
     ruleIds.length === 0
       ? []
-      : await tx.$queryRaw<{ id: string; rules: AttendancePolicyRules }[]>`
-          SELECT id, rules FROM attendance_policy_revisions WHERE id = ANY(${ruleIds}::uuid[])`;
+      : await shared(
+          cache,
+          `sessionRules:${[...ruleIds].sort().join(',')}`,
+          () => tx.$queryRaw<{ id: string; rules: AttendancePolicyRules }[]>`
+          SELECT id, rules FROM attendance_policy_revisions WHERE id = ANY(${ruleIds}::uuid[])`,
+        );
   const sessionRules = new Map(
     ruleRows.map((r) => [
       r.id,

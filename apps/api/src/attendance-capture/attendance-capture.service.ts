@@ -29,7 +29,7 @@ import {
 import { secretHash, sha256 } from '../kiosk/kiosk-crypto.js';
 import type { DeviceContext } from '../kiosk/kiosk-device-auth.js';
 import { KioskDeviceAuth } from '../kiosk/kiosk-device-auth.js';
-import { kioskEligibility } from '../kiosk/kiosk-eligibility.js';
+import { kioskEligibility, type KnownOrganization } from '../kiosk/kiosk-eligibility.js';
 import { KioskIdentifyService } from '../kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { uuid7 } from '../scheduling/uuid7.js';
@@ -83,6 +83,8 @@ interface CaptureContext {
   readonly now: Date;
   readonly today: string;
   readonly tz: string;
+  /** The organization row read before the Person lock. */
+  readonly org: KnownOrganization;
   readonly body: KioskCaptureRequest;
   readonly requestHash: Buffer;
   readonly revisionIds: readonly string[];
@@ -266,17 +268,20 @@ export class AttendanceCaptureService {
               detail: 'This interaction has ended. Enter your number and PIN again.',
             });
           }
-          // The organization time zone is read before the Person lock (shorter lock hold).
-          const org = await tx.$queryRaw<{ tz: string }[]>`
-            SELECT coalesce((SELECT timezone FROM organizations LIMIT 1), 'America/Toronto') AS tz`;
-          const tz = org[0]?.tz ?? 'America/Toronto';
+          // The organization row (its id and time zone) is read before the Person lock and reused
+          // by the policy reads below (shorter lock hold).
+          const org: KnownOrganization = (
+            await tx.$queryRaw<{ id: string; tz: string }[]>`
+              SELECT id, timezone AS tz FROM organizations LIMIT 1`
+          )[0] ?? { id: null, tz: null };
+          const tz = org.tz ?? 'America/Toronto';
           // Session rules are organization policy, not serialized by the Person lock: read them
           // now for the actions that open a session; reused only if the local date is unchanged.
           let prefetched: PrefetchedRules | null = null;
           if (body.action === 'CLOCK_IN' || body.action === 'START_NEW_AFTER_STALE') {
             const date = localDate(this.clock.now(), tz);
             try {
-              prefetched = { date, rules: await this.sessionRules(tx, date) };
+              prefetched = { date, rules: await this.sessionRules(tx, date, org) };
             } catch (error) {
               if (!(error instanceof SessionRulesUnavailable)) throw error;
               prefetched = { date, error };
@@ -311,7 +316,7 @@ export class AttendanceCaptureService {
           const scheduledPresence = presenceOnly && (body.occurrenceId ?? null) !== null;
           const eligibility = scheduledPresence
             ? NO_KIOSK_ELIGIBILITY
-            : await kioskEligibility(tx, personId, now, tz);
+            : await kioskEligibility(tx, personId, now, org);
           await this.checkDeclaration(tx, personId, today, body.declaredAssignmentId ?? null, {
             // Review L5: closing an open session is never blocked by an assignment that ended.
             closing: body.action === 'CLOCK_OUT' || body.action === 'BREAK_END',
@@ -323,6 +328,7 @@ export class AttendanceCaptureService {
             now,
             today,
             tz,
+            org,
             body,
             requestHash,
             revisionIds: eligibility.revisionIds,
@@ -604,8 +610,13 @@ export class AttendanceCaptureService {
    * P4-D29 / 4.3-Q3: the session rules of a NEW session come only from the ORGANIZATION policy
    * revision in force on the start date. Missing, conflicting or rule-less: fail closed.
    */
-  private async sessionRules(tx: Tx, today: string): Promise<SessionRules> {
-    const facts = await loadPolicyFacts(tx, { assignmentIds: [], from: today, to: today });
+  private async sessionRules(tx: Tx, today: string, org: KnownOrganization): Promise<SessionRules> {
+    const facts = await loadPolicyFacts(tx, {
+      assignmentIds: [],
+      from: today,
+      to: today,
+      organization: org,
+    });
     const outcome = organizationRevisionFromFacts(facts, today);
     if (!outcome.ok || !outcome.revision) {
       throw new SessionRulesUnavailable({
@@ -635,7 +646,7 @@ export class AttendanceCaptureService {
       if ('error' in p) throw p.error;
       return p.rules;
     }
-    return this.sessionRules(c.tx, c.today);
+    return this.sessionRules(c.tx, c.today, c.org);
   }
 
   /** Every Person-day the session touches between its start and `until` (overnight closure). */
