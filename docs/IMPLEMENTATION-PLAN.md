@@ -32,6 +32,7 @@ Backend: reporting read models and permissions, comprehensive audit review, back
 - PR summary includes changed areas, testing commands and actual results, risks and reviewer steps.
 - If a phase depends on later infrastructure, use a well-defined contract/stub, not a premature full implementation.
 - All testing and verification at $0 with no lowering of standards (`docs/TESTING-COST-POLICY.md`); local results reported as local, never as CI.
+- Proportionate, risk-based testing (Owner, 2026-12-25; `docs/DECISIONS.md`): IOK is a small organization. Security, authorization, privacy, accuracy, data integrity, regression, and backup and recovery are tested in full. Performance is accepted at realistic workloads with headroom (initial release: 15 employees, 3 kiosks; three consecutive passing runs), with full-scale benchmarks kept as deferred, non-blocking work reconsidered on actual growth. No new tooling, qualification infrastructure, review cycle or documentation requirement unless it addresses a material operational, security or data-integrity risk.
 
 ## First Claude Code task (plan only)
 Read all four documentation files. Draft a granular Phase 1 backend-first implementation plan including DB constraints, APIs, secure bootstrap, frontend pages, CI/tests, PR sequence and acceptance gates. **Do not write code until the user approves that plan.**
