@@ -8,6 +8,8 @@ import {
   type LockWaitSample,
   optionCClass,
   optionCGates,
+  KIOSK_PATH_TIMEOUTS_MS,
+  KIOSK_TX_TIMEOUT_MS,
   SCHEDULER_PATH_TIMEOUTS_MS,
   SCHEDULER_PATH_WAIT_BOUND_MS,
   waitSeries,
@@ -110,7 +112,7 @@ describe('IP-4 lock waits, option C (Owner decision 2026-12-25)', () => {
     expect(gates.kioskCaused).toMatchObject({ count: 1, maxMs: 28.1 });
   });
 
-  it('a capture waiting behind an approval batch or the consumer is reported, not gated', () => {
+  it('a capture waiting behind an approval batch or the consumer is gated below the kiosk transaction timeout', () => {
     const x = wait({
       ms: 180,
       waiterHolds: [7411],
@@ -121,7 +123,7 @@ describe('IP-4 lock waits, option C (Owner decision 2026-12-25)', () => {
     expect(x.path).toBe('capture');
     expect(optionCClass(x)).toBe('capture-behind-scheduler');
     const gates = optionCGates([x]);
-    expect(gates.captureBehindScheduler).toMatchObject({ count: 1, maxMs: 180 });
+    expect(gates.captureBehindScheduler).toMatchObject({ count: 1, maxMs: 180, boundMs: 15_000 });
     expect(gates.kioskCaused.count).toBe(0);
     expect(gates.schedulerPath.count).toBe(0);
   });
@@ -148,5 +150,13 @@ describe('IP-4 lock waits, option C (Owner decision 2026-12-25)', () => {
       'utf8',
     );
     expect(prisma).not.toMatch(/statement_timeout|lock_timeout/);
+  });
+
+  it('the capture-behind-scheduler bound is the kiosk transaction timeout (15 000 ms), checked against the source', () => {
+    expect(KIOSK_TX_TIMEOUT_MS).toBe(15_000);
+    for (const t of KIOSK_PATH_TIMEOUTS_MS) {
+      const source = readFileSync(fileURLToPath(new URL(`../${t.file}`, import.meta.url)), 'utf8');
+      expect(source, `${t.path}: ${t.file} no longer contains ${t.source}`).toContain(t.source);
+    }
   });
 });

@@ -14,6 +14,8 @@ import {
   classifyWait,
   KIOSK_CAUSED_WAIT_LIMIT_MS,
   KIOSK_PATH_CLASSES,
+  KIOSK_PATH_TIMEOUTS_MS,
+  KIOSK_TX_TIMEOUT_MS,
   type LockWaitSample,
   optionCGates,
   OTHER_CLASSES,
@@ -641,6 +643,9 @@ describe('IP-4 initial workforce: sustained operational workload (PostgreSQL)', 
         schedulerPathBoundSource: SCHEDULER_PATH_TIMEOUTS_MS.map(
           (t) => `${t.path}: ${t.ms} ms (${t.file})`,
         ),
+        captureBehindSchedulerBoundSource: KIOSK_PATH_TIMEOUTS_MS.map(
+          (t) => `${t.path}: ${t.ms} ms (${t.file})`,
+        ),
       };
       timing(
         'lock waits caused by a kiosk capture or identification [option C, 2026-12-25]',
@@ -653,6 +658,13 @@ describe('IP-4 initial workforce: sustained operational workload (PostgreSQL)', 
         'max',
         optionC.schedulerPath.maxMs,
         SCHEDULER_PATH_WAIT_BOUND_MS,
+        false,
+      );
+      timing(
+        'kiosk lock waits behind the scheduler/approvals, below the kiosk transaction timeout [option C, 2026-12-25]',
+        'max',
+        optionC.captureBehindScheduler.maxMs,
+        KIOSK_TX_TIMEOUT_MS,
         false,
       );
     },

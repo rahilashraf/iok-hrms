@@ -167,6 +167,12 @@ export function schedulerSettlement(
 ) {
   const earliestMin = round1((Math.max(0, batchRuns - 1) * intervalMs + processingMs) / 60_000);
   const latestMin = round1((batchRuns * intervalMs + processingMs) / 60_000);
+  const latestWithinAcceptedRange = latestMin <= ACCEPTED_SETTLEMENT_RANGE_MIN[1];
+  if (!latestWithinAcceptedRange) {
+    process.stdout.write(
+      `WARNING: projected settlement up to ${latestMin} min exceeds the Owner-accepted ${ACCEPTED_SETTLEMENT_RANGE_MIN[1]} min (${batchRuns} batch runs); report this to the Owner\n`,
+    );
+  }
   return {
     gated: false,
     note: 'REPORTED only: projected production settlement delay at the default scheduler interval (one batch per tick), computed after the measured processing finished; not a production settlement',
@@ -175,7 +181,12 @@ export function schedulerSettlement(
     earliestMin,
     latestMin,
     ownerAcceptedReportedRangeMin: `${ACCEPTED_SETTLEMENT_RANGE_MIN[0]}-${ACCEPTED_SETTLEMENT_RANGE_MIN[1]} (Owner 2026-12-25; reported, not gated)`,
-    latestWithinAcceptedRange: latestMin <= ACCEPTED_SETTLEMENT_RANGE_MIN[1],
+    latestWithinAcceptedRange,
+    ...(latestWithinAcceptedRange
+      ? {}
+      : {
+          warning: `projected settlement exceeds the Owner-accepted ${ACCEPTED_SETTLEMENT_RANGE_MIN[1]} minutes: report to the Owner`,
+        }),
   };
 }
 

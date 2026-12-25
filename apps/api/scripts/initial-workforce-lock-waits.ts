@@ -12,10 +12,12 @@
  *    whose blocker is not a kiosk. Each must stay strictly below
  *    {@link SCHEDULER_PATH_WAIT_BOUND_MS} (5 000 ms, the recalculation preview's `lock_timeout`;
  *    see {@link SCHEDULER_PATH_TIMEOUTS_MS}).
- * 3. **Capture waits behind the scheduler or approvals: reported only.** A kiosk transaction that
- *    waits for a non-kiosk blocker (an approval batch, a consumer re-derivation, the policy fence).
- *    Their cost is inside the gated capture action latency (p95 ≤ 400 ms), and a capture that
- *    outlived its 15 s transaction timeout would be an error, which fails the run.
+ * 3. **Capture waits behind the scheduler or approvals, gated below the kiosk transaction
+ *    timeout:** a kiosk transaction that waits for a non-kiosk blocker (an approval batch, a
+ *    consumer re-derivation, the policy fence). Each must stay strictly below
+ *    {@link KIOSK_TX_TIMEOUT_MS} (15 000 ms, the capture and identification transaction timeout;
+ *    see {@link KIOSK_PATH_TIMEOUTS_MS}). Their typical cost is also inside the gated capture
+ *    action latency (p95 ≤ 400 ms).
  *
  * Kept dependency-free (no vitest, no Nest) so the unit spec exercises it directly.
  */
@@ -100,6 +102,12 @@ export const SCHEDULER_PATH_TIMEOUTS_MS = [
     ms: 60_000,
   },
   {
+    path: 'presence-not-confirmed job: transaction timeout',
+    file: 'src/attendance-jobs/presence-not-confirmed.job.ts',
+    source: '{ maxWait: 10_000, timeout: 30_000 }',
+    ms: 30_000,
+  },
+  {
     path: 'recalculation preview: PREVIEW_TX transaction timeout',
     file: 'src/attendance/attendance-recalculation.service.ts',
     source: 'const PREVIEW_TX = { maxWait: 5_000, timeout: 120_000 };',
@@ -116,6 +124,38 @@ export const SCHEDULER_PATH_TIMEOUTS_MS = [
 export const SCHEDULER_PATH_WAIT_BOUND_MS = Math.min(
   ...SCHEDULER_PATH_TIMEOUTS_MS.map((t) => t.ms),
 );
+
+/**
+ * The cleanup job (src/attendance-jobs/cleanup.job.ts) runs autocommit DELETEs on expired rows
+ * with SKIP LOCKED and has no configured timeout; it does not wait on locks, so it does not move
+ * the bound. Listed here for completeness of the series-(b) inventory.
+ */
+export const SCHEDULER_PATHS_WITHOUT_TIMEOUT = ['cleanup job (autocommit, SKIP LOCKED)'] as const;
+
+/**
+ * The kiosk capture and identification transaction timeouts (Prisma interactive transactions).
+ * Every value is checked against its source file by the unit spec.
+ */
+export const KIOSK_PATH_TIMEOUTS_MS = [
+  {
+    path: 'attendance capture: transaction timeout',
+    file: 'src/attendance-capture/attendance-capture.service.ts',
+    source: '{ maxWait: 10_000, timeout: 15_000 }',
+    ms: 15_000,
+  },
+  {
+    path: 'kiosk identification: transaction timeout',
+    file: 'src/kiosk/kiosk-identify.service.ts',
+    source: '{ maxWait: 10_000, timeout: 15_000 }',
+    ms: 15_000,
+  },
+] as const;
+
+/**
+ * The bound for capture waits behind the scheduler or approvals (option C: "bounded below the
+ * transaction timeout"): the shortest kiosk transaction timeout, 15 000 ms, strict.
+ */
+export const KIOSK_TX_TIMEOUT_MS = Math.min(...KIOSK_PATH_TIMEOUTS_MS.map((t) => t.ms));
 
 /** One ungranted lock seen by the sampler. */
 export interface LockWaitSample {
@@ -263,8 +303,8 @@ export function waitSeries(all: readonly LockWaitSample[]) {
 
 /**
  * The option C gate inputs: the longest kiosk-caused wait (limit 15 ms, inclusive), the longest
- * scheduler-path wait (strictly below the bound), and the capture waits behind the scheduler or
- * approvals (reported only).
+ * scheduler-path wait (strictly below the bound), and the longest capture wait behind the
+ * scheduler or approvals (strictly below the kiosk transaction timeout).
  */
 export function optionCGates(all: readonly LockWaitSample[]) {
   const samples = distinctWaits(all);
@@ -288,7 +328,8 @@ export function optionCGates(all: readonly LockWaitSample[]) {
     captureBehindScheduler: {
       count: captureBehindScheduler.length,
       maxMs: maxWaitMs(captureBehindScheduler),
-      rule: 'reported only (bounded by the gated capture action p95 <= 400 ms)',
+      boundMs: KIOSK_TX_TIMEOUT_MS,
+      rule: `max < ${KIOSK_TX_TIMEOUT_MS} ms (gated; kiosk capture/identification transaction timeout)`,
     },
   };
 }
