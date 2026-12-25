@@ -1,4 +1,4 @@
-# MacBook (Apple M3, 24 GB) local runbook: verification, qualification, local stack and tablets
+# MacBook (Apple M3, 24 GB) local runbook: verification, qualification and initial-workforce gates
 
 **Status:** prepared 2026-12-25 for the Owner's MacBook, the nominated reference-machine candidate. It replaces the separate Windows PC for this purpose. Everything here is local, synthetic and $0:
 
@@ -9,9 +9,13 @@
 
 - §1 checks Docker and the toolchain.
 - §2 qualifies the machine.
-- §3 starts the local stack with synthetic data.
-- §4 tests both tablets against the MacBook over Wi-Fi.
-- §5 runs the initial-workforce tests once their branches exist.
+- §3 starts the isolated synthetic test databases that the gates need.
+- §4 runs the initial-workforce accuracy and performance gates once their branches exist.
+
+**Out of scope: tablets.** The tablets are not tested against the MacBook, and no browser security setting is changed.
+
+- Both Samsung tablets undergo their required physical acceptance (T1–T12, KIOSK-TABLET-VERIFICATION.md) directly against the Railway HTTPS deployment.
+- That happens only after the Owner's separate expenditure and deployment authorization.
 
 **Running the commands.** Run each block in Terminal, one at a time, from the repository folder unless stated. Lines starting with `#` are comments. Never paste passwords, PINs or keys into a command line or chat.
 
@@ -115,7 +119,7 @@ Expect:
 ### 1.5 Free ports
 
 ```bash
-lsof -nP -iTCP:5432 -iTCP:5439 -iTCP:3000 -iTCP:3001 -sTCP:LISTEN
+lsof -nP -iTCP:5432 -iTCP:5439 -sTCP:LISTEN
 ```
 
 Expect no output. If something listens on 5432, stop it, or set `POSTGRES_PORT` in `.env` in §3 and use that port in every URL that follows.
@@ -275,181 +279,52 @@ gate_verdict qualification-smoke; evaluate_calibration && echo "SESSION QUALIFIE
 - repeat once with the lid open on a hard surface;
 - report both sessions. Neither is discarded.
 
-Keep `iok-perf-pg` for §5. Leave bash with `exit` when finished.
+Keep `iok-perf-pg` for §4.2. Leave bash with `exit` when finished.
 
-## 3. Local HRMS stack with synthetic data
+## 3. Isolated synthetic test databases (only what the gates need)
 
-This uses the B2 branch (main plus the kiosk storage-persistence and screen wake-lock changes, Draft and unreviewed). The tablets then test that code.
+No application server, web app or user account is started; the tests start what they need themselves.
 
-**Data:**
+- **Isolated.** Both databases listen on `127.0.0.1` only.
+- **Synthetic.** They hold only data that the tests generate.
+- **Guarded.** The repository's test-database guard refuses anything that is not a local `*_test` database.
 
-- Use invented names, `@example.test` email addresses and attendance numbers from 9001 upwards. Never use a real person.
-- PINs are test PINs used only here.
+| Database                                                                        | Used by                                         | Started in |
+| ------------------------------------------------------------------------------- | ----------------------------------------------- | ---------- |
+| `iok_hrms_test` on port 5432 (`docker compose`, local-only default credentials) | Accuracy gate (§4.1) and the integration suite  | §3.1       |
+| `iok_hrms_perf_test` on port 5439 (`iok-perf-pg`, disposable)                   | Performance gates (§4.2) and qualification (§2) | §2.4       |
 
-### 3.1 Database and configuration
+### 3.1 Test database for the accuracy gate
 
 ```bash
-cd ~/iok-hrms && git fetch origin feat/kiosk-tablet-reliability && git checkout feat/kiosk-tablet-reliability && pnpm install --frozen-lockfile
+cd ~/iok-hrms && cp -n .env.example .env; docker compose up -d db && until docker compose exec -T db pg_isready -U iok; do sleep 1; done
 ```
 
 ```bash
-cp -n .env.example .env; docker compose up -d db && until docker compose exec -T db pg_isready -U iok; do sleep 1; done
+docker compose exec -T db psql -U iok -d postgres -Atc "select datname from pg_database where datname like 'iok_hrms_%' order by 1"
 ```
+
+Expect `iok_hrms_dev` and `iok_hrms_test`. Only `iok_hrms_test` is used here.
+
+### 3.2 Stop and clean up
 
 ```bash
-cp -n apps/api/.env.example apps/api/.env; chmod 600 apps/api/.env; MACIP=$(ipconfig getifaddr en0); echo "MacBook Wi-Fi address: $MACIP"
+docker compose stop db
 ```
 
-Write the local keys and settings into `apps/api/.env`. The values are generated locally and are not printed:
-
-- a fresh `MFA_ENCRYPTION_KEY` and `KIOSK_PIN_PEPPER`, kept if already set;
-- the API listening on this Mac only;
-- the two browser origins the API accepts: this Mac and the tablets.
+The following deletes the local Docker volume, which holds only synthetic test data:
 
 ```bash
-MACIP="$MACIP" node -e '
-const fs=require("fs"),c=require("crypto"),f="apps/api/.env";
-let s=fs.readFileSync(f,"utf8");
-const key=()=>c.randomBytes(32).toString("base64");
-const set=(n,v)=>{const r=new RegExp("^"+n+"=.*$","m");s=r.test(s)?s.replace(r,n+"="+v):s.trimEnd()+"\n"+n+"="+v+"\n";};
-if(!/^MFA_ENCRYPTION_KEY=.+$/m.test(s))set("MFA_ENCRYPTION_KEY",key());
-if(!/^KIOSK_PIN_PEPPER=.+$/m.test(s))set("KIOSK_PIN_PEPPER",key());
-set("HOST","127.0.0.1");
-set("ALLOWED_ORIGINS","http://localhost:3000,http://"+process.env.MACIP+":3000");
-fs.writeFileSync(f,s,{mode:0o600});
-console.log("apps/api/.env updated (values not shown)");'
+docker compose down -v
 ```
 
-```bash
-pnpm db:deploy && pnpm build
-```
-
-### 3.2 Start the API and the web app (two Terminal windows)
-
-**Terminal A: API.** It listens on 127.0.0.1:3001 only, so it is not reachable from the network.
-
-```bash
-cd ~/iok-hrms && pnpm dev:api
-```
-
-**Terminal B: web app.** This is the production build. It listens on the Wi-Fi network so the tablets can reach it.
-
-```bash
-cd ~/iok-hrms/apps/web && API_INTERNAL_URL=http://127.0.0.1:3001 WEB_TRUSTED_PROXY_HOPS=0 NEXT_TELEMETRY_DISABLED=1 pnpm exec next start --port 3000 --hostname 0.0.0.0
-```
-
-If macOS asks whether `node` may accept incoming connections, choose **Allow**.
-
-**Terminal C: checks.**
-
-```bash
-cd ~/iok-hrms && MACIP=$(ipconfig getifaddr en0); curl -s http://127.0.0.1:3001/api/v1/health/ready; echo; curl -s -o /dev/null -w 'web %{http_code}\n' "http://$MACIP:3000/login"
-```
-
-Expect `{"status":"ok"...}` and `web 200`.
-
-### 3.3 Synthetic Owner
-
-```bash
-pnpm --filter @iok/api cli bootstrap-owner --email owner1@example.test --name "Synthetic Owner One" --operator "Local Operator"
-```
-
-Then:
-
-1. Open the printed link **on the MacBook** (it starts with `http://localhost:3000`).
-2. Choose a new local-only password.
-3. Sign in and enroll your authenticator app. Name the entry so it is clearly the local test, and delete it after testing.
-4. Store the recovery codes as test material only.
-
-### 3.4 Synthetic data (this also rehearses the December 30 data entry)
-
-As the synthetic Owner, in the web app on the MacBook:
-
-1. **Programs.** Create two test Programs, for example `Foundation (TEST)` and `School (TEST)`.
-2. **People.** Create 4 synthetic Persons with employee or attendance numbers 9001–9004. Give one of them assignments in both Programs.
-3. **Account.** Invite one synthetic Employee (`employee1@example.test`) and link their account to their Person with the existing linking.
-4. **Assignments and schedules.** Add assignments, then publish schedules for today and the next 7 days.
-5. **Policy.** Save the attendance policy and binding **today**. A policy takes effect from tomorrow at the earliest (P4-D34), so starting today makes full timesheets testable tomorrow.
-6. **Kiosks.** **Register a kiosk device** twice: `Tablet 1 (TEST)` and `Tablet 2 (TEST)`.
-7. **PINs.** Choose **Issue a PIN** for each synthetic Person, and note the test PINs on paper.
-
-Record anything that is confusing or slow. Those notes feed the December 30 data entry.
-
-### 3.5 Stop, restart and clean up
-
-- **Stop:** press Ctrl-C in Terminals A and B, then run `docker compose stop db`. Start again with §3.2.
-- **Wipe all local synthetic data:** run `docker compose down -v`. This deletes only the local Docker volume.
-
-## 4. Both Samsung tablets against the MacBook (no USB, no ADB, no local HTTPS)
-
-**Why a Chrome flag is needed.**
-
-- The kiosk signs every request with a device key using the browser's cryptography (WebCrypto). Browsers allow that only on a secure (HTTPS) page.
-- Plain `http://<MacBook address>:3000` is not secure. Without the flag the kiosk shows "The kiosk needs a secure (HTTPS) page…".
-- Chrome's flag "Insecure origins treated as secure" marks **only the MacBook's address** as secure on that tablet. That enables:
-  - the cryptography;
-  - storage persistence;
-  - the screen wake lock.
-
-**Limits of this local test.**
-
-- It is an **early functional test**. It does not replace the HTTPS acceptance on the Railway deployment ([`KIOSK-TABLET-VERIFICATION.md`](KIOSK-TABLET-VERIFICATION.md) on the B2 branch). That acceptance remains binding.
-- T12 (network flagging) needs IOK's public addresses and is done only on Railway.
-
-### 4.1 Each tablet
-
-1. Connect the tablet to the **same Wi-Fi as the MacBook**. Not a guest network: guest networks often block device-to-device traffic.
-2. Update Chrome from the Play Store.
-3. In Chrome, open `chrome://flags`, search **insecure origins treated as secure**, and set it to **Enabled**.
-4. In its text box, enter exactly `http://<MacBook address>:3000`, using the address printed in §3.1 (for example `http://192.168.1.23:3000`).
-5. Tap **Relaunch**.
-6. Open `http://<MacBook address>:3000/kiosk`. The kiosk shows **Set up this attendance kiosk**, not the HTTPS warning.
-7. Apply the tablet setup in KIOSK-TABLET-VERIFICATION.md ("Tablet setup"): auto time (America/Toronto), screen-lock PIN, battery saver off, longest screen timeout, and pin Chrome with "Ask for PIN before unpinning".
-
-**If the MacBook's address changes** (a new network or a restarted router):
-
-- rerun §3.1 from the `cp -n apps/api/.env.example` line to the end;
-- restart Terminal B;
-- update the flag on both tablets.
-
-### 4.2 Checks (both tablets)
-
-Run checks T1–T11 from KIOSK-TABLET-VERIFICATION.md:
-
-1. **Enroll each tablet (T1)** with the enrollment code shown when you choose **Register a kiosk device** or **New enrollment code** in the web app on the MacBook.
-2. **Clock in and out (T2)** as a synthetic Person with their test PIN. Confirm the events on the MacBook's attendance day view.
-3. **Reboots (T3).**
-4. **Screen stays on (T5).** Leave each tablet on its charger and untouched for 30 minutes.
-5. **Pinning (T6).**
-6. **Network failures:** Wi-Fi off (T7) and uncertain outcome (T8).
-7. **Lost device: suspend, then revoke (T9).**
-8. **Clock (T10).**
-9. **PIN pad usability (T11).**
-10. **Overnight sleep (T4).** Start it this evening. Keep the stack running overnight, with the MacBook plugged in and awake:
-
-    ```bash
-    caffeinate -dimsu
-    ```
-
-    Stop it with Ctrl-C in the morning.
-
-Record each result as pass or fail, with notes and photos of any problem screens. Never photograph or write down a PIN next to a name.
-
-### 4.3 Cleanup on each tablet (required before Railway enrollment)
-
-1. In `chrome://flags`, choose **Reset all** and then **Relaunch**. This removes the insecure-origin exception.
-2. In Chrome **Settings → Site settings → All sites**, open the MacBook address and delete its data. This removes the local test device key.
-3. Unpin the screen.
-
-In the local web app, revoke both test kiosk devices.
-
-## 5. Initial-workforce performance and accuracy tests (when their branches are ready)
+## 4. Initial-workforce accuracy and performance gates (when their branches are ready)
 
 The tests are being written now. Their Draft PRs will be reported as soon as each is ready. Until then the branch names below are the **expected** names. Use the names given in the PR report if they differ.
 
-### 5.1 Accuracy: golden attendance scenarios (about 10 minutes; any time)
+### 4.1 Accuracy: golden attendance scenarios (about 10 minutes; any time)
 
-This uses the local test database from §3 (`iok_hrms_test`, created by `docker compose`). The test guard refuses anything that is not a local `*_test` database.
+This uses the local test database from §3.1 (`iok_hrms_test`). The test guard refuses anything that is not a local `*_test` database.
 
 ```bash
 cd ~/iok-hrms && git fetch origin test/golden-attendance-scenarios && git checkout test/golden-attendance-scenarios && pnpm install --frozen-lockfile && pnpm prepare:codegen
@@ -465,7 +340,7 @@ Then, alone on the Mac, run the whole integration suite once. It takes longer:
 pnpm test:integration
 ```
 
-### 5.2 Performance: IP-1 to IP-4 (a qualified session; nothing else running)
+### 4.2 Performance: IP-1 to IP-4 (a qualified session; nothing else running)
 
 **Rules:**
 
@@ -475,7 +350,7 @@ pnpm test:integration
 
 **Before you start:**
 
-- stop the local stack first (§3.5);
+- stop the accuracy test database first (§3.2);
 - prepare the Mac as in §2.1;
 - open bash with the §2.5 helpers pasted in.
 
@@ -528,17 +403,17 @@ for f in apps/api/test/initial-workforce/ip[123]-*.initial-perf-spec.ts; do init
 
 The PR for the initial-workforce tests explains each spec's thresholds and its own runbook details. If they differ from this section, the PR's runbook takes precedence.
 
-### 5.3 Cleanup after all performance work
+### 4.3 Cleanup after all performance work
 
 ```bash
 docker rm -f iok-perf-pg
 ```
 
-## 6. Suggested timing (earliest possible)
+## 5. Suggested timing (earliest possible)
 
-| When                                     | What                                                                                                                             |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Now**                                  | §1 (20 min); then §2 qualification (1–2 h, Mac untouched)                                                                        |
-| **Today, after §2**                      | §3 local stack and synthetic data (1 h, including saving the policy today); §4 both tablets T1–T3 and T5–T11; start T4 overnight |
-| **As soon as the test PRs are reported** | §5.1 golden scenarios; §5.2 IP-1 to IP-4 (each a qualified session, local stack stopped)                                         |
-| **Railway (after expenditure approval)** | HTTPS acceptance of both tablets (binding), after the §4.3 cleanup                                                               |
+| When                                     | What                                                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **Now**                                  | §1 (20 min); then §2 qualification (1–2 h, Mac untouched)                                               |
+| **As soon as the test PRs are reported** | §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-4, each a qualified session with nothing else running |
+
+Tablets: Railway HTTPS acceptance only, after the Owner's separate expenditure and deployment authorization (see "Out of scope: tablets" above).
