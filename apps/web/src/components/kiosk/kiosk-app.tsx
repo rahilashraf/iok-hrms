@@ -1,7 +1,9 @@
 'use client';
 
 import {
-  ATTENDANCE_NUMBER_PATTERN,
+  EMPLOYEE_ID_MAX_DIGITS,
+  EMPLOYEE_ID_MIN_DIGITS,
+  EMPLOYEE_ID_PATTERN,
   KIOSK_CODE_ALPHABET,
   KIOSK_CODE_LENGTH,
   KIOSK_HEARTBEAT_INTERVAL_MS,
@@ -47,7 +49,6 @@ export const IDLE_RESET_MS = 20_000;
 /** The last part of the idle period, announced so a touch can extend it. */
 const IDLE_WARNING_MS = 5_000;
 
-const NUMBER_LENGTH = 5;
 const PIN_LENGTH = 6;
 
 interface Identified {
@@ -504,6 +505,7 @@ export function KioskApp() {
             setScreen({ name: 'pad', step, number, pin, error: null, busy: false })
           }
           onIdentify={(number, pin) => void identify(number, pin)}
+          onRefuseNumber={() => setScreen(padWith(refusalMessage('KIOSK_IDENTIFICATION_FAILED')))}
           onConfirmIdentity={(who) => setScreen({ name: 'actions', who, error: null })}
           onReset={() => reset()}
           onAction={start}
@@ -540,6 +542,7 @@ function Body({
   onForget,
   onCheckAgain,
   onPadChange,
+  onRefuseNumber,
   onIdentify,
   onConfirmIdentity,
   onReset,
@@ -553,6 +556,8 @@ function Body({
   onForget: () => void;
   onCheckAgain: () => void;
   onPadChange: (step: 'number' | 'pin', number: string, pin: string) => void;
+  /** A 5–10 digit entry that is not a valid employee ID (all zeros) on Next: the generic refusal. Shorter entries cannot reach Next. */
+  onRefuseNumber: () => void;
   onIdentify: (number: string, pin: string) => void;
   onConfirmIdentity: (who: Identified) => void;
   onReset: () => void;
@@ -603,14 +608,19 @@ function Body({
           {isNumber ? (
             <PinPad
               key="number"
-              label="Enter your attendance number"
+              label="Enter your employee ID"
               value={screen.number}
-              length={NUMBER_LENGTH}
+              length={EMPLOYEE_ID_MAX_DIGITS}
+              minLength={EMPLOYEE_ID_MIN_DIGITS}
               masked={false}
               onChange={(v) => onPadChange('number', v, '')}
               onSubmit={() => {
-                if (ATTENDANCE_NUMBER_PATTERN.test(screen.number)) {
+                // ID-1: 5 to 10 digits, not all zeros; never advances by itself (an explicit Next
+                // press). An invalid entry gets the same generic refusal as an unknown ID.
+                if (EMPLOYEE_ID_PATTERN.test(screen.number)) {
                   onPadChange('pin', screen.number, '');
+                } else {
+                  onRefuseNumber();
                 }
               }}
               submitLabel="Next"

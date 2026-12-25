@@ -10,6 +10,7 @@ import {
 import type request from 'supertest';
 import type { Actor } from './access.js';
 import { scheduleClient } from './schedules.js';
+import { nextEmployeeId } from './employee-ids.js';
 
 /** Synthetic Salah timetable fixtures for the Batch 3.1B suites (real API). */
 /**
@@ -32,6 +33,7 @@ export function timetableClient(app: INestApplication) {
     ): Promise<string> {
       const res = s.ok(
         await s.call(actor, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: `Imam ${distinctName(6)}`,
           legalFamilyName: `Slot ${distinctName(10)}`,
           ageCategory,

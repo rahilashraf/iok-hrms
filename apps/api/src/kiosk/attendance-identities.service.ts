@@ -1,7 +1,5 @@
-import { randomInt } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  type AssignAttendanceNumberRequest,
   type AttendanceIdentity,
   type AttendanceIdentityActionRequest,
   type IssuePinResponse,
@@ -35,18 +33,16 @@ import {
   nonSelf,
   openSql,
 } from '../workforce/scope-coverage.js';
-import { generatePin, type Pepper, PinHasher, randomAttendanceNumber } from './kiosk-crypto.js';
+import { generatePin, type Pepper, PinHasher } from './kiosk-crypto.js';
 import { kioskEligibility } from './kiosk-eligibility.js';
 
 type Tx = Prisma.TransactionClient;
 
 const NOT_FOUND = 'No attendance identity is available for this Person.';
-const STALE = 'The record was changed by someone else. Reload it and try again.';
-const NUMBER_SPACE = 100_000;
 const SELF_PIN =
-  'You cannot manage your own attendance number or PIN. Set your own PIN in My Attendance; another administrator handles anything else.';
+  'You cannot manage your own kiosk PIN. Set your own PIN in My Attendance; another administrator handles anything else.';
 const SELF_PIN_UNVERIFIED =
-  'Your account link history cannot be verified, so you cannot manage attendance numbers or PINs. An administrator must check the account link.';
+  'Your account link history cannot be verified, so you cannot manage kiosk PINs. An administrator must check the account link.';
 
 /**
  * PR #56 final closure, review F2 (PERMISSIONS-AND-SCOPES §4: "PIN issuance to oneself —
@@ -89,9 +85,11 @@ interface IdentityRow {
  * and restoration (independent of lockouts and eligibility), and eligibility (derived at kiosk use
  * from assignments and policies, never stored).
  *
- * **Numbers** (4.2-Q4): five digits, random by default; reserved forever (a retired number is never
- * reassigned, even to the same Person). A change ends outstanding interactions and leaves
- * suspension and lockouts (keyed by Person) as they were.
+ * **Employee IDs** (4.2-Q4; Owner decisions ID-1 to ID-5): the attendance number is the
+ * permanent employee ID, 5-10 digits, chosen when the workforce profile is created and never
+ * generated. It is assigned and corrected through the people routes (`PeopleService`,
+ * `employee-id.ts`), not here: PIN issue, reset, unlock, suspension and restoration never change
+ * it. Reserved forever (never reassigned, even to the same Person, nor as a zero-equivalent).
  *
  * Lock order: access-control lock (shared) → the Person row `FOR UPDATE` → the identity row.
  */
@@ -114,60 +112,6 @@ export class AttendanceIdentitiesService {
       [],
       async (tx, grants) => {
         await this.authorize(tx, auth, grants, personId, 'read');
-        return this.view(tx, personId);
-      },
-      { lock: 'shared' },
-    );
-  }
-
-  assignNumber(
-    auth: AuthContext,
-    personId: string,
-    body: AssignAttendanceNumberRequest,
-  ): Promise<AttendanceIdentity> {
-    return this.mutations.run(
-      auth,
-      [],
-      async (tx, grants) => {
-        await this.authorize(tx, auth, grants, personId, 'manage');
-        const current = await lockIdentity(tx, personId);
-        if (current && body.version !== current.version) {
-          throw new AccessRefusal('CONFLICT', STALE);
-        }
-        const now = this.clock.now();
-        if (current) {
-          // Retire first (one live number per Person); a failed reservation rolls this back.
-          await tx.$executeRaw`
-            UPDATE attendance_number_reservations SET retired_at = ${now}::timestamptz
-            WHERE attendance_number = ${current.attendance_number} AND retired_at IS NULL`;
-        }
-        const number = await reserveNumber(tx, personId, body.attendanceNumber ?? null, now);
-        if (current) {
-          await tx.$executeRaw`
-            UPDATE attendance_identities SET attendance_number = ${number},
-              updated_at = ${now}::timestamptz, version = version + 1
-            WHERE person_id = ${personId}::uuid`;
-          // A new number ends open interactions; suspension and lockouts are kept (keyed by Person).
-          await tx.$executeRaw`DELETE FROM kiosk_interaction_tokens WHERE person_id = ${personId}::uuid`;
-        } else {
-          await tx.$executeRaw`
-            INSERT INTO attendance_identities (person_id, attendance_number, failure_epoch_at,
-                                               created_at, updated_at)
-            VALUES (${personId}::uuid, ${number}, ${now}::timestamptz, ${now}::timestamptz,
-                    ${now}::timestamptz)`;
-        }
-        await this.audit.record(
-          {
-            action: current
-              ? 'attendance.identity.number_changed'
-              : 'attendance.identity.number_assigned',
-            actor: { type: 'USER', userId: auth.user.id },
-            subject: { type: 'workforce.person', id: personId },
-            reason: body.reason,
-            details: { chosen: body.attendanceNumber !== undefined ? 'MANUAL' : 'RANDOM' },
-          },
-          tx,
-        );
         return this.view(tx, personId);
       },
       { lock: 'shared' },
@@ -483,7 +427,8 @@ export class AttendanceIdentitiesService {
 
 function numberRequired(): AppException {
   return new AppException('ATTENDANCE_NUMBER_REQUIRED', {
-    detail: 'Assign an attendance number before setting a PIN.',
+    detail:
+      'This person has no employee ID yet. Someone who manages workforce profiles must assign one before a PIN can be set.',
   });
 }
 
@@ -493,56 +438,4 @@ async function lockIdentity(tx: Tx, personId: string): Promise<IdentityRow | nul
            suspended_at, locked_until, version
     FROM attendance_identities WHERE person_id = ${personId}::uuid FOR UPDATE`;
   return rows[0] ?? null;
-}
-
-/**
- * 4.2-Q4: reserve a number for the Person. A requested number must never have been reserved;
- * otherwise a cryptographically random unused one. Concurrent reservations of one number: the
- * primary key admits one (`ON CONFLICT DO NOTHING`, no aborted transaction).
- */
-async function reserveNumber(
-  tx: Tx,
-  personId: string,
-  requested: string | null,
-  now: Date,
-): Promise<string> {
-  const tryReserve = async (n: string) =>
-    (
-      await tx.$queryRaw<{ n: string }[]>`
-        INSERT INTO attendance_number_reservations (attendance_number, person_id, reserved_at)
-        VALUES (${n}, ${personId}::uuid, ${now}::timestamptz)
-        ON CONFLICT DO NOTHING RETURNING attendance_number AS n`
-    ).length === 1;
-  if (requested !== null) {
-    if (await tryReserve(requested)) return requested;
-    throw new AppException('ATTENDANCE_NUMBER_UNAVAILABLE', {
-      detail:
-        'That attendance number is in use or was used before. Choose another, or let the system pick one.',
-    });
-  }
-  for (let i = 0; i < 20; i += 1) {
-    const n = randomAttendanceNumber();
-    if (await tryReserve(n)) return n;
-  }
-  // Dense space: pick uniformly among the free numbers (still `crypto.randomInt`).
-  for (let i = 0; i < 5; i += 1) {
-    const used = Number(
-      (
-        await tx.$queryRaw<
-          { n: bigint }[]
-        >`SELECT count(*) AS n FROM attendance_number_reservations`
-      )[0]?.n ?? 0,
-    );
-    if (used >= NUMBER_SPACE) break;
-    const offset = randomInt(NUMBER_SPACE - used);
-    const free = await tx.$queryRaw<{ n: string }[]>`
-      SELECT lpad(g::text, 5, '0') AS n FROM generate_series(0, ${NUMBER_SPACE - 1}) g
-      WHERE NOT EXISTS (SELECT 1 FROM attendance_number_reservations r
-                        WHERE r.attendance_number = lpad(g::text, 5, '0'))
-      ORDER BY g OFFSET ${offset} LIMIT 1`;
-    if (free[0] && (await tryReserve(free[0].n))) return free[0].n;
-  }
-  throw new AppException('ATTENDANCE_NUMBER_EXHAUSTED', {
-    detail: 'Every five-digit attendance number has been used. Contact the Owner.',
-  });
 }

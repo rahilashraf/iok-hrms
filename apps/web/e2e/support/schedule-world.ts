@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { createAccount, loginViaApi, signedInAccount, tag } from './fixtures';
+import { createAccount, loginViaApi, signedInAccount, tag, nextEmployeeId } from './fixtures';
 import { addDays, call, customRole, scopedAccount, type Signed, today } from './scoped-world';
 
 /**
@@ -67,6 +67,7 @@ export async function buildScheduleWorld(): Promise<ScheduleWorld> {
     // Full-entropy family names: the Phase 2 duplicate rule never matches two fixtures.
     const family = `Sched${letters()}`;
     const created = await call<{ id: string }>(owner, 'POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory,

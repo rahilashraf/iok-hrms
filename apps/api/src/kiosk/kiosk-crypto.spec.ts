@@ -8,7 +8,6 @@ import {
   numberHmac,
   parseP256Spki,
   PinHasher,
-  randomAttendanceNumber,
   randomSecret,
   secretHash,
   verifyP256,
@@ -118,15 +117,16 @@ describe('kiosk cryptography (Batch 4.2)', () => {
     );
   });
 
-  it('number HMACs depend on the pepper; numbers and PINs are well-formed and PINs never trivial', () => {
+  it('number HMACs depend on the pepper; PINs are well-formed and never trivial', () => {
     const a = numberHmac({ version: 1, key: randomBytes(32) }, '01234');
     const b = numberHmac({ version: 1, key: randomBytes(32) }, '01234');
     expect(a.equals(b)).toBe(false);
     for (let i = 0; i < 500; i++) {
-      expect(randomAttendanceNumber()).toMatch(/^[0-9]{5}$/);
-      const pin = generatePin('01234');
-      expect(pin).toMatch(/^[0-9]{6}$/);
-      expect(trivialPinReason(pin, '01234')).toBeNull();
+      for (const id of ['01234', '0012345678']) {
+        const pin = generatePin(id);
+        expect(pin).toMatch(/^[0-9]{6}$/);
+        expect(trivialPinReason(pin, id)).toBeNull();
+      }
     }
   });
 });

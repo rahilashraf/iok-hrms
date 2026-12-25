@@ -175,8 +175,7 @@ describe('attendance derivation performance (PostgreSQL)', () => {
       ).id;
       if (i >= PERSONS) {
         const identity = attendanceIdentitySchema.parse(
-          (await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }))
-            .body,
+          (await call(o)('get', `/attendance/identities?personId=${id}`)).body,
         );
         const pin = issuePinResponseSchema.parse(
           (

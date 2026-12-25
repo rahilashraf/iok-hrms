@@ -144,8 +144,7 @@ describe('attendance jobs and administration performance (PostgreSQL)', () => {
         continue;
       }
       const number = attendanceIdentitySchema.parse(
-        (await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }))
-          .body,
+        (await call(owner)('get', `/attendance/identities?personId=${id}`)).body,
       ).attendanceNumber as string;
       const pin = issuePinResponseSchema.parse(
         (

@@ -163,7 +163,7 @@ test('an employee sets a kiosk PIN with password and authenticator code', async 
   await page.getByLabel('Confirm new PIN').fill(pin);
   await page.getByRole('button', { name: 'Save PIN' }).click();
   await expect(page.getByText('Your kiosk PIN was changed')).toBeVisible();
-  await expect(page.getByText(`attendance number ${w.attendanceNumber}`)).toBeVisible();
+  await expect(page.getByText(`employee ID ${w.attendanceNumber}`)).toBeVisible();
   // Nothing secret is kept in the form or in browser storage.
   await expect(page.getByLabel('New PIN', { exact: true })).toHaveValue('');
   await expect(page.getByLabel('Current password')).toHaveValue('');

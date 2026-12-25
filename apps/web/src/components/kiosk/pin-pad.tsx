@@ -7,12 +7,17 @@ import { cx } from '@/lib/cx';
 /**
  * Touch keypad (FRONTEND-AND-UX §4.4–§4.5): 64 px+ targets, screen-reader labels on every key.
  * The value lives only in the parent's memory and is never written anywhere. A PIN is shown as
- * dots and its digits are never announced; the attendance number is not secret and is shown.
+ * dots and its digits are never announced; the employee ID is not secret and is shown.
+ *
+ * `length` is the most digits accepted. With `minLength` (variable length, e.g. an employee ID
+ * of 5 to 10 digits) the entry is complete from `minLength` digits; it never advances by itself,
+ * the person always presses the submit key.
  */
 export function PinPad({
   label,
   value,
   length,
+  minLength,
   masked,
   onChange,
   onSubmit,
@@ -22,13 +27,18 @@ export function PinPad({
   label: string;
   value: string;
   length: number;
+  minLength?: number;
   masked: boolean;
   onChange: (next: string) => void;
   onSubmit: () => void;
   submitLabel: string;
   disabled?: boolean;
 }) {
-  const complete = value.length === length;
+  const min = minLength ?? length;
+  const variable = min < length;
+  const complete = value.length >= min && value.length <= length;
+  // Fixed length: one box per digit. Variable: the entered digits plus the boxes still required.
+  const boxes = variable ? Math.min(length, Math.max(min, value.length)) : length;
 
   // A hardware keyboard works too (accessibility; some tablets have cases with keys).
   useEffect(() => {
@@ -62,18 +72,21 @@ export function PinPad({
           aria-label={
             masked
               ? `${value.length} of ${length} digits entered`
-              : value.length > 0
-                ? `Entered ${value.split('').join(' ')}`
-                : 'Nothing entered'
+              : variable && value.length > 0
+                ? `Entered ${value.split('').join(' ')} (${min} to ${length} digits)`
+                : value.length > 0
+                  ? `Entered ${value.split('').join(' ')}`
+                  : 'Nothing entered'
           }
-          className="mt-4 flex justify-center gap-3"
+          className={cx('mt-4 flex justify-center', variable ? 'gap-1.5' : 'gap-3')}
         >
-          {Array.from({ length }, (_, i) => (
+          {Array.from({ length: boxes }, (_, i) => (
             <span
               key={i}
               aria-hidden
               className={cx(
-                'flex h-14 w-11 items-center justify-center rounded-control border-2 text-[28px] font-semibold',
+                'flex h-14 items-center justify-center rounded-control border-2 font-semibold',
+                variable ? 'w-8 text-[24px]' : 'w-11 text-[28px]',
                 i < value.length
                   ? 'border-brand-700 text-ink'
                   : 'border-line-strong text-ink-subtle',
@@ -83,6 +96,11 @@ export function PinPad({
             </span>
           ))}
         </div>
+        {variable ? (
+          <p className="mt-2 text-ink-muted">
+            {min} to {length} digits, then {submitLabel}
+          </p>
+        ) : null}
       </div>
       <div className="grid w-full grid-cols-3 gap-3">
         {keys.map((k) => (

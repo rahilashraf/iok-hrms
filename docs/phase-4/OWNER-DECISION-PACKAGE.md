@@ -23,7 +23,7 @@ Three things are kept distinct throughout:
 | 7 P4-R3/F3 (4)                  | APPROVED: initial scope                             | Adults, TIMED only, no minors or volunteers in attendance; IDs grant no eligibility; re-review before expansion      |
 | 8 Egress IPs                    | OPEN                                                | On site Dec 30 at the latest                                                                                         |
 | 9 Kiosk runbook                 | APPROVED                                            | Align with PR #90; physical T1–T12 mandatory                                                                         |
-| 10 MacBook release runs         | OPEN                                                | IP-1/IP-2 diagnostic first; then the release-commit runs                                                             |
+| 10 MacBook release runs         | OPEN                                                | IP-1/IP-2 diagnostic done (passed, diagnostic only); release-commit runs next                                        |
 | 11 IP-4 drift rule              | APPROVED: option A                                  | 7.5-minute windows; not changed after results                                                                        |
 | 12–13 Merges                    | 12 MERGED; 13 OPEN                                  | One authorization per PR                                                                                             |
 | 14 Option D                     | APPROVED: US$15 alert, US$25 hard limit, no upgrade | Owner configures; no provisioning authorized; semantics in RAILWAY-DEPLOYMENT-CHECKLIST §1.2                         |
@@ -125,6 +125,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 **10. MacBook release runs (an action, not a ruling)** — **OPEN**
 
 - IP-1 to IP-3 three consecutive runs each, one 30-minute IP-4, and the scheduling smoke three times, on the release commit (PR #80 runbook §4.2). IP-1 is rated **marginal** (estimate 10–21 ms against 15 ms).
+- **Diagnostic done (2026-12-25; diagnostic only, not acceptance, no gate passed):** on the pinned diagnostic commit (PR #85 + PR #89), IP-1 3/3 runs passed with Person-lock hold p95 6.3, 7.5 and 6.3 ms; IP-2 3/3 runs passed (preview about 4.1–4.2 s, commit to re-derived about 6.3–6.6 s, 0 mismatches). One recorded IP-1 condition anomaly (2 of 12 CPU calibration samples outside ±5% before run 3) was reviewed as non-blocking; no repeat run. Record: PR #80 runbook §4.1a.
 - A decision is needed only if a gate misses. Options then: (a) investigate and fix, then rerun on the new release commit; (b) the code-level levers not yet implemented (eligibility check before the lock, folding the token consume into validation, a whole-preview loader); (c) a recorded Owner decision to proceed with a condition. A miss is reported as a miss.
 - Blocks: G2, checklist 0.3.
 
@@ -146,7 +147,8 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 
 - Merged: #82 (kiosk tablet reliability), #84 (preview rate limit), #86 (D-5 audit).
 - Merged: #83 (TF3, `f1b3754`), #85 (IP specs, `83275c7`), #89 (performance, `fd2af17`), each after the previous merge's post-merge CI passed.
-- Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), #90 (`feat/employee-id`; ID-1 to ID-5 approved 2026-12-25).
+- Merged: #90 (employee ID, `c4f4cc7`), after #89's post-merge CI passed.
+- Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), each needing separate authorization.
 
 **14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
 

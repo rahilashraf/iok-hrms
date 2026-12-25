@@ -11,6 +11,7 @@ import {
   tag,
   TestAuthenticator,
   totp,
+  nextEmployeeId,
 } from './fixtures';
 import { publish } from './schedule-world';
 import { bindSyntheticTimedPolicy } from './timed-policy';
@@ -132,6 +133,7 @@ export async function buildAttendanceWorld(): Promise<AttendanceWorld> {
 
   const familyW = `Attend${letters()}`;
   const worker = await call<{ id: string }>(owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: 'Attendtest',
     legalFamilyName: familyW,
     ageCategory: 'KNOWN_ADULT',
@@ -163,6 +165,7 @@ export async function buildAttendanceWorld(): Promise<AttendanceWorld> {
 
   const familyM = `Attend${letters()}`;
   const minor = await call<{ id: string }>(owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: 'Minortest',
     legalFamilyName: familyM,
     ageCategory: 'KNOWN_MINOR',
@@ -182,9 +185,8 @@ export async function buildAttendanceWorld(): Promise<AttendanceWorld> {
   await bindSyntheticTimedPolicy(owner, 'CORRECTIONS_ON', [asgA.id, asgB.id]);
   const identity = await call<{ attendanceNumber: string }>(
     owner,
-    'POST',
-    `/attendance/identities/${worker.id}/number`,
-    { reason: 'Synthetic e2e fixture' },
+    'GET',
+    `/attendance/identities?personId=${worker.id}`,
   );
 
   // Published duties yesterday: A 09:00–12:00, B 13:00–16:00.

@@ -10,6 +10,7 @@ import {
   loginViaApi,
   signedInAccount,
   tag,
+  nextEmployeeId,
 } from './support/fixtures';
 import { appAlert, useSession, settled } from './support/ui';
 
@@ -74,6 +75,7 @@ async function person(
 ): Promise<{ id: string; name: string }> {
   const family = `Work${letters()}`;
   const created = await api<{ id: string }>(who, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: 'Amina',
     legalFamilyName: family,
     ageCategory: 'KNOWN_ADULT',
@@ -152,6 +154,7 @@ test('navigation follows permissions; the API refuses what the menu hides', asyn
   expect(
     (
       await apiAs(payroll.session, 'POST', '/people', {
+        employeeId: await nextEmployeeId(),
         legalGivenNames: 'X',
         ageCategory: 'KNOWN_ADULT',
       })
@@ -169,6 +172,9 @@ test('Add person: validation, explicit age category, creation and the profile', 
   await page.getByRole('button', { name: 'Add person' }).click();
   await expect(page.getByText('Enter the legal given name(s).')).toBeVisible();
   await expect(page.getByText('Choose an age category.')).toBeVisible();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
   // No radio is pre-selected (no silent default).
   for (const label of ['Known adult', 'Known minor', 'Unknown']) {
     await expect(page.getByRole('radio', { name: new RegExp(label) })).not.toBeChecked();
@@ -176,6 +182,7 @@ test('Add person: validation, explicit age category, creation and the profile', 
   const family = `Create${letters()}`;
   await page.getByLabel('Legal given name(s) (required)').fill('Bilal');
   await page.getByLabel('Legal family name (optional)').fill(family);
+  await page.getByLabel('Employee ID (required)').fill(await nextEmployeeId());
   await page.getByRole('radio', { name: /Known adult/ }).check();
   await page.getByLabel('Work email (optional)').fill('not-an-email');
   await page.getByRole('button', { name: 'Add person' }).click();
@@ -194,6 +201,96 @@ test('Add person: validation, explicit age category, creation and the profile', 
 });
 
 // ---------------------------------------------------------------------------------------
+test('employee ID: entered at creation as typed, shown in the directory, found by exact ID', async ({
+  page,
+}) => {
+  // A 7-digit ID entered with a leading zero: kept exactly as typed (ID-4).
+  const typed = `0${await nextEmployeeId(7)}`;
+  const family = `Empid${letters()}`;
+  await open(page, admin, '/workforce/new');
+  await page.getByLabel('Legal given name(s) (required)').fill('Yusuf');
+  await page.getByLabel('Legal family name (optional)').fill(family);
+  await page.getByRole('radio', { name: /Known adult/ }).check();
+  await page.getByLabel('Employee ID (required)').fill('1234');
+  await page.getByRole('button', { name: 'Add person' }).click();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
+  // All zeros is never an ID (Owner decision 2026-12-25), even with the right length.
+  await page.getByLabel('Employee ID (required)').fill('0000000');
+  await page.getByRole('button', { name: 'Add person' }).click();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
+  await page.getByLabel('Employee ID (required)').fill(typed);
+  await page.getByRole('button', { name: 'Add person' }).click();
+  await expect(page.getByText('Person added.')).toBeVisible();
+  const profileUrl = page.url();
+  const identity = page.getByRole('term').filter({ hasText: /^Employee ID$/ });
+  await expect(identity).toBeVisible();
+  await expect(page.getByText(typed, { exact: true })).toBeVisible();
+  // Only an Owner corrects an existing ID; an Admin is not offered it.
+  await expect(page.getByRole('button', { name: 'Correct' })).toHaveCount(0);
+
+  // The directory shows the ID in its own column; an exact ID finds the person, with or
+  // without the leading zero (zero-equivalent IDs are the same ID); a partial ID does not.
+  await page.goto('/workforce');
+  await expect(page.getByRole('columnheader', { name: 'Employee ID' })).toBeVisible();
+  for (const q of [typed, typed.slice(1)]) {
+    await page.goto(`/workforce?q=${q}`);
+    const row = page.getByRole('row', { name: new RegExp(`Yusuf ${family}`) });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(typed);
+  }
+  await page.goto(`/workforce?q=${typed.slice(1, 5)}`);
+  await expect(page.getByRole('link', { name: `Yusuf ${family}` })).toHaveCount(0);
+
+  // A zero-equivalent ID is refused for anyone else, and nothing is created (ID-4).
+  const other = `Empid${letters()}`;
+  await page.goto('/workforce/new');
+  await page.getByLabel('Legal given name(s) (required)').fill('Zaid');
+  await page.getByLabel('Legal family name (optional)').fill(other);
+  await page.getByRole('radio', { name: /Known adult/ }).check();
+  await page.getByLabel('Employee ID (required)').fill(`00${typed.slice(1)}`);
+  await page.getByRole('button', { name: 'Add person' }).click();
+  const refusal = page.getByRole('alert').filter({ hasText: 'The person was not added' });
+  await expect(refusal).toContainText('differs from such an ID only by leading zeros');
+  await expect(refusal).not.toContainText(typed); // never says who holds it
+  const rows = await db().query<{ n: number }>(
+    'SELECT count(*)::int AS n FROM persons WHERE legal_family_name = $1',
+    [other],
+  );
+  expect(rows.rows[0]?.n).toBe(0);
+  await axe(page);
+
+  // ID-2: an Owner corrects it with a reason; the old ID is retired, history shows both.
+  const corrected = await nextEmployeeId(7);
+  await open(page, owner, new URL(profileUrl).pathname);
+  await page.getByRole('button', { name: 'Correct' }).click();
+  const fix = dialog(page, 'Correct employee ID');
+  await expect(fix.getByText(`The current ID ${typed} will be retired permanently`)).toBeVisible();
+  await fix.getByLabel('New employee ID (required)').fill(corrected);
+  await fix.getByRole('button', { name: 'Correct employee ID' }).click();
+  await expect(fix.getByText('Enter a reason.')).toBeVisible();
+  await fix.getByLabel('Reason (required)').fill('Synthetic: typing error at creation');
+  await fix.getByRole('button', { name: 'Correct employee ID' }).click();
+  await expect(page.getByText('Employee ID corrected.')).toBeVisible();
+  await expect(page.getByText(corrected, { exact: true }).first()).toBeVisible();
+  const retired = await db().query<{ attendance_number: string; retired: boolean }>(
+    `SELECT attendance_number, retired_at IS NOT NULL AS retired
+       FROM attendance_number_reservations WHERE attendance_number IN ($1, $2)
+      ORDER BY attendance_number`,
+    [typed, corrected],
+  );
+  expect(retired.rows).toEqual(
+    [
+      { attendance_number: typed, retired: true },
+      { attendance_number: corrected, retired: false },
+    ].sort((a, b) => a.attendance_number.localeCompare(b.attendance_number)),
+  );
+});
+
+// ---------------------------------------------------------------------------------------
 test('duplicate confirmation: visible candidates, token and reason; hidden matches stop it', async ({
   page,
 }) => {
@@ -202,6 +299,7 @@ test('duplicate confirmation: visible candidates, token and reason; hidden match
   await open(page, admin, '/workforce/new');
   await page.getByLabel('Legal given name(s) (required)').fill('Amina');
   await page.getByLabel('Legal family name (optional)').fill(family);
+  await page.getByLabel('Employee ID (required)').fill(await nextEmployeeId());
   await page.getByRole('radio', { name: /Known adult/ }).check();
   await page.getByRole('button', { name: 'Add person' }).click();
   const step = page.getByRole('status').filter({ hasText: 'already recorded' });
@@ -233,6 +331,7 @@ test('duplicate confirmation: visible candidates, token and reason; hidden match
   await page.goto('/workforce/new');
   await page.getByLabel('Legal given name(s) (required)').fill('Amina');
   await page.getByLabel('Legal family name (optional)').fill(minorFamily);
+  await page.getByLabel('Employee ID (required)').fill(await nextEmployeeId());
   await page.getByRole('radio', { name: /Known adult/ }).check();
   await page.getByRole('button', { name: 'Add person' }).click();
   await expect(

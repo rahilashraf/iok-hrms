@@ -5,6 +5,7 @@ import {
   createContactRequestSchema,
   createEmergencyContactRequestSchema,
   createPersonRequestSchema,
+  setEmployeeIdRequestSchema,
   duplicateCandidateSchema,
   EXCLUDED_FIELD_NAMES,
   emergencyContactRecordSchema,
@@ -103,16 +104,56 @@ describe('people contracts: privacy tiers', () => {
 });
 
 describe('people contracts: requests', () => {
-  const base = { legalGivenNames: 'Amina', ageCategory: 'KNOWN_ADULT' };
+  const base = { legalGivenNames: 'Amina', ageCategory: 'KNOWN_ADULT', employeeId: '0012345' };
 
   it('requires an explicit age category (no silent default, P39)', () => {
-    expect(createPersonRequestSchema.safeParse({ legalGivenNames: 'Amina' }).success).toBe(false);
+    expect(
+      createPersonRequestSchema.safeParse({ legalGivenNames: 'Amina', employeeId: '0012345' })
+        .success,
+    ).toBe(false);
     for (const ageCategory of ['KNOWN_ADULT', 'KNOWN_MINOR', 'UNKNOWN']) {
       expect(createPersonRequestSchema.safeParse({ ...base, ageCategory }).success).toBe(true);
     }
     expect(createPersonRequestSchema.safeParse({ ...base, ageCategory: 'ADULT' }).success).toBe(
       false,
     );
+  });
+
+  it('requires a manually entered employee ID of 5 to 10 digits, kept as typed (ID-1..ID-5)', () => {
+    const { employeeId: _omitted, ...noId } = base;
+    expect(createPersonRequestSchema.safeParse(noId).success).toBe(false);
+    // Owner decision 2026-12-25: all-zero IDs are refused; leading zeros otherwise stay allowed.
+    for (const employeeId of [
+      '1234',
+      '12345678901',
+      '12a45',
+      ' 12345',
+      '',
+      '１２３４５',
+      '00000',
+      '0000000000',
+    ]) {
+      expect(createPersonRequestSchema.safeParse({ ...base, employeeId }).success).toBe(false);
+    }
+    for (const employeeId of ['00001', '01234', '1234567', '0012345678']) {
+      expect(createPersonRequestSchema.parse({ ...base, employeeId }).employeeId).toBe(employeeId);
+    }
+    expect(personListQuerySchema.safeParse({ hasEmployeeId: 'false' }).success).toBe(true);
+    expect(personListQuerySchema.safeParse({ hasEmployeeId: 'no' }).success).toBe(false);
+    expect(
+      setEmployeeIdRequestSchema.safeParse({ employeeId: '12345', version: 1, reason: 'x' })
+        .success,
+    ).toBe(true);
+    for (const bad of [
+      { employeeId: '12345', version: 1 },
+      { employeeId: '12345', version: 1, reason: '' },
+      { employeeId: '1234', version: 1, reason: 'x' },
+      { employeeId: '000000', version: 1, reason: 'x' },
+      { employeeId: '12345', reason: 'x' },
+      { employeeId: '12345', version: 1, reason: 'x', extra: 1 },
+    ]) {
+      expect(setEmployeeIdRequestSchema.safeParse(bad).success).toBe(false);
+    }
   });
 
   it('accepts a single name (no assumed family name) and needs a letter', () => {

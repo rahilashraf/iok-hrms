@@ -191,7 +191,7 @@ describe('attendance day read performance (PostgreSQL)', () => {
     }
     if (!opts.pin) return { id, a };
     const identity = ok(
-      await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
+      await call(owner)('get', `/attendance/identities?personId=${id}`),
       200,
       (v) => attendanceIdentitySchema.parse(v),
     );

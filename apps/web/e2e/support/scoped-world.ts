@@ -10,6 +10,7 @@ import {
   signedInAccount,
   tag,
   TestAuthenticator,
+  nextEmployeeId,
 } from './fixtures';
 
 /**
@@ -205,6 +206,7 @@ export async function buildScopedWorld(): Promise<ScopedWorld> {
   ) {
     const family = `Scoped${letters()}`;
     const created = await call<{ id: string }>(owner, 'POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory,

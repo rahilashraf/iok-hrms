@@ -932,7 +932,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E6: who links accounts and edits protected details;
   - E7: parallel records;
   - E8: TF6 for a first deployment with no production backup;
-  - E9: the attendance number as the MVP employee number;
+  - E9: the attendance number as the MVP employee number (**closed 2026-12-25**, §0ar);
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
   - _Status 2026-12-25 (§0ao): E8, E10 and E11 decided; E9 decided by ID-1; E2 and E5 decided earlier; E6 decided by item 18 (§0ap)._
@@ -1096,7 +1096,7 @@ The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of OWNER-
 - **Item 5, TF6 (E8):** option A for the initial deployment (the synthetic rehearsal and migrations applied to an empty database); a rehearsal on a restored backup is required for every later migration once real production data exists. Production migration verification and the recovery drill are not waived.
 - **Item 6, P4-R1:** the interim retention statement is approved; interim only, not permanent approval of indefinite retention.
 - **Item 7, P4-R3 and F3 (4):** privacy sign-off for adult employees, TIMED attendance only, no attendance by minors or volunteers; employee IDs may exist for all workforce profiles but grant no attendance eligibility; further privacy and security review before any expansion.
-- **Item 9, kiosk runbook:** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved; to be aligned with PR #90; physical tablet verification stays mandatory.
+- **Item 9, kiosk runbook:** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved; aligned by PR #90 (merged 2026-12-25, `c4f4cc7`); physical tablet verification stays mandatory.
 - **Item 11, IP-4 drift rule:** option A, last-window p95 ≤ 1.2 × first-window p95, 7.5-minute windows; not changed after release-run results are seen.
 - **Item 14, Option D:** US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures billing; no provisioning, deployment, paid testing or extra infrastructure authorized. Billing semantics recorded in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2.
 - **Item 15, RPO/RTO (E10):** RPO 24 h, RTO 4 h, paper attendance in parallel; verified by the recovery drill; reassessed before paper stops.
@@ -1122,6 +1122,17 @@ DECIDED by the Owner (DECISIONS.md, "O-SA1 and O-SA2"):
 
 - **O-SA1:** minimum viable break-glass database recovery procedure documented and rehearsed before go-live (BACKUP-RECOVERY §6a (d)); scripting and automation deferred to January 15, 2027. Recovery capability, credential security and the recovery drill are not deferred. **Gate: open until the rehearsal is recorded.**
 - **O-SA2: RESOLVED.** The Owner does not clock in or out; HRMS administration only. No attendance enrollment, kiosk PIN, schedule, timesheet approval arrangement or workforce profile for the administrative account. Second Owner and second schedule publisher optional and deferred. Prohibitions retained; no new approval workflow. Not to be asked again unless the operational scope changes.
+
+## 0ar. Employee ID (ID-1 to ID-5): DECIDED AND AUTHORIZED (2026-12-25)
+
+After PR #81 merged (main `862d443`), the Owner approved decisions ID-1 to ID-5 (DECISIONS.md, "Employee ID decisions") and authorized one narrowly scoped implementation PR.
+
+- **E9 is closed.** The attendance number is the permanent employee ID; there is no second identifier and no separate HR number. Payroll identifiers remain a Phase 6 decision.
+- **Implemented:** 5–10 digit manual IDs required at profile creation, reserved atomically with the profile; zero-equivalence and permanent retirement enforced by the database; Owner-only correction with reason, audit and history; directory column, exact-ID search and a "no employee ID" filter; kiosk keypad of 5–10 digits with an explicit Next key; the separate "assign attendance number" route removed. Record and remediation procedure: EMPLOYEE-ID.md.
+- **Migration:** existing 5-digit numbers, PINs, reservations (live and retired) and attendance history are kept unchanged; the migration refuses to run if existing values would collide when compared without leading zeros.
+- **Not changed:** attendance eligibility (an ID without a PIN is not kiosk-eligible; an ID gives no assignment or policy), permissions other than the new correction rule, PIN rules other than the ID-repetition check, and payroll.
+- **Owner follow-up decisions (2026-12-25) and the remaining operator step:** EMPLOYEE-ID.md §9.
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no merge without separate Owner authorization; every gate's status.
 
 ## 1. Decisions
 

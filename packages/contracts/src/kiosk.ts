@@ -27,7 +27,6 @@ export const KIOSK_ROUTES = {
   reEnroll: (id: string) => `/attendance/kiosks/${id}/re-enroll`,
   networks: (workLocationId: string) => `/attendance/kiosk-networks/${workLocationId}`,
   identities: '/attendance/identities',
-  identityNumber: (personId: string) => `/attendance/identities/${personId}/number`,
   identityPin: (personId: string) => `/attendance/identities/${personId}/pin`,
   identityUnlock: (personId: string) => `/attendance/identities/${personId}/unlock`,
   identitySuspend: (personId: string) => `/attendance/identities/${personId}/suspend`,
@@ -340,9 +339,29 @@ export const kioskHeartbeatResponseSchema = z.strictObject({
 });
 export type KioskHeartbeatResponse = z.infer<typeof kioskHeartbeatResponseSchema>;
 
-export const ATTENDANCE_NUMBER_PATTERN = /^[0-9]{5}$/;
+/**
+ * The employee ID (Owner decisions ID-1 to ID-5, 2026-12-25): the attendance number of 4.2-Q4 is
+ * the one permanent employee ID, 5-10 digits and not all zeros, kept as text so leading zeros are preserved. The
+ * kiosk sends it as `attendanceNumber` (the wire name is unchanged).
+ */
+export const EMPLOYEE_ID_MIN_DIGITS = 5;
+export const EMPLOYEE_ID_MAX_DIGITS = 10;
+/** 5-10 digits with at least one non-zero digit (Owner decision 2026-12-25: no all-zero ID). */
+export const EMPLOYEE_ID_PATTERN = /^(?=[0-9]*[1-9])[0-9]{5,10}$/;
+/** The same identifier as {@link EMPLOYEE_ID_PATTERN} (kept for the kiosk wire name). */
+export const ATTENDANCE_NUMBER_PATTERN = EMPLOYEE_ID_PATTERN;
 export const KIOSK_PIN_PATTERN = /^[0-9]{6}$/;
-export const attendanceNumberSchema = z.string().regex(ATTENDANCE_NUMBER_PATTERN);
+export const employeeIdSchema = z
+  .string()
+  .regex(EMPLOYEE_ID_PATTERN, 'An employee ID is 5 to 10 digits (0-9), not all zeros.');
+export const attendanceNumberSchema = employeeIdSchema;
+/**
+ * ID-4: two IDs that differ only by leading zeros (`012345`, `12345`) are the same ID for
+ * uniqueness; the database enforces this on the same zero-stripped value (never for display).
+ */
+export function employeeIdKey(id: string): string {
+  return id.replace(/^0+/, '');
+}
 const pinSchema = z.string().regex(KIOSK_PIN_PATTERN);
 
 export const kioskIdentifyRequestSchema = z.strictObject({
@@ -430,15 +449,6 @@ export const attendanceIdentitySchema = z.strictObject({
 });
 export type AttendanceIdentity = z.infer<typeof attendanceIdentitySchema>;
 
-export const assignAttendanceNumberRequestSchema = z.strictObject({
-  reason,
-  /** Optional: an available five-digit number; otherwise the server picks a random unused one. */
-  attendanceNumber: attendanceNumberSchema.optional(),
-  /** Required when the Person already has an identity (optimistic concurrency). */
-  version: z.number().int().min(1).optional(),
-});
-export type AssignAttendanceNumberRequest = z.infer<typeof assignAttendanceNumberRequestSchema>;
-
 export const attendanceIdentityActionRequestSchema = z.strictObject({ reason });
 export type AttendanceIdentityActionRequest = z.infer<typeof attendanceIdentityActionRequestSchema>;
 
@@ -464,9 +474,9 @@ export type SetOwnPinResponse = z.infer<typeof setOwnPinResponseSchema>;
 
 /**
  * Trivial PINs (KIOSK-SECURITY §4.2, P4-D4), as approved: one digit repeated (000000), an
- * ascending or descending run (123456, 987654), and the attendance number itself. A five-digit
- * number cannot equal a six-digit PIN, so "equal to the attendance number" is applied as "contains
- * the attendance number" (BATCH-4.2-NOTES). Returns the reason, or null when allowed.
+ * ascending or descending run (123456, 987654), and the attendance number (employee ID) itself.
+ * An ID is 5-10 digits and a PIN six, so "equal to the employee ID" is applied as "contains, or is
+ * contained in, the employee ID" (BATCH-4.2-NOTES; ID-1). Returns the reason, or null when allowed.
  */
 export function trivialPinReason(pin: string, attendanceNumber: string | null): string | null {
   if (!KIOSK_PIN_PATTERN.test(pin)) return 'must be six digits';
@@ -476,8 +486,8 @@ export function trivialPinReason(pin: string, attendanceNumber: string | null): 
   if (steps.every((s) => s === 1) || steps.every((s) => s === -1)) {
     return 'must not be a run of consecutive digits';
   }
-  if (attendanceNumber && pin.includes(attendanceNumber)) {
-    return 'must not contain the attendance number';
+  if (attendanceNumber && (pin.includes(attendanceNumber) || attendanceNumber.includes(pin))) {
+    return 'must not repeat the employee ID';
   }
   return null;
 }

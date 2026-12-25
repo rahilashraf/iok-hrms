@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
-import { closeDb, createAccount, db, loginViaApi, tag } from './support/fixtures';
+import { closeDb, createAccount, db, loginViaApi, tag, nextEmployeeId } from './support/fixtures';
 import {
   addDays,
   buildScopedWorld,
@@ -214,6 +214,7 @@ test.describe('supervision through the UI', () => {
     page,
   }) => {
     const person = await call<{ id: string }>(w.owner, 'POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: 'Hana',
       legalFamilyName: `Fixed${tag()}`,
       ageCategory: 'KNOWN_ADULT',
@@ -499,6 +500,7 @@ test('navigation and refusals for Employee and Payroll Staff', async ({ page }) 
 
 test('empty state: a supervisor who supervises no one', async ({ page }) => {
   const lonely = await call<{ id: string }>(w.owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: 'Lina',
     legalFamilyName: `Empty${tag()}`,
     ageCategory: 'KNOWN_ADULT',

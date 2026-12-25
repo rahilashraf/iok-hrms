@@ -8,6 +8,7 @@ import {
   type CreateEmergencyContactRequest,
   type CreatePersonRequest,
   type DuplicateRule,
+  EMPLOYEE_ID_PATTERN,
   type EmergencyContactRecord,
   normalizeEmail,
   normalizePhone,
@@ -27,6 +28,7 @@ import {
   USER_STATUSES,
   type ProtectedDetails,
   type RevisionEntityType,
+  type SetEmployeeIdRequest,
   type UpdateContactRequest,
   type UpdateEmergencyContactRequest,
   type UpdatePersonRequest,
@@ -59,6 +61,8 @@ import { fromDbDate, localDate, toDbDate } from '../common/local-date.js';
 import { redactFreeText } from '../common/redaction.js';
 import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { selfBasis, selfLinks, unattributedPersons } from '../attendance-review/self-links.js';
+import { correctEmployeeId, createEmployeeIdentity } from '../kiosk/employee-id.js';
 import { OrganizationService } from '../organization/organization.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ageProtectedSql, hasAgeConflict } from './age-protection.js';
@@ -286,12 +290,20 @@ export class PeopleService {
     ];
     if (query.q) {
       const pattern = `%${query.q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      // ID-1: an exact employee ID (5-10 digits) also matches, leading zeros ignored (ID-4 makes
+      // the zero-stripped value unique). Only the Person's current ID, never a retired one.
+      const employeeId = EMPLOYEE_ID_PATTERN.test(query.q)
+        ? Prisma.sql`OR EXISTS (SELECT 1 FROM attendance_number_reservations r
+                     WHERE ltrim(r.attendance_number, '0') = ltrim(${query.q}, '0')
+                       AND r.person_id = p.id AND r.retired_at IS NULL)`
+        : Prisma.empty;
       conditions.push(Prisma.sql`(
         lower(p.legal_given_names || ' ' || coalesce(p.legal_family_name, '') || ' ' ||
               coalesce(p.preferred_name, '')) LIKE ${pattern}
         OR EXISTS (SELECT 1 FROM person_contact_points c
                    WHERE c.person_id = p.id AND c.kind = 'EMAIL' AND c.purpose = 'WORK'
-                     AND c.status = 'ACTIVE' AND c.value LIKE ${pattern}))`);
+                     AND c.status = 'ACTIVE' AND c.value LIKE ${pattern})
+        ${employeeId})`);
     }
     // Batch 2.4: work filters match a current or upcoming non-cancelled record (EXISTS, so a
     // Person with several matching assignments is still listed once).
@@ -326,6 +338,14 @@ export class PeopleService {
           : Prisma.sql`NOT EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id)`,
       );
     }
+    // Remediation (EMPLOYEE-ID.md): Persons with or without an employee ID.
+    if (query.hasEmployeeId) {
+      conditions.push(
+        query.hasEmployeeId === 'true'
+          ? Prisma.sql`EXISTS (SELECT 1 FROM attendance_identities i WHERE i.person_id = p.id)`
+          : Prisma.sql`NOT EXISTS (SELECT 1 FROM attendance_identities i WHERE i.person_id = p.id)`,
+      );
+    }
     // Batch 2.7: Persons the caller's own linked Person currently supervises.
     if (query.supervisedByMe === 'true') {
       const own = await this.prisma.$queryRaw<{ person_id: string | null }[]>`
@@ -352,10 +372,13 @@ export class PeopleService {
           status: PersonStatus;
           primary_work_email: string | null;
           has_account: boolean;
+          employee_id: string | null;
         }[]
       >`
         SELECT p.id, p.legal_given_names, p.legal_family_name, p.preferred_name, p.status,
           EXISTS (SELECT 1 FROM users u WHERE u.person_id = p.id) AS has_account,
+          (SELECT i.attendance_number FROM attendance_identities i WHERE i.person_id = p.id)
+            AS employee_id,
           (SELECT c.value FROM person_contact_points c
            WHERE c.person_id = p.id AND c.kind = 'EMAIL' AND c.purpose = 'WORK' AND c.status = 'ACTIVE'
            ORDER BY c.is_primary DESC, c.created_at, c.id LIMIT 1) AS primary_work_email
@@ -381,6 +404,7 @@ export class PeopleService {
           preferredName: r.preferred_name,
         }),
         status: r.status,
+        employeeId: r.employee_id,
         primaryWorkEmail: r.primary_work_email,
         assignments: summaries.get(r.id) ?? [],
         hasAccount: r.has_account,
@@ -520,6 +544,10 @@ export class PeopleService {
     await tx.personProtectedDetails.create({
       data: { personId: person.id, updatedById: auth.user.id },
     });
+    // ID-3, ID-5: the permanent employee ID, reserved in this transaction (a taken, retired or
+    // zero-equivalent ID refuses the whole creation). The identity has no PIN, so this never
+    // makes anyone kiosk-eligible.
+    await createEmployeeIdentity(tx, person.id, input.employeeId, this.clock.now());
     const protectedNow = identity.ageCategory !== 'KNOWN_ADULT';
     const loaded = await this.loadPerson(tx, person.id, today);
     if (!loaded) throw new Error('created person not found');
@@ -528,7 +556,7 @@ export class PeopleService {
       entityId: person.id,
       personId: person.id,
       changeKind: 'created',
-      snapshot: personSnapshot(loaded),
+      snapshot: { ...personSnapshot(loaded), employeeId: input.employeeId },
       subjectAgeProtected: protectedNow,
     });
     for (const [kind, value] of [
@@ -557,6 +585,7 @@ export class PeopleService {
         subject: { type: 'person', id: person.id },
         details: {
           ageCategory: identity.ageCategory,
+          employeeId: input.employeeId,
           workContacts: [
             identity.workEmail ? 'email' : null,
             identity.workPhone ? 'phone' : null,
@@ -766,6 +795,112 @@ export class PeopleService {
           return this.toDetail(tx, updated, access);
         },
       ),
+    );
+  }
+
+  /**
+   * `POST /people/:id/employee-id` (Owner decisions ID-2, ID-3, ID-5; EMPLOYEE-ID.md):
+   * - a Person without an employee ID (remediation of a profile created before employee IDs):
+   *   anyone holding `workforce.manage` (who may create profiles) assigns it;
+   * - a Person with one: only an Owner may correct it; the previous ID is retired permanently
+   *   (never reused, nor any zero-equivalent of it). The PIN, lockouts and suspension are kept,
+   *   open kiosk interactions end, and attendance history (keyed by Person) is unchanged.
+   * Never on the caller's own Person (current or past link, PERMISSIONS-AND-SCOPES §4). Audited
+   * with the reason, and recorded in the profile history.
+   */
+  async setEmployeeId(
+    auth: AuthContext,
+    id: string,
+    input: SetEmployeeIdRequest,
+  ): Promise<PersonDetail> {
+    return this.mutate(
+      auth,
+      ['workforce.manage'],
+      id,
+      async (tx, access, person) => {
+        if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+        const basis =
+          typeof auth.user.personId === 'string' &&
+          auth.user.personId.toLowerCase() === id.toLowerCase()
+            ? 'current'
+            : selfBasis(await selfLinks(tx, auth.user.id), id, await unattributedPersons(tx, [id]));
+        if (basis !== null) {
+          throw new AccessRefusal(
+            'SELF_ENTRY',
+            basis === 'unverified'
+              ? 'Your account link history cannot be verified, so you cannot assign or correct employee IDs. An administrator must check the account link.'
+              : 'You cannot assign or correct your own employee ID. Another administrator (an Owner, for a correction) must do it.',
+            {
+              action: 'access.denied',
+              details: { required: ['workforce.manage'], where: 'self_employee_id', basis },
+              subject: { type: 'person', id },
+            },
+          );
+        }
+        const rows = await tx.$queryRaw<{ attendance_number: string }[]>`
+        SELECT attendance_number FROM attendance_identities WHERE person_id = ${id}::uuid FOR UPDATE`;
+        const current = rows[0]?.attendance_number ?? null;
+        const now = this.clock.now();
+        if (current === null) {
+          await createEmployeeIdentity(tx, id, input.employeeId, now);
+        } else {
+          const owner = access.grants.some(
+            (g) => g.roleKey === 'OWNER' && g.scopeType === 'ORGANIZATION',
+          );
+          if (!owner) {
+            throw new AccessRefusal(
+              'FORBIDDEN',
+              'Only an Owner can correct an employee ID once it is assigned.',
+              {
+                action: 'access.denied',
+                details: { required: ['OWNER'], where: 'employee_id_correction' },
+                subject: { type: 'person', id },
+              },
+            );
+          }
+          if (current === input.employeeId) {
+            throw new AccessRefusal('CONFLICT', 'This person already has that employee ID.');
+          }
+          await correctEmployeeId(tx, id, current, input.employeeId, now);
+        }
+        await tx.person.update({
+          where: { id },
+          data: { updatedById: auth.user.id, version: { increment: 1 } },
+        });
+        const updated = await this.reload(tx, id);
+        await this.revise(tx, auth, {
+          entityType: 'person',
+          entityId: id,
+          personId: id,
+          changeKind: current === null ? 'employee_id_assigned' : 'employee_id_corrected',
+          snapshot: {
+            ...personSnapshot(updated),
+            employeeId: input.employeeId,
+            ...(current === null ? {} : { previousEmployeeId: current }),
+          },
+          subjectAgeProtected: updated.age_protected,
+          reason: input.reason,
+        });
+        await this.auditPerson(
+          tx,
+          auth,
+          current === null
+            ? 'workforce.person.employee_id_assigned'
+            : 'workforce.person.employee_id_corrected',
+          id,
+          input.reason,
+          current === null
+            ? { employeeId: input.employeeId }
+            : { employeeId: input.employeeId, previousEmployeeId: current },
+        );
+        return this.toDetail(tx, updated, access);
+      },
+      // Not FOR UPDATE: a kiosk identification locks the identity and then inserts rows that
+      // reference the Person (KEY SHARE on persons). FOR NO KEY UPDATE still serializes with every
+      // other change to the Person, but not with those key-share locks, so locking the Person and
+      // then the identity here cannot deadlock with identification (as for the PIN paths,
+      // attendance-identities.service.ts).
+      'no-key-update',
     );
   }
 
@@ -1439,6 +1574,7 @@ export class PeopleService {
     permissions: readonly PermissionKey[],
     id: string,
     work: (tx: Tx, access: PersonAccess, person: PersonRow, today: string) => Promise<T>,
+    personLock: 'update' | 'no-key-update' = 'update',
   ): Promise<T> {
     return this.mutations.run(
       auth,
@@ -1446,7 +1582,7 @@ export class PeopleService {
       async (tx, grants) => {
         const access = await this.accessFrom(auth, grants, tx);
         const today = await this.today(tx);
-        const person = await this.loadPerson(tx, id, today, 'update');
+        const person = await this.loadPerson(tx, id, today, personLock);
         if (!person || (person.age_protected && !access.readMinors)) {
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
         }
@@ -1565,14 +1701,16 @@ export class PeopleService {
     reader: Reader,
     id: string,
     today: string,
-    lock?: 'update' | 'share',
+    lock?: 'update' | 'no-key-update' | 'share',
   ): Promise<PersonRow | null> {
     const suffix =
       lock === 'update'
         ? Prisma.sql`FOR UPDATE OF p`
-        : lock === 'share'
-          ? Prisma.sql`FOR SHARE OF p`
-          : Prisma.empty;
+        : lock === 'no-key-update'
+          ? Prisma.sql`FOR NO KEY UPDATE OF p`
+          : lock === 'share'
+            ? Prisma.sql`FOR SHARE OF p`
+            : Prisma.empty;
     const rows = await reader.$queryRaw<PersonRow[]>`
       SELECT p.id, p.legal_given_names, p.legal_family_name, p.preferred_name, p.age_category,
              p.status, p.version, p.created_at, p.updated_at,
@@ -1652,6 +1790,8 @@ export class PeopleService {
       FROM person_contact_points
       WHERE person_id = ${person.id}::uuid AND purpose = 'WORK' AND status = 'ACTIVE'
       ORDER BY kind, is_primary DESC, created_at, id`;
+    const employee = await reader.$queryRaw<{ attendance_number: string }[]>`
+      SELECT attendance_number FROM attendance_identities WHERE person_id = ${person.id}::uuid`;
     return {
       id: person.id,
       legalGivenNames: person.legal_given_names,
@@ -1663,6 +1803,7 @@ export class PeopleService {
         preferredName: person.preferred_name,
       }),
       status: person.status,
+      employeeId: employee[0]?.attendance_number ?? null,
       ...(view.ageFields
         ? { ageCategory: person.age_category, ageProtected: person.age_protected }
         : {}),
@@ -2021,7 +2162,14 @@ function detailsSnapshot(details: DetailsRow): Record<string, unknown> {
 
 /** Tier-1 keys returned per entity type; `ageCategory` only with `workforce.read_minors`. */
 const SNAPSHOT_KEYS: Record<RevisionEntityType, readonly string[]> = {
-  person: ['legalGivenNames', 'legalFamilyName', 'preferredName', 'status'],
+  person: [
+    'legalGivenNames',
+    'legalFamilyName',
+    'preferredName',
+    'status',
+    'employeeId',
+    'previousEmployeeId',
+  ],
   person_contact_point: ['kind', 'purpose', 'value', 'isPrimary', 'status'],
   person_protected_details: [],
   person_emergency_contact: [],

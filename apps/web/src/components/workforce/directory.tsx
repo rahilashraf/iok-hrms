@@ -41,6 +41,7 @@ const FILTERS = [
   'workLocationId',
   'engagementKind',
   'hasAccount',
+  'hasEmployeeId',
 ] as const;
 
 /**
@@ -127,7 +128,7 @@ export function WorkforceDirectory() {
           <Field
             label="Search"
             type="search"
-            placeholder="Name or work email"
+            placeholder="Name, work email or employee ID"
             value={search}
             maxLength={100}
             onChange={(e) => setSearch(e.target.value)}
@@ -159,6 +160,16 @@ export function WorkforceDirectory() {
               { value: '', label: 'With or without' },
               { value: 'true', label: 'Linked account' },
               { value: 'false', label: 'No linked account' },
+            ]}
+          />
+          <Select
+            label="Employee ID"
+            value={values.hasEmployeeId}
+            onChange={(e) => update({ hasEmployeeId: e.target.value })}
+            options={[
+              { value: '', label: 'With or without' },
+              { value: 'true', label: 'Has an employee ID' },
+              { value: 'false', label: 'No employee ID (needs one)' },
             ]}
           />
           {reference.available ? (
@@ -248,6 +259,9 @@ export function WorkforceDirectory() {
                     Name
                   </th>
                   <th scope="col" className="px-4 py-3">
+                    Employee ID
+                  </th>
+                  <th scope="col" className="px-4 py-3">
                     Status
                   </th>
                   <th scope="col" className="px-4 py-3">
@@ -266,6 +280,9 @@ export function WorkforceDirectory() {
                   <tr key={person.id} className="hover:bg-surface-muted">
                     <td className="px-4 py-3 align-top">
                       <PersonLink person={person} />
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <EmployeeIdCell employeeId={person.employeeId} />
                     </td>
                     <td className="px-4 py-3 align-top">
                       <PersonStatusBadge status={person.status} />
@@ -291,6 +308,10 @@ export function WorkforceDirectory() {
                     <PersonStatusBadge status={person.status} />
                     <AccountBadge linked={person.hasAccount} />
                   </div>
+                  <p className="text-sm">
+                    <span className="text-ink-muted">Employee ID: </span>
+                    <EmployeeIdCell employeeId={person.employeeId} />
+                  </p>
                   {person.primaryWorkEmail ? (
                     <p className="text-sm break-all text-ink-muted">{person.primaryWorkEmail}</p>
                   ) : null}
@@ -329,6 +350,15 @@ function PersonLink({ person }: { person: PersonSummary }) {
     >
       {person.displayName}
     </Link>
+  );
+}
+
+/** The exact ID as entered (leading zeros kept); a legacy profile without one is called out. */
+function EmployeeIdCell({ employeeId }: { employeeId: string | null }) {
+  return employeeId ? (
+    <span className="font-mono tabular-nums">{employeeId}</span>
+  ) : (
+    <StatusBadge tone="warning">No employee ID</StatusBadge>
   );
 }
 

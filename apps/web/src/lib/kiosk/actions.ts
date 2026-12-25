@@ -96,11 +96,11 @@ export function refusalMessage(code: string): string {
   switch (code) {
     case 'KIOSK_IDENTIFICATION_FAILED':
     case 'VALIDATION_FAILED':
-      return 'Number or PIN not recognised.';
+      return 'Employee ID or PIN not recognised.';
     case 'KIOSK_THROTTLED':
       return 'Please wait a moment and try again.';
     case 'INTERACTION_EXPIRED':
-      return 'Your time ran out. Please enter your number and PIN again.';
+      return 'Your time ran out. Please enter your employee ID and PIN again.';
     case 'ALREADY_CLOCKED_IN':
       return 'You are already clocked in.';
     case 'NOT_CLOCKED_IN':

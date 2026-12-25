@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { employeeIdSchema } from './kiosk.js';
 import { calendarDateSchema } from './organization.js';
 import { userStatusSchema } from './users.js';
 import { engagementKindSchema, engagementSchema, personAssignmentSummarySchema } from './work.js';
@@ -180,6 +181,11 @@ export const personSummarySchema = z
     id: z.uuid(),
     displayName: z.string(),
     status: personStatusSchema,
+    /**
+     * The permanent employee ID (ID-1: the attendance number), or null for a profile created
+     * before employee IDs that still needs one (EMPLOYEE-ID.md, remediation). Not secret.
+     */
+    employeeId: z.string().nullable(),
     primaryWorkEmail: z.string().nullable(),
     /** Current and upcoming non-cancelled assignments (Batch 2.4; narrowed from Batch 2.8). */
     assignments: z.array(personAssignmentSummarySchema),
@@ -193,7 +199,8 @@ export const PEOPLE_PAGE_SIZE_MAX = 100;
 export const PERSON_SORT_FIELDS = ['name', 'createdAt'] as const;
 
 /**
- * `GET /people`. Available in Batch 2.3: `q` (part of a name, or a work email), `status`
+ * `GET /people`. Available in Batch 2.3: `q` (part of a name, or a work email; an exact employee ID,
+ * leading zeros ignored, ID-1), `status`
  * (default ACTIVE), `sort`, `order`, `page`, `pageSize`; from Batch 2.4 also `programId`,
  * `positionId`, `workLocationId` and `engagementKind`; from Batch 2.5 `hasAccount`.
  * from Batch 2.7 `supervisedByMe=true`: Persons the caller's own linked Person currently supervises
@@ -211,6 +218,8 @@ export const personListQuerySchema = z
     engagementKind: engagementKindSchema.optional(),
     /** Batch 2.5: Persons with (`true`) or without (`false`) a linked account. */
     hasAccount: z.enum(['true', 'false']).optional(),
+    /** Persons with (`true`) or without (`false`) an employee ID (remediation, EMPLOYEE-ID.md). */
+    hasEmployeeId: z.enum(['true', 'false']).optional(),
     /** Batch 2.7: Persons the caller's own linked Person currently supervises. */
     supervisedByMe: z.enum(['true', 'false']).optional(),
     sort: z.enum(PERSON_SORT_FIELDS).default('name'),
@@ -240,6 +249,8 @@ export const personDetailSchema = z
     preferredName: z.string().nullable(),
     displayName: z.string(),
     status: personStatusSchema,
+    /** The permanent employee ID, or null while one still needs to be assigned (remediation). */
+    employeeId: z.string().nullable(),
     ageCategory: ageCategorySchema.optional(),
     ageProtected: z.boolean().optional(),
     workContacts: z.array(workContactSchema),
@@ -272,6 +283,11 @@ export const createPersonRequestSchema = z
     legalFamilyName: personName.optional(),
     preferredName: personName.optional(),
     ageCategory: ageCategorySchema,
+    /**
+     * ID-3, ID-5: the permanent employee ID, chosen by the administrator creating the profile
+     * (5-10 digits, not all zeros, as entered). Reserved in the same transaction as the profile.
+     */
+    employeeId: employeeIdSchema,
     workEmail: emailValue.optional(),
     workPhone: phoneValue.optional(),
     duplicateConfirmationToken: z.string().min(1).max(2000).optional(),
@@ -350,6 +366,18 @@ export type AgeReclassificationRequest = z.infer<typeof ageReclassificationReque
 /** Deactivate or reactivate. */
 export const personLifecycleRequestSchema = z.object({ version, reason }).strict();
 export type PersonLifecycleRequest = z.infer<typeof personLifecycleRequestSchema>;
+
+/**
+ * `POST /people/:id/employee-id` (Owner decisions ID-2, ID-3, ID-5; EMPLOYEE-ID.md). The ID is
+ * always chosen by a person (never generated). A Person without one (a profile created before
+ * employee IDs) gets it from anyone who may create workforce profiles; correcting an existing ID
+ * is Owner-only, and the previous ID is retired permanently. `version` is the Person's version;
+ * the reason is recorded in the audit log and the profile history.
+ */
+export const setEmployeeIdRequestSchema = z
+  .object({ employeeId: employeeIdSchema, version, reason })
+  .strict();
+export type SetEmployeeIdRequest = z.infer<typeof setEmployeeIdRequestSchema>;
 
 /**
  * Lifecycle response. `warnings` contains `linked_account_active` when a Person is deactivated

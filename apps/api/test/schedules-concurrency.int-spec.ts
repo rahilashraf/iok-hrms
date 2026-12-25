@@ -23,6 +23,7 @@ import {
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays, torontoToday } from './support/work.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Phase 3, Batch 3.1A: the approved concurrency suite R10.6 for Option A (S11: `btree_gist`
@@ -61,6 +62,7 @@ describe('scheduling concurrency (PostgreSQL, R10.6 Option A)', () => {
     const person = personCreatedResponseSchema.parse(
       s.ok(
         await s.call(owner, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: `Syn${s.letters()}${s.letters()}`,
           legalFamilyName: `Con${s.letters()}${s.letters()}`,
           ageCategory: 'KNOWN_ADULT',

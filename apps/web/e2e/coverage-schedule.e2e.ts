@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Page, test } from '@playwright/test';
-import { closeDb, createAccount, db, loginViaApi, tag } from './support/fixtures';
+import { closeDb, createAccount, db, loginViaApi, tag, nextEmployeeId } from './support/fixtures';
 import {
   addDays,
   call,
@@ -51,6 +51,7 @@ async function person(
 ): Promise<Person> {
   const family = `Cover${letters()}`;
   const created = await call<{ id: string }>(w.owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: given,
     legalFamilyName: family,
     ageCategory: 'KNOWN_ADULT',

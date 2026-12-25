@@ -112,7 +112,8 @@ export function identitySummary(identity: AttendanceIdentity): {
   pin: string;
   state: string;
 } {
-  const number = identity.attendanceNumber ?? 'Not assigned';
+  // ID-1: the kiosk "number" is the Person's permanent employee ID (assigned on the profile).
+  const number = identity.attendanceNumber ?? 'No employee ID';
   const pin = !identity.pinSet
     ? 'No PIN'
     : identity.pinSetMethod === 'SELF_SET'
@@ -132,9 +133,10 @@ export function identitySummary(identity: AttendanceIdentity): {
 
 /** PIN operations offered for this identity (P4-O1: distinct operations; the API decides). */
 export interface IdentityOperations {
-  /** Assign a number, or change it (`version` required when one exists). */
-  readonly number: 'ASSIGN' | 'CHANGE';
-  /** Issue a first PIN or reset it; needs a number first. */
+  /**
+   * Issue a first PIN or reset it; needs an employee ID first. The employee ID itself is not a
+   * PIN operation: it is assigned (or, by an Owner, corrected) on the workforce profile.
+   */
   readonly pin: 'ISSUE' | 'RESET' | null;
   readonly unlock: boolean;
   readonly suspend: boolean;
@@ -144,7 +146,6 @@ export interface IdentityOperations {
 export function identityOperations(identity: AttendanceIdentity): IdentityOperations {
   const exists = identity.attendanceNumber !== null;
   return {
-    number: exists ? 'CHANGE' : 'ASSIGN',
     pin: !exists ? null : identity.pinSet ? 'RESET' : 'ISSUE',
     unlock: identity.lockedUntil !== null || identity.deviceLocks > 0,
     suspend: exists && !identity.suspended,
@@ -156,9 +157,8 @@ export function identityOperations(identity: AttendanceIdentity): IdentityOperat
 export const KIOSK_ERROR_TITLE: Readonly<Record<string, string>> = {
   REPLAY_NOT_ALLOWED: 'This was already done',
   SELF_ENTRY: 'You cannot manage your own kiosk PIN here',
-  ATTENDANCE_NUMBER_UNAVAILABLE: 'That attendance number is not available',
-  ATTENDANCE_NUMBER_EXHAUSTED: 'No attendance numbers are left',
-  ATTENDANCE_NUMBER_REQUIRED: 'Assign an attendance number first',
+  ATTENDANCE_NUMBER_UNAVAILABLE: 'That employee ID is not available',
+  ATTENDANCE_NUMBER_REQUIRED: 'Assign an employee ID first',
   NETWORK_MODE_NOT_AUTHORIZED: 'This network mode is not authorized',
   CONFLICT: 'This changed since you opened it',
   VALIDATION_FAILED: 'Check the form',

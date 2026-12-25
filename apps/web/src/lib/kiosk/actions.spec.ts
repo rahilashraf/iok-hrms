@@ -68,8 +68,10 @@ describe('offeredActions (FRONTEND-AND-UX §4.3)', () => {
 
 describe('messages', () => {
   it('uses one generic message for every identification failure', () => {
-    expect(refusalMessage('KIOSK_IDENTIFICATION_FAILED')).toBe('Number or PIN not recognised.');
-    expect(refusalMessage('VALIDATION_FAILED')).toBe('Number or PIN not recognised.');
+    expect(refusalMessage('KIOSK_IDENTIFICATION_FAILED')).toBe(
+      'Employee ID or PIN not recognised.',
+    );
+    expect(refusalMessage('VALIDATION_FAILED')).toBe('Employee ID or PIN not recognised.');
   });
 
   it('never shows a count for throttling and has a safe default', () => {

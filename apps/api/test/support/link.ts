@@ -8,6 +8,7 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { type Actor, grantRole } from './access.js';
 import { createTestUser, signIn, type TestUser } from './identity.js';
 import type { workClient } from './work.js';
+import { nextEmployeeId } from './employee-ids.js';
 
 /** Synthetic fixtures for the Batch 2.5 account-link suites (real API, synthetic data only). */
 export function linkClient(app: INestApplication, w: ReturnType<typeof workClient>) {
@@ -117,6 +118,7 @@ export function linkClient(app: INestApplication, w: ReturnType<typeof workClien
   ): Promise<string> {
     const res = w.ok(
       await w.call(owner, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Amina',
         legalFamilyName: `Link${w.letters()}`,
         ageCategory,
