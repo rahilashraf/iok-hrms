@@ -45,7 +45,7 @@ Record every step with its date, the operator and the result. Never paste a secr
 
 <!-- spending-controls: begin (kept word-for-word identical in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2 and INITIAL-DEPLOYMENT-PLAN.md §10.3) -->
 
-**NOT APPROVED.** The proposed $15 email alert and $40 hard limit, and every option below, need the Owner's explicit expenditure authorization before anything is provisioned.
+**NOT APPROVED.** Option D below ($15 email alert, $25 hard limit) is the Owner's proposed configuration (2026-12-25). It, and every other option, still needs the Owner's explicit expenditure and deployment authorization before anything is provisioned. Any alert or hard limit above Option D needs the Owner's explicit approval. The earlier $15 alert with a $40 hard limit is not approved.
 
 **Verified facts** (Railway pricing and cost-control documentation, retrieved 2026-12-25):
 
@@ -64,7 +64,7 @@ Record every step with its date, the operator and the result. Never paste a secr
   - Railway itself calls setting a hard limit "a possibly destructive action".
 - **Replica limits.** These cap the CPU and memory of each service. Railway documents that limits set too low "will cause your service to crash". Expected, but not documented: the service restarts and the other services keep running.
 
-**Owner preference (2026-12-25):** Hobby in US East, subject to final expenditure and deployment authorization. Nothing is provisioned.
+**Owner preference (2026-12-25):** Hobby in US East, subject to final expenditure and deployment authorization. The Owner already has an active Hobby subscription: no plan is purchased or upgraded. Option D is retained as the proposed configuration. Nothing is provisioned.
 
 **Estimated monthly usage** (US dollars; three services, no extras). Railway bills measured usage, not the limits. These are estimates, not a quote.
 
