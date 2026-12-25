@@ -315,7 +315,8 @@ export function organizationRevisionFromFacts(
 
 type Reader = Prisma.TransactionClient | PrismaService;
 
-interface AssignmentRow {
+/** An `assignments` row as `loadPolicyFacts` reads it (`status` as text). */
+export interface PolicyAssignmentRow {
   id: string;
   person_id: string;
   position_id: string;
@@ -344,6 +345,18 @@ interface RevisionRow {
   rules: AttendancePolicyRules;
 }
 
+/** The `assignments` rows `loadPolicyFacts` reads for `ids`. */
+export async function loadPolicyAssignmentRows(
+  reader: Reader,
+  ids: readonly string[],
+): Promise<PolicyAssignmentRow[]> {
+  if (ids.length === 0) return [];
+  return reader.$queryRaw<PolicyAssignmentRow[]>`
+    SELECT a.id, a.person_id, a.position_id, a.program_id, a.start_date, a.end_date,
+           a.status::text AS status
+    FROM assignments a WHERE a.id = ANY(${[...ids]}::uuid[])`;
+}
+
 /**
  * Load the facts needed to resolve `assignmentIds` (any number) over `[from, to]`, and the
  * organization's own bindings (P4-D29), in five statements.
@@ -359,6 +372,12 @@ export async function loadPolicyFacts(
      * same transaction (the derivation window). Omitted: read here, as before.
      */
     readonly organization?: { readonly id: string | null; readonly tz: string | null };
+    /**
+     * The `assignments` rows of exactly `assignmentIds` that the caller already read in the same
+     * transaction (kiosk eligibility, under the Person lock). Omitted, or not exactly those ids:
+     * read here, as before.
+     */
+    readonly assignmentRows?: readonly PolicyAssignmentRow[];
   },
 ): Promise<PolicyFacts> {
   const org = input.organization
@@ -369,13 +388,16 @@ export async function loadPolicyFacts(
   const tz = org[0]?.tz ?? 'America/Toronto';
   const ids = [...new Set(input.assignmentIds)];
 
+  const given = input.assignmentRows;
   const assignmentRows =
     ids.length === 0
       ? []
-      : await reader.$queryRaw<AssignmentRow[]>`
-      SELECT a.id, a.person_id, a.position_id, a.program_id, a.start_date, a.end_date,
-             a.status::text AS status
-      FROM assignments a WHERE a.id = ANY(${ids}::uuid[])`;
+      : given &&
+          given.length === ids.length &&
+          new Set(given.map((r) => r.id)).size === ids.length &&
+          given.every((r) => ids.includes(r.id))
+        ? given
+        : await loadPolicyAssignmentRows(reader, ids);
   // Rule 5: the recorded context intervals touching the range (Batch 4.1A).
   const intervals = await loadContextIntervals(reader, tz, ids, {
     from: input.from,
