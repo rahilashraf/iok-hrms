@@ -991,6 +991,29 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 
 **Approved deferral (2026-12-24):** B4 (bidirectional account-linking UI) and B5 (safe permanent deletion) are deferred until after the initial operational deployment. Existing linking, deactivation and reactivation are sufficient meanwhile. December 31, 2026 is the hard operational deadline (INITIAL-DEPLOYMENT-PLAN.md §11). The Owner's other listed deferrals remain **proposed** (D-I16, D-I17).
 
+**Approved planning decisions (2026-12-25):**
+
+- an initial acceptance workload of 15 employees and 3 kiosks, with full-scale requirements retained;
+- at least two weeks of parallel paper attendance;
+- D-7 deferred, provided initial-scale performance is verified, and kept recorded for expansion;
+- nonessential kiosk enhancements deferred;
+- monthly exports as a separate batch before January 31, 2027;
+- all attendance records preserved, with no automatic deletion;
+- adults only and no volunteers;
+- the pilot is production, with all applicable safeguards;
+- attendance numbers are used as employee numbers;
+- the two Programs are under IOK Foundation as legal employer.
+
+**Owner direction (2026-12-25):**
+
+- B3, the reduced B2, the performance and accuracy tests, and Railway preparation without provisioning are authorized.
+- Both tablets are verified against the Railway HTTPS deployment, with no USB, ADB or local HTTPS.
+- The reference machine is the Owner's M3 MacBook.
+- One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding.
+- No real data until all applicable production acceptance passes.
+- Railway expenditure needs explicit approval before provisioning.
+- D-I9 evidence is to be provided before its approval.
+
 **Confirmed requirements (2026-12-24, later message):**
 
 - IOK Foundation is the legal employer; IOK Foundation and IOK Islamic School are Programs.

@@ -46,7 +46,7 @@
 1. **Organization.** IOK Foundation is the legal employer (Institute of Knowledge Foundation; DECISIONS, Phase 2 organizational clarification). IOK Foundation and IOK Islamic School are Programs.
 2. **Initial workforce.** Approximately 10–12 employees.
 3. **Tablets.** IOK has two Samsung tablets.
-4. **Performance machine.** An existing PC is available for performance testing. It has not yet been qualified (REFERENCE-MACHINE.md).
+4. **Performance machine.** An existing PC is available for performance testing. It has not yet been qualified (REFERENCE-MACHINE.md). On 2026-12-25 the Owner specified it: their M3 MacBook.
 5. **Hosting.** Production hosting will use Railway, with minimal recurring costs. Expenditure needs separate authorization; plan, monthly cap and backups remain pending (D-I5).
 6. **Monthly exports.** Monthly exports of complete attendance and timesheet records are required for historical retention. An initial manual workflow is proposed in §13; automated exports are deferred. The export format and implementation batch remain pending (D-I15).
 7. **Retention.** Monthly exports do not permit early deletion of legally required employment records (§13.4).
@@ -516,10 +516,7 @@ Removed with it: its contact points, emergency contacts, protected details, work
 
 ### 9.3 Physical tablet verification protocol
 
-Run on each tablet model:
-
-- first locally at $0, with USB debugging and `adb reverse tcp:3000 tcp:3000`, so the tablet's Chrome opens the local build at `http://localhost:3000/kiosk` (a secure context);
-- then against the deployment.
+**Revised 2026-12-25 (Owner direction):** both tablets are verified directly against the Railway HTTPS deployment during synthetic-data acceptance; there is no USB, ADB or local-HTTPS session. The procedure is KIOSK-TABLET-VERIFICATION.md (B2 PR). T2 is shown by T3 and T4 (the key survives reboots and sleep). The table below is kept as the summary.
 
 | #   | Check                              | Pass                                                                                                |
 | --- | ---------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -577,18 +574,12 @@ Run on each tablet model:
 
 ### 9.5 Physical testing that requires the Owner
 
-| Need                                                                                                           | When                                          |
-| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| One tablet of the model IOK will mount, with its Android version and model number                              | B2 device session (proposed around Dec 28–29) |
-| A laptop able to run the local build, with the free Android platform tools (`adb`); a USB cable for the tablet | Same session                                  |
-| Enabling Developer options and USB debugging on the tablet for the session, and disabling them afterwards      | Same session                                  |
-| Setting the tablet's screen lock PIN and enabling "Pin app/windows" with "Ask for PIN before unpinning"        | Same session                                  |
-| Leaving the tablet asleep overnight (T4) and performing 3 reboots (T3)                                         | Over about 1 day                              |
-| IOK Wi-Fi access and a phone hotspot (T7, T12)                                                                 | Local session (T7); after deployment (T12)    |
-| Mounting position and orientation                                                                              | Before B2 finalizes the manifest orientation  |
-| Repeating T1–T12 on site against the deployment, for each tablet (up to 3)                                     | B8                                            |
+- both tablets on site with IOK Wi-Fi and a phone hotspot, on Dec 29 (synthetic acceptance) and Dec 30 (re-enrollment);
+- the tablet screen-lock PIN, pinning settings and mounting position;
+- an overnight sleep (T4) and 3 reboots (T3);
+- an administrator on a laptop or phone for enrollment codes, suspend and revoke.
 
-The session uses synthetic people and PINs only. No production enrollment happens before deployment approval.
+Synthetic people and PINs only until the database is reinitialized.
 
 ## 10. Deployment planning ($0 until hosting is approved)
 
@@ -599,7 +590,6 @@ The session uses synthetic people and PINs only. No production enrollment happen
   - local suites, Playwright and gitleaks;
   - free automatic CI on the public repository;
   - initial-workforce performance runs on a nominated existing machine.
-- Tablet verification over USB (§9.3).
 - No hosting, Railway project, domain, database or paid service is created (R10).
 
 **Deployment-ready** means:
@@ -610,11 +600,73 @@ The session uses synthetic people and PINs only. No production enrollment happen
 
 Only then is the hosting decision (D-I5, E4) requested.
 
-**Estimate (not a quote; pending D-I5):**
+### 10.1 Railway facts (Railway documentation, retrieved 2026-12-25)
 
-- Railway Hobby is $5/month including $5 of usage. Usage is billed at $10 per GB of RAM per month and $20 per vCPU per month.
-- For the web app, API and PostgreSQL at this scale, about $15–25/month.
-- Whether provider backups need the Pro plan ($20/month base) is unverified.
+**Pricing:**
+
+- Hobby is $5/month with $5 of usage included; the bill is the larger of $5 and usage.
+- Pro is $20/month per workspace with $20 of usage included; seats are included.
+- Usage is billed per second: $10 per GB of RAM per month, $20 per vCPU per month, $0.15 per GB of volume per month, $0.05 per GB of egress.
+
+**Hobby limits:**
+
+- at most 48 GB of RAM and 48 vCPU per service;
+- volumes up to 5 GB;
+- 2 custom domains.
+
+**Spending controls (all plans):**
+
+- an email alert, plus a hard limit with a $10 minimum;
+- **reaching the hard limit takes every service offline**, so set it well above the expected bill.
+
+**Backups:**
+
+- Volume backups are available beyond Pro. On Pro, database templates start with daily, weekly and monthly schedules. **On Hobby they must be turned on manually.**
+- Daily backups are kept 6 days, weekly 27 days, monthly 89 days.
+- Restore is in place or into a new service. Backups are priced like volumes.
+- Point-in-time recovery for PostgreSQL is documented with about a 4-week window; no plan restriction is stated.
+
+**PostgreSQL:**
+
+- A one-click service, private by default, with direct connections.
+- PgBouncer is optional; if added, migrations must use the unpooled URL. We do not add it: the job leader needs a session connection.
+- The major version is chosen by image tag; 14–17 are supported for upgrades. The exact tag for 17 is to be confirmed at provisioning.
+
+**Networking and deployment:**
+
+- Private networking at `<service>.railway.internal`; a public domain is opt-in.
+- Pre-deploy commands run migrations before a deployment, and a failure stops it.
+- HTTP health checks.
+
+**Regions:** US West, US East (Virginia), EU West and Southeast Asia. There is no Canada region; US East is closest.
+
+**Not verified in the docs:**
+
+- the default PostgreSQL version;
+- the default replica count (assumed 1);
+- region choice on Hobby;
+- the exact railway.app domain format.
+
+### 10.2 Minimum viable configuration and estimate (pending expenditure approval)
+
+**Configuration:**
+
+- **Plan:** Hobby.
+- **Region:** US East.
+- **Services:**
+  - `web`: public, Railway domain, 1 replica;
+  - `api`: no public domain, 1 replica, pre-deploy migration as the owner role, runtime role in `DATABASE_URL`;
+  - PostgreSQL 17: private, no TCP proxy, daily and weekly backup schedules turned on, point-in-time recovery evaluated at provisioning.
+- **Spending alert:** $15.
+- **Hard limit:** proposed $40, to avoid an outage from a low cap (Owner decision).
+
+**Estimate:**
+
+- usage about $5–12/month, so a Hobby bill of about **$5–12/month**;
+- Pro would be about $20/month;
+- the restore drill adds a few cents for a short-lived restored service.
+
+These are estimates from documented unit prices and assumed average usage, not a quote.
 
 **Runtime constraints** (DEPLOYMENT.md §1–§2):
 
@@ -640,7 +692,7 @@ Only then is the hosting decision (D-I5, E4) requested.
 - on-site enrollment;
 - G4 and G5.
 
-## 11. December 31 critical path (proposed; revised 2026-12-24)
+## 11. December 31 critical path (proposed; revised 2026-12-25)
 
 **Owner direction (2026-12-24):** December 31, 2026 is the hard operational deadline: about 10–12 employees and the two existing Samsung tablets, with paper records in parallel.
 
@@ -664,53 +716,74 @@ Only then is the hosting decision (D-I5, E4) requested.
 | B8      | Go-live setup support, on-site checks, day-one support                                                                                                                                                                 | 6–8                              | —                           |
 |         | **Total before go-live**                                                                                                                                                                                               | **about 48–69**                  |                             |
 
-| Date       | Work                                                                                                                                                                                                                                   | Owner involvement               |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Dec 24–25  | B3 (three parallel worktrees), B2-min and B6-min built and verified locally; Draft PRs                                                                                                                                                 | Immediate decisions (§12)       |
-| Dec 26     | Device session on both tablets: the current kiosk, then B2-min, T1–T11 over USB                                                                                                                                                        | Tablets, laptop, about 4 h      |
-| Dec 27     | Fixes from the device session (only failures). Qualify the PC; IP-1 to IP-4 runs.                                                                                                                                                      | PC available about 6 h          |
-| Dec 28     | Merge authorizations; release commit on `main`; regression twice plus CI                                                                                                                                                               | Merge and hosting authorization |
-| Dec 29     | Railway: database with backups, migration and runtime roles, private API, public web on the Railway domain, secrets and escrow, D-1 to D-16, both Owners with MFA, restore drill                                                       | About 3 h (Owners, escrow)      |
-| Dec 30     | Real data entry by IOK. Schedules published. PINs issued. Policy and binding saved, effective Dec 31 (P4-D34). Both tablets enrolled and pinned on site. T3, T9, T12, G5. Identify-only checks ("Not me", nothing recorded). Go/no-go. | About 6 h (IOK staff)           |
-| **Dec 31** | **First real clock-ins**, paper in parallel. Day-one support; end-of-day reconciliation (§6.1, §6.3).                                                                                                                                  | Supervisors                     |
+**Approved planning decisions (Owner, 2026-12-25):**
 
-**Deployment timing:** Dec 29 is used rather than Dec 30 so a deployment defect can be fixed before data entry. Dec 30 morning is the latest fallback.
+- initial acceptance workload of 15 employees and 3 kiosks, with the full-scale requirements retained for expansion;
+- a parallel paper attendance period of at least two weeks;
+- D-7 deferred, provided initial-scale performance is verified; the original requirement stays recorded for expansion;
+- nonessential kiosk enhancements deferred;
+- monthly attendance exports as a separate batch, completed before January 31, 2027;
+- all attendance records preserved; no automatic attendance deletion;
+- adults only, no volunteers;
+- the initial pilot is production and meets every applicable production safeguard;
+- attendance numbers are used as employee numbers;
+- IOK Foundation and IOK Islamic School are the two Programs, under IOK Foundation as legal employer.
+
+**Owner direction on testing and hosting (2026-12-25):**
+
+- **Tablets.** Both tablets are verified directly against the Railway HTTPS deployment, with no USB debugging, ADB or local HTTPS (KIOSK-TABLET-VERIFICATION.md).
+- **Reference machine.** Qualification and the IP-5 runs use the Owner's M3 MacBook.
+- **One Railway deployment.** It is used first for synthetic-data acceptance, then for production; there is no separate paid test environment. Before real onboarding, the synthetic data and test credentials are removed by reinitializing the database (below).
+- **Real data.** No real employee data until every applicable production acceptance requirement passes.
+- **Spending.** Railway expenditure needs the Owner's explicit approval before provisioning.
+
+| Date             | Work                                                                                                                                                                                                                                                                                                                                                | Owner involvement                                         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Dec 25–26        | B3 (three parallel PRs), B2-min, B6 performance and golden tests built and verified locally; Railway preparation (§10.1); Draft PRs                                                                                                                                                                                                                 | Review                                                    |
+| Dec 27           | Qualify the M3 MacBook (REFERENCE-MACHINE.md); fixes from review                                                                                                                                                                                                                                                                                    | MacBook about 2 h                                         |
+| Dec 28           | Merge authorizations; release commit on `main`; full local regression twice plus CI; IP-1 to IP-4 reference runs on the release commit (into the night)                                                                                                                                                                                             | Merge and Railway expenditure approval; MacBook about 6 h |
+| Dec 29           | Railway provisioned (after approval) from the release commit. **Synthetic acceptance:** role split, D-1 to D-16, synthetic Owner accounts with MFA, functional walkthrough (G10), restore drill (G7), both tablets T1–T11 against HTTPS. T4 overnight sleep starts.                                                                                 | About 4 h with both tablets on site                       |
+| Dec 30 (morning) | T4 result. **Reinitialization:** drop the synthetic database and create a fresh one in the same PostgreSQL service; migrate as the owner role; re-apply the roles; generate new `MFA_ENCRYPTION_KEY` and `KIOSK_PIN_PEPPER` and escrow them; delete the synthetic manual backups; re-run D-9, D-14, D-15, D-16. Bootstrap the real Owners with MFA. | Owners about 1 h                                          |
+| Dec 30 (day)     | Real data entry by IOK; schedules published; PINs issued; policy and binding saved (effective Dec 31, P4-D34); tablets re-enrolled (T1, T6, T12); a manual backup taken and listed; go/no-go                                                                                                                                                        | About 6 h of IOK staff time                               |
+| **Dec 31**       | **First real clock-ins**, paper in parallel; day-one support; end-of-day reconciliation (§6.1, §6.3)                                                                                                                                                                                                                                                | Supervisors                                               |
+
+**Restore drill.** The Dec 29 drill restores a backup of the synthetic database into a new service and runs the fingerprint checks; that proves the mechanism on the production deployment. Proposed (pending): after go-live, repeat it once on a real-data backup within the first week, then delete the restored copy.
 
 **Fallbacks that keep December 31:**
 
-- **A tablet fails the device session and cannot be fixed by Dec 30:** supervisors record from paper with the existing audited manual entry, a recording method already in scope, until the tablet passes.
+- **A tablet fails and cannot be fixed by Dec 30:** supervisors record from paper with the existing audited manual entry until it passes.
 - **A non-blocking defect:** fixed after go-live through the normal PR process.
 
 **No fallback without an Owner decision:**
 
-- hosting authorization by Dec 28;
-- the PC qualification and reference runs;
-- the approved "before production" controls (TF3, D-5, P38C-L2; D-7 unless deferred by D-I16).
+- Railway expenditure approval by Dec 28;
+- the MacBook qualification and reference runs;
+- the approved "before production" controls (TF3, D-5, P38C-L2).
 
 ## 12. Outstanding Owner decisions (PENDING unless marked APPROVED)
 
-None of these is approved. Recommendations are proposals.
+Items are pending except where a row says APPROVED. Recommendations are proposals.
 
-| ID    | Decision                                                                                                                                                                          | Proposal                                  |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| D-I1  | Initial-scope limits (§3), go-live gate (§7.1), operational acceptance (§7.2), accuracy bases (§6), window length                                                                 | As written                                |
-| D-I2  | Performance: IP-1 to IP-5 and their new thresholds; the §5.3 deferrals; the §5.4 expansion conditions; the optional 15-identity warning                                           | As written; warning optional              |
-| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                       | Option A, after go-live                   |
-| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                  | As written, after go-live                 |
-| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain  | Requested only at deployment-ready        |
-| D-I6  | The existing PC (confirmed available) as the IP-5 reference machine, after qualification under REFERENCE-MACHINE.md                                                               | Qualify it; result to the Owner           |
-| D-I7  | Tablets: two Samsung tablets (confirmed); model and Android version to record; Chrome; pinning first; paid device management only after evaluation                                | Chrome plus pinning                       |
-| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                     | Owner to supply                           |
-| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                  | As proposed                               |
-| D-I10 | Privacy: P4-R1 interim retention (retain attendance; purge only §8 records; backups note); P4-R3 sign-off; no minors or volunteers                                                | As proposed                               |
-| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                          | Owner to name                             |
-| D-I12 | Organization (employer and Programs confirmed): exact Program record names; attendance number as employee number (E9)                                                             | Owner to confirm                          |
-| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                             | Session after the B2 PR is ready          |
-| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                             | As written                                |
-| D-I15 | Monthly export: the export format, the manual workflow (§13.2), and the batch for automated exports (§13.3)                                                                       | §13.2 at go-live; §13.3 later             |
-| D-I16 | D-7 overlaps-query fix (approved "before production"): defer to expansion, or implement before go-live (4–8 h)                                                                    | Defer; no worst-case density at 12 people |
-| D-I17 | The Owner's other proposed deferrals (§11): exports batch before January month-end, kiosk enhancements, full-scale performance and PR #50, documentation and CI, unrelated phases | Approve as listed                         |
-| D-I18 | Pilot counts as attendance production (E1), so every production gate applies; adults only (E5); paper in parallel (E7); RPO 24 h and RTO 4 h (E10)                                | Approve                                   |
+| ID    | Decision                                                                                                                                                                                              | Proposal                           |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| D-I1  | Initial scope and acceptance. APPROVED 2026-12-25: 15/3 workload, at least 2 weeks of paper parallel, adults only. Pending: the go-live gate (§7.1), operational criteria (§7.2), accuracy bases (§6) | As written                         |
+| D-I2  | Performance: IP-1 to IP-5 and their new (proposed) thresholds; the §5.3 deferrals other than D-7; expansion conditions; optional 15-identity warning                                                  | As written                         |
+| D-I3  | Safe deletion after go-live (deferral APPROVED 2026-12-24). Pending: the amendment, Option A, `records.purge`, backups note                                                                           | Option A, after go-live            |
+| D-I4  | Linking UI (B4) after go-live (deferral APPROVED 2026-12-24). Pending: its scope                                                                                                                      | As written, after go-live          |
+| D-I5  | Hosting at deployment-ready (E4). Provider confirmed: Railway, minimal recurring cost. Pending: plan, monthly cap, backups, expenditure authorization; RPO and RTO (E10); domain                      | Requested only at deployment-ready |
+| D-I6  | Reference machine: the Owner's M3 MacBook (confirmed 2026-12-25), after qualification under REFERENCE-MACHINE.md                                                                                      | Qualify Dec 27                     |
+| D-I7  | Tablets: two Samsung tablets, verified against the Railway HTTPS deployment (confirmed 2026-12-25); model and versions to record; pinning first                                                       | Chrome plus pinning                |
+| D-I8  | IOK public egress IPs (P4-R2)                                                                                                                                                                         | Owner to supply                    |
+| D-I9  | Gate rulings: close TF1/TF2; defer TF4; TF5 not applicable (E11); TF6 fresh-database form (E8); F3 (4) sign-off; formal Phase 1 and 2 acceptance                                                      | As proposed                        |
+| D-I10 | Privacy. APPROVED 2026-12-25: preserve all attendance records, no automatic deletion; adults only, no volunteers. Pending: P4-R1 statement text, P4-R3 sign-off                                       | As proposed                        |
+| D-I11 | People: the two Owners; who links accounts and edits protected details (E6); a second schedule publisher                                                                                              | Owner to name                      |
+| D-I12 | Organization. APPROVED 2026-12-25: two Programs under IOK Foundation as legal employer; attendance number as employee number (E9). Pending: exact Program record names                                | Owner to confirm                   |
+| D-I13 | B2 implementation: authorized 2026-12-24. Pending: the device-session date and B2 merge authorization                                                                                                 | Session after the B2 PR is ready   |
+| D-I14 | PR #50 stays untouched; the expansion performance batch only after initial acceptance                                                                                                                 | As written                         |
+| D-I15 | Monthly export. APPROVED 2026-12-25: a separate batch, completed before January 31, 2027. Pending: format and batch scope                                                                             | §13.2 workflow as interim          |
+| D-I16 | D-7. APPROVED 2026-12-25: deferred, provided initial-scale performance is verified; requirement stays recorded for expansion                                                                          | —                                  |
+| D-I17 | Other proposed deferrals. APPROVED 2026-12-25: nonessential kiosk enhancements. Pending: full-scale performance and PR #50 (D-I14), documentation and CI, unrelated phases                            | Approve                            |
+| D-I18 | Pilot status. APPROVED 2026-12-25: the pilot is production and meets all applicable safeguards; paper in parallel. Pending: RPO 24 h and RTO 4 h (E10)                                                | Approve                            |
 
 The earlier MVP decisions E1–E11 (OPEN-DECISIONS §0ak) also remain pending. D-I items reference them where they overlap.
 
