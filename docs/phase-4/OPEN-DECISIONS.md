@@ -749,6 +749,7 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
 - **Performance:** the §0n development-only deferral is **applied to PR #58** under the same conditions.
   - The observed write-path overhead is recorded in BATCH-4.6MIN-B-NOTES §5: kiosk capture actions about 1–3 ms slower at p50, about 4–8%.
   - The four mandatory performance gates and P4-R4 remain open. They are required before any real-data pilot or production use.
+    - _Amended 2026-12-25 (DECISIONS.md, "Proportionate, risk-based acceptance"): the initial operational release needs only the initial-release part of P4-R4; the four gates at their existing workloads are deferred, non-blocking full-scale work, still Open (MVP-ACCEPTANCE-AND-GATE-PLAN §5.6)._
   - No threshold is waived or changed.
 - **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
 

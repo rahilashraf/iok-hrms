@@ -472,7 +472,7 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
   - MDM kiosk mode, time zone `America/Toronto`, screen awake;
   - register, enrol, Active; the code cannot be retrieved afterwards;
   - the key survives sleep and reboot.
-- [ ] Clock in, break, clock out and presence on IOK Wi-Fi: no `NETWORK_UNEXPECTED`. From a hotspot: flagged.
+- [ ] Clock in, break and clock out (presence: not in the December 31 launch) on IOK Wi-Fi: no `NETWORK_UNEXPECTED`. From a hotspot: flagged.
 - [ ] Suspend, resume, revoke. A lost-device drill. With Wi-Fi off, the kiosk says "Not recorded", and the manual entry from a paper sheet is audited.
 - [ ] Back/forward-cache check on the tablet and the admin browsers (PR-8 if needed). A screen-reader pass (D-12).
 - [ ] An operator walkthrough of the full chain through the UI, with set-up done the day before.
