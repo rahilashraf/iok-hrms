@@ -339,6 +339,7 @@ Clearing tables is not possible either: the audit and append-only tables refuse 
     - The role passwords are not escrowed: sealed variables cannot be read back. In a recovery they are reset with `\password` as the administrator, and the sealed variables are updated to match.
 11. **R11 Redeploy.**
     - Redeploy `api`: its pre-deploy command migrates the empty database as `iok_owner`. Then redeploy `web`.
+    - After the migration and the window close, re-apply `apps/api/prisma/roles/database-roles.sql` as the administrator (DEPLOYMENT.md, "After every migration"). This is required in particular because the employee ID migration recreates the `attendance_invariant_violations` view as the owner role, which leaves the runtime role with default write grants on it until the script converges them (harmless, the view is not updatable; EMPLOYEE-ID.md §9). Without the re-run, the closing check reports `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; … UPDATE; … DELETE`.
     - Re-run D-9, D-14, D-15 and D-16. All must pass.
     - Complete the release record (§6a), including the owner-login closure check.
 12. **R12 Empty check.** With count queries through `railway connect`, confirm that no user, person, kiosk device, PIN or attendance event exists before the bootstrap.
