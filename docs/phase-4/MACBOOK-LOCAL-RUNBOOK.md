@@ -338,9 +338,9 @@ pnpm test:integration
 
 ### 4.1a Focused early diagnostic: IP-1 and IP-2 (about 45 minutes; nothing else running)
 
-An early warning before the release-commit runs, on PR #85's head. Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
+An early warning before the release-commit runs, on a pinned diagnostic commit (PR #85 with PR #89 merged in). Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
 
-PR #85's head does not contain PR #89's performance fixes, so this measures the code before those fixes.
+The diagnostic commit `029eeb3c16e487dae26447a69fbbdbef53a509d5` (branch `diag/ip12-macbook`, no pull request, never merged) is PR #85's head `b53aa54` merged with PR #89's head `c5da558`, so it measures the code as it is intended to ship. Checked in the development environment: clean install and code generation, typecheck, and one completed IP-1 run (diagnostic; timings from a shared loaded container are not reference results).
 
 Prerequisites: §2.1 (prepared Mac), §2.2 (`iok-perf-pg` on 127.0.0.1:5439), nothing else running (stop the manual UAT stack if it was used), and the verified script from §2.4. If the script is not installed yet, this installs it without running the disk calibration (prints `VERIFIED` or `STOPPED`):
 
@@ -354,10 +354,10 @@ In a new Terminal window, set `F` and check its SHA-256 equals `0ca9a9a408e2b349
 F="$HOME/iok-perf/perf-session-3bed6ceda50f7252864d87951df29634677cc45e.sh"; shasum -a 256 "$F"
 ```
 
-Check out PR #85's pinned head, fail closed (prints `STOPPED` and changes nothing if the commit is missing, not on the branch, or the tree is dirty):
+Check out the pinned diagnostic commit, fail closed (prints `STOPPED` and changes nothing if the branch does not point exactly at the commit or the tree is dirty):
 
 ```bash
-C=da32b3df8c6f54d9667d5f19b99660b70889a43f; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin test/initial-workforce-acceptance && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && git checkout --detach "$C"; then echo "CHECKED OUT $C"; else echo "STOPPED: verification failed; nothing was run"; fi
+C=029eeb3c16e487dae26447a69fbbdbef53a509d5; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin diag/ip12-macbook && [ "$(git rev-parse FETCH_HEAD)" = "$C" ] && git checkout --detach "$C"; then echo "CHECKED OUT $C"; else echo "STOPPED: verification failed; nothing was run"; fi
 ```
 
 ```bash
