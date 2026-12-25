@@ -6,6 +6,7 @@ import { startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
 import { workClient } from './support/work.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Decision B13-4 (approved 2026-11-08): in a role, organization-wide `workforce.manage` requires
@@ -102,6 +103,7 @@ describe('role permission dependencies (B13-4, PostgreSQL)', () => {
       expect(me.permissions.map((p) => p.key)).not.toContain('workforce.manage');
       w.problem(
         await w.call(holder, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Amina',
           legalFamilyName: `Legacy${w.letters()}`,
           ageCategory: 'KNOWN_ADULT',
@@ -137,6 +139,7 @@ describe('role permission dependencies (B13-4, PostgreSQL)', () => {
       // them the MFA requirement of organization-wide access: the old session must step up.
       w.problem(
         await w.call(holder, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Amina',
           legalFamilyName: `Fixed${w.letters()}`,
           ageCategory: 'KNOWN_ADULT',
@@ -146,6 +149,7 @@ describe('role permission dependencies (B13-4, PostgreSQL)', () => {
       );
       holder = { user: holder.user, session: await signIn(app, holder.user) };
       const created = await w.call(holder, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Amina',
         legalFamilyName: `Fixed${w.letters()}`,
         ageCategory: 'KNOWN_ADULT',

@@ -7,7 +7,7 @@ import {
   drainDerivation,
   manualEvent,
 } from './attendance-world';
-import { createAccount, enrollViaApi, tag, TestAuthenticator } from './fixtures';
+import { createAccount, enrollViaApi, tag, TestAuthenticator, nextEmployeeId } from './fixtures';
 import { publish } from './schedule-world';
 import { bindSyntheticTimedPolicy } from './timed-policy';
 import { addDays, call, customRole, insertGrant, type Signed, today } from './scoped-world';
@@ -81,6 +81,7 @@ async function personInA(
 ): Promise<{ id: string; name: string; assignmentId: string }> {
   const family = `Review${letters()}`;
   const person = await call<{ id: string }>(w.owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: given,
     legalFamilyName: family,
     ageCategory,

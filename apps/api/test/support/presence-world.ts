@@ -171,7 +171,7 @@ export async function presenceWorld(app: INestApplication, clock: ManualClock, s
           ).id
         : undefined;
       const identity = must(
-        await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
+        await call(o)('get', `/attendance/identities?personId=${id}`),
         200,
         (v) => attendanceIdentitySchema.parse(v),
       );

@@ -202,11 +202,12 @@ export const ERROR_CODES = [
   'ALLOCATION_NOT_APPLICABLE',
   /** The Person-day is waiting for recomputation; read the day again once it is current. */
   'ATTENDANCE_RECOMPUTE_PENDING',
-  /** Batch 4.2 (4.2-Q4): the requested attendance number is in use or was used before. */
+  /**
+   * Batch 4.2 (4.2-Q4), ID-4: the requested employee ID (attendance number) is in use, was used
+   * before, or differs from such an ID only by leading zeros.
+   */
   'ATTENDANCE_NUMBER_UNAVAILABLE',
-  /** Batch 4.2 (4.2-Q4): every five-digit attendance number has been reserved. */
-  'ATTENDANCE_NUMBER_EXHAUSTED',
-  /** Batch 4.2: the Person needs an attendance number before a PIN can be set. */
+  /** Batch 4.2: the Person needs an employee ID (attendance number) before a PIN can be set. */
   'ATTENDANCE_NUMBER_REQUIRED',
   'PAYLOAD_TOO_LARGE',
   'UNSUPPORTED_MEDIA_TYPE',

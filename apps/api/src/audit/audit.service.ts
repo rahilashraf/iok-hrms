@@ -1,3 +1,4 @@
+import { EMPLOYEE_ID_PATTERN } from '@iok/contracts';
 import { Injectable } from '@nestjs/common';
 import { Clock } from '../common/clock.js';
 import { getRequestContext } from '../common/context/request-context.js';
@@ -40,6 +41,25 @@ export class InvalidAuditEventError extends Error {
  *
  * Events with no business change (e.g. a denied request) may be recorded on their own.
  */
+/**
+ * Owner decision 2026-12-25: a 9-digit employee ID must not be masked as a possible SIN. Only
+ * these explicitly named top-level detail fields are exempt, and only when the value is a valid
+ * employee ID (5-10 digits, not all zeros). Everything else, including the reason, free text,
+ * other fields and an invalid value in these fields, is redacted as before.
+ */
+export const EMPLOYEE_ID_AUDIT_FIELDS: ReadonlySet<string> = new Set([
+  'employeeId',
+  'previousEmployeeId',
+]);
+
+function isEmployeeIdField(key: string, value: unknown): boolean {
+  return (
+    EMPLOYEE_ID_AUDIT_FIELDS.has(key) &&
+    typeof value === 'string' &&
+    EMPLOYEE_ID_PATTERN.test(value)
+  );
+}
+
 @Injectable()
 export class AuditService {
   constructor(
@@ -91,6 +111,7 @@ export class AuditService {
       maxArrayLength: 25,
       maxStringLength: 500,
       redactText: redactFreeText,
+      keepTopLevel: isEmployeeIdField,
     });
     const serialized = JSON.stringify(redacted);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_AUDIT_DETAILS_BYTES) {

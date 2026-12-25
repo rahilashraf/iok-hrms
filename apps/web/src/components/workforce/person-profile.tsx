@@ -4,6 +4,7 @@ import {
   AGE_CATEGORIES,
   type AgeCategory,
   contactPointSchema,
+  EMPLOYEE_ID_PATTERN,
   type PersonDetail,
   personDetailSchema,
   personLifecycleResponseSchema,
@@ -12,6 +13,7 @@ import {
 import {
   ArrowLeft,
   Clock,
+  Hash,
   Mail,
   Pencil,
   Phone,
@@ -267,8 +269,9 @@ function IdentitySection({
   onChanged: (text: string) => void;
   onReload: () => void;
 }) {
-  const { perms } = useSession();
+  const { perms, isOwner } = useSession();
   const [editing, setEditing] = useState(false);
+  const [settingId, setSettingId] = useState(false);
   const [reclassifying, setReclassifying] = useState(false);
   const [addingContact, setAddingContact] = useState(false);
   const editable = canManage && person.status === 'ACTIVE';
@@ -297,6 +300,26 @@ function IdentitySection({
           <Detail term="Legal given name(s)">{person.legalGivenNames}</Detail>
           <Detail term="Legal family name">{person.legalFamilyName ?? 'None'}</Detail>
           <Detail term="Preferred name">{person.preferredName ?? 'None'}</Detail>
+          <Detail term="Employee ID">
+            <span className="flex flex-wrap items-center gap-2">
+              {person.employeeId ? (
+                <span className="font-mono tabular-nums">{person.employeeId}</span>
+              ) : (
+                <StatusBadge tone="warning">No employee ID</StatusBadge>
+              )}
+              {/* ID-2/ID-3: anyone who manages profiles assigns a missing ID; only an Owner
+                  corrects one. The API enforces both. */}
+              {editable && (!person.employeeId || isOwner) ? (
+                <Button
+                  variant="ghost"
+                  onClick={() => setSettingId(true)}
+                  icon={<Hash aria-hidden className="size-4" />}
+                >
+                  {person.employeeId ? 'Correct' : 'Assign employee ID'}
+                </Button>
+              ) : null}
+            </span>
+          </Detail>
           <Detail term="Status">
             <PersonStatusBadge status={person.status} />
           </Detail>
@@ -367,6 +390,20 @@ function IdentitySection({
           }}
           onReload={() => {
             setEditing(false);
+            onReload();
+          }}
+        />
+      ) : null}
+      {settingId ? (
+        <EmployeeIdDialog
+          person={person}
+          onClose={() => setSettingId(false)}
+          onSaved={(text) => {
+            setSettingId(false);
+            onChanged(text);
+          }}
+          onReload={() => {
+            setSettingId(false);
             onReload();
           }}
         />
@@ -585,6 +622,84 @@ function EditNamesDialog({
         value={reason}
         maxLength={1000}
         error={errors.reason ?? null}
+        onChange={(e) => setReason(e.target.value)}
+      />
+    </FormDialog>
+  );
+}
+
+/**
+ * Assign a missing employee ID (legacy remediation) or, for an Owner, correct one. A correction
+ * retires the previous ID permanently; attendance history stays with the person.
+ */
+function EmployeeIdDialog({
+  person,
+  onClose,
+  onSaved,
+  onReload,
+}: {
+  person: PersonDetail;
+  onClose: () => void;
+  onSaved: (text: string) => void;
+  onReload: () => void;
+}) {
+  const { csrfToken } = useSession();
+  const { busy, error, run } = useAction();
+  const correcting = person.employeeId !== null;
+  const [employeeId, setEmployeeId] = useState('');
+  const [reason, setReason] = useState('');
+  const [local, setLocal] = useState<Record<string, string>>({});
+
+  function submit() {
+    const found: Record<string, string> = {};
+    if (!EMPLOYEE_ID_PATTERN.test(employeeId.trim())) {
+      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9), not all zeros.';
+    }
+    if (!reason.trim()) found.reason = 'Enter a reason.';
+    setLocal(found);
+    if (Object.keys(found).length > 0) return;
+    void run(async () => {
+      await apiRequest(`/people/${person.id}/employee-id`, {
+        method: 'POST',
+        csrfToken,
+        schema: personDetailSchema,
+        body: { version: person.version, employeeId: employeeId.trim(), reason: reason.trim() },
+      });
+      onSaved(correcting ? 'Employee ID corrected.' : 'Employee ID assigned.');
+    });
+  }
+
+  return (
+    <FormDialog
+      open
+      title={correcting ? 'Correct employee ID' : 'Assign employee ID'}
+      description={
+        correcting
+          ? `The current ID ${person.employeeId} will be retired permanently and can never be given to anyone again. Attendance history stays with this person. The person signs in at the kiosk with the new ID and the same PIN.`
+          : 'This profile has no employee ID yet. The ID is permanent, is used with a private PIN at the attendance kiosk, and is never reused.'
+      }
+      submitLabel={correcting ? 'Correct employee ID' : 'Assign employee ID'}
+      busy={busy}
+      error={error}
+      onClose={onClose}
+      onSubmit={submit}
+      onReload={onReload}
+    >
+      <Field
+        label={correcting ? 'New employee ID (required)' : 'Employee ID (required)'}
+        hint="5 to 10 digits, not all zeros, kept exactly as typed."
+        value={employeeId}
+        inputMode="numeric"
+        maxLength={10}
+        autoComplete="off"
+        error={local.employeeId ?? null}
+        onChange={(e) => setEmployeeId(e.target.value)}
+      />
+      <TextArea
+        label="Reason (required)"
+        value={reason}
+        maxLength={1000}
+        error={local.reason ?? null}
         onChange={(e) => setReason(e.target.value)}
       />
     </FormDialog>

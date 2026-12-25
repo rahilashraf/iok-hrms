@@ -329,3 +329,26 @@ export async function grantCustomPermissions(
     [randomUUID(), userId, roleId],
   );
 }
+
+/**
+ * A synthetic employee ID (ID-1..ID-5), never used before in this e2e database: ten digits
+ * starting with 7 by default, or seven digits starting with 6 (`digits: 7`, the kiosk tests).
+ * Every ID ever given is reserved for good (never reused), so each counter starts after the
+ * highest one already reserved; the browser tests run one at a time (`workers: 1`).
+ */
+const employeeIdCounters = new Map<7 | 10, bigint>();
+export async function nextEmployeeId(digits: 7 | 10 = 10): Promise<string> {
+  const lead = digits === 10 ? '7' : '6';
+  let next = employeeIdCounters.get(digits);
+  if (next === undefined) {
+    const { rows } = await db().query<{ top: string | null }>(
+      `SELECT max(ltrim(attendance_number, '0'))::text AS top
+         FROM attendance_number_reservations
+        WHERE ltrim(attendance_number, '0') ~ $1`,
+      [`^${lead}[0-9]{${digits - 1}}$`],
+    );
+    next = rows[0]?.top ? BigInt(rows[0].top) + 1n : BigInt(lead) * 10n ** BigInt(digits - 1);
+  }
+  employeeIdCounters.set(digits, next + 1n);
+  return next.toString();
+}

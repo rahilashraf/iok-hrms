@@ -1,11 +1,11 @@
 import { randomInt } from 'node:crypto';
-import { signedInAccount, tag } from './fixtures';
+import { signedInAccount, tag, nextEmployeeId } from './fixtures';
 import { addDays, call, type Signed, today } from './scoped-world';
 import { bindSyntheticTimedPolicy } from './timed-policy';
 
 /**
  * Synthetic world for the Batch 4.7A kiosk browser tests. Only synthetic data: a synthetic
- * Person, a generated attendance number and a server-generated random PIN (never a fixed PIN in
+ * Person, a synthetic 7-digit employee ID and a server-generated random PIN (never a fixed PIN in
  * source), and a test kiosk device enrolled by the browser under test.
  *
  * Everything goes through the real API except the attendance policy, which is a fixture row: the
@@ -39,7 +39,10 @@ export async function buildKioskWorld(): Promise<KioskWorld> {
 
   const given = 'Kiosktest';
   const family = `Synth${letters()}`;
+  // The kiosk tests use a 7-digit employee ID (5 to 10 digits are accepted).
+  const employeeId = await nextEmployeeId(7);
   const person = await call<{ id: string }>(owner, 'POST', '/people', {
+    employeeId,
     legalGivenNames: given,
     legalFamilyName: family,
     ageCategory: 'KNOWN_ADULT',
@@ -57,12 +60,13 @@ export async function buildKioskWorld(): Promise<KioskWorld> {
 
   await bindSyntheticTimedPolicy(owner, 'CORRECTIONS_OFF', [assignment.id]);
 
+  // ID-1: the employee ID given at profile creation is the kiosk identifier.
   const identity = await call<{ attendanceNumber: string }>(
     owner,
-    'POST',
-    `/attendance/identities/${person.id}/number`,
-    { reason: 'Synthetic e2e fixture' },
+    'GET',
+    `/attendance/identities?personId=${person.id}`,
   );
+  if (identity.attendanceNumber !== employeeId) throw new Error('employee ID not used at kiosk');
   const issued = await call<{ pin: string }>(
     owner,
     'POST',

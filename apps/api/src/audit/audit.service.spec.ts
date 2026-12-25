@@ -243,6 +243,55 @@ describe('AuditService.record free-text protection', () => {
     });
   });
 
+  // Owner decision 2026-12-25: only the named, validated employee-ID fields keep a 9-digit value.
+  it('keeps a valid 9-digit employee ID in the named fields and nowhere else', async () => {
+    const { service, create } = setup();
+    await service.record({
+      action: 'probe.employee_id.corrected',
+      actor,
+      reason: 'Typing error: was 046454286, see SIN 046 454 286',
+      details: {
+        employeeId: '046454286',
+        previousEmployeeId: '123456789',
+        note: 'ID 046454286 assigned',
+        otherId: '046454286',
+        nested: { employeeId: '046454286' },
+      },
+    });
+    const data = create.mock.calls[0]?.[0].data as Record<string, unknown>;
+    expect(data.details).toEqual({
+      employeeId: '046454286',
+      previousEmployeeId: '123456789',
+      note: 'ID [REDACTED] assigned',
+      otherId: '[REDACTED]',
+      nested: { employeeId: '[REDACTED]' },
+    });
+    expect(data.reason).toBe('Typing error: was [REDACTED], see SIN [REDACTED]');
+  });
+
+  it.each([
+    ['grouped like a SIN', '046 454 286'],
+    ['dashed like a SIN', '046-454-286'],
+    ['with text around it', 'SIN 046454286'],
+    ['with trailing punctuation', '046454286.'],
+    ['all zeros then a SIN', '000000000 046454286'],
+  ])(
+    'still redacts an exempt-named field whose value is not a valid employee ID (%s)',
+    async (_, value) => {
+      const { service, create } = setup();
+      await service.record({
+        action: 'probe.employee_id.invalid',
+        actor,
+        details: { employeeId: value, previousEmployeeId: value },
+      });
+      const details = create.mock.calls[0]?.[0].data.details as Record<string, string>;
+      for (const v of Object.values(details)) {
+        expect(v).not.toMatch(/046[ -]?454[ -]?286/);
+        expect(v).toContain('[REDACTED]');
+      }
+    },
+  );
+
   it('redacts credentials in the stored user agent', async () => {
     const { service, create } = setup();
     await runWithRequestContext(

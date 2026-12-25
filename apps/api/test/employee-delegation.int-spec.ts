@@ -11,6 +11,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, grantRole, roleId } from './support/access.js';
 import { createTestUser, signIn } from './support/identity.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Decision P12b and its approved implementation clarification (2026-11-04): the built-in
@@ -202,6 +203,7 @@ describe('EMPLOYEE / SELF delegation exception (PostgreSQL)', () => {
     const created = personCreatedResponseSchema.parse(
       (
         await call(owner, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Amina',
           legalFamilyName: `Del${randomUUID()
             .replace(/[^a-f]/g, '')

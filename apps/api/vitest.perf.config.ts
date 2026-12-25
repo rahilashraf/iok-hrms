@@ -16,6 +16,7 @@ export default defineConfig({
     include: ['test/**/*.perf-spec.ts'],
     environment: 'node',
     globalSetup: ['test/global-setup.ts'],
+    setupFiles: ['test/setup-employee-ids.ts'],
     fileParallelism: false,
     testTimeout: 1_800_000,
     hookTimeout: 1_800_000,

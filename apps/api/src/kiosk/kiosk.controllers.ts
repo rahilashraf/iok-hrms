@@ -1,7 +1,5 @@
 import { Body, Controller, Get, HttpCode, Patch, Post, Put, Req, Res } from '@nestjs/common';
 import {
-  type AssignAttendanceNumberRequest,
-  assignAttendanceNumberRequestSchema,
   type AttendanceIdentity,
   type AttendanceIdentityActionRequest,
   attendanceIdentityActionRequestSchema,
@@ -201,17 +199,6 @@ export class KioskAdminController {
     @ValidatedQuery(attendanceIdentityQuerySchema) q: AttendanceIdentityQuery,
   ): Promise<AttendanceIdentity> {
     return this.identities.get(auth, q.personId);
-  }
-
-  @Post('identities/:personId/number')
-  @HttpCode(200)
-  @RequirePermissionsForResource('attendance.manage_pins')
-  assignNumber(
-    @CurrentAuth() auth: AuthContext,
-    @ValidatedParams(personParamsSchema) p: { personId: string },
-    @ValidatedBody(assignAttendanceNumberRequestSchema) body: AssignAttendanceNumberRequest,
-  ): Promise<AttendanceIdentity> {
-    return this.identities.assignNumber(auth, p.personId, body);
   }
 
   @Post('identities/:personId/pin')

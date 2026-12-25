@@ -13,6 +13,7 @@ import { expect } from 'vitest';
 import { localDate } from '../../src/common/local-date.js';
 import { httpServer } from '../helpers.js';
 import type { Actor } from './access.js';
+import { nextEmployeeId } from './employee-ids.js';
 
 /** Synthetic workforce fixtures for the Batch 2.4 suites (all through the real API). */
 export function workClient(app: INestApplication) {
@@ -83,6 +84,7 @@ export function workClient(app: INestApplication) {
     ): Promise<string> {
       const res = ok(
         await call(owner, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Amina',
           legalFamilyName: `Work${letters()}`,
           ageCategory,

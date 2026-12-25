@@ -12,6 +12,7 @@ import { AuthorizationService } from '../src/access/authorization.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Batch 2.3 interleavings. Person mutations take the access-control lock SHARED and re-read
@@ -99,6 +100,7 @@ describe('people concurrency (PostgreSQL)', () => {
 
   async function adult(): Promise<string> {
     const res = await call(owner, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Amina',
       legalFamilyName: surname(),
       ageCategory: 'KNOWN_ADULT',
@@ -127,6 +129,7 @@ describe('people concurrency (PostgreSQL)', () => {
     });
     const family = surname();
     const res = await call(admin, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Hana',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
@@ -192,7 +195,12 @@ describe('people concurrency (PostgreSQL)', () => {
 
   it('two simultaneous identical creations: one Person, one POSSIBLE_DUPLICATE', async () => {
     const family = surname();
-    const body = { legalGivenNames: 'Twin', legalFamilyName: family, ageCategory: 'KNOWN_ADULT' };
+    const body = {
+      employeeId: nextEmployeeId(),
+      legalGivenNames: 'Twin',
+      legalFamilyName: family,
+      ageCategory: 'KNOWN_ADULT',
+    };
     const results = await Promise.all([
       call(owner, 'post', '/people', body),
       call(hr, 'post', '/people', { ...body, workEmail: `twin.${family}@example.test` }),
@@ -205,12 +213,14 @@ describe('people concurrency (PostgreSQL)', () => {
     const email = `shared.${surname()}@example.test`.toLowerCase();
     const results = await Promise.all([
       call(owner, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'First',
         legalFamilyName: surname(),
         ageCategory: 'KNOWN_ADULT',
         workEmail: email,
       }),
       call(hr, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Second',
         legalFamilyName: surname(),
         ageCategory: 'KNOWN_ADULT',
@@ -223,13 +233,19 @@ describe('people concurrency (PostgreSQL)', () => {
 
   it('one confirmation token used twice at once creates exactly one Person', async () => {
     const family = surname();
-    const body = { legalGivenNames: 'Sami', legalFamilyName: family, ageCategory: 'KNOWN_ADULT' };
+    const body = {
+      employeeId: nextEmployeeId(),
+      legalGivenNames: 'Sami',
+      legalFamilyName: family,
+      ageCategory: 'KNOWN_ADULT',
+    };
     expect((await call(hr, 'post', '/people', body)).status).toBe(201);
     const dup = problemDetailsSchema.parse(
       JSON.parse((await call(hr, 'post', '/people', body)).text),
     );
     const confirm = {
       ...body,
+      employeeId: nextEmployeeId(), // the first Person holds body.employeeId
       duplicateConfirmationToken: dup.duplicateConfirmationToken,
       duplicateConfirmationReason: 'A different Sami',
     };
@@ -277,6 +293,7 @@ describe('people concurrency (PostgreSQL)', () => {
     const created = personCreatedResponseSchema.parse(
       (
         await call(owner, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Musa',
           legalFamilyName: surname(),
           ageCategory: 'UNKNOWN',

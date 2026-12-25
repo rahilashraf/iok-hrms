@@ -7,6 +7,7 @@ import {
   loginViaApi,
   signedInAccount,
   tag,
+  nextEmployeeId,
 } from './fixtures';
 import { addDays, call, customRole, link, type Signed, scopedAccount, today } from './scoped-world';
 
@@ -191,6 +192,7 @@ export async function buildDocumentsWorld(): Promise<DocumentsWorld> {
     // unique across reruns and never trip duplicate detection.
     const family = `Docs${tag().replace(/[0-9]/g, (d) => 'ghijklmnop'[Number(d)] ?? 'x')}`;
     const created = await call<{ id: string }>(owner, 'POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory,

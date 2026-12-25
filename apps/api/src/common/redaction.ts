@@ -156,9 +156,15 @@ export interface RedactOptions {
   readonly maxStringLength?: number;
   /** Redactor applied to string values before truncation (default: credentials only). */
   readonly redactText?: (value: string) => string;
+  /**
+   * Top-level fields whose value is kept exactly, with no text redaction. Only for explicitly
+   * named fields whose value the caller has validated against a strict format (for example an
+   * employee ID). Secret keys are still redacted, and nested or other fields are unaffected.
+   */
+  readonly keepTopLevel?: (key: string, value: unknown) => boolean;
 }
 
-const DEFAULTS: Required<RedactOptions> = {
+const DEFAULTS: Required<Omit<RedactOptions, 'keepTopLevel'>> = {
   maxDepth: 6,
   maxArrayLength: 50,
   maxKeys: 100,
@@ -175,7 +181,10 @@ function truncate(value: string, maxLength: number): string {
  * Circular references, functions, symbols and bigints are summarised rather than kept.
  */
 export function redact(value: unknown, options: RedactOptions = {}): unknown {
-  const opts = { ...DEFAULTS, ...options };
+  const opts: Required<Omit<RedactOptions, 'keepTopLevel'>> & RedactOptions = {
+    ...DEFAULTS,
+    ...options,
+  };
   const seen = new WeakSet<object>();
 
   const visit = (input: unknown, depth: number): unknown => {
@@ -224,7 +233,11 @@ export function redact(value: unknown, options: RedactOptions = {}): unknown {
     const out: Record<string, unknown> = {};
     const entries = Object.entries(input as Record<string, unknown>);
     for (const [key, child] of entries.slice(0, opts.maxKeys)) {
-      out[key] = isSecretKey(key) ? REDACTED : visit(child, depth + 1);
+      out[key] = isSecretKey(key)
+        ? REDACTED
+        : depth === 0 && typeof child === 'string' && opts.keepTopLevel?.(key, child)
+          ? child
+          : visit(child, depth + 1);
     }
     if (entries.length > opts.maxKeys) {
       out['…'] = `[${entries.length - opts.maxKeys} more keys]`;

@@ -155,9 +155,7 @@ describe('attendance capture (PostgreSQL)', () => {
   async function credential(personId: string): Promise<{ number: string; pin: string }> {
     await freshOwner();
     const identity = ok(
-      await call(owner)('post', `/attendance/identities/${personId}/number`, {
-        reason: 'Synthetic',
-      }),
+      await call(owner)('get', `/attendance/identities?personId=${personId}`),
       200,
       (v) => attendanceIdentitySchema.parse(v),
     );

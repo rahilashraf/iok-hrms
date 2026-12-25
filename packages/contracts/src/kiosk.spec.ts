@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EMPLOYEE_ID_PATTERN,
+  employeeIdKey,
+  employeeIdSchema,
   kioskIdentifyRequestSchema,
   kioskSigningInput,
   setOwnPinRequestSchema,
@@ -72,14 +75,52 @@ describe('kiosk contracts (Batch 4.2)', () => {
     for (const p of ['000000', '111111', '123456', '345678', '987654', '654321']) {
       expect(trivialPinReason(p, null)).not.toBeNull();
     }
-    expect(trivialPinReason('912345', '12345')).toMatch(/attendance number/);
-    expect(trivialPinReason('123459', '12345')).toMatch(/attendance number/);
+    expect(trivialPinReason('912345', '12345')).toMatch(/employee ID/);
+    expect(trivialPinReason('123459', '12345')).toMatch(/employee ID/);
+    // ID-1: a longer employee ID that contains the PIN is refused too.
+    expect(trivialPinReason('482913', '9482913')).toMatch(/employee ID/);
+    expect(trivialPinReason('482913', '0004829130')).toMatch(/employee ID/);
+    expect(trivialPinReason('482913', '1234567890')).toBeNull();
     for (const p of ['482913', '121212', '102938', '582914'])
       expect(trivialPinReason(p, '00042')).toBeNull();
     expect(trivialPinReason('12345', null)).toMatch(/six digits/);
   });
 
-  it('identification takes a five-digit number (leading zeros kept) and a six-digit PIN', () => {
+  it('the employee ID is 5-10 digits as text; zero-equivalence uses the stripped key', () => {
+    for (const id of ['00042', '12345', '1234567', '0000000001', '9999999999']) {
+      expect(employeeIdSchema.parse(id)).toBe(id);
+      expect(kioskIdentifyRequestSchema.parse({ attendanceNumber: id, pin: '482913' })).toEqual({
+        attendanceNumber: id,
+        pin: '482913',
+      });
+    }
+    for (const bad of [
+      '1234',
+      '12345678901',
+      '12 345',
+      '1234a',
+      '-12345',
+      '',
+      ' 12345',
+      12345,
+      // Owner decision 2026-12-25: no all-zero ID, at any length.
+      '00000',
+      '0000000',
+      '0000000000',
+    ]) {
+      expect(employeeIdSchema.safeParse(bad).success, String(bad)).toBe(false);
+    }
+    expect(employeeIdKey('012345')).toBe(employeeIdKey('12345'));
+    expect(employeeIdKey('0012345')).toBe('12345');
+    expect(employeeIdKey('120345')).not.toBe(employeeIdKey('12345'));
+    expect(
+      kioskIdentifyRequestSchema.safeParse({ attendanceNumber: '00000', pin: '482913' }).success,
+    ).toBe(false);
+    expect(EMPLOYEE_ID_PATTERN.test('00001')).toBe(true);
+    expect(EMPLOYEE_ID_PATTERN.test('0000000000')).toBe(false);
+  });
+
+  it('identification takes a 5-10 digit number (leading zeros kept) and a six-digit PIN', () => {
     expect(kioskIdentifyRequestSchema.parse({ attendanceNumber: '00042', pin: '482913' })).toEqual({
       attendanceNumber: '00042',
       pin: '482913',

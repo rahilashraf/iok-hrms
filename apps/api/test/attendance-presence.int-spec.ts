@@ -198,7 +198,7 @@ describe('responsibility check-ins (PostgreSQL)', () => {
         ).id
       : undefined;
     const identity = ok(
-      await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
+      await call(owner)('get', `/attendance/identities?personId=${id}`),
       200,
       (v) => attendanceIdentitySchema.parse(v),
     );
@@ -1114,9 +1114,7 @@ describe('responsibility check-ins (PostgreSQL)', () => {
         })
       ).id;
       const num = ok(
-        await call(owner)('post', `/attendance/identities/${timedOnly}/number`, {
-          reason: 'Synthetic',
-        }),
+        await call(owner)('get', `/attendance/identities?personId=${timedOnly}`),
         200,
         (v) => attendanceIdentitySchema.parse(v),
       );

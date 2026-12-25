@@ -539,9 +539,10 @@ async function seed(
       ).id;
       const identity = attendanceIdentitySchema.parse(
         ok(
-          await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
+          // The employee ID assigned at profile creation is the kiosk number (PR #90).
+          await call(o)('get', `/attendance/identities?personId=${id}`),
           200,
-          'number',
+          'identity',
         ),
       );
       const pin = issuePinResponseSchema.parse(

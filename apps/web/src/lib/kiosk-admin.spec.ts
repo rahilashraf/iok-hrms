@@ -121,12 +121,20 @@ describe('identities', () => {
     ).toBe('Suspended · Temporarily locked · Locked on 2 devices');
   });
 
-  it('needs a number before a PIN; reset once one is set', () => {
-    expect(identityOperations(identity())).toMatchObject({ number: 'ASSIGN', pin: null });
-    expect(identityOperations(identity({ attendanceNumber: '40213' }))).toMatchObject({
-      number: 'CHANGE',
+  it('needs an employee ID before a PIN; reset once one is set; never changes the ID', () => {
+    expect(identityOperations(identity())).toEqual({
+      pin: null,
+      unlock: false,
+      suspend: false,
+      restore: false,
+    });
+    expect(identitySummary(identity()).number).toBe('No employee ID');
+    expect(identityOperations(identity({ attendanceNumber: '0040213' }))).toMatchObject({
       pin: 'ISSUE',
     });
+    // ID-1: the summary shows the employee ID exactly as entered (leading zeros kept).
+    expect(identitySummary(identity({ attendanceNumber: '0040213' })).number).toBe('0040213');
+    expect(Object.keys(identityOperations(identity()))).not.toContain('number');
     expect(identityOperations(identity({ attendanceNumber: '40213', pinSet: true })).pin).toBe(
       'RESET',
     );

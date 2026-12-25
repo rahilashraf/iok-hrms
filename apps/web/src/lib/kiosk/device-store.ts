@@ -4,7 +4,7 @@ import type { DeviceCredential } from './signing';
  * The only thing the kiosk keeps on the tablet (FRONTEND-AND-UX §4.1, KIOSK-SECURITY §2.1): the
  * device id, its credential version and the non-extractable private key, in IndexedDB (a
  * `CryptoKey` is stored as an opaque handle; it stays non-extractable). No personal data,
- * attendance numbers, PINs, names or results are ever written to storage.
+ * employee IDs, PINs, names or results are ever written to storage.
  */
 
 const DB_NAME = 'iok-kiosk';

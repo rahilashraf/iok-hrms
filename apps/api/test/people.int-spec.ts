@@ -17,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, LogCapture, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Phase 2, Batch 2.3: Person core. All data is synthetic. Every refusal comes from the API's
@@ -102,7 +103,7 @@ describe('people (PostgreSQL)', () => {
       .slice(0, 8)}`;
 
   async function createPerson(actor: Actor, body: Record<string, unknown>) {
-    const res = await call(actor, 'post', '/people', body);
+    const res = await call(actor, 'post', '/people', { employeeId: nextEmployeeId(), ...body });
     expect({ status: res.status, body: res.text.slice(0, 300) }).toMatchObject({ status: 201 });
     return personCreatedResponseSchema.parse(res.body);
   }
@@ -181,6 +182,7 @@ describe('people (PostgreSQL)', () => {
       ]) {
         problem(
           await call(owner, 'post', '/people', {
+            employeeId: nextEmployeeId(),
             legalGivenNames: 'Omar',
             ageCategory: 'KNOWN_ADULT',
             ...extra,
@@ -214,6 +216,7 @@ describe('people (PostgreSQL)', () => {
       for (const actor of [payroll, employee, safeguarding]) {
         problem(
           await call(actor, 'post', '/people', {
+            employeeId: nextEmployeeId(),
             legalGivenNames: 'Hamza',
             ageCategory: 'KNOWN_ADULT',
           }),
@@ -226,6 +229,7 @@ describe('people (PostgreSQL)', () => {
     it('idempotent creation: a replay returns the original; a different payload is refused', async () => {
       const key = randomUUID();
       const body = {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Idris',
         legalFamilyName: surname(),
         ageCategory: 'KNOWN_ADULT',
@@ -257,6 +261,7 @@ describe('people (PostgreSQL)', () => {
         ageCategory: 'KNOWN_ADULT',
       });
       const body = {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'AMÍNA',
         legalFamilyName: ` ${family} `,
         ageCategory: 'KNOWN_ADULT',
@@ -330,6 +335,7 @@ describe('people (PostgreSQL)', () => {
         workPhone: '+15195550177',
       });
       const res = await call(admin, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Different',
         legalFamilyName: surname(),
         ageCategory: 'KNOWN_ADULT',
@@ -350,6 +356,7 @@ describe('people (PostgreSQL)', () => {
       await prisma.$executeRaw`SELECT 1`; // (ordering only)
       const minorRow = await prisma.person.findUniqueOrThrow({ where: { id: minor.id } });
       const res = await call(admin, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Maryam',
         legalFamilyName: minorRow.legalFamilyName ?? family,
         ageCategory: 'KNOWN_ADULT',
@@ -361,6 +368,7 @@ describe('people (PostgreSQL)', () => {
       // Someone who can see minors gets the candidate and a token.
       const visible = problem(
         await call(safeguardManager, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Maryam',
           legalFamilyName: minorRow.legalFamilyName,
           ageCategory: 'KNOWN_ADULT',
@@ -376,6 +384,7 @@ describe('people (PostgreSQL)', () => {
       const first = await adult();
       const row = await prisma.person.findUniqueOrThrow({ where: { id: first.id } });
       const body = {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Amina',
         legalFamilyName: row.legalFamilyName,
         ageCategory: 'KNOWN_ADULT',

@@ -165,8 +165,7 @@ describe('attendance capture concurrency (PostgreSQL)', () => {
       startDate: d(-60),
     });
     const identity = attendanceIdentitySchema.parse(
-      (await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }))
-        .body,
+      (await call(owner)('get', `/attendance/identities?personId=${id}`)).body,
     );
     const pin = issuePinResponseSchema.parse(
       (

@@ -35,6 +35,8 @@ const FIELD_LABELS: Record<string, string> = {
   value: 'Value',
   purpose: 'Purpose',
   isPrimary: 'Primary',
+  employeeId: 'Employee ID',
+  previousEmployeeId: 'Previous employee ID (retired)',
 };
 
 function displayValue(

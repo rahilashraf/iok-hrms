@@ -10,6 +10,7 @@ import {
   loginViaApi,
   signedInAccount,
   tag,
+  nextEmployeeId,
 } from './support/fixtures';
 import { addDays, call, customRole, type Signed, today } from './support/scoped-world';
 import { useSession } from './support/ui';
@@ -87,6 +88,7 @@ test('a Person’s Phase 2 lifecycle stays consistent across modules, readers an
   // 1–3: created once, one employment engagement, assignments in two programs.
   const person = async (given: string) => {
     const p = await call<{ id: string }>(owner, 'POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',

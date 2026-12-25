@@ -7,6 +7,7 @@ import {
   signedInAccount,
   tag,
   TestAuthenticator,
+  nextEmployeeId,
 } from './fixtures';
 import { addDays, call, customRole, insertGrant, type Signed, today } from './scoped-world';
 
@@ -36,6 +37,8 @@ export interface Person {
   readonly id: string;
   readonly name: string;
   readonly family: string;
+  /** Given at profile creation (ID-5); the kiosk identifier (ID-1). */
+  readonly employeeId: string;
 }
 
 export interface KioskAdminWorld {
@@ -95,7 +98,9 @@ export async function buildKioskAdminWorld(): Promise<KioskAdminWorld> {
     ageCategory: 'KNOWN_ADULT' | 'KNOWN_MINOR' = 'KNOWN_ADULT',
   ): Promise<Person> => {
     const family = `Kad${letters()}`;
+    const employeeId = await nextEmployeeId();
     const p = await call<{ id: string }>(owner, 'POST', '/people', {
+      employeeId,
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory,
@@ -111,7 +116,7 @@ export async function buildKioskAdminWorld(): Promise<KioskAdminWorld> {
         startDate: addDays(today, -90),
       });
     }
-    return { id: p.id, name: `${given} ${family}`, family };
+    return { id: p.id, name: `${given} ${family}`, family, employeeId };
   };
   const people = {
     target: await person('Pintarget', [a.id]),

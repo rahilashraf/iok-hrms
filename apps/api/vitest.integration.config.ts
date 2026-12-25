@@ -8,6 +8,7 @@ export default defineConfig({
     include: ['test/**/*.int-spec.ts'],
     environment: 'node',
     globalSetup: ['test/global-setup.ts'],
+    setupFiles: ['test/setup-employee-ids.ts'],
     // Database-backed tests share one database; run files serially to keep them isolated.
     fileParallelism: false,
     testTimeout: 15_000,

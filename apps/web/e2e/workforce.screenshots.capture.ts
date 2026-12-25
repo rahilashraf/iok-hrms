@@ -2,7 +2,14 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Browser, expect, type Page, test } from '@playwright/test';
-import { apiAs, closeDb, createAccount, loginViaApi, signedInAccount } from './support/fixtures';
+import {
+  apiAs,
+  closeDb,
+  createAccount,
+  loginViaApi,
+  signedInAccount,
+  nextEmployeeId,
+} from './support/fixtures';
 import { useSession } from './support/ui';
 
 /**
@@ -98,6 +105,7 @@ test('workforce pages and dialogs', async ({ browser }) => {
     ['omar', 'Omar', 'Synthetic', 'omar.synthetic@example.test'],
   ] as const) {
     const created = await call<{ id: string }>('POST', '/people', {
+      employeeId: await nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
