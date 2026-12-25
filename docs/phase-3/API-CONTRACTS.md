@@ -315,6 +315,22 @@ tables above:
 workLocationId}` or `{visibility: 'BUSY'}`; `overlapStartAt`/`overlapEndAt` are the
   overlapping portion; `authorizationId` and `differentLocations` are `null` unless both sides
   are visible. `BUSY` is returned only to a caller who manages the visible side (P33-7).
+- **Read audit of BUSY disclosures (D-5, pre-production; no request, response or status
+  change).** When a response carries busy time from a duty or coverage the caller cannot read
+  (`schedules.read` over its assignment with its frozen program, and age protection), the API
+  writes **one** `schedule.busy.disclosed` audit event per request: actor, `subject` the Person
+  when exactly one Person is disclosed, and `details` `{view, persons, busyIntervals, personIds
+(at most 25, sorted), personIdsOmitted}` plus the request's own ids (`overlapView`;
+  `authorizationId`; `requirementId`; `coverageId`). Never times, names, labels, locations, or
+  the hidden records' ids or programs. Routes: `GET /schedules/overlaps` (`BUSY` sides on the
+  returned page, `view: overlaps`), `POST /schedules/overlap-authorizations/:id/revoke`
+  (`BUSY` sides in `affected`, `overlap_revoke`), `GET /schedules/coverage-requirements/:id/candidates`
+  (`coverage_candidates`), and the coverage responses that carry `conflicts`: request create,
+  release and withdraw (`coverage_request`) and coverage create, stage, release and cancel
+  (`coverage_assignment`; only the returned coverage counts). In-scope-only and empty results write nothing. **Fail closed:** the
+  event is written before the response is released (in the mutation's transaction where there
+  is one); if it cannot be written the request fails with the generic `500` and nothing is
+  returned or committed. An idempotent replay returns the stored response without a new event.
 - `GET /schedules/overlap-authorizations` filters by `personId`, `assignmentId` and `state`
   (`ACTIVE`, `EXPIRED`, `REVOKED`; P33-10); paginated by `cursor`.
 - `POST /schedules/overlap-authorizations`: `occurrenceIds` (2–50) only for `ONE_TIME`;

@@ -308,8 +308,18 @@ export function coverageSnapshot(
 export interface SubstituteConflicts {
   /** The substitute assignment itself is busy (its own duty or DRAFT/CONFIRMED coverage): I5. */
   readonly sameAssignment: boolean;
-  /** Overlaps with the Person's other assignments (duties and coverage), I7. */
-  readonly others: { start: Date; end: Date; authorized: boolean }[];
+  /**
+   * Overlaps with the Person's other assignments (duties and coverage), I7. `kind` and `id`
+   * name the commitment for the D-5 read audit only; responses carry the times and
+   * `authorized` alone.
+   */
+  readonly others: {
+    start: Date;
+    end: Date;
+    authorized: boolean;
+    kind: 'OCCURRENCE' | 'COVERAGE';
+    id: string;
+  }[];
 }
 
 /**
@@ -357,7 +367,7 @@ export async function substituteConflicts(
       AND tstzrange(c.start_at, c.end_at, '[)') && tstzrange(${q.start}::timestamptz, ${q.end}::timestamptz, '[)')
     ORDER BY s, id`;
   let sameAssignment = false;
-  const others: { start: Date; end: Date; authorized: boolean }[] = [];
+  const others: SubstituteConflicts['others'] = [];
   for (const r of rows) {
     if (r.assignment_id === q.assignmentId) {
       sameAssignment = true;
@@ -401,6 +411,8 @@ export async function substituteConflicts(
       start: r.s > q.start ? r.s : q.start,
       end: r.e < q.end ? r.e : q.end,
       authorized: auth[0]?.ok === true,
+      kind: r.kind,
+      id: r.id,
     });
   }
   return { sameAssignment, others };

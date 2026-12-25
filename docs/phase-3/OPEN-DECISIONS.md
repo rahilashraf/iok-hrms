@@ -852,3 +852,15 @@ Working notes: [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md).
 | Remaining Low findings                                                 | **Accepted**                                                                                                                                            |
 | Pre-production and safeguarding restrictions                           | **Preserved**, deadlines unchanged (carried into Phase 4: [`../phase-4/OPEN-DECISIONS.md`](../phase-4/OPEN-DECISIONS.md) §2)                            |
 | Production deployment, safeguarding activation, Phase 4 implementation | **Not approved**                                                                                                                                        |
+
+## 22. D-5 implementation (pre-production; Draft PR, 2026-12)
+
+D-5 (P33-14 pre-production item 2, "read audit for BUSY disclosures") is **implemented in the
+`feat/busy-disclosure-audit` Draft PR**: one `schedule.busy.disclosed` audit event per request
+whose response discloses busy time from duties or coverage the caller cannot read (contract:
+[`API-CONTRACTS.md`](API-CONTRACTS.md), Batch 3.3 as implemented). Identifiers and counts only;
+fail closed; no migration and no request, response or status change. **Status: open until the
+Owner accepts it.** Not in this PR: the P33-14 monitoring report (item 1), the per-actor rate
+limit (item 3; preview rate limiting is P38C-L2), and the F9 counts (BATCH-3.8D-REVIEWS F9: counts
+of the changed assignment's own duties, not busy time from another assignment), which stay with
+the F3 privacy sign-off.
