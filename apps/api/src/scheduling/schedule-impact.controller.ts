@@ -18,6 +18,7 @@ import {
   IDEMPOTENCY_REPLAYED_HEADER,
   IdempotencyKeyHeader,
 } from '../common/idempotency/idempotency.js';
+import { PreviewRateLimit } from '../common/security/preview-rate-limit.js';
 import {
   ValidatedBody,
   ValidatedParams,
@@ -37,10 +38,15 @@ type Id = { id: string };
  *   assignments (the same Person); `Idempotency-Key` and the preview's `previewToken` required.
  * - `GET /schedules/assignments/:id/move-future-duties/preview` (Batch 3.8C, D-2): the same
  *   authorization; non-mutating (the move is computed and rolled back).
+ * - P38C-L2: both previews are limited per user and per route ({@link PreviewRateLimit}:
+ *   `429 RATE_LIMITED` with `Retry-After`); the move itself is not.
  */
 @Controller()
 export class ScheduleImpactController {
-  constructor(private readonly impact: WorkforceImpactService) {}
+  constructor(
+    private readonly impact: WorkforceImpactService,
+    private readonly previewLimit: PreviewRateLimit,
+  ) {}
 
   @Get('assignments/:id/schedule-impact')
   @RequirePermissionsForResource('assignments.manage')
@@ -49,7 +55,7 @@ export class ScheduleImpactController {
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedQuery(scheduleImpactQuerySchema) q: ScheduleImpactQuery,
   ): Promise<ScheduleImpactPreview> {
-    return this.impact.preview(auth, p.id, q);
+    return this.previewLimit.run(auth, 'scheduleImpact', () => this.impact.preview(auth, p.id, q));
   }
 
   @Get('schedules/assignments/:id/move-future-duties/preview')
@@ -59,7 +65,9 @@ export class ScheduleImpactController {
     @ValidatedParams(idParamsSchema) p: Id,
     @ValidatedQuery(moveFutureDutiesPreviewQuerySchema) q: MoveFutureDutiesPreviewQuery,
   ): Promise<MoveFutureDutiesPreview> {
-    return this.impact.previewMoveFutureDuties(auth, p.id, q);
+    return this.previewLimit.run(auth, 'moveFutureDutiesPreview', () =>
+      this.impact.previewMoveFutureDuties(auth, p.id, q),
+    );
   }
 
   @Post('schedules/assignments/:id/move-future-duties')

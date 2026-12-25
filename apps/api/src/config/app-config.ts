@@ -20,6 +20,13 @@ export interface AppConfig {
     readonly windowMs: number;
     readonly max: number;
   };
+  /** P38C-L2: per-user, per-route limit of the expensive previews (Owner-approved defaults 10 per 60 s, 1 in progress). */
+  readonly previewRateLimit: {
+    readonly max: number;
+    readonly windowMs: number;
+    /** Previews in progress at once per user and route. */
+    readonly concurrency: number;
+  };
   readonly logLevels: readonly NestLogLevel[];
   readonly database: { readonly url: string; readonly healthTimeoutMs: number };
   readonly defaultTimeZone: string;
@@ -144,6 +151,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       enabled: env.RATE_LIMIT_ENABLED,
       windowMs: env.RATE_LIMIT_WINDOW_MS,
       max: env.RATE_LIMIT_MAX,
+    }),
+    previewRateLimit: Object.freeze({
+      max: env.PREVIEW_RATE_LIMIT_MAX,
+      windowMs: env.PREVIEW_RATE_LIMIT_WINDOW_MS,
+      concurrency: env.PREVIEW_CONCURRENCY_MAX,
     }),
     logLevels: Object.freeze(expandLogLevels(env.LOG_LEVEL)),
     database: Object.freeze({

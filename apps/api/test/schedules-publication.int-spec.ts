@@ -23,7 +23,7 @@ import {
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable } from './support/notifications.js';
-import { withPreviewToken } from './support/publication.js';
+import { type PreviewTokenOptions, withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.2: schedule publication against the real API and PostgreSQL 17 (synthetic
@@ -85,8 +85,9 @@ describe('schedule publication (PostgreSQL)', () => {
     actor: Actor,
     body: Record<string, unknown>,
     key: string | null = randomUUID(),
+    preview: PreviewTokenOptions = {},
   ) =>
-    withPreviewToken(s, actor, ackUndeliverable(body)).then((body) =>
+    withPreviewToken(s, actor, ackUndeliverable(body), preview).then((body) =>
       s.call(actor, 'post', '/schedules/publications', body, key ?? undefined),
     );
 
@@ -568,8 +569,15 @@ describe('schedule publication (PostgreSQL)', () => {
   describe('authorized set and scope', () => {
     it('a program publisher publishes only its program; age-protected holders are withheld silently', async () => {
       // Program scope: masjid publisher cannot publish the weekend program.
+      // The preview is refused too (403, expected explicitly); the publication's own 403 is
+      // the one observed.
       s.problem(
-        await publish(masjidPublisher, { programId: w.programs.weekend, from: d(1), to: d(1) }),
+        await publish(
+          masjidPublisher,
+          { programId: w.programs.weekend, from: d(1), to: d(1) },
+          undefined,
+          { expectRefusal: [403] },
+        ),
         403,
         'FORBIDDEN',
       );
@@ -701,7 +709,9 @@ describe('schedule publication (PostgreSQL)', () => {
 
     it('Payroll and plain readers cannot publish or preview', async () => {
       s.problem(
-        await publish(w.actors.payroll, { programId: program, from: d(1), to: d(1) }),
+        await publish(w.actors.payroll, { programId: program, from: d(1), to: d(1) }, undefined, {
+          expectRefusal: [403],
+        }),
         403,
         'FORBIDDEN',
       );

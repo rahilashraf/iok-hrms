@@ -145,7 +145,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 **13. Merge authorizations (each separately, with head, review and CI presented)** — **OPEN**
 
 - Merged: #82 (kiosk tablet reliability), #84 (preview rate limit), #86 (D-5 audit).
-- Authorized, in order: #83 (TF3), #85 (IP specs), #89 (performance).
+- Merged: #83 (TF3, `f1b3754`). Authorized, in order: #85 (IP specs), #89 (performance).
 - Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), #90 (`feat/employee-id`; ID-1 to ID-5 approved 2026-12-25).
 
 **14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
