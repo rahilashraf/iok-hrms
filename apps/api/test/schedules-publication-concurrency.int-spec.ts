@@ -14,7 +14,7 @@ import {
 } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
 import { ackUndeliverable, UNDELIVERABLE } from './support/notifications.js';
-import { withPreviewToken } from './support/publication.js';
+import { reviewInSequence, withPreviewToken } from './support/publication.js';
 
 /**
  * Phase 3, Batch 3.2: publication and workforce-impact races through the real API on
@@ -127,11 +127,23 @@ describe('publication and impact concurrency (PostgreSQL)', () => {
         (await duty(a.assignment, date)).id,
         (await duty(a.assignment, date, '12:00', '13:00')).id,
       ];
-      const results = await Promise.all([
-        publish(owner, program, date, date),
-        publish(owner, program, date, date),
-        publish(w.actors.admin, program, date, date),
-      ]);
+      // P38C-L2: each publisher reviews first, one preview after another (two previews of one
+      // user at once are refused by the per-user preview limit); then the publications race, so
+      // owner against owner is again two real publication attempts.
+      const { reviewed, statuses } = await reviewInSequence(
+        s,
+        [owner, owner, w.actors.admin].map((actor) => ({
+          actor,
+          body: ackUndeliverable({ programId: program, from: date, to: date }),
+        })),
+      );
+      expect(statuses).toEqual([200, 200, 200]);
+      expect(statuses.filter((status) => status === 429)).toEqual([]);
+      const results = await Promise.all(
+        reviewed.map(({ actor, body }) =>
+          s.call(actor, 'post', '/schedules/publications', body, randomUUID()),
+        ),
+      );
       for (const r of results) expect([201, 409]).toContain(r.status);
       const ok = results
         .filter((r) => r.status === 201)

@@ -45,13 +45,53 @@ checklist D-4). Until then, run with `WEB_TRUSTED_PROXY_HOPS=0`.
 
 ## Rate limiting
 
-| Limit                   | Default                                                    | Key                                                   |
-| ----------------------- | ---------------------------------------------------------- | ----------------------------------------------------- |
-| Global API requests     | 300 per minute                                             | client IP                                             |
-| Sign-in attempts        | 50 per IP and 10 per account per 15 min                    | client IP; normalized email (also for unknown emails) |
-| Progressive lockout     | 5 failures → 60 s, doubling to 30 min max; never permanent | account                                               |
-| MFA codes               | 5 attempts per challenge; failures feed the lockout        | challenge, account                                    |
-| One-time-link endpoints | 30 per IP per sign-in window                               | client IP                                             |
+| Limit                        | Default                                                                                        | Key                                                   |
+| ---------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Global API requests          | 300 per minute                                                                                 | client IP                                             |
+| Sign-in attempts             | 50 per IP and 10 per account per 15 min                                                        | client IP; normalized email (also for unknown emails) |
+| Progressive lockout          | 5 failures → 60 s, doubling to 30 min max; never permanent                                     | account                                               |
+| MFA codes                    | 5 attempts per challenge; failures feed the lockout                                            | challenge, account                                    |
+| One-time-link endpoints      | 30 per IP per sign-in window                                                                   | client IP                                             |
+| Expensive previews (P38C-L2) | 10 per user per route per minute, 1 in progress per user per route (Owner-approved 2026-12-25) | authenticated user id and route                       |
+
+**Expensive previews (P38C-L2).** Four previews are limited per authenticated user and per
+route: `PREVIEW_RATE_LIMIT_MAX` requests per `PREVIEW_RATE_LIMIT_WINDOW_MS`, and at most
+`PREVIEW_CONCURRENCY_MAX` in progress.
+
+- `GET /schedules/assignments/:id/move-future-duties/preview`: the move itself under the
+  organization-wide exclusive access lock, rolled back;
+- `POST /attendance/recalculations/preview`: a dry-run derivation under the recalculation lock;
+- `GET /assignments/:id/schedule-impact`: plain reads with **no** lock. It is limited because the
+  P38C-L2 register names it and because it is requested once per assignment, and again on every
+  409, while an engagement or assignment ends;
+- `GET /schedules/publications/preview`: plain reads with **no** lock. It is limited by Owner
+  decision of 2026-12-25 because of its cost: one request assesses every pending change of a
+  Program over up to 93 days, with its blocking problems, warnings, eligibility findings and
+  undeliverable recipients.
+
+The check runs after authentication, the route's permission guard and request validation, and
+before the service. The service then performs the resource-scope and MFA checks, so an
+out-of-scope 404 or 403 counts against the window, and an over-limit caller receives 429 before
+any scope check (the 429 never depends on the resource id). A refused request takes no lock and
+writes nothing. A request refused by the concurrency cap does not consume the window. A refusal
+is the usual `429 RATE_LIMITED` problem with `Retry-After`: the window's remaining seconds, or 1
+when a preview of the same user and route is still running. The running preview holds its slot
+until its work settles, even after the client disconnects, so `Retry-After: 1` can repeat for up
+to the preview's transaction timeout (about 60 s for the move preview). The corresponding commits
+(`POST …/move-future-duties`, `POST /attendance/recalculations`, `POST /schedules/publications`)
+and every other route keep only the global limit.
+
+**Values: Owner-approved on 2026-12-25:** 10 requests per 60 seconds and 1 in progress, per user
+and per route (the defaults). The same values apply to the publication preview (Owner decision
+2026-12-25).
+
+In the Publication Centre a publisher's preview is requested when they choose "Preview
+changes", choose "Review and publish" in the awaiting queue, after each publication, and when
+they review a stale preview again. Working through more than about five awaiting items a minute
+(a review and the reload after publishing each) reaches the window. The page then says "Too many previews in a short time. Try again in N
+seconds." (N from `Retry-After`, left out when it is missing), announced politely; its "Try again"
+button turns on when the wait is over and nothing is retried automatically. Changing the program or dates while a preview is still loading
+can answer `Retry-After: 1` once, because the abandoned request still runs on the server.
 
 - **In memory, per instance.** These counters live in the memory of each API process. **With
   more than one API instance, each has its own counters.** The effective limits then multiply
@@ -193,6 +233,11 @@ H1 (account linking and protected details) was **closed** by decision B13-1 (202
 needs organization-wide `workforce.read_protected`, and own protected-detail reads are audited.
 Keep reviewing `workforce.account.linked` and `workforce.person.protected_viewed` events in the
 weekly audit review.
+
+In the same review, look for repeated `schedule.busy.disclosed` events (Phase 3 D-5) by one actor
+for the same Person (`subjectId` or `details.personIds`), especially next to
+`schedule.occurrence.created` and `schedule.occurrence.cancelled` events for that Person in a
+short window: the create, read, cancel probing pattern of P33-14.
 
 **A1 (account takeover by recovery) is enforced closed** by decision B13-6 (2026-11-08). Password
 reset, MFA reset, reactivation, invitation reissue and a new invitation for a pending account

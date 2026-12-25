@@ -104,6 +104,7 @@ export const AUDIT_ACTIONS = [
   'organization.qualification_type.reactivated',
   'organization.qualification_type.updated',
   'organization.scheduling_eligibility.activated',
+  'schedule.busy.disclosed',
   'workforce.contact.archived',
   'workforce.contact.created',
   'workforce.contact.updated',
