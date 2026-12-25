@@ -972,7 +972,7 @@ After PR #81 merged (main `862d443`), the Owner approved decisions ID-1 to ID-5 
 - **Implemented:** 5–10 digit manual IDs required at profile creation, reserved atomically with the profile; zero-equivalence and permanent retirement enforced by the database; Owner-only correction with reason, audit and history; directory column, exact-ID search and a "no employee ID" filter; kiosk keypad of 5–10 digits with an explicit Next key; the separate "assign attendance number" route removed. Record and remediation procedure: EMPLOYEE-ID.md.
 - **Migration:** existing 5-digit numbers, PINs, reservations (live and retired) and attendance history are kept unchanged; the migration refuses to run if existing values would collide when compared without leading zeros.
 - **Not changed:** attendance eligibility (an ID without a PIN is not kiosk-eligible; an ID gives no assignment or policy), permissions other than the new correction rule, PIN rules other than the ID-repetition check, and payroll.
-- **Open questions for the Owner:** EMPLOYEE-ID.md §9.
+- **Owner follow-up decisions (2026-12-25) and the remaining operator step:** EMPLOYEE-ID.md §9.
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no merge without separate Owner authorization; every gate's status.
 
 ## 1. Decisions

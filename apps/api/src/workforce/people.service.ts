@@ -813,84 +813,95 @@ export class PeopleService {
     id: string,
     input: SetEmployeeIdRequest,
   ): Promise<PersonDetail> {
-    return this.mutate(auth, ['workforce.manage'], id, async (tx, access, person) => {
-      if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
-      const basis =
-        typeof auth.user.personId === 'string' &&
-        auth.user.personId.toLowerCase() === id.toLowerCase()
-          ? 'current'
-          : selfBasis(await selfLinks(tx, auth.user.id), id, await unattributedPersons(tx, [id]));
-      if (basis !== null) {
-        throw new AccessRefusal(
-          'SELF_ENTRY',
-          basis === 'unverified'
-            ? 'Your account link history cannot be verified, so you cannot assign or correct employee IDs. An administrator must check the account link.'
-            : 'You cannot assign or correct your own employee ID. Another administrator (an Owner, for a correction) must do it.',
-          {
-            action: 'access.denied',
-            details: { required: ['workforce.manage'], where: 'self_employee_id', basis },
-            subject: { type: 'person', id },
-          },
-        );
-      }
-      const rows = await tx.$queryRaw<{ attendance_number: string }[]>`
-        SELECT attendance_number FROM attendance_identities WHERE person_id = ${id}::uuid FOR UPDATE`;
-      const current = rows[0]?.attendance_number ?? null;
-      const now = this.clock.now();
-      if (current === null) {
-        await createEmployeeIdentity(tx, id, input.employeeId, now);
-      } else {
-        const owner = access.grants.some(
-          (g) => g.roleKey === 'OWNER' && g.scopeType === 'ORGANIZATION',
-        );
-        if (!owner) {
+    return this.mutate(
+      auth,
+      ['workforce.manage'],
+      id,
+      async (tx, access, person) => {
+        if (person.version !== input.version) throw new AccessRefusal('CONFLICT', STALE);
+        const basis =
+          typeof auth.user.personId === 'string' &&
+          auth.user.personId.toLowerCase() === id.toLowerCase()
+            ? 'current'
+            : selfBasis(await selfLinks(tx, auth.user.id), id, await unattributedPersons(tx, [id]));
+        if (basis !== null) {
           throw new AccessRefusal(
-            'FORBIDDEN',
-            'Only an Owner can correct an employee ID once it is assigned.',
+            'SELF_ENTRY',
+            basis === 'unverified'
+              ? 'Your account link history cannot be verified, so you cannot assign or correct employee IDs. An administrator must check the account link.'
+              : 'You cannot assign or correct your own employee ID. Another administrator (an Owner, for a correction) must do it.',
             {
               action: 'access.denied',
-              details: { required: ['OWNER'], where: 'employee_id_correction' },
+              details: { required: ['workforce.manage'], where: 'self_employee_id', basis },
               subject: { type: 'person', id },
             },
           );
         }
-        if (current === input.employeeId) {
-          throw new AccessRefusal('CONFLICT', 'This person already has that employee ID.');
+        const rows = await tx.$queryRaw<{ attendance_number: string }[]>`
+        SELECT attendance_number FROM attendance_identities WHERE person_id = ${id}::uuid FOR UPDATE`;
+        const current = rows[0]?.attendance_number ?? null;
+        const now = this.clock.now();
+        if (current === null) {
+          await createEmployeeIdentity(tx, id, input.employeeId, now);
+        } else {
+          const owner = access.grants.some(
+            (g) => g.roleKey === 'OWNER' && g.scopeType === 'ORGANIZATION',
+          );
+          if (!owner) {
+            throw new AccessRefusal(
+              'FORBIDDEN',
+              'Only an Owner can correct an employee ID once it is assigned.',
+              {
+                action: 'access.denied',
+                details: { required: ['OWNER'], where: 'employee_id_correction' },
+                subject: { type: 'person', id },
+              },
+            );
+          }
+          if (current === input.employeeId) {
+            throw new AccessRefusal('CONFLICT', 'This person already has that employee ID.');
+          }
+          await correctEmployeeId(tx, id, current, input.employeeId, now);
         }
-        await correctEmployeeId(tx, id, current, input.employeeId, now);
-      }
-      await tx.person.update({
-        where: { id },
-        data: { updatedById: auth.user.id, version: { increment: 1 } },
-      });
-      const updated = await this.reload(tx, id);
-      await this.revise(tx, auth, {
-        entityType: 'person',
-        entityId: id,
-        personId: id,
-        changeKind: current === null ? 'employee_id_assigned' : 'employee_id_corrected',
-        snapshot: {
-          ...personSnapshot(updated),
-          employeeId: input.employeeId,
-          ...(current === null ? {} : { previousEmployeeId: current }),
-        },
-        subjectAgeProtected: updated.age_protected,
-        reason: input.reason,
-      });
-      await this.auditPerson(
-        tx,
-        auth,
-        current === null
-          ? 'workforce.person.employee_id_assigned'
-          : 'workforce.person.employee_id_corrected',
-        id,
-        input.reason,
-        current === null
-          ? { employeeId: input.employeeId }
-          : { employeeId: input.employeeId, previousEmployeeId: current },
-      );
-      return this.toDetail(tx, updated, access);
-    });
+        await tx.person.update({
+          where: { id },
+          data: { updatedById: auth.user.id, version: { increment: 1 } },
+        });
+        const updated = await this.reload(tx, id);
+        await this.revise(tx, auth, {
+          entityType: 'person',
+          entityId: id,
+          personId: id,
+          changeKind: current === null ? 'employee_id_assigned' : 'employee_id_corrected',
+          snapshot: {
+            ...personSnapshot(updated),
+            employeeId: input.employeeId,
+            ...(current === null ? {} : { previousEmployeeId: current }),
+          },
+          subjectAgeProtected: updated.age_protected,
+          reason: input.reason,
+        });
+        await this.auditPerson(
+          tx,
+          auth,
+          current === null
+            ? 'workforce.person.employee_id_assigned'
+            : 'workforce.person.employee_id_corrected',
+          id,
+          input.reason,
+          current === null
+            ? { employeeId: input.employeeId }
+            : { employeeId: input.employeeId, previousEmployeeId: current },
+        );
+        return this.toDetail(tx, updated, access);
+      },
+      // Not FOR UPDATE: a kiosk identification locks the identity and then inserts rows that
+      // reference the Person (KEY SHARE on persons). FOR NO KEY UPDATE still serializes with every
+      // other change to the Person, but not with those key-share locks, so locking the Person and
+      // then the identity here cannot deadlock with identification (as for the PIN paths,
+      // attendance-identities.service.ts).
+      'no-key-update',
+    );
   }
 
   async setStatus(
@@ -1563,6 +1574,7 @@ export class PeopleService {
     permissions: readonly PermissionKey[],
     id: string,
     work: (tx: Tx, access: PersonAccess, person: PersonRow, today: string) => Promise<T>,
+    personLock: 'update' | 'no-key-update' = 'update',
   ): Promise<T> {
     return this.mutations.run(
       auth,
@@ -1570,7 +1582,7 @@ export class PeopleService {
       async (tx, grants) => {
         const access = await this.accessFrom(auth, grants, tx);
         const today = await this.today(tx);
-        const person = await this.loadPerson(tx, id, today, 'update');
+        const person = await this.loadPerson(tx, id, today, personLock);
         if (!person || (person.age_protected && !access.readMinors)) {
           throw new AccessRefusal('NOT_FOUND', NOT_FOUND);
         }
@@ -1689,14 +1701,16 @@ export class PeopleService {
     reader: Reader,
     id: string,
     today: string,
-    lock?: 'update' | 'share',
+    lock?: 'update' | 'no-key-update' | 'share',
   ): Promise<PersonRow | null> {
     const suffix =
       lock === 'update'
         ? Prisma.sql`FOR UPDATE OF p`
-        : lock === 'share'
-          ? Prisma.sql`FOR SHARE OF p`
-          : Prisma.empty;
+        : lock === 'no-key-update'
+          ? Prisma.sql`FOR NO KEY UPDATE OF p`
+          : lock === 'share'
+            ? Prisma.sql`FOR SHARE OF p`
+            : Prisma.empty;
     const rows = await reader.$queryRaw<PersonRow[]>`
       SELECT p.id, p.legal_given_names, p.legal_family_name, p.preferred_name, p.age_category,
              p.status, p.version, p.created_at, p.updated_at,

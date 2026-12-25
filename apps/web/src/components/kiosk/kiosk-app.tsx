@@ -477,6 +477,7 @@ export function KioskApp() {
             setScreen({ name: 'pad', step, number, pin, error: null, busy: false })
           }
           onIdentify={(number, pin) => void identify(number, pin)}
+          onRefuseNumber={() => setScreen(padWith(refusalMessage('KIOSK_IDENTIFICATION_FAILED')))}
           onConfirmIdentity={(who) => setScreen({ name: 'actions', who, error: null })}
           onReset={() => reset()}
           onAction={start}
@@ -513,6 +514,7 @@ function Body({
   onForget,
   onCheckAgain,
   onPadChange,
+  onRefuseNumber,
   onIdentify,
   onConfirmIdentity,
   onReset,
@@ -526,6 +528,8 @@ function Body({
   onForget: () => void;
   onCheckAgain: () => void;
   onPadChange: (step: 'number' | 'pin', number: string, pin: string) => void;
+  /** A complete-length entry that is not a valid employee ID (all zeros): the generic refusal. */
+  onRefuseNumber: () => void;
   onIdentify: (number: string, pin: string) => void;
   onConfirmIdentity: (who: Identified) => void;
   onReset: () => void;
@@ -583,9 +587,12 @@ function Body({
               masked={false}
               onChange={(v) => onPadChange('number', v, '')}
               onSubmit={() => {
-                // ID-1: 5 to 10 digits; never advances by itself (an explicit Next press).
+                // ID-1: 5 to 10 digits, not all zeros; never advances by itself (an explicit Next
+                // press). An invalid entry gets the same generic refusal as an unknown ID.
                 if (EMPLOYEE_ID_PATTERN.test(screen.number)) {
                   onPadChange('pin', screen.number, '');
+                } else {
+                  onRefuseNumber();
                 }
               }}
               submitLabel="Next"

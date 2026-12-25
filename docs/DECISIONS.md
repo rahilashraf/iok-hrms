@@ -93,7 +93,11 @@ Record: `docs/phase-4/EMPLOYEE-ID.md`. Closes MVP open question E9 (OPEN-DECISIO
 - **ID-4 (approved).** IDs that differ only by leading zeros are the same ID and are refused (`00123` and `123` and `0123` cannot coexist; with 5–10 digits, `01234` and `001234` cannot). The representation entered is preserved exactly. Enforced by a database unique index on the zero-stripped value, not by a read-then-insert check.
 - **ID-5 (approved).** No random generation. The ID is entered manually at profile creation (required by the API), 5 to 10 digits (0–9). The previous random attendance-number assignment is removed.
 - **Enforcement.** Format, uniqueness, zero-equivalence and permanence are enforced in PostgreSQL (CHECK, unique indexes, an append-only reservation table whose only permitted change is retirement) and by the API; the UI only mirrors them.
-- **Open questions (not decided here; EMPLOYEE-ID.md §9):** whether every Person category (volunteers, age-protected Persons) needs an ID at creation; 9-digit IDs being masked in audit details by the SIN redaction; a sole Owner correcting their own ID.
+- **Follow-up decisions (Owner, 2026-12-25, on PR #90; EMPLOYEE-ID.md §9):**
+  1. **Required for every workforce profile**, including volunteers and minors (age-protected Persons). Holding an employee ID, with or without a PIN, grants no attendance or kiosk eligibility and no permission.
+  2. **Audit redaction exemption, narrowly.** Only the explicitly named audit-detail fields `employeeId` and `previousEmployeeId`, at the top level of the details and only when the value is a valid employee ID, keep a 9-digit value. General SIN detection, free-text redaction (including reasons) and every other sensitive-data rule are unchanged.
+  3. **No self-correction.** An Owner never corrects their own employee ID; another Owner must.
+  4. **No all-zero ID**, at any length, refused by the database (CHECK on both tables), the API and contracts, the web forms and the kiosk. Otherwise valid IDs with leading zeros stay allowed. The migration refuses, and rewrites nothing, if an all-zero number already exists.
 
 ## Product and implementation
 

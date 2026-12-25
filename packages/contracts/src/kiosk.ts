@@ -341,18 +341,19 @@ export type KioskHeartbeatResponse = z.infer<typeof kioskHeartbeatResponseSchema
 
 /**
  * The employee ID (Owner decisions ID-1 to ID-5, 2026-12-25): the attendance number of 4.2-Q4 is
- * the one permanent employee ID, 5-10 digits, kept as text so leading zeros are preserved. The
+ * the one permanent employee ID, 5-10 digits and not all zeros, kept as text so leading zeros are preserved. The
  * kiosk sends it as `attendanceNumber` (the wire name is unchanged).
  */
 export const EMPLOYEE_ID_MIN_DIGITS = 5;
 export const EMPLOYEE_ID_MAX_DIGITS = 10;
-export const EMPLOYEE_ID_PATTERN = /^[0-9]{5,10}$/;
+/** 5-10 digits with at least one non-zero digit (Owner decision 2026-12-25: no all-zero ID). */
+export const EMPLOYEE_ID_PATTERN = /^(?=[0-9]*[1-9])[0-9]{5,10}$/;
 /** The same identifier as {@link EMPLOYEE_ID_PATTERN} (kept for the kiosk wire name). */
 export const ATTENDANCE_NUMBER_PATTERN = EMPLOYEE_ID_PATTERN;
 export const KIOSK_PIN_PATTERN = /^[0-9]{6}$/;
 export const employeeIdSchema = z
   .string()
-  .regex(EMPLOYEE_ID_PATTERN, 'An employee ID is 5 to 10 digits (0-9).');
+  .regex(EMPLOYEE_ID_PATTERN, 'An employee ID is 5 to 10 digits (0-9), not all zeros.');
 export const attendanceNumberSchema = employeeIdSchema;
 /**
  * ID-4: two IDs that differ only by leading zeros (`012345`, `12345`) are the same ID for

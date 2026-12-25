@@ -172,7 +172,9 @@ test('Add person: validation, explicit age category, creation and the profile', 
   await page.getByRole('button', { name: 'Add person' }).click();
   await expect(page.getByText('Enter the legal given name(s).')).toBeVisible();
   await expect(page.getByText('Choose an age category.')).toBeVisible();
-  await expect(page.getByText('Enter the employee ID: 5 to 10 digits (0-9).')).toBeVisible();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
   // No radio is pre-selected (no silent default).
   for (const label of ['Known adult', 'Known minor', 'Unknown']) {
     await expect(page.getByRole('radio', { name: new RegExp(label) })).not.toBeChecked();
@@ -211,7 +213,15 @@ test('employee ID: entered at creation as typed, shown in the directory, found b
   await page.getByRole('radio', { name: /Known adult/ }).check();
   await page.getByLabel('Employee ID (required)').fill('1234');
   await page.getByRole('button', { name: 'Add person' }).click();
-  await expect(page.getByText('Enter the employee ID: 5 to 10 digits (0-9).')).toBeVisible();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
+  // All zeros is never an ID (Owner decision 2026-12-25), even with the right length.
+  await page.getByLabel('Employee ID (required)').fill('0000000');
+  await page.getByRole('button', { name: 'Add person' }).click();
+  await expect(
+    page.getByText('Enter the employee ID: 5 to 10 digits (0-9), not all zeros.'),
+  ).toBeVisible();
   await page.getByLabel('Employee ID (required)').fill(typed);
   await page.getByRole('button', { name: 'Add person' }).click();
   await expect(page.getByText('Person added.')).toBeVisible();

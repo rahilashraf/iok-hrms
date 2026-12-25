@@ -176,6 +176,16 @@ test('a wrong PIN gets the generic message and the PIN is never shown', async ()
   await backToPad();
 });
 
+test('an all-zero employee ID is refused on the pad with the generic message (no PIN step)', async () => {
+  await typeDigits('00000');
+  await tap('Next');
+  await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+    'Employee ID or PIN not recognised.',
+  );
+  await expect(page.getByText('Enter your PIN')).toHaveCount(0);
+  await expect(page.getByText('Enter your employee ID')).toBeVisible();
+});
+
 test('identify, confirm identity, clock in: success only after the server confirms', async () => {
   await identifyAndConfirm();
   await expect(page.getByText('Not clocked in.')).toBeVisible();

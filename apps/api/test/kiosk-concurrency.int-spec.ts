@@ -6,6 +6,7 @@ import {
   createKioskDeviceResponseSchema,
   issuePinResponseSchema,
   kioskIdentifyResponseSchema,
+  personDetailSchema,
 } from '@iok/contracts';
 import type pg from 'pg';
 import type request from 'supertest';
@@ -66,6 +67,8 @@ describe('kiosk authentication concurrency (PostgreSQL)', () => {
 
   async function waiting(n = 1): Promise<void> {
     for (let i = 0; i < 400; i++) {
+      // pg_stat_activity is a per-transaction snapshot; the holder may be inside one.
+      await holder.query('SELECT pg_stat_clear_snapshot()');
       const r = await holder.query<{ n: string }>(
         `SELECT count(*) AS n FROM pg_stat_activity
          WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`,
@@ -430,6 +433,71 @@ describe('kiosk authentication concurrency (PostgreSQL)', () => {
       await prisma.$queryRaw`SELECT count(*)::int AS n FROM attendance_number_reservations
                              WHERE ltrim(attendance_number, '0') IN ('55555', '66666')`,
     ).toEqual([{ n: 2 }]);
+  });
+
+  // Review B2: an Owner correction locks the Person, then the identity; identification locks the
+  // identity, then inserts rows referencing the Person (KEY SHARE on persons). Both queue behind a
+  // held identity row lock, in both orders: no deadlock, no 5xx, one consistent outcome.
+  it('an Owner correction racing identification of the same Person: no deadlock, consistent outcome', async () => {
+    // The version is read before the identity row is held, so only the correction itself queues.
+    const correction = async (id: string, employeeId: string) => {
+      const { version } = personDetailSchema.parse(
+        (await call(owner)('get', `/people/${id}`)).body,
+      );
+      return () =>
+        call(owner)('post', `/people/${id}/employee-id`, {
+          employeeId,
+          version,
+          reason: 'Race: typing error (synthetic)',
+        }).then((r) => r);
+    };
+    const hold = async (id: string) => {
+      await holder.query('BEGIN');
+      await holder.query(
+        'SELECT person_id FROM attendance_identities WHERE person_id = $1 FOR UPDATE',
+        [id],
+      );
+    };
+
+    // Identification queued first: it authenticates with the old ID, then the correction applies.
+    const k = await kiosk();
+    const p = await personWithPin();
+    const correctP = await correction(p.id, '7770001');
+    await hold(p.id);
+    const identified = k.identify(p.number, p.pin, { nonce: await k.nonce() });
+    await waiting(1);
+    const corrected = correctP();
+    await waiting(2);
+    await holder.query('COMMIT');
+    const [first, second] = await Promise.all([identified, corrected]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect((await k.identify(p.number, p.pin)).status).toBe(401); // the old ID is retired
+    expect((await k.identify('7770001', p.pin)).status).toBe(200); // same PIN, new ID
+
+    // Correction queued first: the waiting identification then finds no Person by the old ID.
+    const q = await personWithPin();
+    const correctQ = await correction(q.id, '7770002');
+    await hold(q.id);
+    const corrected2 = correctQ();
+    await waiting(1);
+    const identified2 = k.identify(q.number, q.pin, { nonce: await k.nonce() });
+    await waiting(2);
+    await holder.query('COMMIT');
+    const [c2, i2] = await Promise.all([corrected2, identified2]);
+    expect([c2.status, i2.status]).toEqual([200, 401]);
+    expect((await k.identify('7770002', q.pin)).status).toBe(200);
+    expect(
+      await prisma.$queryRaw`SELECT attendance_number, retired_at IS NOT NULL AS retired
+        FROM attendance_number_reservations WHERE person_id IN (${p.id}::uuid, ${q.id}::uuid)
+        ORDER BY attendance_number`,
+    ).toEqual(
+      [
+        { attendance_number: p.number, retired: true },
+        { attendance_number: q.number, retired: true },
+        { attendance_number: '7770001', retired: false },
+        { attendance_number: '7770002', retired: false },
+      ].sort((x, y) => x.attendance_number.localeCompare(y.attendance_number)),
+    );
   });
 
   it('leaves the invariant view empty', async () => {

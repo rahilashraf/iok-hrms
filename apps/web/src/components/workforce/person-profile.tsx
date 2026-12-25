@@ -653,7 +653,7 @@ function EmployeeIdDialog({
   function submit() {
     const found: Record<string, string> = {};
     if (!EMPLOYEE_ID_PATTERN.test(employeeId.trim())) {
-      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9).';
+      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9), not all zeros.';
     }
     if (!reason.trim()) found.reason = 'Enter a reason.';
     setLocal(found);
@@ -687,7 +687,7 @@ function EmployeeIdDialog({
     >
       <Field
         label={correcting ? 'New employee ID (required)' : 'Employee ID (required)'}
-        hint="5 to 10 digits, kept exactly as typed."
+        hint="5 to 10 digits, not all zeros, kept exactly as typed."
         value={employeeId}
         inputMode="numeric"
         maxLength={10}

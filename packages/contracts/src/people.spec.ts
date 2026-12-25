@@ -122,10 +122,20 @@ describe('people contracts: requests', () => {
   it('requires a manually entered employee ID of 5 to 10 digits, kept as typed (ID-1..ID-5)', () => {
     const { employeeId: _omitted, ...noId } = base;
     expect(createPersonRequestSchema.safeParse(noId).success).toBe(false);
-    for (const employeeId of ['1234', '12345678901', '12a45', ' 12345', '', '１２３４５']) {
+    // Owner decision 2026-12-25: all-zero IDs are refused; leading zeros otherwise stay allowed.
+    for (const employeeId of [
+      '1234',
+      '12345678901',
+      '12a45',
+      ' 12345',
+      '',
+      '１２３４５',
+      '00000',
+      '0000000000',
+    ]) {
       expect(createPersonRequestSchema.safeParse({ ...base, employeeId }).success).toBe(false);
     }
-    for (const employeeId of ['00000', '01234', '1234567', '0012345678']) {
+    for (const employeeId of ['00001', '01234', '1234567', '0012345678']) {
       expect(createPersonRequestSchema.parse({ ...base, employeeId }).employeeId).toBe(employeeId);
     }
     expect(personListQuerySchema.safeParse({ hasEmployeeId: 'false' }).success).toBe(true);
@@ -138,6 +148,7 @@ describe('people contracts: requests', () => {
       { employeeId: '12345', version: 1 },
       { employeeId: '12345', version: 1, reason: '' },
       { employeeId: '1234', version: 1, reason: 'x' },
+      { employeeId: '000000', version: 1, reason: 'x' },
       { employeeId: '12345', reason: 'x' },
       { employeeId: '12345', version: 1, reason: 'x', extra: 1 },
     ]) {

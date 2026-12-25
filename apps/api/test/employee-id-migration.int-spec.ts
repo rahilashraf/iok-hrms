@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -9,9 +11,18 @@ import { deployMigrationsThrough } from './support/partial-migrations.js';
 import { connect } from './support/schedule-sql.js';
 
 const run = promisify(execFile);
-/** The last migration before employee IDs. */
-const PREVIOUS = '20261216130000_attendance_allocation_decisions';
 const MIGRATION = '20261226120000_employee_id';
+/** The migration just before employee IDs, read from the directory so later merges stay correct. */
+const PREVIOUS = (() => {
+  const dir = fileURLToPath(new URL('../prisma/migrations/', import.meta.url));
+  const names = readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && /^\d{14}_/.test(e.name))
+    .map((e) => e.name)
+    .sort();
+  const before = names[names.indexOf(MIGRATION) - 1];
+  if (!names.includes(MIGRATION) || !before) throw new Error(`no migration before ${MIGRATION}`);
+  return before;
+})();
 const MIGRATION_TIMEOUT = 180_000;
 
 /**
@@ -150,6 +161,41 @@ describe('employee ID migration (PostgreSQL)', () => {
           ),
         ).rejects.toThrow();
       }
+      // No all-zero ID, on either table (Owner decision 2026-12-25), at any length.
+      for (const zero of ['00000', '0000000', '0000000000']) {
+        await expect(
+          sql.query(
+            `INSERT INTO attendance_number_reservations (attendance_number, person_id) VALUES ($1, $2)`,
+            [zero, other],
+          ),
+        ).rejects.toThrow(/attendance_number_reservations_not_all_zero_check/);
+        // (The identity's own trigger refuses first, since no such reservation can exist.)
+        await expect(
+          sql.query(
+            `INSERT INTO attendance_identities (person_id, attendance_number) VALUES ($1, $2)`,
+            [other, zero],
+          ),
+        ).rejects.toThrow();
+      }
+      // Both tables carry the CHECK itself.
+      expect(
+        (
+          await sql.query<{ t: string; d: string }>(
+            `SELECT conrelid::regclass::text AS t, pg_get_constraintdef(oid) AS d FROM pg_constraint
+             WHERE conname LIKE '%not_all_zero_check' ORDER BY 1`,
+          )
+        ).rows,
+      ).toEqual([
+        {
+          t: 'attendance_identities',
+          d: "CHECK ((ltrim((attendance_number)::text, '0'::text) <> ''::text))",
+        },
+        {
+          t: 'attendance_number_reservations',
+          d: "CHECK ((ltrim((attendance_number)::text, '0'::text) <> ''::text))",
+        },
+      ]);
+      // Leading zeros that are otherwise valid stay allowed.
       await sql.query(
         `INSERT INTO attendance_number_reservations (attendance_number, person_id) VALUES ('0012345678', $1)`,
         [other],
@@ -160,6 +206,36 @@ describe('employee ID migration (PostgreSQL)', () => {
       ).rejects.toThrow();
       // A repeated deploy is a no-op.
       expect(await deploy(env)).toContain('No pending migrations to apply');
+    },
+    MIGRATION_TIMEOUT,
+  );
+
+  it(
+    'refuses loudly, changing nothing, when an existing number is all zeros (never rewrites it)',
+    async () => {
+      const { env, sql } = await previousRelease();
+      const person = randomUUID();
+      await sql.query(
+        `INSERT INTO persons (id, legal_given_names, legal_family_name, name_key, age_category, updated_at)
+         VALUES ($1, 'Synthetic', 'Zero', 'synthetic|zero', 'KNOWN_ADULT', now())`,
+        [person],
+      );
+      await sql.query(
+        `INSERT INTO attendance_number_reservations (attendance_number, person_id) VALUES ('00000', $1)`,
+        [person],
+      );
+      await sql.query(
+        `INSERT INTO attendance_identities (person_id, attendance_number) VALUES ($1, '00000')`,
+        [person],
+      );
+      const before = await fingerprint(sql);
+      await expect(deploy(env)).rejects.toThrow(/2 existing attendance number\(s\) are all zeros/);
+      expect(await fingerprint(sql)).toBe(before);
+      const type = await sql.query<{ c: string }>(
+        `SELECT format_type(atttypid, atttypmod) AS c FROM pg_attribute
+         WHERE attrelid = 'attendance_identities'::regclass AND attname = 'attendance_number'`,
+      );
+      expect(type.rows).toEqual([{ c: 'character(5)' }]);
     },
     MIGRATION_TIMEOUT,
   );

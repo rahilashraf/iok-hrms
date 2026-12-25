@@ -86,7 +86,7 @@ export function AddPersonForm() {
     if (!values.legalGivenNames.trim()) found.legalGivenNames = 'Enter the legal given name(s).';
     if (!values.ageCategory) found.ageCategory = 'Choose an age category.';
     if (!EMPLOYEE_ID_PATTERN.test(values.employeeId.trim())) {
-      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9).';
+      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9), not all zeros.';
     }
     if (confirming && !confirmReason.trim()) {
       found.duplicateConfirmationReason = 'Explain why this is a different person.';
@@ -240,7 +240,7 @@ export function AddPersonForm() {
               <Field
                 label="Employee ID (required)"
                 name="employeeId"
-                hint="5 to 10 digits, kept exactly as typed (leading zeros too). Permanent: also used with a private PIN at the attendance kiosk, and never reused. Only an Owner can correct it later."
+                hint="5 to 10 digits, not all zeros, kept exactly as typed (leading zeros too). Permanent: also used with a private PIN at the attendance kiosk, and never reused. Only an Owner can correct it later."
                 value={values.employeeId}
                 inputMode="numeric"
                 maxLength={10}

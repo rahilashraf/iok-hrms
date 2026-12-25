@@ -74,7 +74,7 @@
 
 ```mermaid
 flowchart TD
-  A[Idle: keypad<br/>employee ID, 5–10 digits, Next] --> B[Enter PIN]
+  A[Idle: keypad<br/>employee ID, 5–10 digits, not all zeros, Next] --> B[Enter PIN]
   B -->|server: identified| C[Confirm identity:<br/>'Aisha M.' — Yes, it's me / Not me]
   B -->|generic failure| A1[Number or PIN not recognised]
   A1 --> A

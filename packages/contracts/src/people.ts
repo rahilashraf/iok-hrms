@@ -285,7 +285,7 @@ export const createPersonRequestSchema = z
     ageCategory: ageCategorySchema,
     /**
      * ID-3, ID-5: the permanent employee ID, chosen by the administrator creating the profile
-     * (5-10 digits, as entered). Reserved in the same transaction as the profile.
+     * (5-10 digits, not all zeros, as entered). Reserved in the same transaction as the profile.
      */
     employeeId: employeeIdSchema,
     workEmail: emailValue.optional(),

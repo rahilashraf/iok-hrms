@@ -785,7 +785,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         const { correlationId: _c, ...rest } = JSON.parse(r.text) as Record<string, unknown>;
         return { status: r.status, rest };
       };
-      bodies.push(strip(await k.identify('00000', '135790')));
+      bodies.push(strip(await k.identify('00009', '135790')));
       bodies.push(strip(await k.identify(creds.timed!.number, wrongPin(creds.timed!.pin))));
       for (const key of ['none', 'expired', 'future', 'unassigned'] as const) {
         bodies.push(strip(await k.identify(creds[key]!.number, creds[key]!.pin)));
@@ -795,6 +795,11 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         status: 401,
         rest: { code: 'KIOSK_IDENTIFICATION_FAILED', detail: 'Number or PIN not recognised' },
       });
+      // An all-zero ID is not a valid ID at all (Owner decision 2026-12-25): refused as malformed,
+      // like a 4-digit entry, before any lookup.
+      for (const zero of ['00000', '0000000000']) {
+        expect((await k.identify(zero, '135790')).status).toBe(400);
+      }
       const outcomes = await prisma.kioskAuthAttempt.findMany({
         where: { deviceId: k.deviceId },
         select: { outcome: true, numberHmac: true },
@@ -1525,6 +1530,45 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
 
   // =============================================================================================
   describe('identities and PINs (P4-D3, P4-D4, 4.2-Q3, 4.2-Q4)', () => {
+    // Owner decision 2026-12-25: every profile needs an ID (volunteers and minors too), and an ID,
+    // with or without a PIN, grants no kiosk or attendance eligibility and no permission.
+    it('an employee ID (with or without a PIN) grants no eligibility and no permission, for any category', async () => {
+      const k = await enrolledKiosk();
+      for (const age of ['KNOWN_ADULT', 'KNOWN_MINOR'] as const) {
+        const id = await person([], { age });
+        await w.engagement(owner, id, { kind: 'VOLUNTEER', startDate: d(-60) });
+        const profile = ok(await call(owner)('get', `/people/${id}`), 200, (v) =>
+          personDetailSchema.parse(v),
+        );
+        expect(profile.employeeId).toMatch(/^[0-9]{5,10}$/);
+        const before = ok(
+          await call(owner)('get', `/attendance/identities?personId=${id}`),
+          200,
+          (v) => attendanceIdentitySchema.parse(v),
+        );
+        expect(before).toMatchObject({ pinSet: false, eligibility: 'NOT_ELIGIBLE' });
+        const cred = await credential(id);
+        problem(await k.identify(cred.number, cred.pin), 401, 'KIOSK_IDENTIFICATION_FAILED');
+        const after = ok(
+          await call(owner)('get', `/attendance/identities?personId=${id}`),
+          200,
+          (v) => attendanceIdentitySchema.parse(v),
+        );
+        expect(after).toMatchObject({ pinSet: true, eligibility: 'NOT_ELIGIBLE' });
+        // A linked account with no role gains nothing from the Person's ID and PIN.
+        const user = await createTestUser(app, { displayName: `Synthetic Linked ${age}` });
+        await fixtureLink(prisma, user.id, id);
+        const linked: Actor = { user, session: await signIn(app, user) };
+        for (const path of [
+          '/people',
+          `/people/${id}/history`,
+          `/attendance/identities?personId=${id}`,
+        ]) {
+          expect((await call(linked)('get', path)).status, path).toBe(403);
+        }
+      }
+    });
+
     it('the employee ID is the attendance number: chosen at creation, never changed by PIN operations (ID-1)', async () => {
       const a = await person([programs.school]);
       const before = ok(

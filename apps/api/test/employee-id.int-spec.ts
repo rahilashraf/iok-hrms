@@ -112,7 +112,18 @@ describe('employee ID (PostgreSQL)', () => {
 
   it('is required at creation, 5-10 digits, kept as entered (leading zeros), shown and searchable', async () => {
     const before = await prisma.person.count();
-    for (const bad of [undefined, '', '1234', '12345678901', '12a45', ' 12345', 12345]) {
+    // All-zero IDs are refused (Owner decision 2026-12-25), at any length.
+    for (const bad of [
+      undefined,
+      '',
+      '1234',
+      '12345678901',
+      '12a45',
+      ' 12345',
+      12345,
+      '00000',
+      '0000000000',
+    ]) {
       problem(
         await call(owner, 'post', '/people', {
           legalGivenNames: 'Yusuf',
@@ -150,7 +161,9 @@ describe('employee ID (PostgreSQL)', () => {
     expect(audit.details).toMatchObject({ employeeId: id });
   });
 
-  it('a nine-digit ID is stored and shown intact; audit details mask it like any SIN-shaped number', async () => {
+  // Owner decision 2026-12-25: the named, validated employee-ID audit fields keep a 9-digit ID;
+  // general SIN detection (reasons, free text, other fields) is unchanged.
+  it('a nine-digit ID is stored, shown and audited intact; a SIN-shaped number elsewhere is still masked', async () => {
     const id = `00${nextShort()}`; // nine digits
     const person = await created(owner, id);
     expect((await detail(owner, person)).employeeId).toBe(id);
@@ -164,12 +177,31 @@ describe('employee ID (PostgreSQL)', () => {
     const audit = await prisma.auditEvent.findFirstOrThrow({
       where: { action: 'workforce.person.created', subjectId: person },
     });
-    expect(JSON.stringify(audit.details)).not.toContain(id);
+    expect(audit.details).toMatchObject({ employeeId: id });
     const history = personHistoryResponseSchema.parse(
       (await call(owner, 'get', `/people/${person}/history?limit=5`).expect(200)).body,
     );
-    // The profile history (not free text) keeps the exact ID: the durable record of the value.
     expect(history.items[0]).toMatchObject({ changeKind: 'created', snapshot: { employeeId: id } });
+
+    // A correction to another nine-digit ID: both IDs kept in the named fields, while a
+    // SIN-shaped number (a synthetic, checksum-valid example) typed in the reason is masked.
+    const next = `00${nextShort()}`;
+    personDetailSchema.parse(
+      (
+        await call(owner, 'post', `/people/${person}/employee-id`, {
+          employeeId: next,
+          version: (await detail(owner, person)).version,
+          reason: 'Typed the SIN 046 454 286 instead of the ID (synthetic)',
+        }).expect(200)
+      ).body,
+    );
+    const corrected = await prisma.auditEvent.findFirstOrThrow({
+      where: { action: 'workforce.person.employee_id_corrected', subjectId: person },
+    });
+    expect(corrected.details).toMatchObject({ employeeId: next, previousEmployeeId: id });
+    const stored = JSON.stringify(corrected);
+    expect(stored).not.toMatch(/046[ -]?454[ -]?286/);
+    expect(corrected.reason).toBe('Typed the SIN [REDACTED] instead of the ID (synthetic)');
   });
 
   it('refuses a taken ID or one that differs only by leading zeros; nothing is created', async () => {
@@ -268,6 +300,16 @@ describe('employee ID (PostgreSQL)', () => {
       }),
       403,
       'FORBIDDEN',
+    );
+    // An all-zero ID is refused (Owner decision 2026-12-25).
+    problem(
+      await call(owner, 'post', `/people/${person}/employee-id`, {
+        employeeId: '0000000',
+        version: v,
+        reason: 'Typo',
+      }),
+      400,
+      'VALIDATION_FAILED',
     );
     // A reason is mandatory; a stale version is refused.
     problem(
@@ -406,20 +448,35 @@ describe('employee ID (PostgreSQL)', () => {
     expect(withId.items.map((p) => p.id)).toEqual([legacy]);
   });
 
-  it('never on the caller’s own profile', async () => {
-    const self = await actorWith(app, ['OWNER'], 'Synthetic Second Owner');
-    const own = await legacyPerson(prisma);
-    await fixtureLink(prisma, self.user.id, own);
-    const actor: Actor = { user: self.user, session: await signIn(app, self.user) };
+  // Owner decision 2026-12-25: an Owner never corrects their own ID; another Owner must.
+  it('never on the caller’s own profile: another Owner corrects it', async () => {
+    const ownerB = await actorWith(app, ['OWNER'], 'Synthetic Second Owner');
+    const own = await created(owner, nextShort());
+    await fixtureLink(prisma, ownerB.user.id, own);
+    const b: Actor = { user: ownerB.user, session: await signIn(app, ownerB.user) };
+    const before = await detail(owner, own);
     problem(
-      await call(actor, 'post', `/people/${own}/employee-id`, {
-        employeeId: nextEmployeeId(),
-        version: 1,
+      await call(b, 'post', `/people/${own}/employee-id`, {
+        employeeId: nextShort(),
+        version: before.version,
         reason: 'Mine',
       }),
       403,
       'SELF_ENTRY',
     );
+    expect((await detail(owner, own)).employeeId).toBe(before.employeeId);
+    // Owner A corrects Owner B's ID.
+    const next = nextShort();
+    const corrected = personDetailSchema.parse(
+      (
+        await call(owner, 'post', `/people/${own}/employee-id`, {
+          employeeId: next,
+          version: before.version,
+          reason: 'Correcting a second Owner (synthetic)',
+        }).expect(200)
+      ).body,
+    );
+    expect(corrected.employeeId).toBe(next);
   });
 
   it('a hidden (age-protected) Person is not found by ID, and needs read_minors to be assigned one', async () => {

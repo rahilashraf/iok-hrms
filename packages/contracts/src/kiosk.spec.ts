@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EMPLOYEE_ID_PATTERN,
   employeeIdKey,
   employeeIdSchema,
   kioskIdentifyRequestSchema,
@@ -93,12 +94,30 @@ describe('kiosk contracts (Batch 4.2)', () => {
         pin: '482913',
       });
     }
-    for (const bad of ['1234', '12345678901', '12 345', '1234a', '-12345', '', ' 12345', 12345]) {
+    for (const bad of [
+      '1234',
+      '12345678901',
+      '12 345',
+      '1234a',
+      '-12345',
+      '',
+      ' 12345',
+      12345,
+      // Owner decision 2026-12-25: no all-zero ID, at any length.
+      '00000',
+      '0000000',
+      '0000000000',
+    ]) {
       expect(employeeIdSchema.safeParse(bad).success, String(bad)).toBe(false);
     }
     expect(employeeIdKey('012345')).toBe(employeeIdKey('12345'));
     expect(employeeIdKey('0012345')).toBe('12345');
     expect(employeeIdKey('120345')).not.toBe(employeeIdKey('12345'));
+    expect(
+      kioskIdentifyRequestSchema.safeParse({ attendanceNumber: '00000', pin: '482913' }).success,
+    ).toBe(false);
+    expect(EMPLOYEE_ID_PATTERN.test('00001')).toBe(true);
+    expect(EMPLOYEE_ID_PATTERN.test('0000000000')).toBe(false);
   });
 
   it('identification takes a 5-10 digit number (leading zeros kept) and a six-digit PIN', () => {

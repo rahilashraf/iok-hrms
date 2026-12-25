@@ -5,13 +5,13 @@ Decisions: DECISIONS.md, "Employee ID decisions ID-1 to ID-5" (Owner, 2026-12-25
 ## 1. What the employee ID is
 
 - **One identifier (ID-1).** The attendance number becomes the Person's permanent employee ID. The value is stored in the existing columns `attendance_identities.attendance_number` and `attendance_number_reservations.attendance_number`. There is no second identifier. The kiosk wire field is still named `attendanceNumber` (`POST /kiosk/identify`, `GET /attendance/identities`); it carries the employee ID.
-- **Format.** 5 to 10 digits (0–9), stored as `VARCHAR(10)`. The value is kept exactly as entered, leading zeros included.
+- **Format.** 5 to 10 digits (0–9), not all zeros (Owner decision 2026-12-25, §9 item 4), stored as `VARCHAR(10)`. The value is kept exactly as entered, leading zeros included (`00042` is valid; `00000` is not).
 - **Leading zeros (ID-4).** Two IDs that differ only by leading zeros are the same ID: `01234`, `001234` and `1234` cannot coexist. The representation entered first is the one kept.
-- **Manual (ID-5).** The ID is entered when the profile is created. `POST /people` requires `employeeId`. The system never generates one.
+- **Manual (ID-5).** The ID is entered when the profile is created. `POST /people` requires `employeeId` for every workforce profile, including volunteers and minors (§9 item 1). The system never generates one.
 - **Permanent.** An ID is never reused: not by another Person, not by the same Person, and not after it is retired. This includes its zero-equivalents.
 - **Not affected by PINs.** PIN issue, reset, suspension, restoration and unlock never change the ID.
 - **Not affected by work changes.** The ID is kept across engagement and assignment changes, deactivation and reactivation.
-- **Not eligibility.** An ID gives no kiosk access by itself. A PIN is still needed, plus the existing assignment and policy eligibility. Attendance eligibility is unchanged.
+- **Not eligibility.** An ID gives no kiosk access by itself, and no permission. A PIN is still needed, plus the existing assignment and policy eligibility. Attendance eligibility is unchanged. An ID with a PIN but no eligible assignment is refused at the kiosk like an unknown ID (tested for an adult and a minor volunteer, together with a linked account that gains no access).
 
 ## 2. Who may do what
 
@@ -28,9 +28,9 @@ Refusals:
 
 - `409 ATTENDANCE_NUMBER_UNAVAILABLE` ("Employee ID unavailable"): taken, retired, or zero-equivalent to either. The same answer in every case, so it does not reveal who holds the ID.
 - `403 FORBIDDEN` (audited, `where: 'employee_id_correction'`): a correction by anyone but an Owner.
-- `403 SELF_ENTRY` (audited, `where: 'self_employee_id'`): assigning or correcting one's own ID.
+- `403 SELF_ENTRY` (audited, `where: 'self_employee_id'`): assigning or correcting one's own ID. This applies to Owners too (§9 item 3): an Owner's own ID is corrected by another Owner.
 - `409 CONFLICT`: a stale `version`, or a correction to the same ID.
-- `400 VALIDATION_FAILED`: a bad format, or a missing reason.
+- `400 VALIDATION_FAILED`: a bad format (including an all-zero ID), or a missing reason.
 - `404`: the Person is hidden from the caller, as for every Person route (age-protected Persons without `workforce.read_minors`).
 
 The previous `POST /attendance/identities/:personId/number` route, which assigned a random or chosen number, is **removed**. PIN managers (`attendance.manage_pins`) no longer assign IDs.
@@ -40,7 +40,7 @@ The previous `POST /attendance/identities/:personId/number` route, which assigne
 Migration `20261226120000_employee_id`:
 
 - **Column types.** Both `attendance_number` columns change from `CHAR(5)` to `VARCHAR(10)`.
-- **CHECK.** `~ '^[0-9]{5,10}$'` on both columns.
+- **CHECK.** `~ '^[0-9]{5,10}$'` on both columns, and `*_not_all_zero_check`: `ltrim(attendance_number, '0') <> ''` on both tables.
 - **Zero-equivalence.** A unique expression index on the reservation table: `attendance_number_reservations_zero_key` on `ltrim(attendance_number, '0')`. Because every ID ever given has a permanent reservation row, a retired ID and its zero-equivalents are refused too.
 - **Unchanged guards:**
   - the reservation table is append-only; the only permitted change is setting `retired_at` once;
@@ -49,13 +49,19 @@ Migration `20261226120000_employee_id`:
   - `attendance_identities.attendance_number` is unique.
 - **Concurrency.** Creation and correction insert the reservation with `INSERT … ON CONFLICT DO NOTHING RETURNING`. Two concurrent requests for the same ID, or for zero-equivalent IDs, wait on the unique index, and exactly one wins. There is no read-then-insert check.
 - **Atomicity.** The profile, its protected details, the reservation and the identity row (with no PIN) are created in one transaction. An unavailable ID rolls back the whole profile.
-- **Correction.** In one transaction under the Person row lock and the identity row lock:
+- **Correction.** In one transaction under the Person row lock (`FOR NO KEY UPDATE`) and the identity row lock (`FOR UPDATE`):
   1. retire the current reservation;
   2. reserve the new ID;
   3. update the identity row (its version is bumped);
   4. delete open kiosk interaction tokens.
 
   The PIN hash, suspension and lockouts stay as they are. The person signs in with the new ID and the same PIN.
+
+  - **Lock order and kiosk identification.** A kiosk identification locks the identity row and then inserts rows that reference the Person, which takes `KEY SHARE` on `persons`. The correction therefore locks the Person `FOR NO KEY UPDATE`, as the PIN paths do. That still serializes with every other change to the Person, but it does not conflict with those key-share locks, so the correction and an identification cannot deadlock. `kiosk-concurrency.int-spec.ts` races the two in both orders.
+    - Identification first: it succeeds with the old ID, then the correction applies.
+    - Correction first: the waiting identification finds no Person under the old ID and gets the generic refusal.
+    - With the earlier `FOR UPDATE` on the Person, the same test produced a deadlock, which reached the client as a 500.
+  - **The PIN is not re-checked against the new ID.** PINs are stored only as hashes, so the §7 rule (no PIN that contains the ID or is contained in it) cannot be re-evaluated at correction time, and a correction is never refused because of it. If a kept PIN might now repeat the corrected ID, a PIN manager can reset it (Attendance → Kiosk PINs), and the person can also set a new one.
 
 - **History.**
   - Every attendance table is keyed by `person_id`, never by the ID. A correction therefore changes no historical attribution. The migration test and the integration tests check that only the two identity tables carry the column.
@@ -67,8 +73,11 @@ Migration `20261226120000_employee_id`:
 - PIN hashes, suspension, lockouts, versions and every attendance record are untouched. The migration test checks a fingerprint before and after.
 - **Fails loudly.** The migration raises an exception, and changes nothing, if:
   - existing values would collide once leading zeros are removed. This is impossible with the fixed 5-digit format, but it is checked;
-  - any existing value is not 5 digits.
-- The `attendance_invariant_violations` view depends on the column. It is dropped and recreated from its own saved definition in the same transaction, so its body is unchanged; only the type casts in the K2/K3 rows differ. Grants on the recreated view come from the schema's default privileges.
+  - any existing value is not 5 digits;
+  - any existing value is all zeros (`00000`). It must be corrected first, through the correction workflow; the migration never rewrites it.
+- The `attendance_invariant_violations` view depends on the column. It is dropped and recreated from its own saved definition in the same transaction, so its body is unchanged; only the type casts in the K2/K3 rows differ.
+  - The definition is kept in a PL/pgSQL variable within a single `DO` block. No temporary table is created, because PR #83 (R-TF3-2) revokes `TEMPORARY` from the migration owner role.
+  - Grants on the recreated view come from the schema's default privileges. See §9 item 5 for what that means once the role separation of PR #83 is in place.
 - Redeploying is a no-op.
 - `scripts/lib/rehearsal-guard-pins.tsv` pins the view definition's md5, and is regenerated in this PR.
 
@@ -109,22 +118,38 @@ A PIN must not repeat the employee ID: `trivialPinReason` refuses a PIN that con
 
 ## 8. Audit and redaction
 
-- **Audit details.** Assignment and correction audit details record `employeeId` and, for a correction, `previousEmployeeId`.
-- **Redaction.** Audit free-text redaction masks any 9-digit run as a possible SIN (`[REDACTED]`). A **9-digit** employee ID is therefore masked in audit details.
-- **What keeps the exact value:**
-  - the profile-history revision (snapshot fields `employeeId`, `previousEmployeeId`);
-  - the reservation table.
-- **Redaction not weakened.** The redaction was not weakened. See §9 Q2.
+- **Audit details.** Assignment and correction audit details record `employeeId` and, for a correction, `previousEmployeeId`. Creation records `employeeId`.
+- **Exemption (Owner decision 2026-12-25, §9 item 2).** Audit free-text redaction masks any 9-digit run as a possible SIN. `AuditService` exempts exactly two named fields, `employeeId` and `previousEmployeeId`:
+  - only at the top level of the details;
+  - only when the value is a string that is a valid employee ID (5–10 digits, not all zeros, nothing else).
+  - A 9-digit employee ID in those fields is therefore stored exactly.
+- **What is still redacted, unchanged:**
+  - the reason and every other free-text field;
+  - any other detail field, including nested fields with the same names;
+  - one of the named fields whose value is not a valid ID (grouped or dashed SIN shapes, text around digits, trailing punctuation).
+  - The SIN, card, bank, credential and token rules themselves are unchanged. Unit tests (`audit.service.spec.ts`) and an integration test (`employee-id.int-spec.ts`) check both sides, with a synthetic SIN-shaped value typed in a correction reason.
+- **What keeps the exact value as well:** the profile-history revision (snapshot fields `employeeId`, `previousEmployeeId`) and the reservation table.
+- **Residual risk.** Someone could type a real SIN _as_ an employee ID; it would then be stored as an ID, like any ID. The format rules cannot tell the two apart. The ID is chosen from IOK's own records (§5), and the correction workflow (Owner, with a reason) fixes a wrong entry; the old value stays in the retired reservation, as for every ID.
 
-## 9. Open questions for the Owner (not decided in this PR)
+## 9. Owner decisions on the open questions (2026-12-25) and the remaining operator step
 
-1. **Mandatory for every Person category?**
-   - `POST /people` requires an ID for every profile, including volunteers and age-protected Persons (minors), because ID-5 says "assigned at profile creation".
-   - Whether volunteers or minors who never use a kiosk should be exempt is not decided here.
-   - The current behaviour is the conservative reading. Attendance eligibility is unchanged either way.
-2. **9-digit IDs and SIN redaction.** Should 9-digit IDs be disallowed, so that a SIN can never be entered as an employee ID and no ID is ever masked in audit details?
-3. **Sole Owner correcting their own ID.** The self-administration rule refuses this, so a second Owner would be needed. Acceptable?
-4. **Role grants on the recreated view.** These come from default privileges. Once the runtime-role script (PR #83) is on `main`, its grant list must include `attendance_invariant_violations` again, if it does not already.
+Items 1 to 4 were decided by the Owner on PR #90 (DECISIONS.md, "Employee ID decisions", follow-up decisions). Item 5 is an operator step, not a policy question.
+
+1. **Mandatory for every workforce profile, including volunteers and minors.** `POST /people` requires an ID for every profile. An ID, with or without a PIN, grants no attendance or kiosk eligibility and no permission (§1; `kiosk-authentication.int-spec.ts`).
+2. **SIN redaction: exempt only the named, validated ID fields** (§8). General SIN detection, free-text redaction and other sensitive-data rules are unchanged.
+3. **No self-correction, also for an Owner.** Another Owner corrects an Owner's own ID. With a single Owner, a second Owner must be activated first (`employee-id.int-spec.ts`: Owner A corrects Owner B; B's own attempt is refused with `403 SELF_ENTRY` and changes nothing).
+4. **No all-zero ID** (§1, §3, §4): refused by the database CHECK on both tables, the contracts and API (`400`), the web forms ("5 to 10 digits (0-9), not all zeros") and the kiosk (the generic "Employee ID or PIN not recognised." on **Next**, without reaching the PIN step; the API also refuses it with `400`). Leading zeros otherwise stay allowed.
+5. **Role grants on the recreated view (operator step once PR #83 is on `main`).** This was verified on a local merge of this branch with PR #83 (head `d0761fb`); that merge was not pushed.
+   - **Applies as the owner role.** PR #83's `scripts/database-roles-rehearsal.sh` passes on the merge. Applied by hand as the owner role (`SET ROLE`) after `database-roles.sql`:
+     - the earlier version of this migration, which used a temporary table, fails with `permission denied to create temporary tables`;
+     - this version applies.
+   - **Grants after the migration.** The owner role recreates the view, so PR #83's `ALTER DEFAULT PRIVILEGES` give the runtime role `SELECT, INSERT, UPDATE, DELETE` on it.
+     - This is harmless: the view is not updatable (`is_insertable_into = NO`), so the write grants cannot be used.
+     - It does differ from the roles script's intended state, which is `SELECT` only on views.
+   - **Required step.** Re-run `database-roles.sql` after this migration is deployed.
+     - The script revokes and regrants before its closing checks, so a normal re-run converges the view to `SELECT` only and succeeds.
+     - What the operator would see if the closing checks were evaluated without the re-run: `role separation check failed (nothing applied): attendance_invariant_violations: has INSERT; attendance_invariant_violations: has UPDATE; attendance_invariant_violations: has DELETE`.
+   - **Decision needed.** Whether to add this re-run to the deployment checklist, or to have PR #83 adjust its default privileges for views.
 
 ## 10. Tests
 
@@ -132,26 +157,34 @@ A PIN must not repeat the employee ID: `trivialPinReason` refuses a PIN that con
   - format;
   - `employeeIdKey`;
   - the PIN repetition rule.
+- **API unit.** `apps/api/src/audit/audit.service.spec.ts`: the redaction exemption (named, validated fields only; reasons, other fields, nested fields and invalid values still masked).
+- **Backup and restore.** `scripts/backup-restore-rehearsal.sh` requires `attendance_number_reservations_zero_key` among the restored unique indexes.
 - **API integration.** `apps/api/test/employee-id.int-spec.ts`:
-  - required, format and leading zeros;
+  - required, format (all-zero refused) and leading zeros;
   - exact and zero-equivalent search;
-  - a 9-digit ID;
+  - a 9-digit ID, audited intact in the named fields, while a SIN-shaped number in the correction reason is masked;
   - a taken or zero-equivalent ID refused, with nothing created;
   - concurrent same and zero-equivalent IDs, where exactly one wins;
   - kept across work changes, deactivation and reactivation;
   - Owner-only correction: reason, audit, history, retired IDs never reused, the same ID refused, attendance still attributed;
   - remediation;
-  - self-refusal;
+  - self-refusal: Owner A corrects Owner B; B's own attempt is refused and changes nothing;
   - hidden minors.
 - **API integration.** `kiosk-authentication.int-spec.ts`:
   - PIN operations never change the ID;
   - the old route returns 404;
-  - an ID without a PIN is not kiosk-usable.
-- **API integration.** `kiosk-concurrency.int-spec.ts`: concurrent assignment to legacy Persons.
+  - an ID without a PIN is not kiosk-usable;
+  - an ID with a PIN grants no eligibility and no permission (an adult and a minor volunteer, each with a linked account);
+  - an all-zero ID is refused with `400`.
+- **API integration.** `kiosk-concurrency.int-spec.ts`:
+  - concurrent assignment to legacy Persons;
+  - an Owner correction racing identification of the same Person, in both orders, with no deadlock, no 5xx and one consistent outcome.
 - **Migration.** `apps/api/test/employee-id-migration.int-spec.ts`:
   - existing data preserved (fingerprint);
   - types;
-  - collisions and bad values refused by the database;
+  - collisions, bad values and all-zero values refused by the database (CHECK on both tables);
+  - an existing all-zero number makes the migration fail loudly, changing nothing;
+  - the previous migration is read from the migrations directory;
   - append-only;
   - idempotent redeploy.
 - **End-to-end, `workforce.e2e.ts`:**
@@ -159,6 +192,7 @@ A PIN must not repeat the employee ID: `trivialPinReason` refuses a PIN that con
   - the directory column;
   - exact and zero-equivalent search, with no partial match;
   - a zero-equivalent refused;
+  - an all-zero ID refused by the form;
   - Owner correction.
-- **End-to-end, `kiosk.e2e.ts`:** sign-in with a **7-digit** employee ID and an explicit Next.
+- **End-to-end, `kiosk.e2e.ts`:** sign-in with a **7-digit** employee ID and an explicit Next; an all-zero ID gets the generic message and never reaches the PIN step.
 - **End-to-end, `kiosk-admin.e2e.ts`:** the ID shown read-only, and no ID operations on the PIN screen.
