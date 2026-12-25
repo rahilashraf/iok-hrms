@@ -305,7 +305,7 @@ DECISIONS.md, "Proportionate, risk-based acceptance". The targets above are unch
 | **Initial-release acceptance**         | Realistic: 15 employees and 3 kiosks (the initial-workforce specs, PR #85; not yet on `main`) | The existing targets wherever one applies; enforce mode; 3 consecutive passing runs per spec; one 30-minute sustained run; conditions recorded | **Yes**                     |
 | **Full-scale benchmark qualification** | The workload assumptions above (S31-derived), the existing perf specs and the S31-scale run   | 10 of 10 on a qualified reference machine (REFERENCE-MACHINE.md §1–§3); 120-minute sustained sessions                                          | No: deferred; stays Open    |
 
-- New thresholds that the initial-workforce specs propose (for example recalculation, backlog and sustained drift) need an Owner decision before they count. They do not replace an existing target.
+- New thresholds that the initial-workforce specs propose (for example recalculation, backlog and sustained drift) need an Owner decision before they count. They do not replace an existing target. The IP-1 to IP-4 thresholds were approved by the Owner; IP-4 lock waits follow option C and the 7.5-minute comparison windows (DECISIONS.md, 2026-12-25).
 - Functional assertions (exactly-once capture, derivation equivalence, no 5xx, invariant views empty) are never relaxed at either level.
 - The attendance perf smoke stays as it is.
 

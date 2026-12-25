@@ -63,6 +63,25 @@ Version 1.0 — 2026-11-03. This is a consolidated decision log, not an implemen
 
 **Where it applies:** TESTING-COST-POLICY §5 L1 and §5a; `docs/perf/REFERENCE-MACHINE.md`; PERF-TIMING-POLICY §4; phase-4 ROADMAP §3 (P4-R4), TEST-AND-ACCEPTANCE-PLAN §3, MVP-ACCEPTANCE-AND-GATE-PLAN §5.6 (gate classification), OPEN-DECISIONS §0n; IMPLEMENTATION-PLAN.
 
+## December 31 operational launch decisions (Owner, 2026-12-25)
+
+These apply the proportionate acceptance above to the December 31, 2026 launch. Nothing here authorizes a merge, deployment, provisioning or spending.
+
+1. **Migration credential (R-TF3-3).** Migrations run in a separate run-to-completion migration service or an equivalent isolated release job. The migration (owner) credential is absent from the running API. There is no permanently running fourth service. The exact Railway build and runtime exposure, the credential lifecycle and the cost must be verified. Outside release windows the owner login is disabled where that is operationally safe; it must be proved that the next migration can reactivate it through an independently authorized administrator. Nothing is provisioned and nothing is spent until separately authorized. Supersedes the earlier conditional option A.
+2. **S4.** The transaction isolation level is fixed in the connection configuration. The residual ability of the runtime login to change its own password is **accepted**, provided the existing detection and recovery procedures are verified.
+3. **N8.** The default `PUBLIC` `CONNECT` privilege on the application database is revoked. Explicit grants for the roles that need it are kept, and application operations and migrations are verified afterwards.
+4. **IP-4 lock waits (option C).** The 15 ms limit stays for lock waits caused by kiosk capture. Scheduler and recalculation waits are reported separately and bounded below the transaction timeout. The 400 ms kiosk operation limit and every correctness assertion are unchanged.
+5. **IP-4 comparison.** The first 7.5 minutes are compared with the final 7.5 minutes of the 30-minute session. The existing drift and memory limits are unchanged.
+6. **Settlement.** A reported settlement period of 30–60 minutes is accepted for initial operations, provided attendance records remain correct, the pending status is visible and stale results cannot be approved. Settlement is never reported as completed before the work has actually finished.
+7. **Release checks.** The scheduling smoke runs three consecutive times, in enforce mode, on the release commit. The original ≥ 50 person-days/second full-scale target is preserved and reported as **deferred, not passed**.
+8. **Salah / PRESENCE.** PRESENCE attendance is excluded from the December 31 launch. The launch covers regular employee TIMED attendance only. PRESENCE remains built and tested, but is not part of the launch.
+9. **Minor items.**
+   - The warning-banner contrast issue is fixed before launch.
+   - D-5: the coverage audit treats coverage held by the changed assignment as that assignment's own commitment (confirmed).
+   - The attendance-days-affected enhancement is deferred until after launch.
+
+**Gates.** TF1–TF6, P4-R1 to P4-R5, B13-5 and the performance gates stay **Open** until verified with recorded evidence.
+
 ## Product and implementation
 
 - New standalone IOK-HRMS in a separate repository, not a portfolio-HRMS fork.
