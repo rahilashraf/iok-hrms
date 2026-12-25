@@ -1,7 +1,9 @@
 'use client';
 
 import {
-  ATTENDANCE_NUMBER_PATTERN,
+  EMPLOYEE_ID_MAX_DIGITS,
+  EMPLOYEE_ID_MIN_DIGITS,
+  EMPLOYEE_ID_PATTERN,
   KIOSK_CODE_ALPHABET,
   KIOSK_CODE_LENGTH,
   KIOSK_HEARTBEAT_INTERVAL_MS,
@@ -41,7 +43,6 @@ export const IDLE_RESET_MS = 20_000;
 /** The last part of the idle period, announced so a touch can extend it. */
 const IDLE_WARNING_MS = 5_000;
 
-const NUMBER_LENGTH = 5;
 const PIN_LENGTH = 6;
 
 interface Identified {
@@ -575,13 +576,15 @@ function Body({
           {isNumber ? (
             <PinPad
               key="number"
-              label="Enter your attendance number"
+              label="Enter your employee ID"
               value={screen.number}
-              length={NUMBER_LENGTH}
+              length={EMPLOYEE_ID_MAX_DIGITS}
+              minLength={EMPLOYEE_ID_MIN_DIGITS}
               masked={false}
               onChange={(v) => onPadChange('number', v, '')}
               onSubmit={() => {
-                if (ATTENDANCE_NUMBER_PATTERN.test(screen.number)) {
+                // ID-1: 5 to 10 digits; never advances by itself (an explicit Next press).
+                if (EMPLOYEE_ID_PATTERN.test(screen.number)) {
                   onPadChange('pin', screen.number, '');
                 }
               }}

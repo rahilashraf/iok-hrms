@@ -2,6 +2,7 @@
 
 import {
   AGE_CATEGORIES,
+  EMPLOYEE_ID_PATTERN,
   type AgeCategory,
   type DuplicateCandidate,
   personCreatedResponseSchema,
@@ -29,6 +30,7 @@ interface Values {
   legalFamilyName: string;
   preferredName: string;
   ageCategory: AgeCategory | '';
+  employeeId: string;
   workEmail: string;
   workPhone: string;
 }
@@ -38,6 +40,7 @@ const EMPTY: Values = {
   legalFamilyName: '',
   preferredName: '',
   ageCategory: '',
+  employeeId: '',
   workEmail: '',
   workPhone: '',
 };
@@ -46,6 +49,7 @@ const FIELDS = [
   'legalFamilyName',
   'preferredName',
   'ageCategory',
+  'employeeId',
   'workEmail',
   'workPhone',
   'duplicateConfirmationReason',
@@ -81,6 +85,9 @@ export function AddPersonForm() {
     const found: Record<string, string> = {};
     if (!values.legalGivenNames.trim()) found.legalGivenNames = 'Enter the legal given name(s).';
     if (!values.ageCategory) found.ageCategory = 'Choose an age category.';
+    if (!EMPLOYEE_ID_PATTERN.test(values.employeeId.trim())) {
+      found.employeeId = 'Enter the employee ID: 5 to 10 digits (0-9).';
+    }
     if (confirming && !confirmReason.trim()) {
       found.duplicateConfirmationReason = 'Explain why this is a different person.';
     }
@@ -96,6 +103,7 @@ export function AddPersonForm() {
       legalFamilyName: optionalText(values.legalFamilyName),
       preferredName: optionalText(values.preferredName),
       ageCategory: values.ageCategory,
+      employeeId: values.employeeId.trim(),
       workEmail: optionalText(values.workEmail),
       workPhone: optionalText(values.workPhone),
       ...(confirming && duplicate?.duplicateConfirmationToken
@@ -228,6 +236,18 @@ export function AddPersonForm() {
                 autoComplete="off"
                 error={fieldErrors.preferredName ?? null}
                 onChange={(e) => set('preferredName', e.target.value)}
+              />
+              <Field
+                label="Employee ID (required)"
+                name="employeeId"
+                hint="5 to 10 digits, kept exactly as typed (leading zeros too). Permanent: also used with a private PIN at the attendance kiosk, and never reused. Only an Owner can correct it later."
+                value={values.employeeId}
+                inputMode="numeric"
+                maxLength={10}
+                autoComplete="off"
+                required
+                error={fieldErrors.employeeId ?? null}
+                onChange={(e) => set('employeeId', e.target.value)}
               />
             </div>
 

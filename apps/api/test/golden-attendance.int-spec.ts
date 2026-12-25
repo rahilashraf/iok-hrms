@@ -210,10 +210,8 @@ function goldenWorld(clock: ManualClock, effectiveFrom: string) {
         })
       ).id;
     }
-    const identity = ok(
-      await call(o)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }),
-      200,
-      (v) => attendanceIdentitySchema.parse(v),
+    const identity = ok(await call(o)('get', `/attendance/identities?personId=${id}`), 200, (v) =>
+      attendanceIdentitySchema.parse(v),
     );
     const pin = ok(
       await call(o)(

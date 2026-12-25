@@ -923,7 +923,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E6: who links accounts and edits protected details;
   - E7: parallel records;
   - E8: TF6 for a first deployment with no production backup;
-  - E9: the attendance number as the MVP employee number;
+  - E9: the attendance number as the MVP employee number (**closed 2026-12-25**, §0an);
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
@@ -963,6 +963,17 @@ After PR #73 merged (main `97dc268`), the Owner authorized one narrowly scoped r
   - no shared or persistent database resets; no manual GitHub Actions runs;
   - PR #50 unchanged; no other remediation PR started; Phase 5 not begun; personal-device clock-in/out deferred;
   - no pilot or production readiness declared; no merge without separate Owner authorization.
+
+## 0an. Employee ID (ID-1 to ID-5): DECIDED AND AUTHORIZED (2026-12-25)
+
+After PR #81 merged (main `862d443`), the Owner approved decisions ID-1 to ID-5 (DECISIONS.md, "Employee ID decisions") and authorized one narrowly scoped implementation PR.
+
+- **E9 is closed.** The attendance number is the permanent employee ID; there is no second identifier and no separate HR number. Payroll identifiers remain a Phase 6 decision.
+- **Implemented:** 5–10 digit manual IDs required at profile creation, reserved atomically with the profile; zero-equivalence and permanent retirement enforced by the database; Owner-only correction with reason, audit and history; directory column, exact-ID search and a "no employee ID" filter; kiosk keypad of 5–10 digits with an explicit Next key; the separate "assign attendance number" route removed. Record and remediation procedure: EMPLOYEE-ID.md.
+- **Migration:** existing 5-digit numbers, PINs, reservations (live and retired) and attendance history are kept unchanged; the migration refuses to run if existing values would collide when compared without leading zeros.
+- **Not changed:** attendance eligibility (an ID without a PIN is not kiosk-eligible; an ID gives no assignment or policy), permissions other than the new correction rule, PIN rules other than the ID-repetition check, and payroll.
+- **Open questions for the Owner:** EMPLOYEE-ID.md §9.
+- **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no merge without separate Owner authorization; every gate's status.
 
 ## 1. Decisions
 

@@ -103,11 +103,6 @@ export function verifyP256(spki: Buffer, data: string, signature: string): boole
   }
 }
 
-/** A random attendance number candidate (five digits, leading zeros kept). */
-export function randomAttendanceNumber(): string {
-  return String(randomInt(100_000)).padStart(5, '0');
-}
-
 /** A random six-digit PIN that is not trivial (P4-D4), from `crypto.randomInt`. */
 export function generatePin(attendanceNumber: string): string {
   for (;;) {

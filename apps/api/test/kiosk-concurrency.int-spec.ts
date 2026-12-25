@@ -17,6 +17,7 @@ import { KioskIdentifyService } from '../src/kiosk/kiosk-identify.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig, TEST_KIOSK_PIN_PEPPER } from './helpers.js';
 import { type Actor, actorWith } from './support/access.js';
+import { legacyPerson } from './support/employee-ids.js';
 import { signIn } from './support/identity.js';
 import { enrollRequest, newKioskKey, TestKiosk } from './support/kiosk.js';
 import { connect } from './support/schedule-sql.js';
@@ -109,8 +110,7 @@ describe('kiosk authentication concurrency (PostgreSQL)', () => {
       startDate: d(-60),
     });
     const identity = attendanceIdentitySchema.parse(
-      (await call(owner)('post', `/attendance/identities/${id}/number`, { reason: 'Synthetic' }))
-        .body,
+      (await call(owner)('get', `/attendance/identities?personId=${id}`)).body,
     );
     const pin = issuePinResponseSchema.parse(
       (
@@ -409,19 +409,27 @@ describe('kiosk authentication concurrency (PostgreSQL)', () => {
     expect((await Promise.all([attempt(), attempt()])).sort()).toEqual(['ok', 'refused']);
   });
 
-  it('two Persons racing for one attendance number: exactly one gets it', async () => {
-    const [a, b] = [await w.person(owner), await w.person(owner)];
-    const [ra, rb] = await Promise.all([
-      call(owner)('post', `/attendance/identities/${a}/number`, {
-        reason: 'Race',
-        attendanceNumber: '55555',
-      }).then((r) => r),
-      call(owner)('post', `/attendance/identities/${b}/number`, {
-        reason: 'Race',
-        attendanceNumber: '55555',
-      }).then((r) => r),
-    ]);
-    expect([ra.status, rb.status].sort()).toEqual([200, 409]);
+  it('two Persons racing for one employee ID (or a zero-equivalent one): exactly one gets it', async () => {
+    const [a, b, c, d] = [
+      await legacyPerson(prisma),
+      await legacyPerson(prisma),
+      await legacyPerson(prisma),
+      await legacyPerson(prisma),
+    ];
+    const assign = (person: string, employeeId: string) =>
+      call(owner)('post', `/people/${person}/employee-id`, {
+        employeeId,
+        version: 1,
+        reason: 'Race (synthetic)',
+      }).then((r) => r);
+    const same = await Promise.all([assign(a, '55555'), assign(b, '55555')]);
+    expect(same.map((r) => r.status).sort()).toEqual([200, 409]);
+    const zero = await Promise.all([assign(c, '0066666'), assign(d, '66666')]);
+    expect(zero.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(
+      await prisma.$queryRaw`SELECT count(*)::int AS n FROM attendance_number_reservations
+                             WHERE ltrim(attendance_number, '0') IN ('55555', '66666')`,
+    ).toEqual([{ n: 2 }]);
   });
 
   it('leaves the invariant view empty', async () => {

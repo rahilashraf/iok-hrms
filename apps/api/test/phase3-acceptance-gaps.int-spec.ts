@@ -43,6 +43,7 @@ import {
 import { createScratchDatabase } from './support/scratch-database.js';
 import { timetableClient } from './support/timetable.js';
 import { addDays, torontoToday } from './support/work.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Phase 3 acceptance (Batch 3.8): targeted tests for the acceptance scenarios whose evidence
@@ -101,6 +102,7 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
   async function person(ageCategory: 'KNOWN_ADULT' | 'KNOWN_MINOR' = 'KNOWN_ADULT') {
     const res = s.ok(
       await s.call(owner, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: `Synthetic ${uniq()}`,
         legalFamilyName: `Gap ${uniq()}`,
         ageCategory,
@@ -2340,6 +2342,7 @@ describe('Phase 3 acceptance gaps (PostgreSQL)', () => {
       const p = (
         x.ok(
           await x.call(soleOwner, 'post', '/people', {
+            employeeId: nextEmployeeId(),
             legalGivenNames: `Synthetic ${uniq()}`,
             legalFamilyName: `Solo ${uniq()}`,
             ageCategory: 'KNOWN_ADULT',

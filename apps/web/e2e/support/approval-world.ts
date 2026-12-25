@@ -6,7 +6,7 @@ import {
   drainDerivation,
   manualEvent,
 } from './attendance-world';
-import { createAccount, enrollViaApi, tag, TestAuthenticator } from './fixtures';
+import { createAccount, enrollViaApi, tag, TestAuthenticator, nextEmployeeId } from './fixtures';
 import { at, workerEvents } from './review-world';
 import { publish } from './schedule-world';
 import { addDays, call, customRole, insertGrant, type Signed, today } from './scoped-world';
@@ -84,6 +84,7 @@ async function person(
 ): Promise<ApprovalPerson> {
   const family = `Appr${letters()}`;
   const p = await call<{ id: string }>(w.owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: given,
     legalFamilyName: family,
     ageCategory,

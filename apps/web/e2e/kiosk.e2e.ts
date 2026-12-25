@@ -15,7 +15,7 @@ import {
  * Phase 4, Batch 4.7A: the attendance kiosk against the real API and the production build of the
  * web app, through the same-origin forwarder. One synthetic tablet (a browser context whose
  * IndexedDB holds the device key) is enrolled once and used by the tests in order. Synthetic
- * Person, generated attendance number, server-generated PIN, test device only.
+ * Person, synthetic 7-digit employee ID, server-generated PIN, test device only.
  *
  * Viewports: Samsung Galaxy Tab class tablets in CSS pixels, portrait 800×1280 and landscape
  * 1280×800 (FRONTEND-AND-UX §4.4).
@@ -79,7 +79,7 @@ async function typeDigits(digits: string) {
 }
 
 async function signIn(pin = world.pin) {
-  await expect(page.getByText('Enter your attendance number')).toBeVisible();
+  await expect(page.getByText('Enter your employee ID')).toBeVisible();
   await typeDigits(world.attendanceNumber);
   await tap('Next');
   await expect(page.getByText('Enter your PIN')).toBeVisible();
@@ -96,7 +96,7 @@ async function identifyAndConfirm() {
 }
 
 async function backToPad() {
-  await expect(page.getByText('Enter your attendance number')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Enter your employee ID')).toBeVisible({ timeout: 10_000 });
 }
 
 test('an unregistered tablet shows enrollment only; a wrong code is refused', async () => {
@@ -171,7 +171,7 @@ test('a wrong PIN gets the generic message and the PIN is never shown', async ()
   await expect(page.getByRole('img', { name: '6 of 6 digits entered' })).toBeVisible();
   await tap('OK');
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
-    'Number or PIN not recognised.',
+    'Employee ID or PIN not recognised.',
   );
   await backToPad();
 });

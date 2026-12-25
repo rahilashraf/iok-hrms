@@ -21,6 +21,8 @@ import {
   type PersonHistoryResponse,
   type PersonLifecycleRequest,
   personLifecycleRequestSchema,
+  type SetEmployeeIdRequest,
+  setEmployeeIdRequestSchema,
   type PersonLifecycleResponse,
   type PersonListQuery,
   personListQuerySchema,
@@ -120,6 +122,18 @@ export class PeopleController {
     @ValidatedBody(ageReclassificationRequestSchema) body: AgeReclassificationRequest,
   ): Promise<PersonDetail> {
     return this.people.reclassify(auth, p.id, body);
+  }
+
+  /** Owner decisions ID-2, ID-3: assign a missing employee ID; an Owner corrects one. */
+  @Post(':id/employee-id')
+  @HttpCode(200)
+  @RequirePermissions('workforce.manage')
+  setEmployeeId(
+    @CurrentAuth() auth: AuthContext,
+    @ValidatedParams(idParamsSchema) p: Id,
+    @ValidatedBody(setEmployeeIdRequestSchema) body: SetEmployeeIdRequest,
+  ): Promise<PersonDetail> {
+    return this.people.setEmployeeId(auth, p.id, body);
   }
 
   @Post(':id/deactivate')

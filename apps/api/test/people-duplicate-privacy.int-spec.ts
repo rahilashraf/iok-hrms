@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Privacy of `409 POSSIBLE_DUPLICATE` when a match is age-protected (KNOWN_MINOR or UNKNOWN)
@@ -63,6 +64,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
     const marker = letters();
     const phoneDigits = `613555${String(Math.floor(Math.random() * 10_000)).padStart(4, '0')}`;
     const body = {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       preferredName: `Pref${marker}`,
@@ -137,6 +139,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
       const hidden = await hiddenPerson(category, family);
       // The caller types a different given name, so a name match proves nothing from input.
       const res = await call(admin, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Ruqayya',
         legalFamilyName: family,
         ageCategory: 'KNOWN_ADULT',
@@ -155,6 +158,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
   it('a match by work email alone reveals no hidden name, phone or category', async () => {
     const hidden = await hiddenPerson('KNOWN_MINOR', `Mail${letters()}`);
     const res = await call(admin, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Different',
       legalFamilyName: `Other${letters()}`,
       ageCategory: 'KNOWN_ADULT',
@@ -170,6 +174,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
   it('with visible and hidden matches together, only the visible one is listed, and no token', async () => {
     const family = `Mix${letters()}`;
     const visible = await call(owner, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
@@ -178,12 +183,14 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
     // The protected match is confirmed as distinct by someone allowed to see both.
     const sgDup = duplicateOf(
       await call(safeguardManager, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Ruqayya',
         legalFamilyName: family,
         ageCategory: 'UNKNOWN',
       }),
     );
     const hiddenRes = await call(safeguardManager, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'UNKNOWN',
@@ -194,6 +201,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
     const hiddenId = personCreatedResponseSchema.parse(hiddenRes.body).id;
 
     const res = await call(admin, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
@@ -209,11 +217,13 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
     const family = `Retry${letters()}`;
     // 1. Only a visible adult exists: the Admin gets a genuine token.
     await call(owner, 'post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
     }).expect(201);
     const body = {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',
@@ -263,6 +273,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
     const candidate = personCreatedResponseSchema.parse(
       (
         await call(owner, 'post', '/people', {
+          employeeId: nextEmployeeId(),
           legalGivenNames: 'Ruqayya',
           legalFamilyName: family,
           ageCategory: 'KNOWN_ADULT',
@@ -270,6 +281,7 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
       ).body,
     );
     const body = {
+      employeeId: nextEmployeeId(),
       legalGivenNames: 'Ruqayya',
       legalFamilyName: family,
       ageCategory: 'KNOWN_ADULT',

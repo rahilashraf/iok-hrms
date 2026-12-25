@@ -1,8 +1,6 @@
 'use client';
 
 import {
-  ATTENDANCE_NUMBER_PATTERN,
-  type AttendanceIdentity,
   attendanceIdentitySchema,
   issuePinResponseSchema,
   KIOSK_ROUTES,
@@ -57,7 +55,7 @@ export function PinSearch() {
     <div className="space-y-5">
       <PageHeading
         title="Kiosk PINs"
-        description="Attendance numbers and kiosk PINs. Find a person, then manage their number and PIN. PINs are never shown after they are issued."
+        description="Kiosk PINs. Find a person, then manage the PIN they use with their employee ID. PINs are never shown after they are issued."
       />
       <Card>
         <CardBody>
@@ -73,7 +71,7 @@ export function PinSearch() {
             <div className="min-w-0 flex-1">
               <Field
                 label="Find a person"
-                hint="Search by name. Only people within your access are listed."
+                hint="Search by name or exact employee ID. Only people within your access are listed."
                 maxLength={100}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
@@ -100,6 +98,11 @@ export function PinSearch() {
                 className="flex min-h-11 items-center rounded-card border border-line bg-surface px-4 py-2 font-medium break-words text-brand-700 hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-focus"
               >
                 {p.displayName}
+                {p.employeeId ? (
+                  <span className="ml-2 font-mono text-sm font-normal text-ink-muted">
+                    {p.employeeId}
+                  </span>
+                ) : null}
               </Link>
             </li>
           ))}
@@ -116,7 +119,7 @@ export function PinSearch() {
   );
 }
 
-type Op = 'number' | 'pin' | 'unlock' | 'suspend' | 'restore';
+type Op = 'pin' | 'unlock' | 'suspend' | 'restore';
 
 const SIMPLE: Record<
   'unlock' | 'suspend' | 'restore',
@@ -146,13 +149,14 @@ const SIMPLE: Record<
 };
 
 /**
- * One Person's attendance number and PIN (API-CONTRACTS §4; P4-D4, P4-O1). The PIN itself is
+ * One Person's kiosk PIN, used with their employee ID (API-CONTRACTS §4; P4-D4, P4-O1; ID-1). The PIN itself is
  * never read back: only whether one is set, how and when. A new PIN is shown once.
  *
  * The API decides every change (4.2-Q3): `attendance.manage_pins` covering every current
  * assignment of the Person, or organization-wide; age-protected Persons also need
  * `workforce.read_minors`; never for oneself (`SELF_ENTRY`); MFA. A Person the caller may not see
- * is answered like a missing one.
+ * is answered like a missing one. The employee ID is shown read-only: it is assigned on the
+ * workforce profile and never changed by a PIN operation.
  */
 export function PinPerson({ personId }: { personId: string }) {
   const person = useApiQuery(`/people/${personId}`, personDetailSchema);
@@ -191,7 +195,7 @@ export function PinPerson({ personId }: { personId: string }) {
     <div className="space-y-5">
       <PageHeading
         title={`Kiosk PIN: ${name}`}
-        description="The attendance number and PIN this person uses at kiosks."
+        description="The employee ID and PIN this person uses at kiosks."
       />
       {notice ? (
         <Alert tone="success" title={notice}>
@@ -205,7 +209,7 @@ export function PinPerson({ personId }: { personId: string }) {
         <CardBody>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
             <div>
-              <dt className="text-ink-muted">Attendance number</dt>
+              <dt className="text-ink-muted">Employee ID</dt>
               <dd className="mt-0.5 font-mono">{summary.number}</dd>
             </div>
             <div>
@@ -249,13 +253,6 @@ export function PinPerson({ personId }: { personId: string }) {
         </CardBody>
       </Card>
       <div className="flex flex-wrap gap-2">
-        <Button
-          variant="secondary"
-          icon={<KeyRound aria-hidden className="size-4" />}
-          onClick={() => setOp('number')}
-        >
-          {ops.number === 'ASSIGN' ? 'Assign a number' : 'Change the number'}
-        </Button>
         {ops.pin ? (
           <Button icon={<KeyRound aria-hidden className="size-4" />} onClick={() => setOp('pin')}>
             {ops.pin === 'ISSUE' ? 'Issue a PIN' : 'Reset the PIN'}
@@ -292,7 +289,11 @@ export function PinPerson({ personId }: { personId: string }) {
       {!ops.pin ? (
         <p className="text-sm text-ink-muted">
           <Lock aria-hidden className="mr-1 inline size-4" />A PIN can be issued once the person has
-          an attendance number.
+          an employee ID. Someone who manages workforce profiles assigns it on the{' '}
+          <Link href={`/workforce/people/${personId}`} className="underline">
+            person’s profile
+          </Link>
+          .
         </p>
       ) : null}
       <p className="text-sm text-ink-muted">
@@ -300,16 +301,6 @@ export function PinPerson({ personId }: { personId: string }) {
         every current assignment, or organization-wide. You cannot manage your own PIN here.
       </p>
 
-      {op === 'number' ? (
-        <NumberDialog
-          personId={personId}
-          name={name}
-          identity={id}
-          onClose={() => setOp(null)}
-          onSaved={() => done(ops.number === 'ASSIGN' ? 'Number assigned.' : 'Number changed.')}
-          onReload={reload}
-        />
-      ) : null}
       {op === 'pin' ? (
         <IssuePinDialog
           personId={personId}
@@ -332,96 +323,6 @@ export function PinPerson({ personId }: { personId: string }) {
         />
       ) : null}
     </div>
-  );
-}
-
-function NumberDialog({
-  personId,
-  name,
-  identity,
-  onClose,
-  onSaved,
-  onReload,
-}: {
-  personId: string;
-  name: string;
-  identity: AttendanceIdentity;
-  onClose: () => void;
-  onSaved: () => void;
-  onReload: () => void;
-}) {
-  const { csrfToken } = useSession();
-  const action = useAction();
-  const [number, setNumber] = useState('');
-  const [reason, setReason] = useState('');
-  const [problems, setProblems] = useState<Record<string, string | null>>({});
-  const change = identity.attendanceNumber !== null;
-  const locked = action.busy || outcomeUnknown(action.error);
-
-  const submit = async () => {
-    if (outcomeUnknown(action.error)) return;
-    const n = number.trim();
-    const p = {
-      number: n && !ATTENDANCE_NUMBER_PATTERN.test(n) ? 'Enter five digits, or leave blank.' : null,
-      reason: policyReasonProblem(reason),
-    };
-    setProblems(p);
-    if (Object.values(p).some(Boolean)) return;
-    const res = await action.run(() =>
-      apiRequest(KIOSK_ROUTES.identityNumber(personId), {
-        method: 'POST',
-        csrfToken,
-        body: {
-          reason: reason.trim(),
-          ...(n ? { attendanceNumber: n } : {}),
-          ...(change && identity.version !== null ? { version: identity.version } : {}),
-        },
-        schema: attendanceIdentitySchema,
-      }),
-    );
-    if (res) onSaved();
-  };
-
-  return (
-    <FormDialog
-      open
-      title={change ? 'Change the attendance number' : 'Assign an attendance number'}
-      description={
-        change
-          ? `${name}. The current number is retired for good and stops working at once. The PIN, suspension and lockouts stay as they are.`
-          : `${name}. The person types this number at the kiosk before their PIN.`
-      }
-      submitLabel={change ? 'Change' : 'Assign'}
-      busy={action.busy}
-      error={null}
-      notice={
-        action.error ? (
-          <KioskError
-            error={action.error}
-            kind="versioned"
-            refreshLabel="Reload"
-            onRefresh={onReload}
-          />
-        ) : null
-      }
-      onClose={() => {
-        if (!action.busy) onClose();
-      }}
-      onSubmit={() => void submit()}
-    >
-      <Field
-        label="Number (optional)"
-        hint="Five digits. Leave blank for a random unused number (recommended)."
-        inputMode="numeric"
-        autoComplete="off"
-        maxLength={5}
-        value={number}
-        disabled={locked}
-        error={problems.number ?? undefined}
-        onChange={(e) => setNumber(e.target.value)}
-      />
-      <PolicyReason value={reason} onChange={setReason} error={problems.reason} disabled={locked} />
-    </FormDialog>
   );
 }
 

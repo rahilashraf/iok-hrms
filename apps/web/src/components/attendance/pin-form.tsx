@@ -126,7 +126,7 @@ export function KioskPinForm() {
     <div className="space-y-5">
       <PageHeading
         title="Kiosk PIN"
-        description="Set or change the 6-digit PIN you use with your attendance number at an attendance kiosk."
+        description="Set or change the 6-digit PIN you use with your employee ID at an attendance kiosk."
       />
       <Card>
         <CardHeader
@@ -137,7 +137,7 @@ export function KioskPinForm() {
           <form noValidate onSubmit={(e) => void submit(e)} className="max-w-md space-y-4">
             {done ? (
               <Alert tone="success" title="Your kiosk PIN was changed">
-                Use it with attendance number {done.attendanceNumber}. Changed{' '}
+                Use it with employee ID {done.attendanceNumber}. Changed{' '}
                 {formatDateTime(done.pinSetAt)}.
               </Alert>
             ) : null}
@@ -147,7 +147,7 @@ export function KioskPinForm() {
                 <li>Exactly 6 digits.</li>
                 <li>Not one digit repeated (like 111111).</li>
                 <li>Not a run of digits (like 123456 or 654321).</li>
-                <li>Must not contain your attendance number.</li>
+                <li>Must not repeat your employee ID.</li>
                 <li>Do not share your PIN. Staff will never ask for it.</li>
               </ul>
             </Alert>
@@ -213,15 +213,16 @@ function PinError({ error }: { error: ApiError }) {
   }
   if (error.code === 'ATTENDANCE_NUMBER_REQUIRED') {
     return (
-      <Alert tone="warning" title="No attendance number yet">
-        You need an attendance number before you can set a PIN. Ask an administrator to assign one.
+      <Alert tone="warning" title="No employee ID yet">
+        You need an employee ID before you can set a PIN. Ask someone who manages workforce profiles
+        to assign one.
       </Alert>
     );
   }
   if (error.code === 'NOT_FOUND') {
     return (
       <Alert tone="warning" title="No attendance record to update">
-        {error.detail} Ask an administrator to link your account and assign an attendance number.
+        {error.detail} Ask an administrator to link your account and assign an employee ID.
       </Alert>
     );
   }

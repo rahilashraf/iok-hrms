@@ -285,9 +285,7 @@ describe('correction-request acceptance (PostgreSQL)', () => {
   const KIOSK_BOUNDARY = -8;
   async function kioskSessionSetup() {
     const e = await employee([programs.school, programs.kioskOnly]);
-    const numbered = await call(owner)('post', `/attendance/identities/${e.id}/number`, {
-      reason: 'Synthetic',
-    });
+    const numbered = await call(owner)('get', `/attendance/identities?personId=${e.id}`);
     expect({ status: numbered.status, body: numbered.text.slice(0, 500) }).toMatchObject({
       status: 200,
     });

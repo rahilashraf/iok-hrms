@@ -6,7 +6,7 @@ import {
   drainDerivation,
   manualEvent,
 } from './attendance-world';
-import { createAccount, enrollViaApi, tag, TestAuthenticator } from './fixtures';
+import { createAccount, enrollViaApi, tag, TestAuthenticator, nextEmployeeId } from './fixtures';
 import { at } from './review-world';
 import { publish } from './schedule-world';
 import { bindSyntheticTimedPolicy } from './timed-policy';
@@ -63,6 +63,7 @@ async function adult(
 ): Promise<{ id: string; name: string; assignmentId: string }> {
   const family = `Daily${letters()}`;
   const person = await call<{ id: string }>(w.owner, 'POST', '/people', {
+    employeeId: await nextEmployeeId(),
     legalGivenNames: given,
     legalFamilyName: family,
     ageCategory: 'KNOWN_ADULT',

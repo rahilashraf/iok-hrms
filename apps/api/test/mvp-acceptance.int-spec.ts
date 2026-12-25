@@ -38,6 +38,7 @@ import { withPreviewToken } from './support/publication.js';
 import { scheduleClient } from './support/schedules.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
 import { addDays } from './support/work.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * MVP chain acceptance (docs/phase-4/MVP-ACCEPTANCE-AND-GATE-PLAN.md §4, PR-1): one deterministic
@@ -160,6 +161,7 @@ describe('MVP chain acceptance: Person to timesheet (PostgreSQL)', () => {
   }
   async function person(given: string): Promise<string> {
     const res = await call(owner)('post', '/people', {
+      employeeId: nextEmployeeId(),
       legalGivenNames: given,
       legalFamilyName: `Chain${t.letters()}`,
       ageCategory: 'KNOWN_ADULT',
@@ -196,9 +198,7 @@ describe('MVP chain acceptance: Person to timesheet (PostgreSQL)', () => {
   }
   async function issueCredential(personId: string): Promise<{ number: string; pin: string }> {
     const identity = ok(
-      await call(owner)('post', `/attendance/identities/${personId}/number`, {
-        reason: 'Synthetic onboarding',
-      }),
+      await call(owner)('get', `/attendance/identities?personId=${personId}`),
       200,
       (v) => attendanceIdentitySchema.parse(v),
     );

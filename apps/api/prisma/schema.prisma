@@ -2613,9 +2613,11 @@ model KioskNonce {
   @@map("kiosk_nonces")
 }
 
-/// Every attendance number ever given (4.2-Q4: never reassigned).
+/// Every employee ID (attendance number) ever given: 5-10 digits, never reassigned (4.2-Q4,
+/// ID-1 to ID-5). The migration adds a unique index on the zero-stripped value (ID-4), which
+/// Prisma cannot express.
 model AttendanceNumberReservation {
-  attendanceNumber String    @id @map("attendance_number") @db.Char(5)
+  attendanceNumber String    @id @map("attendance_number") @db.VarChar(10)
   personId         String    @map("person_id") @db.Uuid
   reservedAt       DateTime  @default(now()) @map("reserved_at") @db.Timestamptz(3)
   retiredAt        DateTime? @map("retired_at") @db.Timestamptz(3)
@@ -2631,7 +2633,7 @@ model AttendanceNumberReservation {
 /// One attendance identity per Person: number and peppered Argon2id PIN hash (never the PIN).
 model AttendanceIdentity {
   personId         String               @id @map("person_id") @db.Uuid
-  attendanceNumber String               @unique(map: "attendance_identities_number_key") @map("attendance_number") @db.Char(5)
+  attendanceNumber String               @unique(map: "attendance_identities_number_key") @map("attendance_number") @db.VarChar(10)
   pinHash          String?              @map("pin_hash")
   pinPepperVersion Int?                 @map("pin_pepper_version") @db.SmallInt
   pinVersion       Int                  @default(0) @map("pin_version")

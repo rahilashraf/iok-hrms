@@ -14,6 +14,7 @@ import {
   kioskDeviceListResponseSchema,
   kioskDeviceSchema,
   kioskIdentifyResponseSchema,
+  personDetailSchema,
   problemDetailsSchema,
   reEnrollKioskResponseSchema,
 } from '@iok/contracts';
@@ -39,6 +40,7 @@ import {
   TestKiosk,
   webSign,
 } from './support/kiosk.js';
+import { legacyPerson, nextEmployeeId } from './support/employee-ids.js';
 import { linkClient } from './support/link.js';
 import { connect } from './support/schedule-sql.js';
 import { createScratchDatabase, type ScratchDatabase } from './support/scratch-database.js';
@@ -162,9 +164,17 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
   }
   async function person(
     programIds: string[],
-    opts: { age?: 'KNOWN_ADULT' | 'KNOWN_MINOR'; start?: string; end?: string } = {},
+    opts: {
+      age?: 'KNOWN_ADULT' | 'KNOWN_MINOR';
+      start?: string;
+      end?: string;
+      /** A profile from before employee IDs (no ID yet; EMPLOYEE-ID.md remediation). */
+      legacy?: boolean;
+    } = {},
   ): Promise<string> {
-    const id = await w.person(owner, opts.age ?? 'KNOWN_ADULT');
+    const id = opts.legacy
+      ? await legacyPerson(prisma, opts.age ?? 'KNOWN_ADULT')
+      : await w.person(owner, opts.age ?? 'KNOWN_ADULT');
     if (programIds.length === 0) return id;
     const eng = await w.engagement(owner, id, {
       kind: opts.age === 'KNOWN_MINOR' ? 'VOLUNTEER' : 'EMPLOYMENT',
@@ -217,9 +227,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
   /** Number + random PIN for a Person (owner, organization-wide). */
   async function credential(personId: string): Promise<{ number: string; pin: string }> {
     const identity = ok(
-      await call(owner)('post', `/attendance/identities/${personId}/number`, {
-        reason: 'Synthetic',
-      }),
+      await call(owner)('get', `/attendance/identities?personId=${personId}`),
       200,
       (v) => attendanceIdentitySchema.parse(v),
     );
@@ -272,7 +280,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
     P.future = await person([programs.school], { start: d(6) });
     P.unassigned = await person([]);
     P.hifdhOnly = await person([programs.hifdh]);
-    P.self = await person([programs.school]);
+    P.self = await person([programs.school], { legacy: true });
     // Owner's account is linked to a Person so notices can be delivered (notifications are
     // addressed to Persons).
     const ownerPerson = await person([]);
@@ -1223,19 +1231,21 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
             (v) => v,
           );
         } else {
-          const id = ok(
-            await call(owner)('get', `/attendance/identities?personId=${personId}`),
-            200,
-            (v) => attendanceIdentitySchema.parse(v),
+          // ID-2: an Owner corrects the employee ID (the PIN is kept, open interactions end).
+          const profile = ok(await call(owner)('get', `/people/${personId}`), 200, (v) =>
+            personDetailSchema.parse(v),
           );
+          const next = nextEmployeeId();
           cred.number = ok(
-            await call(owner)('post', `/attendance/identities/${personId}/number`, {
-              reason: 'Change',
-              version: id.version,
+            await call(owner)('post', `/people/${personId}/employee-id`, {
+              employeeId: next,
+              version: profile.version,
+              reason: 'Correction (synthetic)',
             }),
             200,
-            (v) => attendanceIdentitySchema.parse(v),
-          ).attendanceNumber as string;
+            (v) => personDetailSchema.parse(v),
+          ).employeeId as string;
+          expect(cred.number).toBe(next);
         }
         await expect(
           prisma.$transaction(async (tx) =>
@@ -1515,85 +1525,54 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
 
   // =============================================================================================
   describe('identities and PINs (P4-D3, P4-D4, 4.2-Q3, 4.2-Q4)', () => {
-    it('assigns random or chosen five-digit numbers; never reuses a retired number', async () => {
+    it('the employee ID is the attendance number: chosen at creation, never changed by PIN operations (ID-1)', async () => {
       const a = await person([programs.school]);
-      const random = ok(
-        await call(owner)('post', `/attendance/identities/${a}/number`, { reason: 'Synthetic' }),
+      const before = ok(
+        await call(owner)('get', `/attendance/identities?personId=${a}`),
         200,
         (v) => attendanceIdentitySchema.parse(v),
       );
-      expect(random.attendanceNumber).toMatch(/^[0-9]{5}$/);
-      const b = await person([programs.school]);
-      const chosen = ok(
-        await call(owner)('post', `/attendance/identities/${b}/number`, {
-          reason: 'Synthetic',
-          attendanceNumber: '00042',
-        }),
-        200,
-        (v) => attendanceIdentitySchema.parse(v),
+      const profile = ok(await call(owner)('get', `/people/${a}`), 200, (v) =>
+        personDetailSchema.parse(v),
       );
-      expect(chosen.attendanceNumber).toBe('00042');
-      const c = await person([programs.school]);
-      problem(
-        await call(owner)('post', `/attendance/identities/${c}/number`, {
-          reason: 'Synthetic',
-          attendanceNumber: '00042',
-        }),
-        409,
-        'ATTENDANCE_NUMBER_UNAVAILABLE',
-      );
-      // Change b's number; 00042 is retired and can't come back, even to b.
-      const changed = ok(
-        await call(owner)('post', `/attendance/identities/${b}/number`, {
-          reason: 'Change',
-          version: chosen.version,
-          attendanceNumber: '00043',
-        }),
-        200,
-        (v) => attendanceIdentitySchema.parse(v),
-      );
-      problem(
-        await call(owner)('post', `/attendance/identities/${b}/number`, {
-          reason: 'Back',
-          version: changed.version,
-          attendanceNumber: '00042',
-        }),
-        409,
-        'ATTENDANCE_NUMBER_UNAVAILABLE',
-      );
-      problem(
-        await call(owner)('post', `/attendance/identities/${c}/number`, {
-          reason: 'x',
-          attendanceNumber: '00042',
-        }),
-        409,
-        'ATTENDANCE_NUMBER_UNAVAILABLE',
-      );
-      // Stale version.
-      problem(
-        await call(owner)('post', `/attendance/identities/${b}/number`, {
-          reason: 'x',
-          version: chosen.version,
-        }),
-        409,
-        'CONFLICT',
-      );
+      expect(before.attendanceNumber).toMatch(/^[0-9]{5,10}$/);
+      expect(profile.employeeId).toBe(before.attendanceNumber);
+      // A new identity has no PIN (never kiosk-usable by itself).
+      expect(before).toMatchObject({ pinSet: false, pinSetAt: null });
+      // The kiosk number route is gone: the ID is managed on the profile only.
+      expect(
+        (await call(owner)('post', `/attendance/identities/${a}/number`, { reason: 'x' })).status,
+      ).toBe(404);
+      // Issue, reset, suspend, restore and unlock: the ID never changes.
+      for (const step of ['pin', 'pin', 'suspend', 'restore', 'unlock'] as const) {
+        ok(
+          await call(owner)(
+            'post',
+            `/attendance/identities/${a}/${step}`,
+            { reason: 'Synthetic' },
+            step === 'pin' ? randomUUID() : undefined,
+          ),
+          200,
+          (v) => v,
+        );
+        const now = ok(await call(owner)('get', `/attendance/identities?personId=${a}`), 200, (v) =>
+          attendanceIdentitySchema.parse(v),
+        );
+        expect(now.attendanceNumber).toBe(before.attendanceNumber);
+      }
       // Database: reservations are permanent.
+      const number = before.attendanceNumber as string;
       await expect(
-        prisma.$executeRaw`DELETE FROM attendance_number_reservations WHERE attendance_number = '00042'`,
+        prisma.$executeRaw`DELETE FROM attendance_number_reservations WHERE attendance_number = ${number}`,
       ).rejects.toThrow();
       await expect(
-        prisma.$executeRaw`UPDATE attendance_number_reservations SET retired_at = NULL WHERE attendance_number = '00042'`,
+        prisma.$executeRaw`UPDATE attendance_number_reservations SET attendance_number = '99999' WHERE attendance_number = ${number}`,
       ).rejects.toThrow(/permanent/);
     });
 
     it('issues a random PIN once (never stored or replayed) and stores a peppered Argon2id hash', async () => {
       const a = await person([programs.school]);
-      ok(
-        await call(owner)('post', `/attendance/identities/${a}/number`, { reason: 'Synthetic' }),
-        200,
-        (v) => v,
-      );
+      ok(await call(owner)('get', `/attendance/identities?personId=${a}`), 200, (v) => v);
       const key = randomUUID();
       const issued = ok(
         await call(owner)(
@@ -1629,11 +1608,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
 
     it('a program PIN manager covers single-program Persons only; multi-program and others need more', async () => {
       const school = await person([programs.school]);
-      ok(
-        await call(pinManager)('post', `/attendance/identities/${school}/number`, { reason: 'x' }),
-        200,
-        (v) => v,
-      );
+      ok(await call(pinManager)('get', `/attendance/identities?personId=${school}`), 200, (v) => v);
       ok(
         await call(pinManager)(
           'post',
@@ -1667,9 +1642,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         'NOT_FOUND',
       );
       problem(
-        await call(pinManager)('post', `/attendance/identities/${P.unassigned}/number`, {
-          reason: 'x',
-        }),
+        await call(pinManager)('get', `/attendance/identities?personId=${P.unassigned}`),
         404,
         'NOT_FOUND',
       );
@@ -1775,10 +1748,16 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         409,
         'ATTENDANCE_NUMBER_REQUIRED',
       );
+      // Remediation (EMPLOYEE-ID.md): someone who manages profiles assigns the missing ID.
+      const selfProfile = ok(await call(owner)('get', `/people/${P.self}`), 200, (v) =>
+        personDetailSchema.parse(v),
+      );
+      expect(selfProfile.employeeId).toBeNull();
       ok(
-        await call(owner)('post', `/attendance/identities/${P.self}/number`, {
-          reason: 'x',
-          attendanceNumber: '12345',
+        await call(owner)('post', `/people/${P.self}/employee-id`, {
+          employeeId: '12345',
+          version: selfProfile.version,
+          reason: 'Remediation (synthetic)',
         }),
         200,
         (v) => v,
@@ -1836,11 +1815,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       expect(res.text).not.toContain('582914');
       // Duplicate PIN values across Persons are allowed.
       const other = await person([programs.school]);
-      ok(
-        await call(owner)('post', `/attendance/identities/${other}/number`, { reason: 'x' }),
-        200,
-        (v) => v,
-      );
+      ok(await call(owner)('get', `/attendance/identities?personId=${other}`), 200, (v) => v);
       const k = await enrolledKiosk();
       expect((await k.identify('12345', '582914')).status).toBe(200);
       // No MFA enrolled: refused (a session alone is not enough).
@@ -1871,7 +1846,8 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
   describe('self-administration and account link history (PR #56 F2)', () => {
     let lc: ReturnType<typeof linkClient>;
     let orgPins: string;
-    const OPS = ['number', 'pin', 'unlock', 'suspend', 'restore'] as const;
+    // The employee ID is managed on the profile (EMPLOYEE-ID.md), not by the PIN routes.
+    const OPS = ['pin', 'unlock', 'suspend', 'restore'] as const;
     type Op = (typeof OPS)[number];
     const act = (a: Actor, personId: string, op: Op, key: string = randomUUID()) =>
       call(a)(
@@ -1941,8 +1917,8 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       const p = await suspended();
       let a = await pinAdmin('Linked PIN admin');
       a = await linkApi(a, p);
-      await refusedAll(a, p, /your own attendance number or PIN/);
-      expect(await bases(p)).toEqual(['current', 'current', 'current', 'current', 'current']);
+      await refusedAll(a, p, /your own kiosk PIN/);
+      expect(await bases(p)).toEqual(['current', 'current', 'current', 'current']);
       // Reading one's own identity is not an administrative change.
       ok(await call(a)('get', `/attendance/identities?personId=${p}`), 200, (v) => v);
       // Recovery stays available: another administrator acts; the Person sets their own PIN.
@@ -1963,8 +1939,8 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
       let a = await pinAdmin('Formerly linked PIN admin');
       a = await linkApi(a, p);
       await unlinkApi(a, p);
-      await refusedAll(a, p, /your own attendance number or PIN/);
-      expect(await bases(p)).toEqual(['history', 'history', 'history', 'history', 'history']);
+      await refusedAll(a, p, /your own kiosk PIN/);
+      expect(await bases(p)).toEqual(['history', 'history', 'history', 'history']);
       for (const op of ['restore', 'unlock', 'pin'] as const) {
         expect((await act(a, r, op)).status).toBe(200);
       }
@@ -2032,20 +2008,20 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
         return { status: res.status, code: b.code, detail: b.detail };
       };
       const elsewhere = await person([programs.hifdh]);
-      expect(shape(await act(m, elsewhere, 'number'))).toEqual(
-        shape(await act(m, randomUUID(), 'number')),
+      expect(shape(await act(m, elsewhere, 'unlock'))).toEqual(
+        shape(await act(m, randomUUID(), 'unlock')),
       );
       expect(await bases(elsewhere)).toEqual([]);
       // Both programs: the existing all-assignments refusal (403 FORBIDDEN) comes first.
       const both = await person([programs.school, programs.hifdh]);
-      problem(await act(m, both, 'number'), 403, 'FORBIDDEN');
+      problem(await act(m, both, 'unlock'), 403, 'FORBIDDEN');
       expect(await bases(both)).toEqual([]);
     });
 
     it('a PIN issue racing an unlink is refused whichever commits first; no PIN is stored', async () => {
       for (let i = 0; i < 3; i++) {
         const p = await person([programs.school]);
-        ok(await act(owner, p, 'number'), 200, (v) => v);
+        // The Person already has an employee ID (chosen at creation).
         let a = await pinAdmin(`Racing PIN admin ${i}`);
         a = await linkApi(a, p);
         const [unlinked, issued] = await Promise.all([
@@ -2061,7 +2037,7 @@ describe('registered kiosks and PIN authentication (PostgreSQL)', () => {
 
     it('the history is read under the access lock: a link committed while an issuance waits is seen', async () => {
       const p = await person([programs.school]);
-      ok(await act(owner, p, 'number'), 200, (v) => v);
+      // The Person already has an employee ID (chosen at creation).
       const a = await pinAdmin('Lock-waiting PIN admin');
       const holder = await connect(scratch.url);
       try {

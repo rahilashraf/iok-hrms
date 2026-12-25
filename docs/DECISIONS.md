@@ -83,6 +83,18 @@ These apply the proportionate acceptance above to the December 31, 2026 launch. 
 
 **Gates.** TF1–TF6, P4-R1 to P4-R5, B13-5 and the performance gates stay **Open** until verified with recorded evidence.
 
+## Employee ID decisions ID-1 to ID-5 (Owner, 2026-12-25)
+
+Record: `docs/phase-4/EMPLOYEE-ID.md`. Closes MVP open question E9 (OPEN-DECISIONS §0an).
+
+- **ID-1 (approved).** The existing attendance number becomes the Person's permanent **employee ID**. There is no second identifier: the same value is shown on the profile and in the directory, searched, and typed at the kiosk with a separate private PIN. PIN issue, reset, suspension, restoration, unlock and revocation never change it, and it is kept across assignment changes, deactivation and reactivation.
+- **ID-2 (option B).** Only an **Owner** may correct an existing employee ID, with a mandatory reason and a durable audit record and profile-history entry. The previous ID is **retired permanently**: never reusable by anyone, including the same Person. Historical attendance stays attributed to the Person (attendance is keyed by Person, not by the ID).
+- **ID-3 (approved).** Anyone authorized to create workforce profiles (`workforce.manage`, organization-wide) assigns the ID at creation, and may assign one to a legacy profile that has none. Never to oneself.
+- **ID-4 (approved).** IDs that differ only by leading zeros are the same ID and are refused (`00123` and `123` and `0123` cannot coexist; with 5–10 digits, `01234` and `001234` cannot). The representation entered is preserved exactly. Enforced by a database unique index on the zero-stripped value, not by a read-then-insert check.
+- **ID-5 (approved).** No random generation. The ID is entered manually at profile creation (required by the API), 5 to 10 digits (0–9). The previous random attendance-number assignment is removed.
+- **Enforcement.** Format, uniqueness, zero-equivalence and permanence are enforced in PostgreSQL (CHECK, unique indexes, an append-only reservation table whose only permitted change is retirement) and by the API; the UI only mirrors them.
+- **Open questions (not decided here; EMPLOYEE-ID.md §9):** whether every Person category (volunteers, age-protected Persons) needs an ID at creation; 9-digit IDs being masked in audit details by the SIN redaction; a sole Owner correcting their own ID.
+
 ## Product and implementation
 
 - New standalone IOK-HRMS in a separate repository, not a portfolio-HRMS fork.

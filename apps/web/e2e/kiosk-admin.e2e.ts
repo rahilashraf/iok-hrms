@@ -102,7 +102,7 @@ async function enrollTablet(code: string) {
   await expect(tablet.getByRole('heading', { name: 'Set up this attendance kiosk' })).toBeVisible();
   await tablet.getByLabel('Enrollment code').fill(code);
   await tablet.getByRole('button', { name: 'Set up', exact: true }).click();
-  await expect(tablet.getByText('Enter your attendance number')).toBeVisible({ timeout: 15_000 });
+  await expect(tablet.getByText('Enter your employee ID')).toBeVisible({ timeout: 15_000 });
 }
 
 async function deviceRow(id: string) {
@@ -249,7 +249,7 @@ test('suspend, resume and revoke: the tablet follows, and a revoked device is fi
   await resume.getByRole('button', { name: 'Resume' }).click();
   await expect(page.getByText('Device resumed.')).toBeVisible();
   await tablet.getByRole('button', { name: 'Check again' }).click();
-  await expect(tablet.getByText('Enter your attendance number')).toBeVisible({ timeout: 15_000 });
+  await expect(tablet.getByText('Enter your employee ID')).toBeVisible({ timeout: 15_000 });
 
   await page.getByRole('button', { name: 'Revoke' }).click();
   const revoke = page.getByRole('dialog', { name: 'Revoke this device' });
@@ -354,7 +354,7 @@ test('location networks: saved as the server normalizes them; mistakes are expla
   await expect(field).toHaveValue('192.0.2.0/24\n198.51.100.0/24');
 });
 
-test('assign a number and issue a PIN: shown once, never stored, never readable again', async ({
+test('the employee ID is shown read-only; issue a PIN: shown once, never stored, never readable again', async ({
   page,
 }) => {
   const t = w.people.target;
@@ -364,19 +364,11 @@ test('assign a number and issue a PIN: shown once, never stored, never readable 
   await page.getByRole('button', { name: 'Search' }).click();
   await page.getByRole('list', { name: 'People' }).getByRole('link', { name: t.name }).click();
   await expect(page.getByRole('heading', { name: `Kiosk PIN: ${t.name}` })).toBeVisible();
-  await expect(page.getByText('Not assigned')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Issue a PIN' })).toHaveCount(0);
-
-  await page.getByRole('button', { name: 'Assign a number' }).click();
-  const number = page.getByRole('dialog', { name: 'Assign an attendance number' });
-  await number.getByLabel('Number (optional)').fill('12');
-  await number.getByLabel('Reason for this change').fill('Synthetic: new starter');
-  await number.getByRole('button', { name: 'Assign' }).click();
-  await expect(number.getByText('Enter five digits, or leave blank.')).toBeVisible();
-  await number.getByLabel('Number (optional)').fill('');
-  await number.getByRole('button', { name: 'Assign' }).click();
-  await expect(page.getByText('Number assigned.')).toBeVisible();
-  await expect(page.locator('dd.font-mono')).toHaveText(/^\d{5}$/);
+  // ID-1: the employee ID given at profile creation; PIN screens never assign or change it.
+  await expect(page.getByText('Employee ID', { exact: true })).toBeVisible();
+  await expect(page.locator('dd.font-mono')).toHaveText(t.employeeId);
+  await expect(page.getByText('No PIN', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /number|employee id/i })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Issue a PIN' }).click();
   const issue = page.getByRole('dialog', { name: 'Issue a PIN' });
@@ -486,23 +478,24 @@ test('own PIN refused; every-assignment rule; other-program and age-protected Pe
   await as(page, w.pinAdmin);
   // Self-issuance is refused by the API, before anything changes.
   await page.goto(`/attendance/pins/${w.people.self.id}`);
-  await page.getByRole('button', { name: 'Assign a number' }).click();
-  let dialog = page.getByRole('dialog', { name: 'Assign an attendance number' });
+  await page.getByRole('button', { name: 'Issue a PIN' }).click();
+  let dialog = page.getByRole('dialog', { name: 'Issue a PIN' });
   await dialog.getByLabel('Reason for this change').fill('Synthetic');
-  await dialog.getByRole('button', { name: 'Assign' }).click();
+  await dialog.getByRole('button', { name: 'Issue the PIN' }).click();
   await expect(dialog.getByText('You cannot manage your own kiosk PIN here')).toBeVisible();
-  const own = await db().query('SELECT 1 FROM attendance_identities WHERE person_id = $1', [
-    w.people.self.id,
-  ]);
-  expect(own.rowCount).toBe(0);
+  const own = await db().query<{ attendance_number: string; pin_hash: string | null }>(
+    'SELECT attendance_number, pin_hash FROM attendance_identities WHERE person_id = $1',
+    [w.people.self.id],
+  );
+  expect(own.rows).toEqual([{ attendance_number: w.people.self.employeeId, pin_hash: null }]);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   // A kiosk PIN works for every program: a Program A administrator cannot change it.
   await page.goto(`/attendance/pins/${w.people.multi.id}`);
-  await page.getByRole('button', { name: 'Assign a number' }).click();
-  dialog = page.getByRole('dialog', { name: 'Assign an attendance number' });
+  await page.getByRole('button', { name: 'Issue a PIN' }).click();
+  dialog = page.getByRole('dialog', { name: 'Issue a PIN' });
   await dialog.getByLabel('Reason for this change').fill('Synthetic');
-  await dialog.getByRole('button', { name: 'Assign' }).click();
+  await dialog.getByRole('button', { name: 'Issue the PIN' }).click();
   await expect(dialog.getByText("You don't have permission for this change")).toBeVisible();
   await expect(dialog.getByText(/assignments outside your authority/)).toBeVisible();
 

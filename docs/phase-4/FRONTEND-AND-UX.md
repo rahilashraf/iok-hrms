@@ -19,7 +19,7 @@
 | **Attendance** (replaces the Phase 4 placeholder in `navigation.ts`) | Dashboard; Daily attendance; Timesheets; Exceptions; Correction requests; Approvals                                                                                              | `attendance.read` (non-SELF)                                                           |
 | **Attendance → Settings**                                            | Policies (with revisions and bindings, effective-resolution viewer); Recalculations                                                                                              | `attendance.policies.manage` (changes); read-only for ORG `attendance.read`, see below |
 | **Attendance → Kiosks**                                              | Devices (list, health, enrol, revoke); Networks                                                                                                                                  | `kiosks.manage`                                                                        |
-| **Attendance → PINs**                                                | Attendance numbers and PIN status per Person (search within scope)                                                                                                               | `attendance.manage_pins`                                                               |
+| **Attendance → PINs**                                                | PIN status per Person, with the employee ID shown read-only (search by name or exact employee ID, within scope)                                                                  | `attendance.manage_pins`                                                               |
 | **Person profile**                                                   | An "Attendance" section with the last 14 days, the same pattern as the Phase 3 Schedule section                                                                                  | `attendance.read` covering                                                             |
 | **Kiosk app** (`/kiosk`)                                             | Separate layout, no shell, no session                                                                                                                                            | Enrolled device                                                                        |
 
@@ -74,7 +74,7 @@
 
 ```mermaid
 flowchart TD
-  A[Idle: PIN pad<br/>attendance number] --> B[Enter PIN]
+  A[Idle: keypad<br/>employee ID, 5–10 digits, Next] --> B[Enter PIN]
   B -->|server: identified| C[Confirm identity:<br/>'Aisha M.' — Yes, it's me / Not me]
   B -->|generic failure| A1[Number or PIN not recognised]
   A1 --> A

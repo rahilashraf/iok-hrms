@@ -31,6 +31,7 @@ import { connectForRaces } from './support/schedule-sql.js';
 import { customRole, scopedActor } from './support/scoped-world.js';
 import { addDays, torontoToday } from './support/work.js';
 import { previewTokenFor, withPreviewToken } from './support/publication.js';
+import { nextEmployeeId } from './support/employee-ids.js';
 
 /**
  * Phase 3, Batch 3.5: in-app notifications, undeliverable recipients, `/me/schedule` and the
@@ -61,6 +62,7 @@ describe('notifications and expected work (PostgreSQL)', () => {
   async function person(ageCategory: 'KNOWN_ADULT' | 'KNOWN_MINOR' = 'KNOWN_ADULT') {
     const res = s.ok(
       await s.call(owner, 'post', '/people', {
+        employeeId: nextEmployeeId(),
         legalGivenNames: 'Synthetic',
         legalFamilyName: `Notice ${uniq()}`,
         ageCategory,
