@@ -20,7 +20,7 @@ export interface AppConfig {
     readonly windowMs: number;
     readonly max: number;
   };
-  /** P38C-L2: per-user, per-route limit of the expensive previews (values pending the Owner). */
+  /** P38C-L2: per-user, per-route limit of the expensive previews (Owner-approved defaults 10 per 60 s, 1 in progress). */
   readonly previewRateLimit: {
     readonly max: number;
     readonly windowMs: number;

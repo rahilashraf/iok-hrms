@@ -115,7 +115,7 @@ describe('loadConfig', () => {
     );
   });
 
-  describe('preview rate limit (P38C-L2; values pending the Owner)', () => {
+  describe('preview rate limit (P38C-L2; Owner-approved defaults)', () => {
     it('defaults to 10 per user per route per minute, one at a time, also in production', () => {
       const expected = { max: 10, windowMs: 60_000, concurrency: 1 };
       expect(loadConfig(validEnv).previewRateLimit).toEqual(expected);
