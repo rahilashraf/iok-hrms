@@ -135,7 +135,7 @@ A PIN must not repeat the employee ID: `trivialPinReason` refuses a PIN that con
 
 Items 1 to 4 were decided by the Owner on PR #90 (DECISIONS.md, "Employee ID decisions", follow-up decisions). Item 5 is an operator step, not a policy question.
 
-1. **Mandatory for every workforce profile, including volunteers and minors.** `POST /people` requires an ID for every profile. An ID, with or without a PIN, grants no attendance or kiosk eligibility and no permission (§1; `kiosk-authentication.int-spec.ts`).
+1. **Mandatory for every workforce profile, including volunteers and minors.** `POST /people` requires an ID for every profile. An ID, with or without a PIN, grants no attendance or kiosk eligibility and no permission (§1; `kiosk-authentication.int-spec.ts`). This is also the approved privacy-scope wording (item 7): **IDs exist for all workforce profiles but grant no attendance eligibility.**
 2. **SIN redaction: exempt only the named, validated ID fields** (§8). General SIN detection, free-text redaction and other sensitive-data rules are unchanged.
 3. **No self-correction, also for an Owner.** Another Owner corrects an Owner's own ID. With a single Owner, a second Owner must be activated first (`employee-id.int-spec.ts`: Owner A corrects Owner B; B's own attempt is refused with `403 SELF_ENTRY` and changes nothing).
 4. **No all-zero ID** (§1, §3, §4): refused by the database CHECK on both tables, the contracts and API (`400`), the web forms ("5 to 10 digits (0-9), not all zeros") and the kiosk (the generic "Employee ID or PIN not recognised." on **Next**, without reaching the PIN step; the API also refuses it with `400`). Leading zeros otherwise stay allowed.
