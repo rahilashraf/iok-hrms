@@ -37,7 +37,11 @@ export function Alert({
       <div className="min-w-0 space-y-1">
         {title ? <p className="font-semibold">{title}</p> : null}
         {children ? <div>{children}</div> : null}
-        {footer ? <p className="text-xs opacity-80">{footer}</p> : null}
+        {/*
+          The footer keeps the tone's full text colour: at 80% opacity the warning (3.7:1) and
+          success (3.9:1) tones fell below WCAG AA 4.5:1 on their tinted backgrounds.
+        */}
+        {footer ? <p className="text-xs">{footer}</p> : null}
       </div>
     </div>
   );

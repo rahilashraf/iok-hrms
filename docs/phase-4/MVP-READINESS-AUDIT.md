@@ -9,6 +9,7 @@
 - **Software:** every MVP workflow in A–D exists end to end in the UI and the API, with automated evidence. There is no missing backend operation that blocks normal employee and attendance administration.
 - **A controlled pilot with real employee data is BLOCKED by approved gates, not by code.**
   - The four performance gates and P4-R4 are required "before any real-data pilot or production use" (OPEN-DECISIONS §0y; §0n items 4 and 6).
+    - _Amended 2026-12-25 (DECISIONS.md, "Proportionate, risk-based acceptance"): the initial operational release needs only the initial-release part of P4-R4; the four gates at their existing workloads are deferred, non-blocking full-scale work, still Open (MVP-ACCEPTANCE-AND-GATE-PLAN §5.6)._
   - Nothing is deployed: DEPLOYMENT is "prepared for approval; nothing has been deployed", and checklist D-1 to D-16 is "NOT YET VERIFIED".
   - "A pilot on real premises would be a deployment, which is not approved" (ROADMAP §2).
 - **Real-device and real-network acceptance is outstanding.** BATCH-4.7A-NOTES §7 item 6 requires manual checks on a real Samsung tablet, kiosk-mode MDM and a manual screen-reader pass "before a pilot".
@@ -144,7 +145,7 @@ Until F6 or later:
 Prerequisites, all with evidence recorded:
 
 - [ ] Owner decisions in §5 recorded; approved gates closed or explicitly dispositioned by the Owner (never assumed).
-- [ ] Performance gates and P4-R4 passed on a reference environment.
+- [ ] Performance gates and P4-R4 passed on a reference environment. _Amended 2026-12-25: the initial release needs P4-R4's initial-release part only (MVP-ACCEPTANCE-AND-GATE-PLAN §5.6)._
 - [ ] Deployment checklist D-1 to D-16 verified, including D-4 (client address through Railway, both hop settings) and D-14 (database roles) as ruled.
 - [ ] Provider backups enabled; one restore drill of the pilot database with attendance tables, timed against RPO and RTO; keys escrowed.
 - [ ] Kiosk runbook approved (P4-R2); IOK egress IPs recorded and entered as location networks.
