@@ -1011,7 +1011,7 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - Both tablets are verified against the Railway HTTPS deployment, with no USB, ADB or local HTTPS.
 - The reference machine is the Owner's M3 MacBook.
 - One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
-- Spending controls are not approved. The options are in INITIAL-DEPLOYMENT-PLAN.md §10.3.
+- Spending controls are not approved. The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
 - No real data until all applicable production acceptance passes.
 - Railway expenditure needs explicit approval before provisioning.
 - D-I9 evidence is to be provided before its approval.
