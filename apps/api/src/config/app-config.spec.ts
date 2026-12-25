@@ -18,6 +18,12 @@ const productionEnv = {
   TRUST_PROXY_HOPS: '1',
 };
 
+const bounds: Record<string, string> = {
+  PREVIEW_RATE_LIMIT_MAX: '1 and 1000',
+  PREVIEW_RATE_LIMIT_WINDOW_MS: '1000 and 3600000',
+  PREVIEW_CONCURRENCY_MAX: '1 and 10',
+};
+
 function captureError(env: NodeJS.ProcessEnv): ConfigValidationError {
   try {
     loadConfig(env);
@@ -107,6 +113,47 @@ describe('loadConfig', () => {
         'TRUST_PROXY_HOPS',
       ].sort(),
     );
+  });
+
+  describe('preview rate limit (P38C-L2; values pending the Owner)', () => {
+    it('defaults to 10 per user per route per minute, one at a time, also in production', () => {
+      const expected = { max: 10, windowMs: 60_000, concurrency: 1 };
+      expect(loadConfig(validEnv).previewRateLimit).toEqual(expected);
+      expect(loadConfig(productionEnv).previewRateLimit).toEqual(expected);
+    });
+
+    it('parses explicit values at the bounds', () => {
+      expect(
+        loadConfig({
+          ...validEnv,
+          PREVIEW_RATE_LIMIT_MAX: '1',
+          PREVIEW_RATE_LIMIT_WINDOW_MS: '1000',
+          PREVIEW_CONCURRENCY_MAX: '1',
+        }).previewRateLimit,
+      ).toEqual({ max: 1, windowMs: 1000, concurrency: 1 });
+      expect(
+        loadConfig({
+          ...validEnv,
+          PREVIEW_RATE_LIMIT_MAX: '1000',
+          PREVIEW_RATE_LIMIT_WINDOW_MS: '3600000',
+          PREVIEW_CONCURRENCY_MAX: '10',
+        }).previewRateLimit,
+      ).toEqual({ max: 1000, windowMs: 3_600_000, concurrency: 10 });
+    });
+
+    it.each([
+      ['PREVIEW_RATE_LIMIT_MAX', '0'],
+      ['PREVIEW_RATE_LIMIT_MAX', '1001'],
+      ['PREVIEW_RATE_LIMIT_MAX', '2.5'],
+      ['PREVIEW_RATE_LIMIT_MAX', 'unlimited'],
+      ['PREVIEW_RATE_LIMIT_WINDOW_MS', '999'],
+      ['PREVIEW_RATE_LIMIT_WINDOW_MS', '3600001'],
+      ['PREVIEW_CONCURRENCY_MAX', '0'],
+      ['PREVIEW_CONCURRENCY_MAX', '11'],
+    ])('rejects %s=%s without echoing the value', (name, value) => {
+      const error = captureError({ ...validEnv, [name]: value });
+      expect(error.problems).toEqual([`${name} must be an integer between ${bounds[name]}`]);
+    });
   });
 
   describe('authentication settings', () => {

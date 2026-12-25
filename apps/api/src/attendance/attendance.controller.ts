@@ -39,6 +39,7 @@ import {
   IdempotencyKeyHeader,
 } from '../common/idempotency/idempotency.js';
 import type { IdempotentResult } from '../common/idempotency/idempotency.service.js';
+import { PreviewRateLimit } from '../common/security/preview-rate-limit.js';
 import {
   ValidatedBody,
   ValidatedParams,
@@ -61,12 +62,15 @@ type Id = { id: string };
  *   organization-wide with MFA (re-checked in the transaction); the commit requires
  *   `Idempotency-Key`. Reads need `attendance.read` or `attendance.policies.manage`
  *   organization-wide (checked by the service). Responses carry counts only, no Person.
+ *   P38C-L2: the preview is limited per user ({@link PreviewRateLimit}: `429 RATE_LIMITED`); the
+ *   commit is not.
  */
 @Controller('attendance')
 export class AttendanceController {
   constructor(
     private readonly policies: AttendancePolicyService,
     private readonly recalculations: AttendanceRecalculationService,
+    private readonly previewLimit: PreviewRateLimit,
   ) {}
 
   @Get('policies')
@@ -151,7 +155,9 @@ export class AttendanceController {
     @CurrentAuth() auth: AuthContext,
     @ValidatedBody(attendanceRecalculationProposalSchema) body: AttendanceRecalculationProposal,
   ): Promise<AttendanceRecalculationPreview> {
-    return this.recalculations.preview(auth, body);
+    return this.previewLimit.run(auth, 'attendanceRecalculationPreview', () =>
+      this.recalculations.preview(auth, body),
+    );
   }
 
   @Post('recalculations')

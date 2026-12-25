@@ -71,6 +71,11 @@ setting. The messages name the variable, never its value.
   once (for example `openssl rand -base64 32`), keep it only in Railway variables, and never
   rotate it by replacement: losing it invalidates every PIN (BATCH-4.2-NOTES R-4.2-1);
 - `KIOSK_OFFLINE_AFTER_MINUTES` (default 30) sets when a kiosk is shown as stale;
+- `PREVIEW_RATE_LIMIT_MAX` (1–1000, default 10), `PREVIEW_RATE_LIMIT_WINDOW_MS` (1000–3600000,
+  default 60000) and `PREVIEW_CONCURRENCY_MAX` (1–10, default 1): the per-user, per-route limit of
+  the expensive previews (P38C-L2; [`SECURITY-OPERATIONS.md`](SECURITY-OPERATIONS.md#rate-limiting)).
+  The defaults are proposals **pending the Owner's decision**; leave them unset unless that
+  decision sets other values;
 
 **Database settings (recommended, Batch 2.13).** Phase 2's scoped queries have high planner
 costs that triggered PostgreSQL JIT compilation (about 0.4 s per query) for queries that run in

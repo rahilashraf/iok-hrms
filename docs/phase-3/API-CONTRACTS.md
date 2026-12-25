@@ -437,6 +437,7 @@ See [`BATCH-3.8C-NOTES.md`](BATCH-3.8C-NOTES.md) §0 (reconciliation) and OPEN-D
     - `eligibilityEnforcement`, and `eligibility` findings of the moved duties on the destination;
     - `undeliverable` and `acknowledgementsRequired`;
     - `previewToken`: `mp1.` followed by an HMAC. It is `null` when `canMove` is false.
+- **P38C-L2 (production control, values PENDING the Owner):** this preview and `GET /assignments/:id/schedule-impact` are limited per authenticated user and per route (default 10 per minute and one in progress; `PREVIEW_RATE_LIMIT_MAX`, `PREVIEW_RATE_LIMIT_WINDOW_MS`, `PREVIEW_CONCURRENCY_MAX`). Over the limit: the existing `429 RATE_LIMITED` problem with `Retry-After`, before any lock or write. The move itself is not limited beyond the global limit. No request or response schema changes ([`SECURITY-OPERATIONS.md`](../SECURITY-OPERATIONS.md#rate-limiting)).
 - **Changed:** `POST /schedules/assignments/:id/move-future-duties` requires `previewToken`. Other checks, before the token check:
   - the idempotency replay check comes first: the same key and body return the stored result, even after the token is consumed;
   - then the version check, and then the blockers, each `409 CONFLICT` with an explanation.
