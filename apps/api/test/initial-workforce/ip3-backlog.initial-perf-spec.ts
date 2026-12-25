@@ -102,8 +102,9 @@ describe('IP-3 initial workforce: derivation backlog and daily cycle (PostgreSQL
     report.results[
       'backlog settlement delay at the default scheduler interval (REPORTED, not gated)'
     ] = schedulerSettlement(ticks, ms);
-    report.results['backlog as Person-days/s (information only, beside the existing >= 50/s)'] =
-      personDaysPerSecond(backlog.length, ms);
+    report.results[
+      'backlog as Person-days/s (information only; >= 50/s is the full-scale target, deferred, not passed)'
+    ] = personDaysPerSecond(backlog.length, ms);
     // Correct: the fresh derivation of the same evidence, the unchanged hashes and the arithmetic.
     const oracle = await freshDerivationOracle(w.prisma, backlog);
     expect(oracle.mismatches).toEqual([]);

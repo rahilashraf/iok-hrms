@@ -101,10 +101,20 @@ export const APPROVED_INITIAL_THRESHOLDS = {
 } as const;
 
 /**
+ * The original full-scale derivation target, ≥ 50 Person-days/s (attendance-derivation-performance
+ * .perf-spec.ts; REFERENCE-MACHINE.md §3). Owner decision 2026-12-25: it is reported beside every
+ * measured initial-workforce rate, labelled as the full-scale target, DEFERRED and NOT PASSED,
+ * whatever the measured rate: it belongs to the deferred full-scale benchmark qualification.
+ */
+export const FULL_SCALE_RATE_TARGET = {
+  personDaysPerSecond: 50,
+  label: 'full-scale target, deferred, not passed',
+} as const;
+
+/**
  * Information only, NOT an assertion: a processing rate in Person-days per second beside the
- * existing ≥ 50 Person-days/s figure of the full-scale derivation and backlog-recovery specs
- * (attendance-derivation-performance.perf-spec.ts; REFERENCE-MACHINE.md §3). The initial-workforce
- * gates are the approved time limits; this figure is printed so the Owner can compare.
+ * full-scale target of ≥ 50 Person-days/s, reported as "full-scale target, deferred, not passed".
+ * The initial-workforce gates are the approved time limits.
  */
 export function personDaysPerSecond(personDays: number, ms: number) {
   const rate = round1((personDays / ms) * 1000);
@@ -112,9 +122,10 @@ export function personDaysPerSecond(personDays: number, ms: number) {
     gated: false,
     personDays,
     ms: Math.round(ms),
-    personDaysPerSecond: rate,
-    existingFullScaleFigure: '>= 50 Person-days/s (full-scale specs; information only here)',
-    atOrAboveExistingFigure: rate >= 50,
+    measuredPersonDaysPerSecond: rate,
+    fullScaleTarget: `>= ${FULL_SCALE_RATE_TARGET.personDaysPerSecond} Person-days/s: ${FULL_SCALE_RATE_TARGET.label}`,
+    fullScaleTargetStatus: FULL_SCALE_RATE_TARGET.label,
+    measuredAtOrAboveTargetRate: rate >= FULL_SCALE_RATE_TARGET.personDaysPerSecond,
   };
 }
 
@@ -126,9 +137,19 @@ export function personDaysPerSecond(personDays: number, ms: number) {
 export const SCHEDULER_DEFAULTS = { intervalMs: 900_000, batchSize: 100 } as const;
 
 /**
+ * Owner decision 2026-12-25: a REPORTED settlement period of 30–60 minutes is accepted for initial
+ * operations, provided attendance records remain correct, pending status is visible and stale
+ * results cannot be approved (docs/perf/INITIAL-WORKFORCE-ACCEPTANCE.md §3.3 cites the tests). It
+ * is reported, never gated.
+ */
+export const ACCEPTED_SETTLEMENT_RANGE_MIN = [30, 60] as const;
+
+/**
  * The production SETTLEMENT DELAY implied by a number of PHYSICAL_RECOMPUTE batch runs. REPORTED,
- * never gated: no threshold has been set for it (Owner decision). It is separate from the
- * processing time that IP-2 and IP-3 gate (batch runs back to back).
+ * never gated. It is separate from the processing time that IP-2 and IP-3 gate (batch runs back
+ * to back). Call it only AFTER the measured processing has finished (every requested Person-day
+ * re-derived): it is a projection of the production delay from completed work, never a report
+ * that production settlement has completed.
  *
  * The scheduler (attendance-jobs.service.ts `tick`/`runAll`/`schedule`) runs ONE
  * PHYSICAL_RECOMPUTE batch per tick (one claim of at most `batchSize` requests,
@@ -144,13 +165,17 @@ export function schedulerSettlement(
   processingMs: number,
   intervalMs: number = SCHEDULER_DEFAULTS.intervalMs,
 ) {
+  const earliestMin = round1((Math.max(0, batchRuns - 1) * intervalMs + processingMs) / 60_000);
+  const latestMin = round1((batchRuns * intervalMs + processingMs) / 60_000);
   return {
     gated: false,
-    note: 'REPORTED only: production settlement delay at the default scheduler interval (one batch per tick); no threshold set (Owner decision)',
+    note: 'REPORTED only: projected production settlement delay at the default scheduler interval (one batch per tick), computed after the measured processing finished; not a production settlement',
     batchRuns,
     intervalMin: intervalMs / 60_000,
-    earliestMin: round1((Math.max(0, batchRuns - 1) * intervalMs + processingMs) / 60_000),
-    latestMin: round1((batchRuns * intervalMs + processingMs) / 60_000),
+    earliestMin,
+    latestMin,
+    ownerAcceptedReportedRangeMin: `${ACCEPTED_SETTLEMENT_RANGE_MIN[0]}-${ACCEPTED_SETTLEMENT_RANGE_MIN[1]} (Owner 2026-12-25; reported, not gated)`,
+    latestWithinAcceptedRange: latestMin <= ACCEPTED_SETTLEMENT_RANGE_MIN[1],
   };
 }
 

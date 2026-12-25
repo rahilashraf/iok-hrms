@@ -10,6 +10,17 @@ import {
 } from '@iok/contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  classifyWait,
+  KIOSK_CAUSED_WAIT_LIMIT_MS,
+  KIOSK_PATH_CLASSES,
+  type LockWaitSample,
+  optionCGates,
+  OTHER_CLASSES,
+  SCHEDULER_PATH_TIMEOUTS_MS,
+  SCHEDULER_PATH_WAIT_BOUND_MS,
+  waitSeries,
+} from '../../scripts/initial-workforce-lock-waits.js';
 import { timingModeFrom } from '../../scripts/perf-timing-gate.js';
 import { AttendanceJobsService } from '../../src/attendance-jobs/attendance-jobs.service.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
@@ -69,12 +80,16 @@ if (timingModeFrom(process.env) === 'enforce' && !acceptanceLength) {
   );
 }
 /**
- * First and last windows for the drift and stability checks: 15 minutes, or a quarter of a
- * shorter run (unchanged formula). In the 30-minute session that is 7.5 minutes: the first window
- * ends before the recalculation (40%) and the last starts after the approval cycle (60%) and its
- * re-derivation. Window length for the 30-minute session: Owner decision (docs §5).
+ * First and last windows for the drift and stability checks. The 30-minute initial-release
+ * session compares its FIRST 7.5 minutes with its FINAL 7.5 minutes (Owner decision 2026-12-25):
+ * the first window ends before the recalculation (40%, minute 12) and the last starts after the
+ * approval cycle (60%, minute 18) and its re-derivation. Other lengths keep the formula (15
+ * minutes, or a quarter of a shorter run): the deferred 120-minute benchmark uses 15 minutes.
+ * The drift (1.2 ×), heap (1.5 ×) and connection (+ 2) limits are unchanged.
  */
-const WINDOW_MS = Math.min(15 * MIN, DURATION_MS / 4);
+const ACCEPTANCE_WINDOW_MS = 7.5 * MIN;
+const WINDOW_MS =
+  DURATION_MIN === ACCEPTANCE_MIN ? ACCEPTANCE_WINDOW_MS : Math.min(15 * MIN, DURATION_MS / 4);
 /**
  * Load: three times the expected initial peak (approved by the Owner 2026-12-25): the expected
  * initial peak is the shift start, 15 kiosk interactions within 5 minutes (3 a minute). Three
@@ -88,138 +103,24 @@ const SAMPLE_MS = 10_000;
 const LOCK_SAMPLE_MS = 250;
 
 /**
- * Advisory lock classes (pg_advisory_xact_lock(class int, key int): pg_locks.classid = class,
- * objsubid = 2) taken by the kiosk identification and capture transactions.
- */
-const KIOSK_PATH_CLASSES: Readonly<Record<number, string>> = {
-  7402: 'kiosk identify (kiosk-identify.service.ts IDENTIFY_LOCK_CLASS)',
-  7403: 'kiosk security events (kiosk-security-events.ts EVENT_LOCK_CLASS)',
-  7405: 'kiosk refusal (kiosk-device-auth.ts REFUSAL_LOCK_CLASS)',
-  7411: 'kiosk capture idempotency (attendance-capture.service.ts CAPTURE_IDEMPOTENCY_LOCK_CLASS)',
-};
-const isKioskClass = (c: number) => c in KIOSK_PATH_CLASSES;
-/** Other advisory classes the IP-4 workload can wait on (for the report). */
-const OTHER_CLASSES: Readonly<Record<number, string>> = {
-  7101: 'API idempotency (idempotency.service.ts IDEMPOTENCY_LOCK_CLASS)',
-  7420: 'job leader (job-leader.ts; session-level, try-lock only)',
-  7430: 'policy-change fence (schedule-evidence.ts POLICY_FENCE_CLASS)',
-  7431: 'recalculation busy (attendance-recalculation.service.ts; try-lock only)',
-};
-
-/** One ungranted lock seen by the sampler. */
-interface LockWaitSample {
-  at: number;
-  ms: number;
-  pid: number;
-  /** pg_locks.waitstart: with pid and the lock, identifies one wait across samples. */
-  waitstart: string;
-  locktype: string;
-  mode: string;
-  /** Relation name, advisory class, transaction id or tuple, as applicable. */
-  object: string;
-  /** Advisory classes the WAITING backend already holds (granted) in its transaction. */
-  waiterHolds: number[];
-  waiterQuery: string;
-  blockerQueries: string[];
-  blockerHolds: number[];
-  path: 'capture' | 'scheduler-recalculation-other';
-}
-
-/**
- * Classifies a wait: the kiosk capture path (series a) when the WAITING backend is a kiosk
- * identification or capture transaction, i.e. it waits for or already holds one of the kiosk
- * advisory classes (the capture takes 7411 first, before its device, token and Person locks;
- * identification takes 7402 right after its device row), or its waiting statement is on a kiosk
- * table (the device FOR SHARE before 7402). Everything else is series (b): the scheduler
- * (consumer, detection jobs, leader), the recalculation, approvals and reads.
- */
-function classifyWait(x: Omit<LockWaitSample, 'path'>, advisoryClass: number | null) {
-  const capture =
-    (advisoryClass !== null && isKioskClass(advisoryClass)) ||
-    x.waiterHolds.some(isKioskClass) ||
-    /\bkiosk_[a-z_]+/.test(x.waiterQuery);
-  return capture ? 'capture' : 'scheduler-recalculation-other';
-}
-
-/** Whether a wait's blocker is itself a kiosk identification or capture transaction. */
-const blockedByKiosk = (x: LockWaitSample) =>
-  x.blockerHolds.some(isKioskClass) || x.blockerQueries.some((q) => /\bkiosk_[a-z_]+/.test(q));
-
-/**
- * Count, max, p95 and the lock types/objects of one series. A wait seen by several samples
- * (every 250 ms) counts once, at the longest duration observed (a lower bound of its length).
- */
-function waitSeries(all: readonly LockWaitSample[]) {
-  const distinct = new Map<string, LockWaitSample>();
-  for (const x of all) {
-    const id = `${x.pid}|${x.waitstart}|${x.locktype}|${x.mode}|${x.object}`;
-    const known = distinct.get(id);
-    if (!known || x.ms > known.ms) distinct.set(id, x);
-  }
-  const samples = [...distinct.values()];
-  const part = (v: LockWaitSample[]) => ({
-    count: v.length,
-    maxMs: v.length ? Math.round(Math.max(...v.map((x) => x.ms)) * 10) / 10 : 0,
-  });
-  const byObject = new Map<
-    string,
-    { count: number; maxMs: number; waiterQuery: string; blockers: string[] }
-  >();
-  for (const x of samples) {
-    const key = `${x.locktype} ${x.mode} ${x.object}`;
-    const e = byObject.get(key) ?? { count: 0, maxMs: 0, waiterQuery: x.waiterQuery, blockers: [] };
-    e.count++;
-    if (x.ms > e.maxMs) {
-      e.maxMs = Math.round(x.ms * 10) / 10;
-      e.waiterQuery = x.waiterQuery;
-      e.blockers = x.blockerQueries;
-    }
-    byObject.set(key, e);
-  }
-  const ms = samples.map((x) => x.ms);
-  return {
-    sampledObservations: all.length,
-    count: samples.length,
-    maxMs: ms.length ? Math.round(Math.max(...ms) * 10) / 10 : 0,
-    p95Ms: Math.round(pct(ms, 0.95) * 10) / 10,
-    over15Ms: samples.filter((x) => x.ms > X.lockHoldP95Ms).length,
-    byBlocker: {
-      kioskCaptureOrIdentify: part(samples.filter(blockedByKiosk)),
-      schedulerRecalculationApprovalOther: part(samples.filter((x) => !blockedByKiosk(x))),
-    },
-    objects: [...byObject.entries()]
-      .sort((a, b) => b[1].maxMs - a[1].maxMs)
-      .map(([lock, e]) => ({ lock, ...e })),
-    longest: [...samples]
-      .sort((a, b) => b.ms - a.ms)
-      .slice(0, 10)
-      .map((x) => ({
-        atS: Math.round(x.at / 1000),
-        ms: Math.round(x.ms * 10) / 10,
-        lock: `${x.locktype} ${x.mode} ${x.object}`,
-        waiterHolds: x.waiterHolds,
-        waiterQuery: x.waiterQuery,
-        blockerHolds: x.blockerHolds,
-        blockerQueries: x.blockerQueries,
-      })),
-  };
-}
-
-/**
  * IP-4, sustained operational workload (INITIAL-DEPLOYMENT-PLAN §5.1). A continuous run
  * (IOK_PERF_SUSTAINED_MINUTES, default 30) at three times the expected initial peak, on a fresh
  * API instance whose background jobs run on their real scheduler at the minimum interval (60 s),
  * with the clock following real time: captures on 3 kiosks, the day list, timesheet and day-detail
- * reads of 2 Program supervisors, one recalculation (Program B, 434 historical Person-days plus today's) and an approval
- * cycle (Program A, one week).
+ * reads of 2 Program supervisors, one recalculation (Program B, 434 historical Person-days plus
+ * today's) and an approval cycle (Program A, one week).
  *
  * Pass criteria: day-read p95 ≤ 300 ms and the IP-1 kiosk thresholds (existing); p95 of the last
- * window at most 20% above the first; database connections and API heap flat (the measurable
- * form): all approved by the Owner 2026-12-25; 0 failed jobs, 0 errors, and no sampled lock wait
- * above the 15 ms lock-hold threshold (every ungranted lock, unchanged). The lock waits are also
- * REPORTED as two series (Owner decision 2026-12-25): (a) the attendance-capture path and (b) the
- * scheduler, recalculation, approvals and other; see docs/perf/INITIAL-WORKFORCE-ACCEPTANCE.md
- * §4. The default is the 30-minute initial-release session; in enforce mode a shorter run is
+ * window at most 20% above the first (first vs final 7.5 minutes of the 30-minute session);
+ * database connections and API heap flat (the measurable form): all approved by the Owner
+ * 2026-12-25; 0 failed jobs and 0 errors. Lock waits, option C (Owner decision 2026-12-25;
+ * scripts/initial-workforce-lock-waits.ts): every sampled wait CAUSED BY a kiosk capture or
+ * identification (its blocker; either series) ≤ 15 ms, the lock-hold threshold; every scheduler,
+ * recalculation, approval or other wait behind non-kiosk work < 5 000 ms, the shortest timeout
+ * configured on those paths (the recalculation preview's lock_timeout); capture waits behind the
+ * scheduler or approvals reported. The waits are also REPORTED as two series by waiter: (a) the
+ * attendance-capture path and (b) the scheduler, recalculation, approvals and other; see
+ * docs/perf/INITIAL-WORKFORCE-ACCEPTANCE.md §4. The default is the 30-minute initial-release session; in enforce mode a shorter run is
  * refused at start-up; in diagnostic mode it is a functional smoke, never IP-4 acceptance. A
  * 120-minute run is the deferred, non-blocking full-scale benchmark.
  */
@@ -665,7 +566,12 @@ describe('IP-4 initial workforce: sustained operational workload (PostgreSQL)', 
         report.record(`${name} (first window)`, first(s));
         report.record(`${name} (last window)`, last(s));
       }
-      report.results['windows (ms)'] = { duration: DURATION_MS, window: WINDOW_MS };
+      report.results['windows'] = {
+        durationMin: DURATION_MIN,
+        windowMin: WINDOW_MS / MIN,
+        first: `minutes 0 to ${WINDOW_MS / MIN}`,
+        last: `minutes ${(DURATION_MS - WINDOW_MS) / MIN} to the end of the run (${DURATION_MIN})`,
+      };
       const ids = series.identify.map((x) => x.ms);
       const acts = series.action.map((x) => x.ms);
       const reads95 = series.dayRead.map((x) => x.ms);
@@ -721,19 +627,33 @@ describe('IP-4 initial workforce: sustained operational workload (PostgreSQL)', 
           'reported only: stability is evaluated from the 30-minute session';
       }
       report.record('sampled lock waits (ms, ungranted locks seen every 250 ms)', lockWaits);
-      // Owner decision 2026-12-25: two series, REPORTED separately; the gate below is unchanged
-      // (every sampled wait, both series, against the 15 ms lock-hold threshold).
+      // Two series by WAITER, reported (Owner decision 2026-12-25).
       report.results['lock waits (a) attendance-capture path (reported)'] = waitSeries(
         lockWaitSamples.filter((x) => x.path === 'capture'),
       );
       report.results['lock waits (b) scheduler/recalculation/other (reported)'] = waitSeries(
         lockWaitSamples.filter((x) => x.path !== 'capture'),
       );
+      // Option C (Owner decision 2026-12-25): gated by BLOCKER.
+      const optionC = optionCGates(lockWaitSamples);
+      report.results['lock waits, option C gates'] = {
+        ...optionC,
+        schedulerPathBoundSource: SCHEDULER_PATH_TIMEOUTS_MS.map(
+          (t) => `${t.path}: ${t.ms} ms (${t.file})`,
+        ),
+      };
       timing(
-        'longest sampled lock wait',
+        'lock waits caused by a kiosk capture or identification [option C, 2026-12-25]',
         'max',
-        lockWaits.length ? Math.max(...lockWaits) : 0,
-        X.lockHoldP95Ms,
+        optionC.kioskCaused.maxMs,
+        KIOSK_CAUSED_WAIT_LIMIT_MS,
+      );
+      timing(
+        'scheduler/recalculation/approval lock waits, below the shortest path timeout [option C, 2026-12-25]',
+        'max',
+        optionC.schedulerPath.maxMs,
+        SCHEDULER_PATH_WAIT_BOUND_MS,
+        false,
       );
     },
     DURATION_MS + 3 * 3_600_000,

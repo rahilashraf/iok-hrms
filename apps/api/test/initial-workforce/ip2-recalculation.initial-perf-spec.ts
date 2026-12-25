@@ -313,7 +313,7 @@ describe('IP-2 initial workforce: historical recalculation (PostgreSQL)', () => 
     report.results['settlement delay at the default scheduler interval (REPORTED, not gated)'] =
       settlement;
     report.results[
-      'commit to re-derived as Person-days/s (information only, beside the existing >= 50/s)'
+      'commit to re-derived as Person-days/s (information only; >= 50/s is the full-scale target, deferred, not passed)'
     ] = rates;
     report.record('recalculation preview (per Program; n = 2, p95 = max)', previewMs);
     report.record('recalculation commit request (per Program)', commitMs);
