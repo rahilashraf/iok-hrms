@@ -19,7 +19,11 @@ import {
   PhysicalRecomputeJob,
 } from '../src/attendance-jobs/physical-recompute.job.js';
 import { deriveAndStore } from '../src/attendance-derivation/derivation.js';
-import { inputWatermark, loadWindow } from '../src/attendance-derivation/derivation-inputs.js';
+import {
+  inputWatermark,
+  loadWindow,
+  windowReadCache,
+} from '../src/attendance-derivation/derivation-inputs.js';
 import { loadPolicyFacts } from '../src/attendance/policy-resolution.js';
 import { ManualClock } from '../src/common/clock.js';
 import { Prisma } from '../src/generated/prisma/client.js';
@@ -893,6 +897,40 @@ describe('full attendance derivation (PostgreSQL)', () => {
         [new Date(at(date, '11:00')).toISOString(), 'UNAUTHORIZED', []],
         [new Date(at(date, '12:00')).toISOString(), 'AUTHORIZED', [later]],
       ]);
+    });
+
+    it('the recalculation preview shares date-independent window reads only within one snapshot: same inputs as fresh reads', async () => {
+      const { m, date, auth } = await schoolHifdh();
+      await revokeAt(auth, at(date, '12:00'));
+      await session(m.id, at(date, '08:30'), at(date, '15:30'));
+      await drain();
+      const next = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      await prisma.$transaction(
+        async (tx) => {
+          const cache = await windowReadCache(tx);
+          for (const d of [date, next, date]) {
+            const shared = await loadWindow(tx, m.id, d, cache);
+            expect(shared).toEqual(await loadWindow(tx, m.id, d));
+            expect(shared.authorizations.length).toBeGreaterThan(0);
+          }
+          const keys = [...cache.reads.keys()].map((k) => k.replace(/:.*/, ''));
+          expect(keys.sort()).toEqual([
+            'assignments',
+            'authorizations',
+            'organization',
+            'policyAssignments',
+            'sessionRules',
+          ]);
+          expect(cache.reads.has(`assignments:${m.id}`)).toBe(true);
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+      );
+      // READ COMMITTED takes a new snapshot per statement: sharing reads there is refused.
+      await expect(prisma.$transaction((tx) => windowReadCache(tx))).rejects.toThrow(
+        /REPEATABLE READ/,
+      );
     });
   });
 
