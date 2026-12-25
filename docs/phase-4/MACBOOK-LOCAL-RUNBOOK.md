@@ -275,7 +275,7 @@ It measures fdatasync twice in `/tmp` and twice in PostgreSQL's `data_directory`
 
 ### 2.5 Full-scale benchmark qualification (deferred, non-blocking)
 
-The complete `docs/perf/REFERENCE-MACHINE.md` procedure is not needed for the initial release. It will be reconsidered if the organization grows. When it is run, it uses `GATE=qualification-smoke bash "$F"`, and the Owner decides at that time how its calibration results are judged.
+The complete `docs/perf/REFERENCE-MACHINE.md` procedure is not needed for the initial release. The original ≥ 50 person-days/second full-scale scheduling target is likewise **deferred, not passed**; it is reported beside the measured rate and is not an initial-release gate (Owner decision 2026-12-25). It will be reconsidered if the organization grows. When it is run, it uses `GATE=qualification-smoke bash "$F"`, and the Owner decides at that time how its calibration results are judged.
 
 ## 3. Isolated synthetic test databases (only what the gates need)
 
@@ -336,6 +336,48 @@ Then, alone on the Mac, run the whole integration suite once. It takes longer:
 pnpm test:integration
 ```
 
+### 4.1a Focused early diagnostic: IP-1 and IP-2 (about 45 minutes; nothing else running)
+
+An early warning before the release-commit runs, on PR #85's head. Investigation in this environment (PR #89) rated **IP-1 capture lock hold p95 ≤ 15 ms as marginal on the MacBook** (estimate 10–21 ms: a fixed cost of 17 sequential statements inside the capture transaction) and **IP-2 as a likely pass** (preview estimate 5–10 s against 10 s; commit 8–13 s against 30 s). The database round trip on the Mac decides where in these ranges it lands, so it is recorded first. These runs are **diagnostic**: they do not count towards acceptance, which needs the release commit (§4.2). Thresholds are unchanged.
+
+Prerequisites: §2.1 (prepared Mac), §2.2 (`iok-perf-pg` on 127.0.0.1:5439), and the verified script from §2.4. In a new Terminal window, set `F` and check its SHA-256 equals `0ca9a9a408e2b349db32103a9fafb0d1e59468b0e9408db76f07af49f562f2bb`:
+
+```bash
+F="$HOME/iok-perf/perf-session-3bed6ceda50f7252864d87951df29634677cc45e.sh"; shasum -a 256 "$F"
+```
+
+Check out PR #85's pinned head, fail closed (prints `STOPPED` and changes nothing if the commit is missing, not on the branch, or the tree is dirty):
+
+```bash
+C=da32b3df8c6f54d9667d5f19b99660b70889a43f; cd ~/iok-hrms && if [ -z "$(git status --porcelain)" ] && git fetch origin test/initial-workforce-acceptance && git cat-file -e "$C^{commit}" && git merge-base --is-ancestor "$C" FETCH_HEAD && git checkout --detach "$C"; then echo "CHECKED OUT $C"; else echo "STOPPED: verification failed; nothing was run"; fi
+```
+
+```bash
+pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short && DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test
+```
+
+`git status --short` must print nothing. Record the database round trip (about 10 seconds; report both numbers):
+
+```bash
+cd ~/iok-hrms/apps/api && DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test node -e "const pg=require('pg');(async()=>{const c=new pg.Client({connectionString:process.env.DATABASE_URL});await c.connect();for(let i=0;i<300;i++)await c.query('SELECT \$1::int',[1]);const x=[];for(let i=0;i<3000;i++){const t=performance.now();await c.query('SELECT \$1::int',[1]);x.push(performance.now()-t)}x.sort((a,b)=>a-b);console.log('db round trip ms: p50',x[1500].toFixed(3),'p95',x[2850].toFixed(3));await c.end()})()"; cd ~/iok-hrms
+```
+
+A p50 of about 0.15 ms or less points to the lower ends of the estimates; 0.3–0.5 ms makes an IP-1 lock-hold miss likely. Then run IP-1 and IP-2, 3 runs each (the defaults):
+
+```bash
+GATE=ip1-kiosk-burst CONFIG=vitest.perf-initial.config.ts SPEC=test/initial-workforce/ip1-kiosk-burst.initial-perf-spec.ts bash "$F"
+```
+
+```bash
+GATE=ip2-recalculation CONFIG=vitest.perf-initial.config.ts SPEC=test/initial-workforce/ip2-recalculation.initial-perf-spec.ts bash "$F"
+```
+
+```bash
+grep -H -E '"passed"|"anomalies"' ~/iok-perf/results/ip[12]-*/verdict.json; cd ~/iok-hrms && git checkout main
+```
+
+**Report:** the round-trip line, the `grep` output, and each session's `verdict.json`, `environment.txt` and run logs (results directories). A miss is reported as a miss; the session is not repeated until it passes.
+
 ### 4.2 Performance: IP-1 to IP-4 (initial-release acceptance; nothing else running)
 
 **Rules:**
@@ -373,7 +415,17 @@ for f in apps/api/test/initial-workforce/ip[123]-*.initial-perf-spec.ts; do GATE
 for f in apps/api/test/initial-workforce/ip4-*.initial-perf-spec.ts; do GATE=$(basename "$f" .initial-perf-spec.ts) CONFIG=vitest.perf-initial.config.ts SPEC="test/initial-workforce/$(basename "$f")" bash "$F"; done
 ```
 
-**Scheduling smoke on the release commit (only if the Owner requires it; pending decision).** 3 consecutive runs of the CI scheduling smoke, about 30 minutes:
+**Scheduling smoke on the release commit (required; Owner decision 2026-12-25).** 3 consecutive runs of the CI scheduling smoke on the exact release commit, about 30 minutes. This replaces neither the original ≥ 50 person-days/second full-scale target nor full-scale qualification: those are **deferred, not passed** (§2.5).
+
+Check out the release commit the Owner names (the `main` commit to be deployed), then run:
+
+```bash
+cd ~/iok-hrms && git fetch origin main && git checkout --detach <release-commit> && pnpm install --frozen-lockfile && pnpm prepare:codegen && git status --short
+```
+
+```bash
+DATABASE_URL=postgresql://iok:perf_local_only@127.0.0.1:5439/iok_hrms_perf_test pnpm db:deploy:test
+```
 
 ```bash
 GATE=scheduling-smoke bash "$F"
@@ -400,6 +452,7 @@ Keep `~/iok-perf/results/`. It holds synthetic results only and is the evidence 
 | When                                     | What                                                                                                                                             |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Done**                                 | §2.3 10-run scheduling session: preliminary evidence; formal qualification failed on CPU variation                                               |
+| **Now (early warning)**                  | §4.1a focused IP-1 and IP-2 diagnostic on PR #85's pinned head (diagnostic only)                                                                 |
 | **As soon as the test PRs are reported** | §2.4 install the verified script; §3.1 and §4.1 accuracy gate; then §4.2 IP-1 to IP-3 (3 runs each) and one 30-minute IP-4, nothing else running |
 
 Tablets: Railway HTTPS acceptance only, after the Owner's separate expenditure and deployment authorization (see "Out of scope: tablets" above).
