@@ -29,6 +29,12 @@ import {
   stateSummary,
 } from '@/lib/kiosk/actions';
 import { captureBody, enroll, KioskClient, type KioskOutcome } from '@/lib/kiosk/client';
+import {
+  requestStoragePersistence,
+  ScreenWakeLock,
+  type StoragePersistence,
+  type WakeLockStatus,
+} from '@/lib/kiosk/device-readiness';
 import { clearCredential, loadCredential, saveCredential } from '@/lib/kiosk/device-store';
 import { generateDeviceKey } from '@/lib/kiosk/signing';
 import { PinPad } from './pin-pad';
@@ -177,6 +183,24 @@ export function KioskApp() {
       cancelled = true;
     };
   }, []);
+
+  // ---- Tablet reliability (B2): keep the device key's storage and keep the screen on ----------
+  const [storage, setStorage] = useState<StoragePersistence | 'unknown'>('unknown');
+  const [wakeLock, setWakeLock] = useState<WakeLockStatus | 'off'>('off');
+  useEffect(() => {
+    if (!client) return;
+    let cancelled = false;
+    void requestStoragePersistence().then((result) => {
+      if (!cancelled) setStorage(result);
+    });
+    const lock = new ScreenWakeLock({ onChange: (status) => !cancelled && setWakeLock(status) });
+    lock.start();
+    return () => {
+      cancelled = true;
+      void lock.stop();
+      setWakeLock('off');
+    };
+  }, [client]);
 
   useEffect(() => {
     if (!client) return;
@@ -432,7 +456,11 @@ export function KioskApp() {
 
   // ---- Render ---------------------------------------------------------------------------------
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas text-[20px] text-ink">
+    <div
+      className="flex min-h-dvh flex-col bg-canvas text-[20px] text-ink"
+      data-storage-persistence={storage}
+      data-wake-lock={wakeLock}
+    >
       <header className="flex items-center justify-between border-b border-line bg-surface px-6 py-4">
         <span className="flex items-center gap-3">
           <span
